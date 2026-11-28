@@ -61,9 +61,132 @@ marked otherwise. Tick boxes and add notes as work lands.
       stable, diffable text format (cycle/time, PC, op; or device, offset, size, value).
 - [ ] **P0.7 Reference docs.** `docs/ref/` (git-ignored if copyrighted): datasheets
       and hardware manuals converted with `pdftotext`, so they can be grepped.
+- [ ] **P0.8 Warning-clean build.** Fix the current gcc warnings and make `-Werror`
+      the default, so the `AGENTS.md` rule holds. *(Do before other code tasks.)*
 
 **Done when:** `make check && test/boot.sh --all` runs unattended and reports
 pass/fail per guest.
+
+---
+
+## Ready to farm out
+
+Self-contained jobs that an agent can take with no extra context. Each one gets
+its own worktree and branch (named after the ID) and must follow `AGENTS.md`.
+**Agents don't tick boxes in this file;** the maintainer ticks them on merge, so
+parallel branches don't conflict here. Background for all of them:
+`docs/arch/current.md`.
+
+Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
+guest per job. P0.1, P0.7, X.1 and X.2 can run at any time.
+
+### P0.8 — Warning-clean build
+- **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
+  (`src/cpus/memory_arm.c:253` misleading indentation, `src/core/emul.c:244`
+  format truncation, a `memset` stringop-overflow in an inlined call (find the
+  caller in the build log), `src/cpus/cpu_m88k_instr.c:1319` maybe-uninitialized).
+  Then make `configure` add `-Werror` by default, with `--no-werror` to turn it off.
+- **May touch:** the files with warnings, `configure`.
+- **Not:** reformatting, unrelated cleanups, other warning flags.
+- **Done when:** `./configure && make` builds with gcc and clang with zero
+  warnings and `-Werror` in the flags it prints; `./configure --no-werror` leaves
+  it out; the Windows build in `.github/workflows/build.yml` still passes. Each
+  fix keeps behaviour unchanged (say why in the commit message).
+
+### P0.2 — Headless boot harness
+- **Scope:** `test/boot.sh <guest-file>` and `test/boot.sh --all`. It runs
+  `gxemul` with no framebuffer and the guest serial console on stdout (or a
+  pty/pipe), feeds optional input lines, matches the expected strings in order,
+  each with a timeout, and exits 0 on success, 1 on failure, 77 when the guest's
+  assets are missing (skip). On failure it keeps the console log under
+  `test/out/<guest>.log` (git-ignored). `--all` runs every file in
+  `test/guests/` and prints one PASS/FAIL/SKIP line per guest plus a summary.
+- **Format:** define the guest file format (plain shell variables or key=value)
+  in `test/guests/README.md`: machine type/model or `machine.json`, asset paths
+  relative to `$GXEMUL_ASSETS`, extra flags, a list of `expect <regex> <timeout>`
+  and `send <text>` steps. Disks are used read-only or as throwaway overlays,
+  never changed in `$GXEMUL_ASSETS`.
+- **Tools:** POSIX sh plus `expect` is fine (the old `test/*.expect` scripts
+  show which emulator flags work). Driving it through the control socket
+  (`--control`, `doc/control.html`) is also fine. No Python dependency.
+- **May touch:** `test/boot.sh`, `test/guests/README.md`, one example guest
+  file, `.gitignore`.
+- **Not:** emulator source changes. If the harness needs one (e.g. a flag to
+  send the console to stdout), stop and describe it in the PR instead.
+- **Done when:** the example guest passes when its asset is present and is
+  skipped (exit 77) when it isn't; a guest with a wrong expected string fails
+  within its timeout and leaves a log; `--all` prints the summary.
+
+### P0.3.<guest> — One guest definition per job (after P0.2)
+- **Scope:** one file `test/guests/<machine>-<os>-<version>` for one guest that
+  boots today, with milestones from power-on to `login:` (or the furthest point
+  that works now, with the failure written down in the file). Add the guest's
+  assets (names + SHA-256, where to get them) to `docs/assets.md`.
+- **Starting candidates** (from the old `test/*.expect` scripts and `doc/`):
+  NetBSD/pmax R3000 and R4400, NetBSD/arc, NetBSD/hpcmips, OpenBSD/landisk,
+  OpenBSD/mvme88k, OpenBSD/luna88k, and the DEC 3000 / Jensen / Avanti guests
+  described in `doc/*-plan.md`. One guest per job.
+- **May touch:** the one guest file, `docs/assets.md`.
+- **Done when:** `test/boot.sh test/guests/<file>` passes 3 runs in a row on
+  the agent's machine (with the asset present), and skips cleanly without it.
+
+### P0.4 — `make check`
+- **Scope:** a `check` target in `Makefile.skel` that builds and runs fast tests
+  and fails on any failure. Include: a tiny unit-test runner in C
+  (`test/unit/`, one `main` per test file or a single runner, no external
+  framework), one example unit test of an existing pure function (e.g.
+  `memory_readmax64()`/`memory_writemax64()` in `src/core/memory.c`), the
+  loader smoke tests from `.github/workflows/build.yml` for every
+  `test/FileLoader_*` that loads today, and `test/check_delete_calls.sh`.
+- **May touch:** `Makefile.skel`, `configure` (only to generate any new
+  Makefile), `test/unit/`, `test/check.sh`.
+- **Not:** boot tests (that's P0.2), changes to emulator source.
+- **Done when:** `make check` passes on a clean tree in under 2 minutes, fails
+  (non-zero) when a unit test is broken on purpose, and `make clean_all`
+  removes everything it built. `AGENTS.md` "Build & test" updated (drop the TODO).
+
+### P0.1 — Asset layout
+- **Scope:** `docs/assets.md` describing the `$GXEMUL_ASSETS` tree
+  (`roms/<machine>/`, `disks/<machine>/`, `media/<os>/`, …), naming rules,
+  and a table of known assets: file name, SHA-256, size, what uses it, where it
+  can be obtained. Draft the table from `test/*.expect`, `doc/machine_*.html`
+  and `doc/*-plan.md`; leave the checksum as `TODO` where the agent doesn't have
+  the file. The maintainer fills in the rest.
+- **May touch:** `docs/assets.md` only.
+- **Done when:** every asset named in `test/` and `doc/` is in the table or
+  listed as deliberately left out.
+
+### P0.7 — Reference docs tooling
+- **Scope:** `docs/ref/README.md` (what goes there, naming
+  `<chip-or-board>-<doc-number>.txt`), a script `docs/ref/convert.sh` that runs
+  `pdftotext -layout` on PDFs in `$GXEMUL_ASSETS/ref/` into `docs/ref/`, and a
+  `.gitignore` rule so the converted text isn't committed.
+- **May touch:** `docs/ref/`, `.gitignore`.
+- **Done when:** running the script on a sample PDF gives a greppable `.txt`
+  in `docs/ref/` that `git status` doesn't show.
+
+### X.1 — Endianness helpers
+- **Scope:** `src/include/endian_helpers.h` with `static inline` `be16/be32/be64`,
+  `le16/le32/le64` loads from `const uint8_t *` and `put_be16…put_le64` stores,
+  plus unit tests in `test/unit/` (needs P0.4; otherwise add a test program and
+  say so). This only adds the header `AGENTS.md` already requires; it doesn't
+  convert any callers.
+- **May touch:** the new header, its unit test.
+- **Done when:** tests cover every function on all lengths and alignments,
+  pass under `-fsanitize=address,undefined`, and the header compiles on its
+  own (`#include` it first in the test).
+
+### X.2 — Debugger `find` command
+- **Scope:** `find <start> <end> <bytes-or-"string">` in the interactive
+  debugger (`src/debugger/debugger_cmds.c`): search guest memory (virtual by
+  default, through `memory_rw` with `NO_EXCEPTIONS`), print each hit address,
+  stop after a limit. Add it to the debugger's `help` and `doc/debugging.html`.
+  (From `TODO.md` §4.)
+- **May touch:** `src/debugger/debugger_cmds.c`, `doc/debugging.html`, `TODO.md`.
+- **Done when:** a scripted session (`-q -E testmips … ` with debugger commands
+  on stdin, as in `.github/workflows/build.yml`) finds a known byte sequence in
+  `test/FileLoader_ELF_MIPS`; when P0.4 has landed, that check is in
+  `make check`.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
@@ -167,8 +290,11 @@ static const struct board sun3_60 = {
 ## Ways of working
 
 - **One task = one branch = one git worktree.** Name branches after task IDs (`p2.4-pmax`).
+- **Ticking boxes:** the maintainer ticks a task here when merging it; agents
+  put their notes in the PR instead (see "Ready to farm out").
 - **Definition of done:** `make check` green, boot suite green (or explained,
-  pre-existing failures listed), task box ticked here, design notes updated.
+  pre-existing failures listed), notes for this file in the PR, design notes
+  updated.
 - **Design notes before code** for P1.1, P2.1, P3.1, P4.1 — the maintainer
   approves interfaces; agents implement and fan out.
 - **Debugging by trace diff.** Run the same ROM/OS in MAME (`-debug`, `trace`)

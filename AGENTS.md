@@ -55,5 +55,6 @@ The project must stay GPLv3-compatible.
   comments for non-obvious behaviour. Don't guess hardware behaviour silently —
   mark guesses with `/* XXX guess: … */`.
 - Done = `make check` green, boot suite green (or pre-existing failures listed),
-  task ticked in `PLAN.md`, relevant `docs/arch/` notes updated.
+  notes for `PLAN.md` in the PR (don't tick boxes there; the maintainer does
+  on merge), relevant `docs/arch/` notes updated.
 - Don't touch unrelated machines or devices in the same change.
