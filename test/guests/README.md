@@ -21,8 +21,8 @@ the step commands to execute in order.
 | `NAME` | Optional descriptive label for the guest. | `NAME="DECstation 5000/200 - 4.4BSD"` |
 | `MACHINE` | GXemul machine type or subtype flags. | `MACHINE="-e 3max"` or `MACHINE="-E landisk"` |
 | `MACHINE_JSON` | Alternative to `MACHINE`: path to a `machine.json` configuration file. Relative paths are resolved against `test/guests/`, `$GXEMUL_ASSETS`, or the current directory. | `MACHINE_JSON="decstation_5000_200.json"` |
-| `ASSETS` | Space- or newline-separated list of required asset files relative to `$GXEMUL_ASSETS`. If `$GXEMUL_ASSETS` is not set or any listed file is missing, the test skips cleanly with exit code 77. | `ASSETS="decmips_44bsd/bsd44-pmax.img"` |
-| `DISKS` | Space- or newline-separated disk specifications passed to GXemul via `-d`. Relative paths are resolved against `$GXEMUL_ASSETS`. Prefixes like `r:`, `R:`, `bc:`, `c:` are supported; if no prefix is given, `R:` is automatically prepended to enforce temporary copy-on-write overlay mode. | `DISKS="R:decmips_44bsd/bsd44-pmax.img"` |
+| `ASSETS` | Space- or newline-separated list of required asset files relative to `$GXEMUL_ASSETS`. If `$GXEMUL_ASSETS` is not set or any listed file is missing, the test skips cleanly with exit code 77. | `ASSETS="media/decstation/bsd44-pmax.img"` |
+| `DISKS` | Space- or newline-separated disk specifications passed to GXemul via `-d`. Relative paths are resolved against `$GXEMUL_ASSETS`. Prefixes like `r:`, `R:`, `bc:`, `c:` are supported; if no prefix is given, `R:` is automatically prepended to enforce temporary copy-on-write overlay mode. | `DISKS="R:media/decstation/bsd44-pmax.img"` |
 | `EXTRA_FLAGS` | Additional options to pass to GXemul (e.g., kernel bootname `-j`, memory `-M`, CPU `-C`). | `EXTRA_FLAGS="-j vmunix -M 64"` |
 | `ARGS` | Additional arguments passed at the end of the GXemul command line (e.g. raw binary or ROM paths). | `ARGS=""` |
 
@@ -72,8 +72,8 @@ If a disk image path is specified without an explicit prefix in `DISKS`, `test/b
 NAME="DECstation 5000/200 - 4.4BSD"
 MACHINE="-e 3max"
 EXTRA_FLAGS="-j vmunix"
-ASSETS="decmips_44bsd/bsd44-pmax.img"
-DISKS="R:decmips_44bsd/bsd44-pmax.img"
+ASSETS="media/decstation/bsd44-pmax.img"
+DISKS="R:media/decstation/bsd44-pmax.img"
 
 expect "4.4BSD non-Lite" 30
 expect "login:" 60
