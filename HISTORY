@@ -6166,3 +6166,9 @@ Changelog for GXemul:
 		  and was not drawn: NCSA Mosaic's page after its first link,
 		  and window titles. An unknown raster engine instruction now
 		  gives a warning.
+		Timers: a SIGALRM that arrives after timer_stop() is ignored.
+		  The handler was reset to the default action, and a signal
+		  that was on its way then ended the emulator without a
+		  message (exit status 142). Each pause of the machine stops
+		  the timer: with a control socket client that paused the
+		  machine often, it happened about once in 1000 pauses (macOS).
