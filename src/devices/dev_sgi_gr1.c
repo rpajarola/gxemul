@@ -909,11 +909,19 @@ static void wtl3132_stage3(struct wtl3132 *w, uint64_t code)
 			break;
 		}
 		return;
+	/*
+	 *  The WTL3132 has no NaNs: a register minus itself is 0, whatever
+	 *  its bits are.  IRIX's microcode clears registers that way, also
+	 *  when the register had an integer in it (a negative integer has
+	 *  the bits of a NaN; with a NaN as the result, the X server's text
+	 *  got a wrong raster engine instruction after a wide line, and was
+	 *  not drawn).
+	 */
 	case WF_FSUBR:
-		w->a_out = w_u(ab - aa);
+		w->a_out = w->aa_in[1] == w->ab_in[1]? 0 : w_u(ab - aa);
 		break;
 	case WF_FSUB:
-		w->a_out = w_u(aa - ab);
+		w->a_out = w->aa_in[1] == w->ab_in[1]? 0 : w_u(aa - ab);
 		break;
 	case WF_FADD:
 		w->a_out = w_u(aa + ab);
@@ -1478,6 +1486,9 @@ static void re2_execute(struct sgi_gr1_data *d)
 	case RE_IR_WRITEBUF:
 		re2_write_buffer(d);
 		break;
+	default:
+		debugmsg(d->subsys, "re2", VERBOSITY_WARNING,
+		    "unknown instruction %i", re->ir);
 	}
 }
 

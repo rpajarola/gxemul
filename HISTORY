@@ -6157,3 +6157,12 @@ Changelog for GXemul:
 
 ==============  RELEASE 1.0.36  ==============
 
+20261130	SGI GR1: the WTL3132 gives 0 for a register minus itself,
+		  whatever the register's bits are. IRIX's microcode clears
+		  registers that way, also when the register had an integer in
+		  it; a negative integer has the bits of a NaN, and the result
+		  was a NaN. After a wide line (which IRIX 4.0.5's X server
+		  draws as spans), text came with raster engine instruction 0
+		  and was not drawn: NCSA Mosaic's page after its first link,
+		  and window titles. An unknown raster engine instruction now
+		  gives a warning.
