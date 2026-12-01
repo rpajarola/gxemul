@@ -66,6 +66,14 @@
  *	    destination is the bus; the host's graphics DMA channel (in
  *	    dev_sgi_ip6.c) takes them, or gives words through the FIFO.
  *	    Contexts of graphics processes are saved and loaded that way.
+ *	o)  The host reads and writes the data RAM at its own address;
+ *	    the microcode's memory pointer is not changed by that.  IRIX's
+ *	    kernel reads the length of a DMA transfer from the RAM while the
+ *	    microcode waits for the first word, its pointer at the buffer
+ *	    for the words.  (With the pointer moved, a row of an X image
+ *	    went over the microcode's variables instead: after it, X filled
+ *	    every line with a block write, and window frames got thick
+ *	    black lines.)
  *	o)  The raster engine's block write fills 4 lines; its X is 12
  *	    bits; lines have a stipple (X draws text with it).
  *	o)  The FPU's "C bus" operand (of the multiplier and of the ALU) is
@@ -909,11 +917,19 @@ static void wtl3132_stage3(struct wtl3132 *w, uint64_t code)
 			break;
 		}
 		return;
+	/*
+	 *  The WTL3132 has no NaNs: a register minus itself is 0, whatever
+	 *  its bits are.  IRIX's microcode clears registers that way, also
+	 *  when the register had an integer in it (a negative integer has
+	 *  the bits of a NaN; with a NaN as the result, the X server's text
+	 *  got a wrong raster engine instruction after a wide line, and was
+	 *  not drawn).
+	 */
 	case WF_FSUBR:
-		w->a_out = w_u(ab - aa);
+		w->a_out = w->aa_in[1] == w->ab_in[1]? 0 : w_u(ab - aa);
 		break;
 	case WF_FSUB:
-		w->a_out = w_u(aa - ab);
+		w->a_out = w->aa_in[1] == w->ab_in[1]? 0 : w_u(aa - ab);
 		break;
 	case WF_FADD:
 		w->a_out = w_u(aa + ab);
@@ -1478,6 +1494,9 @@ static void re2_execute(struct sgi_gr1_data *d)
 	case RE_IR_WRITEBUF:
 		re2_write_buffer(d);
 		break;
+	default:
+		debugmsg(d->subsys, "re2", VERBOSITY_WARNING,
+		    "unknown instruction %i", re->ir);
 	}
 }
 
@@ -2314,9 +2333,10 @@ uint32_t dev_sgi_gr1_read(struct cpu *cpu, struct sgi_gr1_data *d,
 			odata = ge->bus;
 		break;
 
-	case 0x1400 >> 10:	/*  data RAM  */
-		ge->memptr = index | ((ge->mar & 0x3f) << 8);
-		odata = ge->data[ge->memptr & (GE_DATA_WORDS - 1)];
+	case 0x1400 >> 10:	/*  data RAM (the microcode's memory pointer
+				    stays as it is)  */
+		odata = ge->data[(index | ((ge->mar & 0x3f) << 8)) &
+		    (GE_DATA_WORDS - 1)];
 		break;
 
 	case 0x2000 >> 10:
@@ -2430,10 +2450,9 @@ void dev_sgi_gr1_write(struct cpu *cpu, struct sgi_gr1_data *d,
 		break;
 
 	case 0x1400 >> 10:	/*  data RAM  */
-		ge->memptr = index | ((ge->mar & 0x3f) << 8);
-		ge->data[ge->memptr & (GE_DATA_WORDS - 1)] =
-		    (ge->data[ge->memptr & (GE_DATA_WORDS - 1)] & ~mask) |
-		    (idata & mask);
+		index = (index | ((ge->mar & 0x3f) << 8)) &
+		    (GE_DATA_WORDS - 1);
+		ge->data[index] = (ge->data[index] & ~mask) | (idata & mask);
 		break;
 
 	case 0x2000 >> 10:

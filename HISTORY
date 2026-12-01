@@ -6157,3 +6157,28 @@ Changelog for GXemul:
 
 ==============  RELEASE 1.0.36  ==============
 
+20261130	SGI GR1: the WTL3132 gives 0 for a register minus itself,
+		  whatever the register's bits are. IRIX's microcode clears
+		  registers that way, also when the register had an integer in
+		  it; a negative integer has the bits of a NaN, and the result
+		  was a NaN. After a wide line (which IRIX 4.0.5's X server
+		  draws as spans), text came with raster engine instruction 0
+		  and was not drawn: NCSA Mosaic's page after its first link,
+		  and window titles. An unknown raster engine instruction now
+		  gives a warning.
+		Timers: a SIGALRM that arrives after timer_stop() is ignored.
+		  The handler was reset to the default action, and a signal
+		  that was on its way then ended the emulator without a
+		  message (exit status 142). Each pause of the machine stops
+		  the timer: with a control socket client that paused the
+		  machine often, it happened about once in 1000 pauses (macOS).
+		SGI GR1: the host's reads and writes of the microcode's data
+		  RAM do not change the microcode's memory pointer. IRIX's
+		  kernel reads the length of a DMA transfer there while the
+		  microcode waits for the transfer's first word. With the
+		  pointer moved, a row of an X image (XPutImage, a bitmap as
+		  the root window's background) went over the microcode's
+		  variables, and after that the X server filled each single
+		  line with a block write of 4 lines: window frames had thick
+		  black lines and cut titles (IRIX 4.0.5: the 4Dgifts
+		  account's desktop, xpsview).
