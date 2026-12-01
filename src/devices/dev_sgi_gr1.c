@@ -66,6 +66,14 @@
  *	    destination is the bus; the host's graphics DMA channel (in
  *	    dev_sgi_ip6.c) takes them, or gives words through the FIFO.
  *	    Contexts of graphics processes are saved and loaded that way.
+ *	o)  The host reads and writes the data RAM at its own address;
+ *	    the microcode's memory pointer is not changed by that.  IRIX's
+ *	    kernel reads the length of a DMA transfer from the RAM while the
+ *	    microcode waits for the first word, its pointer at the buffer
+ *	    for the words.  (With the pointer moved, a row of an X image
+ *	    went over the microcode's variables instead: after it, X filled
+ *	    every line with a block write, and window frames got thick
+ *	    black lines.)
  *	o)  The raster engine's block write fills 4 lines; its X is 12
  *	    bits; lines have a stipple (X draws text with it).
  *	o)  The FPU's "C bus" operand (of the multiplier and of the ALU) is
@@ -2325,9 +2333,10 @@ uint32_t dev_sgi_gr1_read(struct cpu *cpu, struct sgi_gr1_data *d,
 			odata = ge->bus;
 		break;
 
-	case 0x1400 >> 10:	/*  data RAM  */
-		ge->memptr = index | ((ge->mar & 0x3f) << 8);
-		odata = ge->data[ge->memptr & (GE_DATA_WORDS - 1)];
+	case 0x1400 >> 10:	/*  data RAM (the microcode's memory pointer
+				    stays as it is)  */
+		odata = ge->data[(index | ((ge->mar & 0x3f) << 8)) &
+		    (GE_DATA_WORDS - 1)];
 		break;
 
 	case 0x2000 >> 10:
@@ -2441,10 +2450,9 @@ void dev_sgi_gr1_write(struct cpu *cpu, struct sgi_gr1_data *d,
 		break;
 
 	case 0x1400 >> 10:	/*  data RAM  */
-		ge->memptr = index | ((ge->mar & 0x3f) << 8);
-		ge->data[ge->memptr & (GE_DATA_WORDS - 1)] =
-		    (ge->data[ge->memptr & (GE_DATA_WORDS - 1)] & ~mask) |
-		    (idata & mask);
+		index = (index | ((ge->mar & 0x3f) << 8)) &
+		    (GE_DATA_WORDS - 1);
+		ge->data[index] = (ge->data[index] & ~mask) | (idata & mask);
 		break;
 
 	case 0x2000 >> 10:
