@@ -1,0 +1,17 @@
+{
+	"gxemul": 1,
+	"name": "DECstation 5000/200 - Ultrix 4.5",
+	"machine": { "type": "decstation", "model": "3max", "memory_mb": 64 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/decstation_5000_200/kn02_aa_5.3s.bin",
+		"nvram": "nvram.bin",
+		"skip_failing_tests": true
+	},
+	"drives": [
+		{ "file": "disks/decstation_ultrix-4.5/ultrix-4.5.img",
+		  "kind": "disk", "id": 0, "overlay": true }
+	],
+	"slots": { "5": "roms/decstation_5000_200/pmaz_aa_5.3d.bin" },
+	"network": { "mac": "08:00:2b:45:2b:2f", "nat": true }
+}
