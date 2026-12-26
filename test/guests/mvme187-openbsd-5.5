@@ -11,12 +11,8 @@
 #    overlay, not in the original. Removing /bsd.rd makes room for it.
 #  - boots the installed system with the ROM's own boot command.
 #
-# "login: " isn't reached, because of a bug in the emulator. /etc/rc hangs when
-# openssl makes a key ("generating isakmpd/iked RSA key..."), and without that
-# step, it hangs a little later. When a misaligned ld.d or st.d is in a delay
-# slot, m88k_exception() sets SNIP to that instruction, not to the target of the
-# branch. The kernel emulates the instruction, returns to it, and gets the same
-# exception again, forever. The last milestone is the last line before that.
+# /etc/rc makes keys on the first boot (openssl for isakmpd and iked, and
+# ssh-keygen), which takes very long, so that is turned off in the overlay.
 #
 # The root password is empty.
 NAME="MVME187 - OpenBSD 5.5"
@@ -94,6 +90,10 @@ send "sh MAKEDEV all\r"
 expect "# " 240
 send "echo /dev/sd0a / ffs rw 1 1 >/mnt/etc/fstab\r"
 expect "# " 30
+send "sed '/^make_keys$/d' /mnt/etc/rc >/tmp/rc; cat /tmp/rc >/mnt/etc/rc\r"
+expect "# " 30
+send "echo sshd_flags=NO >>/mnt/etc/rc.conf.local\r"
+expect "# " 30
 send "cp /mnt/usr/mdec/bootsd /mnt/boot; cd /mnt/usr/mdec\r"
 expect "# " 30
 send "./installboot /mnt/boot bootxx /dev/rsd0a\r"
@@ -113,3 +113,4 @@ expect "GENERIC" 60
 expect "root on sd0a" 60
 expect "file system is clean; not checking" 60
 expect "starting network" 60
+expect "login: " 300

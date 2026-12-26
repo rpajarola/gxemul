@@ -342,8 +342,9 @@ The `187bug2.2.bin` next to the disk is the same as the one in `roms/`.
   The guest file starts `/usr/mdec/bootsd` with the commands of the ROM, does the
   missing steps from the installer (`/bsd.rd`), and then boots with `BO 0 0`; all
   in the overlay.
-- **Login:** `root` has no password. `login:` isn't reached: `/etc/rc` hangs
-  because of a bug in the emulator (see the guest file).
+- **Login:** `root` has no password (not tried). The guest file turns off the keys
+  that `/etc/rc` makes on the first boot, and `sshd`, in the overlay: making them
+  takes more than 20 minutes.
 - **State:** the file system wasn't unmounted, and has no free space. `fsck` finds
   nothing to repair except the clean flag.
 - Its `mvme187.json` and `run.sh` write to the disk, and connect to another host
