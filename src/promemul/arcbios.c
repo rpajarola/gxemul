@@ -2296,8 +2296,8 @@ void set_env(struct envstrings* env, const char* name, const char* value)
 		env->value[found] = strdup(value);
 	} else {
 		if (env->n == 0) {
-			env->name = malloc(0);
-			env->value = malloc(0);
+			env->name = NULL;
+			env->value = NULL;
 		}
 
 		env->n ++;
