@@ -542,6 +542,25 @@ run "too long boot file name (pmax -j)" "name is too long (max 104 " \
 run "too long boot arguments (pmax -o)" "arguments are too long (max 1990 " \
     $PMAX -j k -o $(printf %01991d 0) $ELF
 
+#  The bootinfo of a DECstation should be the same in each run, without anything
+#  from the host after the "boot" string (which is followed by the next item):
+for a in 1 2; do
+	printf 'dump 0x8001fc00 0x8001fc80\nquit\n' |
+	    $TIMEOUT $GXEMUL $PMAX $ELF 2>&1 | grep '^0x8001fc' > $OUT/bootinfo$a
+done
+cat $OUT/bootinfo1 $OUT/bootinfo2 > $OUT/log
+if cmp $OUT/bootinfo1 $OUT/bootinfo2 >> $OUT/log 2>&1 &&
+    grep '^0x8001fc10  02000000 626f6f74 00000000 00000000 ' $OUT/bootinfo1 \
+    > /dev/null &&
+    [ $(grep -c '^0x8001fc[2-5]0  00000000 00000000 00000000 00000000 ' \
+    $OUT/bootinfo1) = 4 ] &&
+    grep '^0x8001fc60  00000000 00000000 03000000 00000000 ' $OUT/bootinfo1 \
+    > /dev/null; then
+	pass "the same bootinfo in each run (pmax)"
+else
+	fail "the same bootinfo in each run (pmax)" $OUT/log
+fi
+
 #  The MCP client should be told why there is no connection:
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' |
     $TIMEOUT $GXEMUL --mcp unix:/$Z 2> /dev/null > $OUT/log
