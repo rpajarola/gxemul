@@ -41,14 +41,15 @@
  */
 static void gather_statistics(struct cpu *cpu)
 {
-	char ch, buf[60];
+	FILE *f = cpu->machine->statistics.file;
+	char ch;
 	struct DYNTRANS_IC *ic = cpu->cd.DYNTRANS_ARCH.next_ic;
 	int i = 0;
 	uint64_t a;
 	int low_pc = ((size_t)cpu->cd.DYNTRANS_ARCH.next_ic - (size_t)
 	    cpu->cd.DYNTRANS_ARCH.cur_ic_page) / sizeof(struct DYNTRANS_IC);
 
-	if (cpu->machine->statistics.file == NULL) {
+	if (f == NULL) {
 		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "statistics gathering with no filename set is"
 		    " meaningless\n");
 		return;
@@ -58,16 +59,13 @@ static void gather_statistics(struct cpu *cpu)
 	if (low_pc < 0 || low_pc > DYNTRANS_IC_ENTRIES_PER_PAGE)
 		return;
 
-	buf[0] = '\0';
-
 	while ((ch = cpu->machine->statistics.fields[i]) != '\0') {
 		if (i != 0)
-			strlcat(buf, " ", sizeof(buf));
+			fputc(' ', f);
 
 		switch (ch) {
 		case 'i':
-			snprintf(buf + strlen(buf), sizeof(buf),
-			    "%p", (void *)ic->f);
+			fprintf(f, "%p", (void *)ic->f);
 			break;
 		case 'p':
 			/*  Physical program counter address:  */
@@ -78,11 +76,9 @@ static void gather_statistics(struct cpu *cpu)
 			    DYNTRANS_INSTR_ALIGNMENT_SHIFT);
 			a += low_pc << DYNTRANS_INSTR_ALIGNMENT_SHIFT;
 			if (cpu->is_32bit)
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%08" PRIx32, (uint32_t)a);
+				fprintf(f, "0x%08" PRIx32, (uint32_t)a);
 			else
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%016" PRIx64, (uint64_t)a);
+				fprintf(f, "0x%016" PRIx64, (uint64_t)a);
 			break;
 		case 'v':
 			/*  Virtual program counter address:  */
@@ -91,17 +87,15 @@ static void gather_statistics(struct cpu *cpu)
 			    DYNTRANS_INSTR_ALIGNMENT_SHIFT);
 			a += low_pc << DYNTRANS_INSTR_ALIGNMENT_SHIFT;
 			if (cpu->is_32bit)
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%08" PRIx32, (uint32_t)a);
+				fprintf(f, "0x%08" PRIx32, (uint32_t)a);
 			else
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%016" PRIx64, (uint64_t)a);
+				fprintf(f, "0x%016" PRIx64, (uint64_t)a);
 			break;
 		}
 		i++;
 	}
 
-	fprintf(cpu->machine->statistics.file, "%s\n", buf);
+	fputc('\n', f);
 }
 
 
