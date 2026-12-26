@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.11 and X.12 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.13 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -149,12 +149,17 @@ ended before printing the text.*
   `make check`; `decstation-4.4bsd` still passes.
 
 ### P0.3.<guest> — One guest definition per job (after P0.3.0)
-*Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`.*
+*Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
+`decstation-osf1-1.0` (PR #33).*
 - **Hints:** a system installed with a framebuffer may need its generic kernel
   (the installed Ultrix kernel on the 5000/240 hangs without one; the cause isn't
   known) and a console login turned on in the overlay. `decstation_ultrix-4.5`
   repairs its root file system and then ends the emulator, so it may not reach
   `login:` in one run. Parentheses make an `expect` a regular expression.
+  With the real PROM, a 5000/200 needs `pmaz_aa_5.3d.bin` in slot 5 to find its
+  disks. OSF/1 has the console login commented out in `/etc/inittab`, and a disk
+  that wasn't shut down cleanly needs `/sbin/bcheckrc` before changes in
+  single-user mode.
 - **Scope:** one guest file `test/guests/<machine>-<os>-<version>` (plus its
   `.json` if it needs one) for one guest that boots today, with milestones from
   power-on to `login:`, or the furthest point that works now, with the failure
@@ -362,6 +367,7 @@ was tested.*
   scripted.
 
 ### X.11 — Symbol names
+*Done (PR #32). `$` and `#` were broken too. What it found is in X.13.*
 - **Scope:** found while doing X.10. Confirm each one first, then fix it:
   - `src/symbol/symbol_demangle.c`: the length in a mangled C++ name isn't checked,
     so `_ZN999foo` in a symbol file reads past the end of the name (confirmed with
@@ -380,6 +386,7 @@ was tested.*
   normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ### X.12 — Remaining cut arguments
+*Done (PR #31). What it found is in X.13.*
 - **Scope:** found while doing X.10. Confirm each one first, then fix it:
   - `debugger_cmd_put()` (`src/debugger/debugger_cmds.c`) cuts its arguments to 199
     characters, so a long `put` writes the wrong value (confirmed).
@@ -392,6 +399,30 @@ was tested.*
     long; the reason goes to stderr (`src/debugger/mcp.c`).
 - **May touch:** those files, `test/check.sh`, `test/unit/`.
 - **Done when:** as for X.11, with tests in `make check`.
+
+### X.13 — Small debugger and DECstation bugs
+- **Scope:** found while doing X.11 and X.12. Confirm each one first, then fix it:
+  - `src/machines/machine_pmax.c`: the bootinfo struct isn't cleared, so bytes of
+    the host's stack get into guest memory (0x8001fc20) and differ in each run
+    (confirmed). Phase 1 needs repeatable runs. Check the other structs that are
+    copied to the guest there too.
+  - `settings_access()` (`src/core/settings.c`): `print verbose.x` takes an ordinary
+    setting for subsettings, and reads out of bounds (confirmed with ASan).
+  - `add_symbol()` (`src/debugger/control.c`) adds the offset twice, so `disasm`
+    returns `name+0x4+0x4` (confirmed), and its `buf[300]` cuts long names.
+  - `src/debugger/debugger.c`: input over 71 characters at the prompt is dropped
+    silently (`MAX_CMD_BUFLEN`, confirmed with piped input).
+  - `src/debugger/debugger_cmds.c`: the hint "Try prefixing with %, $, or @" should
+    say `#`, not `%` (in `print`, and twice in `put`). `verbosity` cuts subsystem
+    names to 99 characters (only read).
+  - `src/symbol/symbol_demangle.c`: the pointer counter isn't reset, so
+    `_ZN1aEPiPi` gives `a{int*,int}`; `_ZNE` gives an empty name (confirmed).
+  - Undefined left shifts at `src/cpus/cpu_mips.c:999` and
+    `src/cpus/cpu_mips_instr_loadstore.c:227` (reported by UBSan).
+- **Not:** the 499 character limit of the pmax `boot=` string (moves guest memory).
+- **May touch:** those files, `test/check.sh`, `test/unit/`.
+- **Done when:** as for X.11; two runs of the same DECstation boot have the same
+  bootinfo in guest memory.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
