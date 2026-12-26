@@ -535,6 +535,38 @@ a framebuffer (PMAGB-BA in slot 0). Boot suite guest:
   file system finds nothing to repair.
 - Its `machine.json` and `run.sh` are for another computer, and write to the disk.
 
+### `sgi_ip6_irix-4.0.5`
+
+IRIX 4.0.5 on an SGI Personal IRIS 4D/20 (IP6), host name `IRIS`, installed with the
+graphics board. Boot suite guest: `test/guests/sgi-ip6-irix-4.0.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/sgi_ip6_irix-4.0.5/disk/dks0d1.img` (SCSI ID 1) | 1048707072 | `05f1101136ede92609570f55ca35da051187fc57b87d5274b242b3bc1adcb06a` |
+| `disks/sgi_ip6_irix-4.0.5/nvram.bin` | 330 | `a9e71f65b2c8a9c89eee8e2adce2f1b0b539ee9eb02d8585cfc2d988cebf08d5` |
+| `roms/sgi_ip6/ip6prom.BE.bin` (the same as the one next to the disk) | 524288 | `1074f41692979c3b1ccd26b948ff64033a41eb5125b804af7ac7827c5db58db0` |
+
+- **Installed:** `eoe1` and `eoe2` with X11, 4Dwm and the GL demos, Motif, Display
+  PostScript, ImageVision, IRIS Explorer, Inventor, Showcase, NetLS and NCK, the
+  IRIS Development Option 4.1.1 (ANSI C 3.10.1) and IRIS InSight (`versions` lists
+  the products). According to `README.txt`, `/usr/local` has GNU tools (gcc 3.0.4
+  and 2.8.1, make, bash, perl, …). Root is on partition 0, swap on 1, `/usr` on 6.
+- **Boot:** without a display, the machine has no graphics board. The PROM then
+  uses serial port 1, although the NVRAM has `console=g`, and stops at its menu:
+  `1` boots multi-user. `setenv console d` in the command monitor (`5`) avoids
+  error messages about `gfx(0)`. With the display, the PROM boots by itself.
+  With an empty NVRAM, there is no Ethernet address, and IRIX got no further than
+  `The system is coming up.`
+- **Network:** 10.0.0.1, with the gateway 10.0.0.254 (the emulator's NAT).
+- **Login:** `root` has no password, and serial port 1 has a login. (`README.txt`
+  says that no account has a password, but `sysadm`, `diag` and some system
+  accounts are locked.)
+- **State:** shut down cleanly on 2026-11-30 (UTC); there is no file system check at
+  boot. IRIX's date is one day ahead. With a date before the last write to the
+  disk, it takes the time from the file system, with a warning.
+- Its `machine.json`, `run.sh` and `run.cmd` write to the disk and the NVRAM, and
+  open ports on the host. `bin/` has an older gxemul.
+
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install
 run following the guest's `README.gxemul`.
