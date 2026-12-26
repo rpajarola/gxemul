@@ -783,7 +783,6 @@ if [ ! -x _tests$EXEEXT ]; then
 	printf "missing, using mystrlcpy\n"
 	printf "#define strlcpy mystrlcpy\n" >> config.h
 	printf "#define strlcat mystrlcat\n" >> config.h
-	printf "#define USE_STRLCPY_REPLACEMENTS\n" >> config.h
 else
 	printf "found\n"
 fi

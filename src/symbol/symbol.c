@@ -31,6 +31,7 @@
  *  symbol_init() must be called before any other function in this file is used.
  */
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -278,9 +279,45 @@ void add_symbol_name(struct symbol_context *sc,
 
 
 /*
+ *  read_word():
+ *
+ *  Reads a whitespace-separated word of any length from a file. Returns a
+ *  malloced string, or NULL if there are no more words.
+ */
+static char *read_word(FILE *f)
+{
+	char *word;
+	size_t len = 0, size = 80;
+	int ch;
+
+	do {
+		ch = fgetc(f);
+	} while (ch != EOF && isspace(ch));
+
+	if (ch == EOF)
+		return NULL;
+
+	CHECK_ALLOCATION(word = (char *) malloc(size));
+
+	while (ch != EOF && !isspace(ch)) {
+		if (len + 1 >= size) {
+			size *= 2;
+			CHECK_ALLOCATION(word = (char *) realloc(word, size));
+		}
+		word[len ++] = ch;
+		ch = fgetc(f);
+	}
+
+	word[len] = '\0';
+	return word;
+}
+
+
+/*
  *  symbol_readfile():
  *
- *  Read 'nm -S' style symbols from a file.
+ *  Read 'nm -S' style symbols from a file:  address, size (optional), type,
+ *  and name.
  *
  *  TODO: This function is an ugly hack, and should be replaced
  *  with something that reads symbols directly from the executable
@@ -289,10 +326,7 @@ void add_symbol_name(struct symbol_context *sc,
 void symbol_readfile(struct symbol_context *sc, char *fname)
 {
 	FILE *f;
-	char b1[80]; uint64_t addr;
-	char b2[80]; uint64_t len;
-	char b3[80]; int type;
-	char b4[80];
+	char *addr_str;
 	int cur_n_symbols = sc->n_symbols;
 
 	f = fopen(fname, "r");
@@ -300,35 +334,35 @@ void symbol_readfile(struct symbol_context *sc, char *fname)
 		fatal_error(SUBSYS_EMUL, "symbol", "%s: %s", fname, strerror(errno));
 	}
 
-	while (!feof(f)) {
-		memset(b1, 0, sizeof(b1));
-		memset(b2, 0, sizeof(b2));
-		memset(b3, 0, sizeof(b3));
-		memset(b4, 0, sizeof(b4));
-		if (fscanf(f, "%s %s\n", b1,b2) != 2)
-			debugmsg(SUBSYS_EMUL, "symbol", VERBOSITY_WARNING, "warning: symbol file parse error");
-		if (strlen(b2) < 2 && !(b2[0]>='0' && b2[0]<='9')) {
-			strlcpy(b3, b2, sizeof(b3));
-			strlcpy(b2, "0", sizeof(b2));
-			if (fscanf(f, "%s\n", b4) != 1)
-				debugmsg(SUBSYS_EMUL, "symbol", VERBOSITY_WARNING, "warning: symbol file parse error");
-		} else {
-			if (fscanf(f, "%s %s\n", b3,b4) != 2)
-				debugmsg(SUBSYS_EMUL, "symbol", VERBOSITY_WARNING, "warning: symbol file parse error");
+	while ((addr_str = read_word(f)) != NULL) {
+		char *len_str = NULL, *type_str = read_word(f), *name;
+		uint64_t addr, len = 0;
+		int type;
+
+		/*  A size, unless it is a single non-digit:  */
+		if (type_str != NULL && (strlen(type_str) >= 2 ||
+		    (type_str[0] >= '0' && type_str[0] <= '9'))) {
+			len_str = type_str;
+			type_str = read_word(f);
 		}
 
-		/*  printf("b1='%s' b2='%s' b3='%s' b4='%s'\n",
-		    b1,b2,b3,b4);  */
-		addr = strtoull(b1, NULL, 16);
-		len  = strtoull(b2, NULL, 16);
-		type = b3[0];
-		/*  printf("addr=%016" PRIx64" len=%016" PRIx64" type=%i\n",
-		    addr, len, type);  */
+		name = read_word(f);
+		if (name == NULL) {
+			debugmsg(SUBSYS_EMUL, "symbol", VERBOSITY_WARNING, "warning: symbol file parse error");
+		} else {
+			addr = strtoull(addr_str, NULL, 16);
+			if (len_str != NULL)
+				len = strtoull(len_str, NULL, 16);
+			type = type_str[0];
 
-		if (type == 't' || type == 'r' || type == 'g')
-			continue;
+			if (type != 't' && type != 'r' && type != 'g')
+				add_symbol_name(sc, addr, len, name, type, -1);
+		}
 
-		add_symbol_name(sc, addr, len, b4, type, -1);
+		free(addr_str);
+		free(len_str);
+		free(type_str);
+		free(name);
 	}
 
 	fclose(f);

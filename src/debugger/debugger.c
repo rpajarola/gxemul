@@ -422,8 +422,8 @@ void debugger_assignment(struct machine *m, char *cmd)
 	uint64_t tmp;
 	uint64_t old_pc = m->cpus[0]->pc;	/*  TODO: multiple cpus?  */
 
-	CHECK_ALLOCATION(left = (char *) malloc(MAX_CMD_BUFLEN));
-	strlcpy(left, cmd, MAX_CMD_BUFLEN);
+	/*  (Commands from -c or the control socket can be of any length.)  */
+	CHECK_ALLOCATION(left = strdup(cmd));
 	right = strchr(left, '=');
 	if (right == NULL) {
 		fatal_error(SUBSYS_EMUL, "debugger", "internal error in the debugger");

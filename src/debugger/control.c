@@ -180,7 +180,7 @@ struct watch {
 	char		**names;	/*  exception names; none = any  */
 	int		n_names;
 
-	char		devname[32];
+	char		*devname;	/*  device name  */
 	uint64_t	offset;
 	uint64_t	len;
 	bool		reads, writes;
@@ -1979,6 +1979,7 @@ static void free_watch(struct watch *w)
 	for (int k = 0; k < w->n_names; k++)
 		free(w->names[k]);
 	free(w->names);
+	free(w->devname);
 }
 
 
@@ -2052,7 +2053,6 @@ CTL_HANDLER(cmd_watch_add)
 			    "can't be negative");
 
 		w.device = true;
-		strlcpy(w.devname, dev->valuestring, sizeof(w.devname));
 		(void) d;
 		w.offset = offset;
 		w.len = len;
@@ -2066,6 +2066,7 @@ CTL_HANDLER(cmd_watch_add)
 				return fail(err, "bad_arg", "'access' should "
 				    "be \"r\", \"w\" or \"rw\"");
 		}
+		CHECK_ALLOCATION(w.devname = strdup(dev->valuestring));
 	} else
 		return fail(err, "bad_arg", "'kind' should be \"exception\" "
 		    "or \"device\"");
@@ -3387,6 +3388,13 @@ int control_client_connect(const char *spec)
 #ifndef _WIN32
 	if (strncmp(spec, "unix:", 5) == 0) {
 		struct sockaddr_un sun;
+
+		if (strlen(spec + 5) >= sizeof(sun.sun_path)) {
+			fprintf(stderr, "gxemul: the socket's path is too long"
+			    " (at most %i characters are possible)\n",
+			    (int) sizeof(sun.sun_path) - 1);
+			return -1;
+		}
 
 		s = socket(AF_UNIX, SOCK_STREAM, 0);
 		if (s < 0)
