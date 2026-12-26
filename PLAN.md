@@ -151,7 +151,10 @@ ended before printing the text.*
 ### P0.3.<guest> — One guest definition per job (after P0.3.0)
 *Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
 `decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34),
-`dec3000-osf1-1.2` (PR #35).*
+`dec3000-osf1-1.2` (PR #35), `decstation-ultrix-3.1d` (PR #37).*
+- **To look into:** with Ultrix 3.1D, the PMAZ-AA's ROM prints a countdown over and
+  over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
+  with the same ROMs doesn't show it; maybe an emulation bug.
 - **Known problem:** `decstation-osf1-1.0` passes or fails depending on the host's
   date and time: on 2026-12-26 it passed at 12:03, 12:19 and 15:48 PST, and failed
   at 06:48 and 12:49. The single-user shell ends by itself, and init goes on to run
@@ -166,7 +169,9 @@ ended before printing the text.*
   that wasn't shut down cleanly needs `/sbin/bcheckrc` before changes in
   single-user mode. The DEC 3000's SRM console loses characters when a command of
   16 or more, including the return, is sent at once. Try each guest at other dates
-  and times of day too.
+  and times of day too. A seed NVRAM can make the PROM boot by itself; without
+  `NVRAM`, the 5000/200's PROM stops at `>>`. The single-user shell of Ultrix 3.1
+  needs a Ctrl-D, not `exit`.
 - **Scope:** one guest file `test/guests/<machine>-<os>-<version>` (plus its
   `.json` if it needs one) for one guest that boots today, with milestones from
   power-on to `login:`, or the furthest point that works now, with the failure
