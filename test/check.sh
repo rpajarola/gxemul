@@ -612,6 +612,53 @@ unassemble 0xffffffff80011000" \
     '1500fffe    bne	zr,t0,0xffffffff80010ffc' \
     '0500fffe    bltz	t0,0xffffffff80011000'
 
+#  The date that the guest's clock starts with. The PlayStation 2's is in RAM, as
+#  BCD numbers, and in Japanese time (9 hours later). The minutes and seconds
+#  aren't compared here. TZ is the host's time zone.
+#
+#  date_test name expected args...
+date_test()
+{
+	name=$1
+	expected=$2
+	shift 2
+
+	printf 'dump 0xa1fff010 0xa1fff020\nquit\n' |
+	    TZ=EST5EDT $TIMEOUT $GXEMUL -q -A -V "$@" > $OUT/log 2>&1
+	if grep "^0x00000000a1fff010  00....$expected 00000000 " $OUT/log \
+	    > /dev/null; then
+		pass "$name"
+	else
+		echo "(expected: $expected)" >> $OUT/log
+		fail "$name" $OUT/log
+	fi
+}
+
+#  (A machine.json is added to the list of recent machines in the home
+#  directory, which mustn't be the user's.)
+mkdir -p $OUT/home
+HOME=$(pwd)/$OUT/home
+XDG_CONFIG_HOME=$HOME/.config
+APPDATA=$HOME
+export HOME XDG_CONFIG_HOME APPDATA
+
+PS2="-E playstation2"
+date_test "date (--date)" "05 00040295" $PS2 --date 1995-02-03T20:05:06 $ELF
+date_test "date without a time (--date)" "09 00290200" \
+    $PS2 --date 2000-02-29 $ELF
+cat > $OUT/date.json << EOF
+{ "gxemul": 1, "machine": { "type": "playstation2" },
+  "boot": { "load": [ "$(pwd)/$ELF" ], "date": "1995-02-03T20:05" } }
+EOF
+date_test "date in a machine.json" "05 00040295" $OUT/date.json
+date_test "--date comes before the one in a machine.json" "09 00290200" \
+    --date 2000-02-29 $OUT/date.json
+run "invalid date (--date)" '"2026-02-29" isn'"'"'t valid' \
+    $TESTMIPS --date 2026-02-29 $ELF
+sed 's/1995-02-03T/1995-02-30T/' $OUT/date.json > $OUT/baddate.json
+run "invalid date in a machine.json" '"1995-02-30T20:05" isn'"'"'t valid' \
+    -q -A -V --control unix:$OUT/sock2 $OUT/baddate.json
+
 #  The MCP client should be told why there is no connection:
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' |
     $TIMEOUT $GXEMUL --mcp unix:/$Z 2> /dev/null > $OUT/log
