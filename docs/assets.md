@@ -364,6 +364,46 @@ first one: `test/guests/dec3000-osf1-1.2`.
 - Its `machine.json` and `run.sh` write to `rz26.img`, and connect to another
   host.
 
+### `decstation_sprite`
+
+Sprite (kernel `KS.390 (ds5000) (5 Jan 93 14:59:42)`) on a DECstation 5000/200, host
+name `mipssprite.servium`: the demonstration disk of the Sprite CD, set up for a
+machine with a framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-sprite`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_sprite/rz0.dsk` (rz0) | 83973120 | `98807da74c676c0a684236b9c3cee869835ac168e67e8bd57d662af6c04438e1` |
+| `disks/decstation_sprite/ds5000.bt` (not used) | 83973120 | `7d8b9014b4b376330004c3df582ab111696280b9477dc242353754944aab1ef2` |
+| `disks/decstation_sprite/nvram.bin` (not used) | 75 | `e9aa2dacde2954a9d3ee4e754ff5665c0a5f4f4f7dcbd1350c85fb602004c82e` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **`ds5000.bt`:** the disk image as it is on the CD (the MD5 is the one in
+  `doc/machine_decstation.html`). Its first boot asks for the host name and
+  addresses (`boot.txt`, also from the CD). `rz0.dsk` is a copy of it on which that
+  was done.
+- **Backups:** `rz0.dsk.bak` is an earlier copy that was set up with the same host
+  name. `rz0.dsk.bak2` is the same, followed by zeros up to 535657472 bytes, and
+  `rz0.dsk.bak3` is of that size too, with later changes. Not tried.
+- `sprite.tgz` and `sprite.iso` are from the CD. The first has the sources of the
+  kernel (`Sprite/src/kernel`) and of the boot program (`Sprite/src/boot/decprom`).
+- **Boot:** `boot 5/rz0/vmsprite` at the PROM's prompt. It boots multi-user, from
+  its own disk, without a network or a file server. The PROM needs the ROM of the
+  SCSI controller to find the disk.
+- **Serial console:** Sprite has none on this machine. It prints through the PROM
+  when there is no framebuffer, but its serial driver turns off the transmitter
+  that the PROM uses, so a normal boot hangs after `SCSI controller "SCSI#0" in
+  slot 5`. The guest file changes one byte of the kernel in memory, and then it
+  gets to `Login:`. Input is only taken from the keyboard, so one can't log in.
+- **Login:** root, without a password, according to `boot.txt`; not tried.
+- **Network:** a fixed address, 10.3.0.95, with the gateway 10.3.0.1. It doesn't
+  match the emulator's NAT, and is off for the test.
+- **State:** Sprite says that the disk is marked as just checked, and skips the
+  check. It also says `Attach "/dev/rsd00c" on "/": there was an error`, and goes on.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
+
 ### `decstation_5000_133_ultrix-4.5`
 
 Ultrix 4.5 (Rev. 47) on a DECstation 5000/133, host name `mipsu45`, installed with
