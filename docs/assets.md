@@ -298,6 +298,36 @@ stub `README.gxemul` notes the origin. None is yet confirmed clean.
 | `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
 | `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (IP6 support is in the tree since 1.0.36; see its `README.txt`) | `disk/dks0d1.img` |
 
+### `decstation_osf1-1.0`
+
+DEC OSF/1 V1.0 for MIPS on a DECstation 5000/200, host name `osf110s`, installed
+with a framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-osf1-1.0`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_osf1-1.0/rz0.dsk` (rz0) | 1000473600 | `1b435f957a01bdfc69726d1ef8a71e4bd2eae2b758c76e2c946b4cd7934b2827` |
+| `disks/decstation_osf1-1.0/nvram.bin` | 50 | `6737c862c6c7d6611ea83e1f057374d6ead7c54aca9c8ac05403d8710567b600` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **Installed:** base system, networking and NFS, X11/DECwindows and Motif,
+  development tools, manual pages, and Emacs (`/usr/sbin/setld -i` lists the
+  subsets). `/usr/math` has Mathematica files (its CD image is in the same
+  directory; not tried). Root is on `rz0a`, swap on `rz0b`, `/usr` on `rz0g`.
+- **Boot:** the PROM stops at its prompt (`haltaction=h`, and `boot` isn't set).
+  `boot 5/rz0/vmunix -a` boots multi-user, on the serial console too; without
+  `-a`, it gives a root shell in single-user mode. Without the ROM of the SCSI
+  controller, the PROM finds no disk.
+- **Login:** the root password isn't known. `/etc/inittab` has the login on the
+  console commented out; the guest file turns it on, in the overlay.
+- **State:** not shut down cleanly. The check at boot repairs `/` (summary
+  information) and `/usr` (an empty directory, an unreferenced file, and the
+  free block counts), without questions. In single-user mode, run
+  `/sbin/bcheckrc` before changing anything on the root file system.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
+
 ### `decstation_5000_240_ultrix-4.5`
 
 Ultrix 4.5 (Rev. 47) on a DECstation 5000/240, host name `mipsu45`, installed with
