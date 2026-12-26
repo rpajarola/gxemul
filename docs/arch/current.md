@@ -1,6 +1,7 @@
 # Current architecture (survey, P0.0)
 
-State of the tree at `928e5f3` (release 1.0.35), surveyed for `PLAN.md` P0.0.
+State of the tree at `928e5f3` (release 1.0.35), surveyed for `PLAN.md` P0.0;
+updated for `e16537d` (after release 1.0.36).
 Facts only; each item names the file/function it comes from. Paths are
 relative to the repository root. Line numbers are approximate and will drift.
 
@@ -12,19 +13,21 @@ relative to the repository root. Line numbers are approximate and will drift.
   compiler (`CC`, default `cc`), picks flags, and writes `config.h` plus each
   `Makefile` from its `Makefile.skel` (prefixed with a generated header holding
   `CC`, `CWARNINGS`, `COPTIM`, `DINCLUDE`, …).
-  - Options: `--disable-sdl` (alias `--disable-x`), `--debug`.
+  - Options: `--disable-sdl` (alias `--disable-x`), `--debug`,
+    `--no-werror`.
     Cross-compiling: `CC`, `CC_FOR_BUILD`, `CROSS_RUN`, `SDL2_CONFIG`.
   - Optional host libs: SDL2 (framebuffer windows), zlib (`WITH_ZLIB`, PNG
     screenshots), `-lrt`, `-lresolv`, `-lm`.
   - Default warnings: `-Wshadow -Wcast-align -Wstrict-aliasing -Wall -Wextra
     -Wno-unused-parameter -Wno-cast-align -Wno-format-zero-length`.
-    **`-Werror` is added only with `--debug`** (`configure` ~line 462).
+    **`-Werror` is added by default**; `--no-werror` leaves it out
+    (`configure` ~line 467).
     No `-std=` flag is passed; the compiler default applies.
   - Default optimisation: `-O3 -fstrict-aliasing -fomit-frame-pointer
     -fpeephole -DNDEBUG`.
 - **Recursive make.** `Makefile.skel` → `src/Makefile.skel` → one make per
   subdirectory; the top-level link is `$(CC) src/*/*.o … -o gxemul`.
-  There is no `check` target. `make clean_all` removes generated Makefiles.
+  `make check` builds, then runs `test/check.sh` (§11). `make clean_all` removes generated Makefiles.
 - **Generated sources** (built by host tools compiled with `CC_FOR_BUILD`):
   - `src/cpus/generate_*.c` → `tmp_<arch>_head.c`, `tmp_<arch>_tail.c` and
     instruction-variant files (`tmp_arm_dpi.c`, `tmp_mips_loadstore.c`,
@@ -35,11 +38,9 @@ relative to the repository root. Line numbers are approximate and will drift.
   - `src/machines/makeautomachine.sh` → `automachine.c`: same idea for
     `MACHINE_REGISTER(name)`.
   - `src/devices/fonts/` → `font8x8.c`, `font8x10.c`, `font8x16.c`.
-- Build check during survey (Linux, gcc, default `./configure`): builds,
-  **4 warnings** (`memory_arm.c:253` misleading-indentation,
-  `emul.c:244` format-truncation, a `memset` stringop-overflow,
-  `cpu_m88k_instr.c:1319` maybe-uninitialized). So the tree is not yet
-  `-Werror`-clean.
+- The 4 gcc warnings that the survey found in a default build, and those of
+  gcc 14 and of the Windows build, are fixed. clang is untested (`PLAN.md`
+  P0.5).
 - CI (`.github/workflows/`): `build.yml` builds a Windows zip (MSYS2) and
   runs one smoke test (load `test/FileLoader_ELF_MIPS`, step 2 instrs, grep
   output). `release.yml` builds deb/pkg/zip. `docs.yml` publishes `doc/`.
@@ -51,7 +52,7 @@ relative to the repository root. Line numbers are approximate and will drift.
 |---|---|
 | `src/core/` | `main.c` (CLI), `emul.c` (setup + main loop), `machine_config.c` (JSON machine files), `memory.c`, `interrupt.c`, `timer.c`, `settings.c`, `debugmsg.c`, `cJSON.c` (third-party), Win32 compat |
 | `src/cpus/` | One dyntrans core per family: alpha, arm, i960, m88k, mips, ppc, riscv, sh. Shared `cpu.c`, `cpu_dyntrans.c`, `memory_rw.c` (both `#include`d per arch), `memory_<arch>.c` (v2p) |
-| `src/devices/` | 116 `dev_*.c`, plus `device.c` (registry), `bus_isa.c`, `bus_pci.c`, `lk201.c` |
+| `src/devices/` | 122 `dev_*.c`, plus `device.c` (registry), `bus_isa.c`, `bus_pci.c`, `lk201.c` |
 | `src/machines/` | `machine.c` (registry, run loop step, ticks, events), one `machine_*.c` per family (≈30) |
 | `src/promemul/` | PROM/firmware emulation: ARCBIOS, DEC PROM, OpenFirmware, YAMON, MVME PROM, LUNA88K PROM, PS2 BIOS, Dreamcast, SH IPL |
 | `src/disk/` | Disk images, SCSI command emulation (`diskimage_scsicmd.c`), boot blocks |
@@ -61,12 +62,12 @@ relative to the repository root. Line numbers are approximate and will drift.
 | `src/debugger/` | Interactive debugger, control socket (`control.c`), MCP server (`mcp.c`) |
 | `src/symbol/` | Symbol tables, demangling |
 | `src/include/` | All headers; `thirdparty/` holds BSD-licensed register headers (NetBSD/OpenBSD-derived) |
-| `test/` | File-loader sample binaries, `expect` install scripts, `alpha/` and `floatingpoint/` test programs |
+| `test/` | `check.sh` (`make check`) and `unit/`, `boot.sh` and `guests/` (boot tests), file-loader sample binaries, `expect` install scripts, `alpha/` and `floatingpoint/` test programs |
 | `doc/` | HTML user docs (GitHub Pages) and machine-specific plans (`*-plan.md`) |
 
 ## 3. Language status
 
-- **All C.** 298 `.c` files, **0 `.cc` files**.
+- **All C.** 305 `.c` files, **0 `.cc` files**.
 - Uses C99 features (declarations in `for`, `stdbool.h`). GCC computed goto
   is not used; the dyntrans "threaded code" is function pointers (§8).
 - Templates-by-preprocessor: `cpu_dyntrans.c` and `memory_rw.c` are included
@@ -134,7 +135,7 @@ per-arch `cd` union.
 ### Registry
 - `DEVINIT(name)` defines `int devinit_name(struct devinit *)`
   (`include/device.h`). `autodev.c` registers all of them via
-  `device_register()`. 75 of 116 `dev_*.c` files have a `DEVINIT`; the rest
+  `device_register()`. 75 of 122 `dev_*.c` files have a `DEVINIT`; the rest
   are only reachable through direct `dev_xxx_init()` calls.
 - `device_add()` (`src/devices/device.c` ~249) parses
   `"name addr=… addr2=… len=… addr_mult=… irq=<path> pci_little_endian=…
@@ -152,7 +153,7 @@ per-arch `cd` union.
   `dyntrans_data`, write-range tracking).
 - `memory_device_register(mem, name, base, len, f, extra, flags,
   dyntrans_data)` (`src/core/memory.c` ~340) inserts in order and
-  `fatal_error()`s on overlap. 247 calls in `src/devices/`.
+  `fatal_error()`s on overlap. 252 calls in `src/devices/`.
 - Access function signature: `DEVICE_ACCESS(x)` →
   `int dev_x_access(cpu, mem, relative_addr, data, len, writeflag, extra)`;
   returns non-zero for success; data is a byte buffer the device fills/reads
@@ -181,11 +182,13 @@ per-arch `cd` union.
      0, writes are dropped** (no exception);
   5. else RAM: install the page into the dyntrans TLB
      (`update_translation_table()`), invalidate code translations on write,
-     `memcpy`.
+     `memcpy`. On a board that sets its R2000/R3000 cache sizes (SGI IP6),
+     `memory_r3000_stale()` comes first: it models data cache words that
+     differ from memory, and can keep the page out of the TLB or read-only.
 - A device access that spans past the device end is truncated
   (`len = length - paddr`); an access starting *below* a device but
   overlapping it is not routed to it (TODO in code).
-- **Device ↔ CPU coupling:** 103 of the device sources include `cpu.h`;
+- **Device ↔ CPU coupling:** 109 of the device sources include `cpu.h`;
   11 touch `cpu->cd.<arch>` directly (`dev_avanti`, `dev_dec3000`,
   `dev_i80321`, `dev_jensen`, `dev_luna88k`, `dev_mp`, `dev_m8820x`,
   `dev_mvme187`, `dev_sgi_ip32`, `dev_pvr`, `dev_sh4`). The M88K CMMU
@@ -214,7 +217,7 @@ then `machine_run()` for each machine.
 - `machine_add_tickfunction(machine, f, extra, tickshift)`: `f` is called
   every `1 << tickshift` instructions (of CPU 0). `tickshift` must be ≥
   `N_SAFE_DYNTRANS_LIMIT_SHIFT` (14), i.e. period ≥ 16384 instrs.
-  Prototype macro `DEVICE_TICK(x)`. Used in 56 source files.
+  Prototype macro `DEVICE_TICK(x)`. Used in 61 source files.
 - Granularity is the chunk: ticks run after `run_instr()` returns, possibly
   several times in a row (`while ticks_till_next <= 0`).
 
@@ -245,8 +248,11 @@ then `machine_run()` for each machine.
   `gettimeofday()`, seconds via `time()`), `dev_mk48txx`, `dev_rs5c313`,
   `dev_luna88k`, `dev_dreamcast_rtc`, `dev_8253` (counter readback),
   `dev_rtc`, `dev_sgi_ip32`, `dev_vr41xx`, `dev_adb`, `dev_mvme187`,
-  `lk201.c`; flash/NVRAM write-back debounce via `time()` in
-  `dev_avanti`, `dev_jensen`, `dev_mc146818`.
+  `lk201.c`, `dev_dp8573`, `dev_sgi_ip6` (8254 and refresh counter),
+  `dev_sgi_gr1` (vertical retrace), `dev_sgi_kbd`; flash/NVRAM write-back
+  debounce via `time()` in `dev_avanti`, `dev_jensen`, `dev_mc146818`,
+  `dev_dp8573`. Between two ticks, `dev_sgi_ip6`'s 8254 advances by CPU
+  instruction count instead (`pit_advance()`).
 - **`realtime_hz` / `realtime_us`** (`struct machine`): for machines whose
   time is counted in instructions; when idle, the dyntrans loop skips ahead
   to the next tick/event (`cpu_dyntrans.c` ~414) and `emul_idle_realtime()`
@@ -279,7 +285,7 @@ most machines; runs are not reproducible.
   parent line depending on the mask. Level semantics: each source asserts or
   deasserts; there is no edge/level object, no line state query, no
   wired-OR counting beyond what each controller implements.
-- 55 `interrupt_handler_register()` call sites. Every CPU family registers
+- 56 `interrupt_handler_register()` call sites. Every CPU family registers
   its pins in `cpu_<arch>.c` (e.g. `mips_cpu_interrupt_assert()` ORs
   `line` into CP0 `CAUSE`, `cpu_mips.c` ~1707).
 - CPU-side delivery is **polled once per `run_instr()` call** (i.e. per
@@ -388,8 +394,17 @@ most machines; runs are not reproducible.
 
 ## 11. Tests present today
 
-- `test/FileLoader_*`: sample binaries per loader/arch (used by CI smoke
-  test).
+- `make check` → `test/check.sh`: fast tests without assets; not in CI yet.
+  Runs the unit tests, loader smoke tests on `test/FileLoader_*`, and
+  `test/check_delete_calls.sh`.
+- `test/unit/`: unit tests, one program per `test_*.c`, with the macros in
+  `unit.h`. Only `test_memory_max64.c` so far.
+- `test/boot.sh <guest>` / `--all`: headless boot tests through the control
+  socket; exits with 77 (skip) if assets are missing. Guest files are in
+  `test/guests/` (format in its `README.md`); only `decstation-4.4bsd` so far.
+  Not in `make check` or CI.
+- `test/FileLoader_*`: sample binaries per loader/arch (used by `make check`
+  and the CI smoke test).
 - `test/test_*_install.sh` + `.expect`: `expect`-driven NetBSD/OpenBSD
   installs (pmax R3000/R4400, arc, hpcmips, landisk, mvme88k, luna88k
   boot). They need ISOs at hard-coded relative paths (`../../emul/…`),
@@ -397,7 +412,6 @@ most machines; runs are not reproducible.
 - `test/alpha/`: Alpha instruction tests (assembler + Python runner).
 - `test/floatingpoint/`: host FP comparison program.
 - `test/check_delete_calls.sh`: source lint.
-- No unit-test framework, no `make check`, no headless boot harness.
 
 ## 12. Gaps relative to `PLAN.md` (observations, not proposals)
 
@@ -409,4 +423,3 @@ most machines; runs are not reproducible.
 - No common device struct, reset, or save/restore; devices reach into CPU
   state in several places (§6).
 - Interrupt delivery is checked once per dyntrans chunk (§8).
-- Tree is not `-Werror`-clean with gcc defaults (§1).
