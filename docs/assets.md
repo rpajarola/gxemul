@@ -29,7 +29,9 @@ $GXEMUL_ASSETS/
   roms/<arch>_<machine>/            system and option ROMs, one dir per machine
   media/<family>/<family>_<os>-<ver>/   one guest OS release: media + README.gxemul + SHA256SUMS
   media/<os>-<arch>/                older flat dirs: one OS, several releases (e.g. media/netbsd-pmax/)
-  disks/<family>_<os>-<ver>/        ready-installed boot disks          (to add)
+  disks/<family>_<os>-<ver>/        ready-installed boot disks, with the config that boots them
+  mame/roms/, mame/cfg/, mame/nvram/  MAME ROM sets and settings, for trace diffing against MAME
+  other/                            other emulators' setups (TME, MAME tests, HP, Sun); not used by gxemul
   nvram/<arch>_<machine>/           seed NVRAM images                    (to add)
   ref/                              datasheet / manual PDFs (input for P0.7) (to add)
 ```
@@ -53,9 +55,12 @@ Rules:
   reinstalling for every run is too slow. Make one once from an install run,
   put it in `disks/` with a `README.gxemul` (install date, gxemul version,
   root password, anything non-default), and boot it via `R:` so it is never
-  written. Today three such disks sit in `media/` (see the
-  [ready-installed disks](#ready-installed-disks) table). Move them to
-  `disks/` when convenient, and update the guest files that point at them.
+  written. The `disks/` dirs were copied on 2026-12-26 from the working
+  folders of earlier runs (see [ready-installed disks](#ready-installed-disks)).
+  Until a dir's `README.gxemul` says otherwise, treat its disks as
+  "boots, state unknown".
+- Copies inside the tree are made with `cp --reflink=always` (the pool has
+  block cloning), so a copy costs no space. `rsync` does not clone.
 - **Archives** (`.zip`, `.rar`, `.lz`) are fine for storage. Tests use only
   unpacked files.
 - **Generated files** (e.g. `avanti.rom`, built from chip dumps) are not
@@ -79,9 +84,15 @@ it.
 | `decstation_5000_200/pmag_ba_5.3a.bin` | 64 KB | PMAG-BA framebuffer option ROM (TC slot 0) | dump |
 | `decstation_5000_200/pmaz_aa_5.3d.bin` | 32 KB | PMAZ-AA SCSI option ROM (slot 5) | dump |
 | `decstation_5000_200/pmad_aa_5.3a.bin` | 32 KB | PMAD-AA Ethernet option ROM (slot 6) | dump |
-| `decstation_5000_200/pmagb-ba.bin` | 128 KB | PMAGB-BA (HX) option ROM. Docs call it `pmagb-ba-rom.img` / `pmagb-ba.bin` | MAME `ds5k133` set (likely; unverified) |
+| `decstation_5000_200/pmagb-ba.bin` | 128 KB | PMAGB-BA (HX) option ROM. Identical to MAME's `pmagb-ba-rom.img` | dump / MAME `ds5k133` |
 | `decstation_5000_133/kn02_ba_5.7j.bin` | 256 KB | DECstation 5000/1xx system ROM, KN02-BA V5.7j | dump |
 | `decstation_5000_133/pmag_ba_5.3a.bin` | 64 KB | same as above | dump |
+| `decstation_5000_133/ds5k133.zip` → `ds5000-133_005eb.bin`, `pmagb-ba-rom.img` | 256 KB, 128 KB | MAME set. `ds5000-133_005eb.bin` is identical to `kn02_ba_5.7j.bin` | MAME |
+| `decstation_5000_133/kn02_ba_5.7j_notests.bin`, `decstation_5000_{133,200}/pmag_ba_5.3a_notests.bin` | 256 KB, 64 KB | the same ROMs with self-tests patched out (faster boot) | `experiments/patch_rom_tests.py` |
+| `decstation_5000_240/kn03_aa_5.1b.bin` | 256 KB | DECstation 5000/240 (3max+) system ROM, KN03-AA V5.1b | dump |
+| `decstation_3100/kn01_aa_7.0.bin` | 256 KB | DECstation 2100/3100 (pmax) PROM, KN01 V7.0. Docs call it `kn01-aa.v7.01.img` | own dump of the two AM27C1024 chips (`23-054E8-00`, `23-055E8-00`, both kept), interleaved per `README` |
+| `m88k_mvme187/187bug2.2.bin` | 1 MB | MVME187 187Bug EPROM | dump |
+| `sgi_ip6/ip6prom.BE.bin` | 512 KB | SGI Personal IRIS 4D/20 (IP6) PROM 4D1-3.1 Rev C. No IP6 machine in this tree yet | dump |
 | `axp_dec3000_400/m400_v3_3.rom` | 512 KB | DEC 3000/400 SRM V3.3. Docs use `media/rom/m400_v3_3.rom` | `experiments/dec3000_extract_rom.py` from the firmware update kit |
 | `axp_dec3000_400/m400_v7_0.rom` | 512 KB | DEC 3000/400 SRM V7.0 (OSF/1, Digital UNIX) | `cat m400_v7_0-0-sand_sys.bin m400_v7_0-1-sand_io.bin` |
 | `axp_dec3000_400/m400_v{3_2,3_3,7_0}-{0,1,2}-sand_*.bin` | 256 KB each | parts the `.rom` files are built from | update kits |
@@ -100,6 +111,18 @@ it.
 ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1  roms/decstation_5000_200/pmaz_aa_5.3d.bin
 ab93e56f3346a44dc6fe84d9aaf4d9ae797e1e353173e2202f5aa277b8c65adb  roms/decstation_5000_200/pmad_aa_5.3a.bin
 ee4f445674217aa91fcac7cc06d14932e693908872939d475bfa6531becac7e2  roms/decstation_5000_200/pmagb-ba.bin
+68f0fe2d946f93f86701c69630a2d8b6e7e64c39c0b1b83f0dfc1e73e47dd7b7  roms/decstation_5000_200/pmag_ba_5.3a_notests.bin
+a18e530ebe26441e08dd139ce239ce3df2b4bb6538a52cd313d3bda9e67c3c01  roms/decstation_5000_133/ds5000-133_005eb.bin
+ee4f445674217aa91fcac7cc06d14932e693908872939d475bfa6531becac7e2  roms/decstation_5000_133/pmagb-ba-rom.img
+36abc94a077c3890c6e5def4c30b4309d34607ad13d38cdf997da3c22d7d2c53  roms/decstation_5000_133/ds5k133.zip
+bb097a1136ec325cda6b704b710e07aa9c0c83c9102e5c85f4d45b412b967400  roms/decstation_5000_133/kn02_ba_5.7j_notests.bin
+68f0fe2d946f93f86701c69630a2d8b6e7e64c39c0b1b83f0dfc1e73e47dd7b7  roms/decstation_5000_133/pmag_ba_5.3a_notests.bin
+c8365f5bdc65b6858f0aca2c61791db5ad50c6952518c87b4cd1ef2be9a07d49  roms/decstation_5000_240/kn03_aa_5.1b.bin
+6c3b845b8bd6bae3d7f283c1b617dd960632eb916d5117a9b1bb0eb49740ea8b  roms/decstation_3100/kn01_aa_7.0.bin
+911a7e6b29b910827741da7d6a1270dd0e11e199049171677265036e6a5552db  roms/decstation_3100/23-054E8-00.AM27C1024
+862711fac957d633fa21b897babdbdf9a74538f1d7c776aa7992d7cc59914f03  roms/decstation_3100/23-055E8-00.AM27C1024
+e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10  roms/m88k_mvme187/187bug2.2.bin
+1074f41692979c3b1ccd26b948ff64033a41eb5125b804af7ac7827c5db58db0  roms/sgi_ip6/ip6prom.BE.bin
 a18e530ebe26441e08dd139ce239ce3df2b4bb6538a52cd313d3bda9e67c3c01  roms/decstation_5000_133/kn02_ba_5.7j.bin
 12e0a9f9c15236a10fbaf927516ced75fb558fb34ffef6a1bc698bb73b55d0da  roms/decstation_5000_133/pmag_ba_5.3a.bin
 0f7abade3a29ef580bb1b71f6532cd4de01d29c5673adc1dbc912c41618cd5cc  roms/axp_dec3000_400/m400_v3_3.rom
@@ -145,14 +168,14 @@ here.
 | Script | Needs | In the tree as | Status |
 |---|---|---|---|
 | `test_netbsd8_pmax_install` | `NetBSD-8.0-pmax.iso` | `media/decstation/NetBSD-8.0-pmax.iso` | present |
-| `test_netbsd_pmax_install`, `…r4400` | `pmaxcd-5.1.1.iso` | `media/netbsd-pmax/pmaxcd-5.1.iso` | **5.1.1 missing.** 5.1 is present. Switch the test to 5.1 or fetch 5.1.1 |
+| `test_netbsd_pmax_install`, `…r4400` | `pmaxcd-5.1.1.iso` | `media/netbsd-pmax/pmaxcd-5.1.iso` | **use 5.1** (5.1.1 isn't available). The guest file for P0.3 points at 5.1 |
 | `test_netbsd_arc_install` | `arccd-5.0.iso` | `media/netbsd-arc/arccd-5.0.iso` | present |
 | | `netbsd-arc-5.0-RAMDISK.gz` | `media/netbsd-arc/netbsd-arc-5.0-RAMDISK.gz` | present (extracted from the ISO) |
 | `test_netbsd8.1_hpcmips_install` | `NetBSD-8.1-hpcmips.iso` | `media/netbsd-hpcmips/NetBSD-8.1-hpcmips.iso` | present |
 | | `netbsd.gz` | `media/netbsd-hpcmips/netbsd-8.1-hpcmips.gz` | present (extracted from the ISO) |
 | `test_openbsd_landisk_install` | `openbsd_landisk_4.5.iso` | `media/openbsd/openbsd_landisk_4.5.iso` | present (built from `media/openbsd/mirror.math.princeton.edu/pub/OpenBSD/`, see below) |
-| `test_openbsd_mvme88k_install` | `openbsd_mvme88k_4.5.iso` | n/a | **missing.** Mirror `OpenBSD/4.5/mvme88k/` into `media/openbsd/` and build the ISO the same way |
-| `test_openbsd_luna88k_bootup` | `liveimage-luna88k-raw-20201206.img` | n/a | **missing.** Get it from the URL in `doc/machine_luna88k.html`. It is a ready-installed disk, so it goes in `disks/` |
+| `test_openbsd_mvme88k_install` | `openbsd_mvme88k_4.5.iso` | n/a | **missing.** Until then, boot the installed OpenBSD 5.5 disk in `disks/m88k_mvme187_openbsd-5.5/` instead |
+| `test_openbsd_luna88k_bootup` | `liveimage-luna88k-raw-20201206.img` | n/a | **unavailable** (that image can no longer be found). Replace it with an OpenBSD/luna88k disk installed from `media/openbsd/…/8.0/luna88k/` |
 
 The two kernels and the landisk ISO were made like this (the ISO's checksum
 changes on every rebuild because of timestamps, so check its contents, not
@@ -192,11 +215,11 @@ Checksums for the `media/decstation/decstation_*` dirs are in their own
 | decstation | `debian-31r6a-mipsel-netinst.iso` | `media/decstation/decstation_debian-3.1r6a/` | `0433ecb2…` (in dir) |
 | decstation | `initrd.gz` | n/a: it is `/boot/initrd.gz` on the installed disk | left out |
 | decstation | `mipsel-root-20011216.tgz`, `vmlinux-2.4.31` (Red Hat example) | n/a | missing, low priority |
-| decstation | `pmax.tar.Z` (Mach) | n/a | missing, low priority |
-| decstation | `ds5000-133_005eb.bin`, `ds5k133.zip` (MAME set), `pmagb-ba-rom.img` | `pmagb-ba.bin` only (see ROMs) | **5000/133 ROM missing** |
+| decstation | `pmax.tar.Z` (Mach) | `media/decstation/decstation_mach-3.0/pmax.tar.Z` | present |
+| decstation | `ds5000-133_005eb.bin`, `ds5k133.zip` (MAME set), `pmagb-ba-rom.img` | `roms/decstation_5000_133/` | present (see ROMs) |
 | decstation | `DECstation5000_125_promdump.bin` | n/a | **missing** (make with `experiments/decprom_dump_txt_to_bin.c`) |
 | decstation | `decstation5000_200.bin`, `pmaz-aa.bin`, `pmad-aa.bin` (old names) | `roms/decstation_5000_200/kn02_aa_5.3s.bin` etc. | see ROMs |
-| configfiles | `kn01-aa.v7.01.img` (DECstation 3100 ROM) | n/a | **missing** |
+| configfiles | `kn01-aa.v7.01.img` (DECstation 3100 ROM) | `roms/decstation_3100/kn01_aa_7.0.bin` | present (own dump, V7.0) |
 | configfiles | `osf1_v3.iso` | `media/alpha/osf1_3.x/` (`.rar`) | TODO |
 | dec3000 | `openvms_axp_1_0.iso` | `media/alpha/vms-1.5/openvms_axp_1_0.iso` | `8ccc0d1f998fc16db13bc1b417db580d67ef4659fc6cb1b34a503267c0525c95` |
 | dec3000 | `VMS_AXP_SPL_AXPBINNOV945.iso` | `media/alpha/vms-1.5/` | `74acefe75ee1f0597eeaa71785ba4e0a1b97152a5a4f8cd34dba2dc85af53f6f` |
@@ -209,11 +232,11 @@ Checksums for the `media/decstation/decstation_*` dirs are in their own
 | avanti | `AS200_V7_0.EXE`, `AS400_V*.EXE`, `AS255_V8_1.EXE` (firmware updaters) | n/a | missing. Chip dumps are used instead |
 | avanti | `cdrom.iso` (whatever OS CD) | n/a | example name |
 | dec3000-plan | `OSF1-1.0-src.tar.bz2`, `osf1-src-v2.0.tgz` | n/a | reference only, not a boot asset |
-| mvme88k | `187bug2.2.bin` (187Bug EPROM, 1 MB) | n/a | **missing**. Goes in `roms/m88k_mvme187/` |
-| mvme88k | `sysv.img` (SysV/88 disk) | n/a | **missing**. Goes in `disks/` |
+| mvme88k | `187bug2.2.bin` (187Bug EPROM, 1 MB) | `roms/m88k_mvme187/187bug2.2.bin` | present |
+| mvme88k | `sysv.img` (SysV/88 disk) | `disks/m88k_mvme187_sysvr3.2/`, `disks/m88k_mvme187_sysvr4/` (incl. `sysvr4_preinstalled.img`) | present |
 | luna88k | OpenBSD 6.8 `bsd`, `bsd.rd`, `boot`, `*68.tgz` | n/a (`media/openbsd/` has 8.0/luna88k) | 6.8 missing. Mirror into `media/openbsd/` |
 | luna88k | `luna88k.MK84.tar.Z` (Mach source) | n/a | reference only |
-| sgi_o2 | `netbsd-{GENERIC,INSTALL}32_IP3x.gz` (8.0), OpenBSD 6.8 sgi sets, `bsd.IP32` | n/a | missing |
+| sgi_o2 | `netbsd-{GENERIC,INSTALL}32_IP3x.gz` (8.0), OpenBSD 6.8 sgi sets, `bsd.IP32` | `media/netbsd-sgimips/NetBSD-{8.2,9.3}-sgimips.iso` hold the NetBSD kernels | NetBSD present (8.2/9.3, not 8.0); OpenBSD missing |
 | hpcmips | `netbsd-GENERIC.gz` / `netbsd.gz` | inside `NetBSD-8.1-hpcmips.iso`. Older releases: `hpcmipscd-*.iso` | see above |
 | arc | `NetBSD-7.1.2-arc.iso`, `openbsd_arc_2.3.iso` | `media/netbsd-arc/` has 1.6.2, 2.1, 5.0, 8.1, 9.3 | 7.1.2 and OpenBSD missing |
 | algor | `algor_files.iso`, `netbsd-P5064.gz`, `netbsd-INSTALL.gz` | n/a | missing |
@@ -229,12 +252,16 @@ Checksums for the `media/decstation/decstation_*` dirs are in their own
 | ps2 | `netbsd-GENERIC.gz` (playstation2) | n/a | missing |
 | rpi | `netbsd-RPI.gz`, `kernel.img`, `bsd-pi-250580M.img.xz`, `HelenOS-0.7.2-arm32-raspberrypi.bin` | n/a | missing |
 | vocore | `lede-17.01.4-ramips-rt305x-vocore-16M-initramfs-kernel.bin`, `vocore.dock2.bin` | n/a | missing |
-| dreamcast | `dc_bios.bin`, `dc_flash.bin` | `dc_bios.zip` | see ROMs |
+| dreamcast | `dc_bios.bin`, `dc_flash.bin` | `roms/sh_dreamcast/` | see ROMs |
 | dreamcast | `netbsd-GENERIC_MD.gz` (8.0), `roto.bin`, `serial_slave.tar.gz`, `gltest.bin`, `lc2000.iso`, `livecd.raw.bz2`, `IP.BIN`, `1ST_READ.BIN` | n/a | missing (demos and test programs) |
 
 The tree also holds media that no doc names yet. These are candidates for
 future guests:
-- NetBSD/alpha 1.6.2 to 9.3, NetBSD/pmax and NetBSD/hpcmips from 1.6.2 to 9.3
+- NetBSD 10.1 for alpha, arc and hpcmips; NetBSD/sgimips 8.2 and 9.3
+- NetBSD/alpha 1.2 (`media/netbsd-alpha/netbsd-1.2/`) and 1.6.2 to 9.3, NetBSD/pmax
+  and NetBSD/hpcmips from 1.6.2 to 9.3
+- 4.4BSD-Lite2/pmax self-hosting image `media/decstation/bsd44f-pmax-self-20210613.dkimg.gz`
+- Plan 9 editions 1–4 (`media/mips/plan9/`)
 - the OSF/1 MIPS tapes (`decstation_osf1-*`), Ultrix 3.1D to 4.4, and Sprite
 - the 4.4BSD/pmax image `media/decstation/bsd44-pmax.img`
 - `media/netbsd-hpcmips/netbsd-1.5-hpcmips` (NetBSD 1.5 hpcmips install files)
@@ -244,63 +271,68 @@ future guests:
 
 ## Ready-installed disks
 
-| Disk | Guest | Where now | Notes |
-|---|---|---|---|
-| `bsd44-pmax.img` | 4.4BSD on DECstation | `media/decstation/` | used by the first P0.2 guest |
-| `mips_ultrix_3.1D_installed.dsk` | Ultrix 3.1D | `media/decstation/decstation_ultrix-3.1d/` | not tested with a real ROM |
-| `osf1_mips.img` | OSF/1 1.0 MIPS | `media/decstation/decstation_osf1-1.0-r166/preinstalled/` | password in `password.txt` |
-| `liveimage-luna88k-raw-20201206.img` | OpenBSD/luna88k | missing | see above |
+Copied on 2026-12-26 from the working folders of earlier runs (folder in
+brackets is the old name). Each has its `machine.json`/`run.sh` and NVRAM. A
+stub `README.gxemul` notes the origin. None is yet confirmed clean.
 
-Still to make, one per guest that the suite boots: NetBSD 10.1/pmax, Ultrix
-4.5, OpenBSD/mvme88k 4.5, OpenVMS 1.0 on the DEC 3000, OpenVMS 1.5 and NT 3.1
-on the Jensen, and NetBSD/arc and NetBSD/hpcmips. Each comes from one install
+| Dir under `disks/` | Guest | Disks |
+|---|---|---|
+| `decstation_44bsd` [decmips_44bsd] | 4.4BSD on DECstation (same image as `media/decstation/bsd44-pmax.img`, which P0.2 uses) | `bsd44-pmax.img` |
+| `decstation_ultrix-3.1d` [decstation5000_200_ultrix-3.1D] | Ultrix 3.1D, 5000/200 | `rz0.dsk` (+ ConDist `.ufs` media) |
+| `decstation_ultrix-4.5` [decmips_ultrix-4.5] | Ultrix 4.5, 5000/200 and 3min | `ultrix-4.5.img`, `ultrix-4.5-3min.img` |
+| `decstation_5000_133_ultrix-4.5` [decstation5000_133_ultrix-4.5] | Ultrix 4.5, 5000/133 | `rz0.dsk`, `rz1.dsk` (+ ULTRIX ConDist 1993–95 `.ufs` media) |
+| `decstation_5000_240_ultrix-4.5` [decstation5000_240_ultrix-4.5] | Ultrix 4.5, 5000/240 | `ultrix-4.5.img` |
+| `decstation_osf1-1.0` [decmips_osf1-1.0] | OSF/1 1.0 MIPS | `rz0.dsk` |
+| `decstation_osf1-1.0-silver` [decmips_osf1-1.0_silver] | OSF/1 1.0 silver: tapes only | n/a |
+| `decstation_osf1-2.0` [decmips_osf1-2.0] | OSF/1 2.0 MIPS | `rz0.dsk`, `osf1_2.0.dsk` |
+| `decstation_5000_133_osf1-1.1` [decstation5000_133_osf1-1.1] | not an OSF/1 install: holds Sun CD images in `x/` | n/a |
+| `decstation_sprite` [decstation5000_200_sprite] | Sprite, 5000/200 | `rz0.dsk` (+ backups) |
+| `axp_dec3000_vms-1.0` [dec3000_vms_1.0] | OpenVMS AXP 1.0, DEC 3000/400 | `rz26.img` |
+| `axp_dec3000_osf1-1.2` [dec3000_osf1_1.0] | DEC OSF/1 AXP 1.2, DEC 3000/400 | `rz26-osf1.2-installed.img`, `rz26.img` |
+| `axp_jensen_nt-3.1` [dec2000_nt31] | Windows NT 3.1, Jensen | `nt_disk.img`, `ecu18.img` |
+| `m88k_mvme187_openbsd-5.5` [mvme187_openbsd55] | OpenBSD 5.5, MVME187 | `disk0.img` |
+| `m88k_mvme187_sysvr3.2` [mvme187_sysvr3.2] | SysV R3.2, MVME187 | `mvme866_{1,2}.dd` |
+| `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
+| `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (needs the out-of-tree IP6 patch; see its `README.txt`) | `disk/dks0d1.img` |
+
+Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
+(from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install
 run following the guest's `README.gxemul`.
 
 ## Still to procure
 
 **A. Needed by tests that exist today**
-1. `liveimage-luna88k-raw-20201206.img`: OpenBSD/luna88k live image
-   (URL in `doc/machine_luna88k.html`) → `disks/luna88k_openbsd-live/`
-2. OpenBSD 4.5 `mvme88k/` directory from an OpenBSD mirror's archive →
-   `media/openbsd/…/4.5/mvme88k/`, then build `openbsd_mvme88k_4.5.iso`
-3. `pmaxcd-5.1.1.iso` (NetBSD archive), or move the test to the 5.1 CD that is
-   already here
+1. OpenBSD 4.5 `mvme88k/` directory (OpenBSD archive mirror), to build
+   `openbsd_mvme88k_4.5.iso`. Optional: the 5.5 disk can stand in.
 
-**B. Firmware**
-4. `187bug2.2.bin`: MVME187 187Bug EPROM, 1 MB → `roms/m88k_mvme187/`
-5. `kn01-aa.v7.01.img`: DECstation 2100/3100 PROM → `roms/decstation_3100/`
-6. `ds5000-133_005eb.bin` (MAME `ds5k133` set): the other 5000/1xx ROM the
-   docs use (`kn02_ba_5.7j.bin` already covers the machine)
-7. `DECstation5000_125_promdump.bin`: 5000/125 PROM, only from a real machine
+**B. Firmware:** only `DECstation5000_125_promdump.bin` (5000/125, from a
+real machine). Optional.
 
 **C. Media for guests documented in `doc/` (lower priority)**
-- NetBSD: `NetBSD-7.1.2-arc.iso`, `NetBSD-7.1.2-cobalt.iso`, `NetBSD-8.1-cats.iso`
+- NetBSD: `NetBSD-7.1.2-cobalt.iso`, `NetBSD-8.1-cats.iso`
   (+ `netbsd-{GENERIC,INSTALL}.aout.gz`), `NetBSD-8.0-evbmips-mipsel.iso`
   (+ `netbsd-{MALTA,INSTALL_MALTA}.gz`), `evbarmcd.iso` + `netbsd-wd0-IQ80321.gz`,
   `macppccd-4.0.1.iso` + `netbsd-GENERIC.MP.gz`, `netwindercd-3.1.iso`,
   `pmppccd-3.1.iso` + `netbsd-PMPPC.gz`, `prepcd.iso`, algor `netbsd-P5064.gz`
-  + `netbsd-INSTALL.gz` + sets, playstation2 `netbsd-GENERIC.gz`, sgimips 8.0
-  `netbsd-{GENERIC,INSTALL}32_IP3x.gz`, dreamcast 8.0 `netbsd-GENERIC_MD.gz`,
-  landisk `netbsd-GENERIC.gz`, `netbsd-RPI.gz`
+  + `netbsd-INSTALL.gz` + sets, playstation2 `netbsd-GENERIC.gz`, dreamcast 8.0
+  `netbsd-GENERIC_MD.gz`, landisk `netbsd-GENERIC.gz`, `netbsd-RPI.gz`.
+  (arc: 10.1 is here, so 7.1.2 is not needed.)
 - OpenBSD: arc 2.3 (`openbsd_arc_2.3.iso`), cats 4.0 (`openbsd_cats_4.0.iso`),
-  luna88k 6.8 and sgi 6.8 (`bsd`, `bsd.rd`, `boot`, `bsd.IP32`, `*68.tgz`)
+  sgi 6.8 (`bsd.IP32`, `bsd.rd.IP32`, `*68.tgz`)
 - Linux: `debian_lenny_mipsel_small.qcow.gz` (Malta), `debian_cats.img`,
   `vmlinux-2.4.31` + `mipsel-root-20011216.tgz` (DECstation),
   `lede-17.01.4-ramips-rt305x-vocore-16M-initramfs-kernel.bin`,
   `vocore.dock2.bin`
 - Others: `HelenOS-0.7.1-ppc32.iso`, `HelenOS-0.7.2-arm32-raspberrypi.bin`,
-  Raspberry Pi `kernel.img`, `bsd-pi-250580M.img.xz`, `sysv.img` (SysV/88 on
-  MVME187), Mach `pmax.tar.Z`, Dreamcast demos (`roto.zip`,
-  `serial_slave.tar.gz`, `gltest.bin`, `lc2000.iso`, `livecd.raw.bz2`)
+  Raspberry Pi `kernel.img`, `bsd-pi-250580M.img.xz`, Dreamcast demos
+  (`roto.zip`, `serial_slave.tar.gz`, `gltest.bin`, `lc2000.iso`,
+  `livecd.raw.bz2`)
 
 **D. Probably already here, to unpack and identify**
 - `du40d.iso` (Digital UNIX 4.0D) among `media/alpha/digitalunix_4.x/*.iso.lz`
 - `osf1_v3.iso` in `media/alpha/osf1_3.x/OSF1 3.0.rar`
 - `dec-osf1-2.0b_firmware-v2.8_cd.iso` in
   `media/alpha/osf1_2.x/OSF1 AXP 2.0b - Firmware 2.8.rar`
-- whether `roms/*/pmagb-ba.bin` is the MAME `pmagb-ba-rom.img`
-
-**E. To make, not procure:** the ready-installed disks listed above.
 
 ## Deliberately left out
 
@@ -332,7 +364,7 @@ blocks above are a copy of the part that tests depend on. To regenerate it:
 
 ```sh
 cd "$GXEMUL_ASSETS"
-find roms media $(ls -d disks nvram 2>/dev/null) -type f ! -path 'media/decstation/packed/*' \
+find roms media disks mame other $(ls -d nvram ref 2>/dev/null) -type f ! -path 'media/decstation/packed/*' \
      ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 ```
 
