@@ -155,7 +155,8 @@ ended before printing the text.*
 `decstation-5000-133-ultrix-4.5` (PR #38), `decstation-ultrix-4.5` (PR #40),
 `dec3000-vms-1.0` (PR #41), `decstation-sprite` (PR #42; it changes one byte of the
 kernel in memory, as Sprite has no serial console there), `sgi-ip6-irix-4.0.5`
-(PR #43), `mvme187-sysvr4` (PR #44), `mvme187-sysvr3.2` (PR #46).*
+(PR #43), `mvme187-sysvr4` (PR #44), `mvme187-sysvr3.2` (PR #46),
+`mvme187-openbsd-5.5` (PR #47).*
 - **To look into:** with Ultrix 3.1D and Sprite, the PMAZ-AA's ROM prints a countdown over and
   over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
   with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
@@ -167,8 +168,6 @@ kernel in memory, as Sprite has no serial console there), `sgi-ip6-irix-4.0.5`
   guest file can set another date (see `test/guests/README.md`). The kernel of
   `decstation-osf1-1.0` has a bug that hangs up the console in one half of every
   71.6 minutes, so check that guest before changing the date for all.
-- **On hold:** `mvme187-openbsd-5.5` (branch `p0.3-mvme187-openbsd-5.5`) ends at
-  "starting network" because of X.15. After that, extend it to `login:`.
 - **Hints:** a system installed with a framebuffer may need its generic kernel
   (the installed Ultrix kernel on the 5000/240 hangs without one; the cause isn't
   known) and a console login turned on in the overlay. Ultrix can "repair" a clean
