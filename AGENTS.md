@@ -58,3 +58,34 @@ The project must stay GPLv3-compatible.
   notes for `PLAN.md` in the PR (don't tick boxes there; the maintainer does
   on merge), relevant `docs/arch/` notes updated.
 - Don't touch unrelated machines or devices in the same change.
+
+## Orchestration
+
+One session (the orchestrator) hands out jobs from `PLAN.md` and checks the
+results; workers do one job each. State lives in the repo (specs in `PLAN.md`,
+results in branches and PRs), never only in a chat.
+
+**Orchestrator**
+- Starts only the jobs the maintainer asked for, at most 4 at once, and only
+  jobs whose "May touch" lists don't conflict.
+- Gives each worker its own worktree next to the main one (`../gx-<id>`) on a
+  new branch `<id>-<short-name>` (e.g. `p0.4-make-check`) from the current
+  `origin/master`. The prompt names the job ID, worktree and branch; anything
+  else the worker needs belongs in `PLAN.md`, so fix the spec there.
+- Doesn't take a report on trust: reads the diff, merges the current
+  `origin/master` into the branch, and reruns the job's "Done when" checks on
+  the result. Problems go back to the same worker.
+- Then pushes the branch and opens a PR that says what was and wasn't tested.
+  CI must pass.
+
+**Worker**
+- Works only in its worktree and commits only to its branch. Doesn't push, open
+  PRs, or start other agents.
+- Stops and reports instead of guessing when the spec is unclear, or when the
+  job needs files outside "May touch" or an interface change.
+- Reports: branch and last commit; each "Done when" item with the command run
+  and its result; what wasn't tested; guesses made; notes for `PLAN.md`.
+
+**Maintainer**
+- Picks the jobs, decides design questions, and merges PRs (or tells the
+  orchestrator to), with a merge commit. `PLAN.md` boxes are ticked on merge.
