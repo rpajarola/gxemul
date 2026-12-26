@@ -45,6 +45,11 @@ static void put(uint64_t addr, uint32_t iword)
 static void run(uint64_t pc, uint64_t msr)
 {
 	cpu->cd.ppc.msr = msr;
+
+	/*  No decrementer interrupts:  */
+	cpu->cd.ppc.dec_intr_pending = 0;
+	cpu->cd.ppc.spr[SPR_DEC] = 0x7fffffff;
+
 	cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
 	cpu->pc = pc;
 	cpu->running = 1;

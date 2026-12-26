@@ -191,9 +191,14 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */
 #define	PPC_EXCEPTION_ISI	0x4	/*  Instruction Storage Interrupt  */
 #define	PPC_EXCEPTION_EI	0x5	/*  External interrupt  */
+#define	PPC_EXCEPTION_PRG	0x7	/*  Program  */
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
+
+/*  SRR1 bits which tell the cause of a Program exception:  */
+#define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */
+#define	PPC_SRR1_PRG_TRAP	(1 << 17)	/*  Trap instruction  */
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
