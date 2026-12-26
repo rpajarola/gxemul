@@ -1,0 +1,17 @@
+{
+	"gxemul": 1,
+	"name": "DEC 3000/400 - OpenVMS AXP 1.0",
+	"machine": { "type": "dec3000", "model": "400", "memory_mb": 64 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/axp_dec3000_400/m400_v3_3.rom",
+		"nvram": "nvram.bin",
+		"skip_failing_tests": false
+	},
+	"drives": [
+		{ "file": "disks/axp_dec3000_vms-1.0/rz26.img",
+		  "kind": "disk", "id": 0, "overlay": true,
+		  "vendor": "DEC", "product": "RZ26", "revision": "T386" }
+	],
+	"network": { "mac": "08:00:2b:ea:4e:68", "nat": true }
+}

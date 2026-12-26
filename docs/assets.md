@@ -298,6 +298,39 @@ stub `README.gxemul` notes the origin. None is yet confirmed clean.
 | `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
 | `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (IP6 support is in the tree since 1.0.36; see its `README.txt`) | `disk/dks0d1.img` |
 
+### `axp_dec3000_vms-1.0`
+
+OpenVMS AXP V1.0 on a DEC 3000/400 (Alpha). Boot suite guest:
+`test/guests/dec3000-vms-1.0`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/axp_dec3000_vms-1.0/rz26.img` (DKA0) | 1050040320 | `658b626929de1bb3713f6c1d95f6a7c80fe891b4dfb5ad54f8ccc8b5b3d597bb` |
+| `disks/axp_dec3000_vms-1.0/nvram.bin` | 50 | `9d2cdcd694b08610b3467770d49a502646726067eb5d2bfa68438878b4698818` |
+| `roms/axp_dec3000_400/m400_v3_3.rom` (the same as the one next to the disk) | 524288 | `0f7abade3a29ef580bb1b71f6532cd4de01d29c5673adc1dbc912c41618cd5cc` |
+
+- **Installed:** the base system (volume label `ALPHAVMS010`), and DECwindows Motif
+  1.2 for OpenVMS AXP. The node has no name. Of UCX (TCP/IP) 3.2, only the release
+  notes are there.
+- **Boot:** `boot dka0`; the firmware (SRM) stops at its prompt (`AUTO_ACTION =
+  HALT`), and `BOOTDEF_DEV` isn't set in the NVRAM. Without a framebuffer in slot
+  0, the console is the serial line, for VMS too.
+- **Date:** the clock always has the year 1970, with the host's month and day. VMS
+  asked for the date with the host in February and March, but not in December
+  (probably it asks if the clock is behind the last use, in November 1970).
+  `boot -fl 0,1 dka0` (sent in two parts) stops at `SYSBOOT>`, where `SET SETTIME 1`
+  and `CONTINUE` make it always ask.
+- **DECwindows:** at the end of the startup it says that the system parameter
+  `NPAGEDYN` (663552) should be at least 670000, and asks if AUTOGEN should change
+  that and reboot. With NO, the startup ends without DECwindows. YES isn't tested.
+- **Login:** the passwords aren't known. `Username:` comes when return is typed
+  after the startup process has logged out.
+- **State:** probably not shut down: the volume is still marked as mounted (write
+  count 1 in the storage control block). VMS boots without a message about it.
+- The other files are media: the V1.0 and V1.5-1H1 CDs, the ECO CDs, and the
+  layered products (`VMS_AXP_SPL_*`). The guest doesn't use them.
+- Its `machine.json` and `run.sh` write to `rz26.img`.
+
 ### `axp_dec3000_osf1-1.2`
 
 DEC OSF/1 AXP V1.2 (it calls itself `DEC OSF/1 T1.2-2 (Rev. 5)`) on a DEC 3000/400
