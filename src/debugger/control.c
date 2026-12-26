@@ -3388,6 +3388,13 @@ int control_client_connect(const char *spec)
 	if (strncmp(spec, "unix:", 5) == 0) {
 		struct sockaddr_un sun;
 
+		if (strlen(spec + 5) >= sizeof(sun.sun_path)) {
+			fprintf(stderr, "gxemul: the socket's path is too long"
+			    " (at most %i characters are possible)\n",
+			    (int) sizeof(sun.sun_path) - 1);
+			return -1;
+		}
+
 		s = socket(AF_UNIX, SOCK_STREAM, 0);
 		if (s < 0)
 			return -1;
