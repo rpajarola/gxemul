@@ -37,6 +37,7 @@
 #include "device.h"
 #include "devices.h"
 #include "diskimage.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -138,7 +139,7 @@ MACHINE_SETUP(playstation2)
 	/*  TODO:  netbsd's bootinfo.h, for symbolic names  */
 
 	/*  RTC data given by the BIOS:  */
-	timet = time(NULL) + 9*3600;	/*  PS2 uses Japanese time  */
+	timet = guest_time() + 9*3600;	/*  PS2 uses Japanese time  */
 	tm_ptr = gmtime(&timet);
 	/*  TODO:  are these 0- or 1-based?  */
 	store_byte(cpu, 0xa0000000 + machine->physical_ram_in_mb
@@ -152,7 +153,7 @@ MACHINE_SETUP(playstation2)
 	store_byte(cpu, 0xa0000000 + machine->physical_ram_in_mb
 	    * 1048576 - 0x1000 + 0x10 + 6, int_to_bcd(tm_ptr->tm_mon+1));
 	store_byte(cpu, 0xa0000000 + machine->physical_ram_in_mb
-	    * 1048576 - 0x1000 + 0x10 + 7, int_to_bcd(tm_ptr->tm_year-100));
+	    * 1048576 - 0x1000 + 0x10 + 7, int_to_bcd(tm_ptr->tm_year % 100));
 
 	/*  "BOOTINFO_PCMCIA_TYPE" in NetBSD's bootinfo.h. This
 	    contains the sbus controller type.  */

@@ -42,6 +42,7 @@
 
 #include "cpu.h"
 #include "device.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -59,14 +60,14 @@ struct rs5c313_data {
 /*
  *  rs5c313_update_time():
  *
- *  Set the RS5C313 registers to correspond to the host's clock.
+ *  Set the RS5C313 registers to correspond to the guest's time.
  */
 static void rs5c313_update_time(struct rs5c313_data *d)
 {
 	struct tm *tmp;
 	time_t timet;
 
-	timet = time(NULL);
+	timet = guest_time();
 	tmp = gmtime(&timet);
 
 	d->reg[RS5C313_SEC1]   = tmp->tm_sec % 10;

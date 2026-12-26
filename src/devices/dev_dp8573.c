@@ -42,7 +42,11 @@
  *  With an NVRAM file, the registers are kept in it together with the
  *  host's time, and the counters are moved forward from that when the
  *  emulator starts.  Without one, or the first time, the clock starts at
- *  the host's time (UTC), with the year as the machine's guests count it.
+ *  guest_time() (UTC), with the year as the machine's guests count it.
+ *
+ *  With a given date (see guest_time.c), the clock starts with that date also
+ *  when there is a file; the clock in the file isn't used, and stays there
+ *  as it is.
  *
  *  The alarm and its interrupt are not emulated.  The register layout
  *  follows MAME's machine/dp8573a.cpp (by Ryan Holtz).
@@ -56,6 +60,7 @@
 
 #include "cpu.h"
 #include "devices.h"
+#include "guest_time.h"
 #include "interrupt.h"
 #include "machine.h"
 #include "memory.h"
@@ -120,6 +125,11 @@ struct dp8573_data {
 	long		nvram_offset;
 	int		dirty;
 	time_t		saved;
+
+	/*  With a given date, the clock's registers and their host time as
+	    they are in the file:  */
+	uint8_t		file_ram[DP_RAM_SIZE];
+	uint64_t	file_time;
 };
 
 
@@ -248,6 +258,40 @@ static void dp_update(struct dp8573_data *d)
 }
 
 
+/*  Sets the counters to time t, and starts them.  Years are counted from
+    year_base (see dev_dp8573_init()).  */
+static void dp_set_clock(uint8_t *ram, time_t t, int year_base)
+{
+	struct tm *tm = gmtime(&t);
+	int hour = tm->tm_hour;
+
+	ram[REG_HUNDREDTH] = 0;
+	ram[REG_SECOND] = to_bcd(tm->tm_sec);
+	ram[REG_MINUTE] = to_bcd(tm->tm_min);
+	if (ram[REG_RTMR] & RTMR_12H)
+		ram[REG_HOUR] = to_bcd(hour % 12 == 0? 12 : hour % 12) |
+		    (hour >= 12? 0x20 : 0);
+	else
+		ram[REG_HOUR] = to_bcd(hour);
+	ram[REG_DAY] = to_bcd(tm->tm_mday);
+	ram[REG_MONTH] = to_bcd(tm->tm_mon + 1);
+	ram[REG_YEAR] = to_bcd((tm->tm_year + 1900 - year_base) % 100);
+	ram[REG_DAYOFWEEK] = to_bcd(tm->tm_wday + 1);
+	ram[REG_RTMR] = (ram[REG_RTMR] & ~RTMR_LY) | RTMR_CSS |
+	    ((tm->tm_year + 1900) & 3);
+}
+
+
+/*  Copies the counters, and what tells how they run:  */
+static void dp_copy_clock(uint8_t *to, const uint8_t *from)
+{
+	memcpy(to + REG_HUNDREDTH, from + REG_HUNDREDTH,
+	    REG_YEAR + 1 - REG_HUNDREDTH);
+	to[REG_DAYOFWEEK] = from[REG_DAYOFWEEK];
+	to[REG_RTMR] = from[REG_RTMR];
+}
+
+
 static void dp_save(struct dp8573_data *d)
 {
 	unsigned char buf[DP_SAVE_SIZE];
@@ -261,6 +305,10 @@ static void dp_save(struct dp8573_data *d)
 		return;
 
 	memcpy(buf, d->ram, DP_RAM_SIZE);
+	if (guest_time_is_set()) {
+		dp_copy_clock(buf, d->file_ram);
+		t = d->file_time;
+	}
 	buf[DP_RAM_SIZE] = d->tscr;
 	buf[DP_RAM_SIZE + 1] = 0xd5;		/*  valid  */
 	for (i = 0; i < 8; i++)
@@ -408,7 +456,7 @@ void dev_dp8573_write(struct dp8573_data *d, int reg, uint8_t idata)
  *
  *  has_page1 is true for a DP8572A.  The registers are kept in nvram_file
  *  (if not NULL) at nvram_offset.  When there are none yet, the clock is
- *  set to the host's time (UTC), with the years since year_base in its
+ *  set to guest_time() (UTC), with the years since year_base in its
  *  year counter (0 for the year's last two digits; IRIX counts from
  *  1970).
  */
@@ -416,8 +464,7 @@ struct dp8573_data *dev_dp8573_init(struct machine *machine, int has_page1,
 	int year_base, const char *nvram_file, long nvram_offset)
 {
 	struct dp8573_data *d;
-	struct tm *tm;
-	time_t now;
+	bool loaded;
 
 	CHECK_ALLOCATION(d = (struct dp8573_data *) malloc(sizeof(*d)));
 	memset(d, 0, sizeof(*d));
@@ -425,21 +472,21 @@ struct dp8573_data *dev_dp8573_init(struct machine *machine, int has_page1,
 	d->nvram_file = nvram_file;
 	d->nvram_offset = nvram_offset;
 
-	if (dp_load(d)) {
+	loaded = dp_load(d);
+	if (guest_time_is_set()) {
+		/*  (A new file gets the host's time.)  */
+		if (!loaded) {
+			dp_set_clock(d->ram, time(NULL), year_base);
+			gettimeofday(&d->last, NULL);
+		}
+		memcpy(d->file_ram, d->ram, DP_RAM_SIZE);
+		d->file_time = d->last.tv_sec;
+	}
+	if (loaded && !guest_time_is_set()) {
 		/*  The clock went on while the emulator was not running:  */
 		dp_update(d);
 	} else {
-		now = time(NULL);
-		tm = gmtime(&now);
-		d->ram[REG_SECOND] = to_bcd(tm->tm_sec);
-		d->ram[REG_MINUTE] = to_bcd(tm->tm_min);
-		d->ram[REG_HOUR] = to_bcd(tm->tm_hour);
-		d->ram[REG_DAY] = to_bcd(tm->tm_mday);
-		d->ram[REG_MONTH] = to_bcd(tm->tm_mon + 1);
-		d->ram[REG_YEAR] = to_bcd((tm->tm_year + 1900 - year_base)
-		    % 100);
-		d->ram[REG_DAYOFWEEK] = to_bcd(tm->tm_wday + 1);
-		d->ram[REG_RTMR] = RTMR_CSS | ((tm->tm_year + 1900) & 3);
+		dp_set_clock(d->ram, guest_time(), year_base);
 		gettimeofday(&d->last, NULL);
 	}
 

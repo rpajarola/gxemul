@@ -40,6 +40,7 @@
 #include "cpu.h"
 #include "device.h"
 #include "devices.h"
+#include "guest_time.h"
 #include "interrupt.h"
 #include "machine.h"
 #include "memory.h"
@@ -581,21 +582,20 @@ DEVICE_ACCESS(vr41xx)
 	case 0xc2:
 	case 0xc4:
 		{
-			struct timeval tv;
-			gettimeofday(&tv, NULL);
+			int64_t us = guest_time_us(), sec = us / 1000000;
 			/*  Adjust time by 120 years and 29 days.  */
-			tv.tv_sec += (int64_t) (120*365 + 29) * 24*60*60;
+			sec += (int64_t) (120*365 + 29) * 24*60*60;
 
 			switch (relative_addr) {
 			case 0xc0:
-				odata = (tv.tv_sec & 1) << 15;
-				odata += (uint64_t)tv.tv_usec * 32768 / 1000000;
+				odata = (sec & 1) << 15;
+				odata += (uint64_t)(us % 1000000) * 32768 / 1000000;
 				break;
 			case 0xc2:
-				odata = (tv.tv_sec >> 1) & 0xffff;
+				odata = (sec >> 1) & 0xffff;
 				break;
 			case 0xc4:
-				odata = (tv.tv_sec >> 17) & 0xffff;
+				odata = (sec >> 17) & 0xffff;
 				break;
 			}
 		}

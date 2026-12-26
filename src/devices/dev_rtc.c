@@ -34,11 +34,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
 
 #include "cpu.h"
 #include "device.h"
 #include "emul.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -56,7 +56,7 @@ struct rtc_data {
 	int			hz;
 	struct timer		*timer;
 
-	struct timeval		cur_time;	
+	int64_t			cur_time;	/*  in microseconds  */
 };
 
 
@@ -94,15 +94,15 @@ DEVICE_ACCESS(rtc)
 	switch (relative_addr) {
 
 	case DEV_RTC_TRIGGER_READ:
-		gettimeofday(&d->cur_time, NULL);
+		d->cur_time = guest_time_us();
 		break;
 
 	case DEV_RTC_SEC:
-		odata = d->cur_time.tv_sec;
+		odata = d->cur_time / 1000000;
 		break;
 
 	case DEV_RTC_USEC:
-		odata = d->cur_time.tv_usec;
+		odata = d->cur_time % 1000000;
 		break;
 
 	case DEV_RTC_HZ:

@@ -61,6 +61,7 @@
 #include "device.h"
 #include "devices.h"
 #include "emul.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -623,31 +624,31 @@ DEVICE_ACCESS(luna88k)
 		// Perhaps same as dev_mk48txx.cc?
 		break;
 	case OBIO_CAL_SEC:
-		timet = time(NULL); tmp = gmtime(&timet);
+		timet = guest_time(); tmp = gmtime(&timet);
 		odata = BCD(tmp->tm_sec) << 24;
 		break;
 	case OBIO_CAL_MIN:
-		timet = time(NULL); tmp = gmtime(&timet);
+		timet = guest_time(); tmp = gmtime(&timet);
 		odata = BCD(tmp->tm_min) << 24;
 		break;
 	case OBIO_CAL_HOUR:
-		timet = time(NULL); tmp = gmtime(&timet);
+		timet = guest_time(); tmp = gmtime(&timet);
 		odata = BCD(tmp->tm_hour) << 24;
 		break;
 	case OBIO_CAL_DOW:
-		timet = time(NULL); tmp = gmtime(&timet);
+		timet = guest_time(); tmp = gmtime(&timet);
 		odata = BCD(tmp->tm_wday + 0) << 24;
 		break;
 	case OBIO_CAL_DAY:
-		timet = time(NULL); tmp = gmtime(&timet);
+		timet = guest_time(); tmp = gmtime(&timet);
 		odata = BCD(tmp->tm_mday) << 24;
 		break;
 	case OBIO_CAL_MON:
-		timet = time(NULL); tmp = gmtime(&timet);
+		timet = guest_time(); tmp = gmtime(&timet);
 		odata = BCD(tmp->tm_mon + 1) << 24;
 		break;
 	case OBIO_CAL_YEAR:
-		timet = time(NULL); tmp = gmtime(&timet);
+		timet = guest_time(); tmp = gmtime(&timet);
 		// TODO: 1970 for LUNA88K (MK), 1990 for LUNA88K2 (DS)
 		odata = BCD((tmp->tm_year + 1900) - 1970) << 24;
 		break;
