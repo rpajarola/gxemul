@@ -974,6 +974,10 @@ void debugger(void)
 			break;
 		}
 
+		/*  Never NULL, but gcc 14 with sanitizers warns otherwise:  */
+		if (cmd == NULL)
+			continue;
+
 		cmd_len = strlen(cmd);
 
 		/*  Remove spaces:  */

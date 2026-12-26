@@ -730,7 +730,7 @@ static void debugger_cmd_put(struct machine *m, char *args)
 	uint64_t addr, data;
 	unsigned char a_byte;
 
-	strncpy(copy, args, sizeof(copy));
+	strncpy(copy, args, sizeof(copy) - 1);
 	copy[sizeof(copy)-1] = '\0';
 
 	/*  syntax: put [b|h|w|d|q] addr, data  */

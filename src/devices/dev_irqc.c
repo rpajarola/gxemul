@@ -105,7 +105,7 @@ DEVICE_ACCESS(irqc)
 			int old_assert = d->status & d->enabled;
 			int new_assert;
 
-			d->enabled &= ~(1 << idata);
+			d->enabled &= ~(1U << (idata & 31));
 
 			new_assert = d->status & d->enabled;
 
@@ -124,7 +124,7 @@ DEVICE_ACCESS(irqc)
 			int old_assert = d->status & d->enabled;
 			int new_assert;
 
-			d->enabled |= (1 << idata);
+			d->enabled |= (1U << (idata & 31));
 
 			new_assert = d->status & d->enabled;
 
@@ -172,7 +172,7 @@ DEVINIT(irqc)
 		    devinit->interrupt_path, i);
 
 		memset(&templ, 0, sizeof(templ));
-		templ.line = 1 << i;		/*  Note: line contains the
+		templ.line = 1U << i;		/*  Note: line contains the
 						    _mask_, not line number.  */
 		templ.name = n;
 		templ.extra = d;

@@ -140,6 +140,7 @@ void file_load(struct machine *machine, struct memory *mem,
 
 	if (mem == NULL || filename == NULL) {
 		fatal_error(SUBSYS_DISK, "file",  "file_load(): mem or filename is NULL\n");
+		return;
 	}
 
 	/*  Skip configuration files:  */
