@@ -1,7 +1,7 @@
 /*
  *  Unit test of the results and flags of some PowerPC instructions
  *  (src/cpus/cpu_ppc_instr.c): fcmpu and fcmpo, shifts, and those which add
- *  or subtract with carry.
+ *  or subtract with carry; and of the processor version register.
  *
  *  Small programs are run on emulated 32-bit and 64-bit CPUs. Each program, and
  *  each exception vector, ends with a branch to itself.
@@ -408,9 +408,19 @@ static void test_divide_word(void)
 }
 
 
+/*  The version is what software uses to detect the CPU type.  */
+static void test_pvr(uint32_t version)
+{
+	run_integer(0x7c1f42a6 | (RD << 21), 0, 0, 0, 0);	/*  mfpvr  */
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD] >> 16, version);
+}
+
+
 int main(void)
 {
 	static const char *cpus[] = { "PPC601", "PPC750", "PPC970" };
+	static const uint32_t versions[] = { 0x0001, 0x0008, 0x0039 };
 	size_t i;
 
 	ppc_init();
@@ -419,6 +429,7 @@ int main(void)
 		if (!ppc_new_cpu(cpus[i]))
 			break;
 
+		test_pvr(versions[i]);
 		test_all_fcmp();
 		test_all_shifts();
 		test_all_carry();

@@ -67,12 +67,16 @@ struct ppc_cpu_type_def {
 
 /*
  *  TODO: Most of these just bogus
+ *
+ *  The version (the high half of the PVR) of the 601 is 1, according to 2.3.3.11
+ *  in the PowerPC 601 RISC Microprocessor User's Manual.
+ *  XXX guess: its revision. The manual doesn't give any.
  */
 
 #define PPC_CPU_TYPE_DEFS	{					\
 	{ "PPC405GP",	0x40110000, 32, PPC_NOFP|PPC_NO_DEC,		\
 					13,5,2, 13,5,2, 0,5,1, 0 },	\
-	{ "PPC601",	0,          32, PPC_601, 14,5,4, 14,5,4, 0,0,0, 0 },\
+	{ "PPC601",	0x00010001, 32, PPC_601, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC603",	0x00030302, 32, PPC_603, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC603e",	0x00060104, 32, PPC_603, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC604",	0x00040304, 32, 0, 15,5,4, 15,5,4, 0,0,0, 0 },	\
