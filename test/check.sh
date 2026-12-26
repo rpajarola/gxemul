@@ -495,6 +495,9 @@ done
 	ctl raw "put w $V, 0x8c620000"
 	ctl --wait step
 	ctl trace_read
+	ctl raw "pc=$V"
+	ctl --wait continue
+	ctl raw "put w 0x${Z}ffffffff80010200, 0x${Z}12345678"
 	ctl quit
 } > $OUT/log
 wait
@@ -503,6 +506,49 @@ if grep -F '"seq":0' $OUT/log > /dev/null; then
 else
 	cat $OUT/watch.log >> $OUT/log
 	fail "watch on a device with a long name" $OUT/log
+fi
+
+#  The whole name should be both in the trace, and in the stopped event when
+#  the watch stops the machine:
+if [ $(grep -o -F "\"device\":\"$DEV\"" $OUT/log | wc -l) = 2 ]; then
+	pass "long device name in stopped event and trace"
+else
+	echo "(expected twice: $DEV)" >> $OUT/log
+	fail "long device name in stopped event and trace" $OUT/log
+fi
+
+#  The put command, with a long address and a long value:
+if grep -F '0xffffffff80010200: 12345678' $OUT/log > /dev/null; then
+	pass "long arguments (put)"
+else
+	fail "long arguments (put)" $OUT/log
+fi
+
+#  The longest boot path that fits before the arguments in the DECstation's
+#  argv, and one more character. ("6/tftp/" comes before the name.)
+PMAX="-q -A -E decstation -e 3max -V"
+NAME=$(printf %0104d 0)
+printf 'dump 0x80007ff0 0x80008070\nquit\n' |
+    $TIMEOUT $GXEMUL $PMAX -o -ARGS -j $NAME $ELF > $OUT/log 2>&1
+if grep '^0x80007ff0 .* 6/tftp/000000000$' $OUT/log > /dev/null &&
+    grep '^0x80008050 .* 000000000000000\.$' $OUT/log > /dev/null &&
+    grep '^0x80008060 .* -ARGS\.' $OUT/log > /dev/null; then
+	pass "longest boot file name (pmax -j)"
+else
+	fail "longest boot file name (pmax -j)" $OUT/log
+fi
+run "too long boot file name (pmax -j)" "name is too long (max 104 " \
+    $PMAX -o -ARGS -j 0$NAME $ELF
+run "too long boot arguments (pmax -o)" "arguments are too long (max 1990 " \
+    $PMAX -j k -o $(printf %01991d 0) $ELF
+
+#  The MCP client should be told why there is no connection:
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' |
+    $TIMEOUT $GXEMUL --mcp unix:/$Z 2> /dev/null > $OUT/log
+if grep -F 'path is too long' $OUT/log > /dev/null; then
+	pass "long socket path (--mcp)"
+else
+	fail "long socket path (--mcp)" $OUT/log
 fi
 
 

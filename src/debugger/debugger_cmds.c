@@ -719,19 +719,17 @@ static void debugger_cmd_print(struct machine *m, char *args)
 
 
 /*
- *  debugger_cmd_put():
+ *  put():
+ *
+ *  Helper for debugger_cmd_put(). Modifies copy.
  */
-static void debugger_cmd_put(struct machine *m, char *args)
+static void put(struct machine *m, char *copy)
 {
 	static char put_type = ' ';  /*  Remembered across multiple calls.  */
-	char copy[200];
 	int res, syntax_ok = 0;
 	char *p, *p2, *q = NULL;
 	uint64_t addr, data;
 	unsigned char a_byte;
-
-	strncpy(copy, args, sizeof(copy) - 1);
-	copy[sizeof(copy)-1] = '\0';
 
 	/*  syntax: put [b|h|w|d|q] addr, data  */
 
@@ -893,6 +891,19 @@ static void debugger_cmd_put(struct machine *m, char *args)
 		printf("Unimplemented type '%c'\n", put_type);
 		return;
 	}
+}
+
+
+/*
+ *  debugger_cmd_put():
+ */
+static void debugger_cmd_put(struct machine *m, char *args)
+{
+	char *copy;
+
+	CHECK_ALLOCATION(copy = strdup(args));
+	put(m, copy);
+	free(copy);
 }
 
 
