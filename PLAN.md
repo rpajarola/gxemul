@@ -156,14 +156,19 @@ ended before printing the text.*
 `dec3000-vms-1.0` (PR #41), `decstation-sprite` (PR #42; it changes one byte of the
 kernel in memory, as Sprite has no serial console there), `sgi-ip6-irix-4.0.5`
 (PR #43), `mvme187-sysvr4` (PR #44), `mvme187-sysvr3.2` (PR #46),
-`mvme187-openbsd-5.5` (PR #47).*
+`mvme187-openbsd-5.5` (PR #47), `jensen-nt-3.1` (PR #48; it ends where the
+firmware starts NT's loader). All installed guests are done.*
 - **To look into:** with Ultrix 3.1D and Sprite, the PMAZ-AA's ROM prints a countdown over and
   over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
   with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
   self-test `3/rtc/period` fails in the emulator. System V/88 R4.1 on the MVME187
   uses a whole host core at the login prompt, R4.4 doesn't: maybe its idle loop isn't
   recognised. The emulator prints `net ip UNIMPLEMENTED BROADCAST` on the console
-  when a guest's `routed` starts.
+  when a guest's `routed` starts. The Jensen's ARC console shows the year 20 years
+  too early, and doesn't boot NT with a date in 2012 or before: probably the clock's
+  base year (`year_base` in `dev_mc146818.c`) isn't set for it. Windows NT's kernel
+  can send a message to a debugger, but only on COM2: if `expect` could read another
+  console, `jensen-nt-3.1` could show that the kernel starts.
 - **Dates:** `test/boot.sh` starts every guest's clock at 2026-12-26 14:00 UTC; a
   guest file can set another date (see `test/guests/README.md`). The kernel of
   `decstation-osf1-1.0` has a bug that hangs up the console in one half of every
