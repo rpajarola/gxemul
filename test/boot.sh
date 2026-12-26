@@ -672,6 +672,8 @@ expect() {
                 on_step_fail "timed out waiting for string '$pattern' after ${timeout}s"
             elif grep -q '^{"event":"exited"' ctl.out || [ "$rc" -eq 2 ]; then
                 on_step_fail "emulator ended while waiting for string '$pattern'"
+            elif [ "$rc" -ne 0 ]; then
+                on_step_fail "the control client failed (exit code $rc) while waiting for string '$pattern'"
             elif ! grep -q '^{"event":"stopped","reason":"run_until",.*"condition":"console"' ctl.out; then
                 on_step_fail "machine stopped while waiting for string '$pattern'"
             fi

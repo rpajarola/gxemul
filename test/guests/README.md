@@ -77,6 +77,9 @@ socket, the copy of the NVRAM, the disk overlays, and its home directory (settin
 images) there. Runs at the same time don't disturb each other. (If the same guest fails in two of
 them, the log is that of the last one.)
 
+Don't run `make` or `make check` in the same build directory at the same time: that links `gxemul`
+again, and the control client can't be started meanwhile.
+
 `test/boot.sh` refuses to start the emulator (exit code 1) if:
 
 - a disk in `DISKS` isn't protected by its prefix:
