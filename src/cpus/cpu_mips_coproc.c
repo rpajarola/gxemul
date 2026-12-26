@@ -578,7 +578,32 @@ void coproc_register_read(struct cpu *cpu,
 	int unimpl = 1;
 
 	if (cp->coproc_nr==0 && reg_nr==COP0_INDEX)	unimpl = 0;
-	if (cp->coproc_nr==0 && reg_nr==COP0_RANDOM)	unimpl = 0;
+	if (cp->coproc_nr==0 && reg_nr==COP0_RANDOM) {
+		unimpl = 0;
+		if (cpu->cd.mips.cpu_type.exc_model == EXC3K) {
+			/*
+			 *  The R2000/R3000's Random register counts down
+			 *  from 63 to 8 at every clock cycle.  Firmware
+			 *  (the SGI Personal IRIS PROM) reads it twice to
+			 *  time the CPU, so it goes down by the number of
+			 *  instructions since the last read when that is
+			 *  known (straight-line code), and by one
+			 *  otherwise.
+			 */
+			int64_t n = ((int64_t) cpu->pc -
+			    (int64_t) cpu->cd.mips.random_read_pc) / 4;
+			int index = (cp->reg[COP0_RANDOM] &
+			    R2K3K_RANDOM_MASK) >> R2K3K_RANDOM_SHIFT;
+
+			if (n <= 0 || n > 1024)
+				n = 1;
+			if (index < 8 || index > 63)
+				index = 63;
+			index = 8 + (((index - 8 - n) % 56) + 56) % 56;
+			cp->reg[COP0_RANDOM] = index << R2K3K_RANDOM_SHIFT;
+			cpu->cd.mips.random_read_pc = cpu->pc;
+		}
+	}
 	if (cp->coproc_nr==0 && reg_nr==COP0_ENTRYLO0)	unimpl = 0;
 	if (cp->coproc_nr==0 && reg_nr==COP0_ENTRYLO1)	unimpl = 0;
 	if (cp->coproc_nr==0 && reg_nr==COP0_CONTEXT)	unimpl = 0;
@@ -1178,7 +1203,13 @@ static int fpu_end(int old_round)
  *
  *  On MIPS I, the FPU (an R2010 or R3010) signals its exceptions with an
  *  interrupt (hardware interrupt 5) instead, which stays asserted until
- *  the Cause field is cleared (see fpu_update_interrupt()).
+ *  the Cause field is cleared (see fpu_update_interrupt()).  The FPU holds
+ *  the CPU until it knows that an instruction has no exception, so the
+ *  interrupt is taken at the instruction itself: the operating system
+ *  finds the instruction at the exception PC, and emulates it (an
+ *  operation with a denormal, mostly).  If the interrupt came some
+ *  instructions later, IRIX found no floating point instruction there, and
+ *  the program got a floating point exception signal.
  */
 static int fpu_exceptions(struct cpu *cpu, struct mips_coproc *cp, int e)
 {
@@ -1187,9 +1218,16 @@ static int fpu_exceptions(struct cpu *cpu, struct mips_coproc *cp, int e)
 	fcsr |= (uint64_t)e << FCSR_CAUSE_SHIFT;
 	if (e & FPE_E || e & (fcsr >> FCSR_ENABLES_SHIFT) & 0x1f) {
 		cp->fcr[MIPS_FPU_FCSR] = fcsr;
-		if (cpu->cd.mips.cpu_type.isa_level <= 1)
+		if (cpu->cd.mips.cpu_type.isa_level <= 1) {
+			uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+
 			INTERRUPT_ASSERT(cpu->cd.mips.irq_fpu);
-		else
+			if (cop0[COP0_STATUS] & MIPS_SR_INT_IE &&
+			    cop0[COP0_STATUS] & cop0[COP0_CAUSE] &
+			    STATUS_IM_MASK)
+				mips_cpu_exception(cpu, EXCEPTION_INT,
+				    0, 0, 0, 0, 0, 0);
+		} else
 			mips_cpu_exception(cpu, EXCEPTION_FPE,
 			    0, 0, 0, 0, 0, 0);
 		return 1;
@@ -1415,48 +1453,19 @@ static int fpu_op(struct cpu *cpu, struct mips_coproc *cp, int op, int fmt,
 		if (float_value[0].nan || float_value[1].nan)
 			unordered = 1;
 
-		switch (cond) {
-		case 2:	/*  Equal  */
-			return (float_value[0].f == float_value[1].f);
-		case 4:	/*  Ordered or Less than  */
-			return (float_value[0].f < float_value[1].f)
-			    || !unordered;
-		case 5:	/*  Unordered or Less than  */
-			return (float_value[0].f < float_value[1].f)
-			    || unordered;
-		case 6:	/*  Ordered or Less than or Equal  */
-			return (float_value[0].f <= float_value[1].f)
-			    || !unordered;
-		case 7:	/*  Unordered or Less than or Equal  */
-			return (float_value[0].f <= float_value[1].f)
-			    || unordered;
-		case 12:/*  Less than  */
-			return (float_value[0].f < float_value[1].f);
-		case 14:/*  Less than or equal  */
-			return (float_value[0].f <= float_value[1].f);
+		/*
+		 *  The condition's bits choose what makes it true: bit 0
+		 *  unordered (one of the values is not a number), bit 1
+		 *  equal, bit 2 less than.  (Bit 3, "signaling", makes an
+		 *  unordered compare an invalid operation; the result is the
+		 *  same.)  Values that are unordered are neither equal nor
+		 *  less.
+		 */
+		if (unordered)
+			return cond & 1;
 
-		/*  The following are not commonly used, so I'll move these out
-		    of the if-0 on a case-by-case basis.  */
-#if 0
-case 0:	return 0;					/*  False  */
-case 1:	return 0;					/*  Unordered  */
-case 3:	return (float_value[0].f == float_value[1].f);
-			/*  Unordered or Equal  */
-case 8:	return 0;				/*  Signaling false  */
-case 9:	return 0;	/*  Not Greater than or Less than or Equal  */
-case 10:return (float_value[0].f == float_value[1].f);	/*  Signaling Equal  */
-case 11:return (float_value[0].f == float_value[1].f);	/*  Not Greater
-		than or Less than  */
-case 13:return !(float_value[0].f >= float_value[1].f);	/*  Not greater
-		than or equal */
-case 15:return !(float_value[0].f > float_value[1].f);	/*  Not greater than  */
-#endif
-
-		default:
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "fpu_op(): unimplemented condition "
-			    "code %i. see cpu_mips_coproc.c", cond);
-		}
-		break;
+		return ((cond & 2) && float_value[0].f == float_value[1].f) ||
+		    ((cond & 4) && float_value[0].f < float_value[1].f);
 	default:
 		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "fpu_op(): unimplemented op %i", op);
 	}

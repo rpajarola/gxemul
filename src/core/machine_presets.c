@@ -59,6 +59,24 @@ static const struct machine_preset presets[] = {
 		"  \"display\": { \"enabled\": true } }"
 	},
 	{
+		"decstation", "3maxplus",
+		"Runs the real KN03-AA system ROM: choose its image under "
+		"Firmware, and for a graphics console, the PMAG-BA option ROM "
+		"image for slot 0 there too. The SCSI controller and Ethernet "
+		"interface are built in, so they need no option ROM images. "
+		"With PROM emulation instead (a checkbox under Firmware), no "
+		"ROM image is needed.",
+		"{ \"gxemul\": 1, \"name\": \"DECstation 5000/240\","
+		"  \"machine\": { \"type\": \"decstation\", \"model\": \"3maxplus\","
+		"                 \"memory_mb\": 64 },"
+		"  \"boot\": { \"prom_emulation\": false, \"bootarg\": \"-a\","
+		"             \"nvram\": \"nvram.bin\", \"skip_failing_tests\": true },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 0 },"
+		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
+		"  \"display\": { \"enabled\": true } }"
+	},
+	{
 		"decstation", "3min",
 		"Runs the real KN02-BA system ROM: choose its image under "
 		"Firmware, and for a graphics console, the PMAG-BA option ROM "
@@ -87,6 +105,24 @@ static const struct machine_preset presets[] = {
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ] }"
+	},
+	{
+		"sgi", "ip6",
+		"SGI Personal IRIS 4D/20 (IP6), an R2000A with 16 MB. Runs "
+		"the real PROM (4D1-3.1; choose its image under Firmware, "
+		"there is no PROM emulation), and installs and runs IRIX "
+		"4.0.5. This PROM boots from disks only: to install, add the "
+		"IRIX CD-ROM image as a read-only disk with ID 6. With the "
+		"display, it has GR1 graphics, keyboard and mouse, and the "
+		"serial ports are on telnet; see doc/machine_sgi_ip6.html.",
+		"{ \"gxemul\": 1, \"name\": \"Personal IRIS 4D/20\","
+		"  \"machine\": { \"type\": \"sgi\", \"model\": \"ip6\","
+		"                 \"memory_mb\": 16 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"ip6prom.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 1 } ],"
+		"  \"display\": { \"enabled\": true } }"
 	},
 	{
 		"sgi", "o2",

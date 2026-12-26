@@ -1124,7 +1124,9 @@ X(jalr_trace)
 /*
  *  j, jal:  Jump [and link].
  *
- *  arg[0] = lowest 28 bits of new pc.
+ *  arg[0] = lowest 28 bits of new pc (the 4 highest bits stay as they are;
+ *           IRIX 4's X server calls from a display module at 0x05c00000
+ *           into its own code at 0x00400000).
  *  arg[1] = offset from start of page to the jal instruction + 8
  */
 X(j)
@@ -1136,7 +1138,7 @@ X(j)
 	if (likely(!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT))) {
 		/*  Note: Must be non-delayed when jumping to the new pc:  */
 		cpu->delay_slot = NOT_DELAYED;
-		old_pc &= ~0x03ffffff;
+		old_pc &= ~0x0fffffff;
 		cpu->pc = old_pc | (uint32_t)ic->arg[0];
 		quick_pc_to_pointers(cpu);
 	} else
@@ -1153,7 +1155,7 @@ X(jal)
 	if (likely(!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT))) {
 		/*  Note: Must be non-delayed when jumping to the new pc:  */
 		cpu->delay_slot = NOT_DELAYED;
-		old_pc &= ~0x03ffffff;
+		old_pc &= ~0x0fffffff;
 		cpu->pc = old_pc | (int32_t)ic->arg[0];
 		quick_pc_to_pointers(cpu);
 	} else
@@ -1170,7 +1172,7 @@ X(jal_trace)
 	if (likely(!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT))) {
 		/*  Note: Must be non-delayed when jumping to the new pc:  */
 		cpu->delay_slot = NOT_DELAYED;
-		old_pc &= ~0x03ffffff;
+		old_pc &= ~0x0fffffff;
 		cpu->pc = old_pc | (int32_t)ic->arg[0];
 		cpu_functioncall_trace(cpu, cpu->pc);
 		quick_pc_to_pointers(cpu);
@@ -2075,6 +2077,46 @@ X(dmtc0)
 	/*  TODO: cause exception if necessary  */
 	coproc_register_write(cpu, cpu->cd.mips.coproc[0], rd,
 	    (uint64_t *)ic->arg[0], 1, select);
+}
+
+
+/*
+ *  cop0_bc:  Branch on the coprocessor 0 condition (BC0F, BC0T)
+ *
+ *  On an R2000/R3000, the condition is the CpCond0 input pin.  The boards
+ *  that use it have it tell that the write buffer is empty, which it
+ *  always is here: BC0T branches, and BC0F doesn't.
+ *
+ *  arg[1] = nd and tf bits
+ *  arg[2] = offset from the start of the current page
+ */
+X(cop0_bc)
+{
+	MODE_int_t old_pc = cpu->pc;
+	int x = 1;
+
+	/*  Branch on false? Then invert the truth value.  */
+	if (!(ic->arg[1] & 1))
+		x ^= 1;
+
+	/*  Execute the delay slot (except if it is nullified):  */
+	cpu->delay_slot = TO_BE_DELAYED;
+	if (x || !(ic->arg[1] & 2))
+		ic[1].f(cpu, ic+1);
+	cpu->n_translated_instrs ++;
+
+	if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
+		/*  Note: Must be non-delayed when jumping to the new pc:  */
+		cpu->delay_slot = NOT_DELAYED;
+		if (x) {
+			old_pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1) <<
+			    MIPS_INSTR_ALIGNMENT_SHIFT);
+			cpu->pc = old_pc + (int32_t)ic->arg[2];
+			quick_pc_to_pointers(cpu);
+		} else
+			cpu->cd.mips.next_ic ++;
+	} else
+		cpu->delay_slot = NOT_DELAYED;
 }
 
 
@@ -4334,8 +4376,11 @@ X(to_be_translated)
 			ic->arg[1] = rd + ((iword & 7) << 5);
 			ic->arg[2] = addr & 0xffc;
 			ic->f = rs == COPz_MFCz? instr(mfc0) : instr(dmfc0);
+			/*  (An R2000/R3000's Random register counts when
+			    it is read; see coproc_register_read().)  */
 			if (rs == COPz_MFCz && (iword & 7) == 0 &&
-			    rd != COP0_COUNT)
+			    rd != COP0_COUNT && !(rd == COP0_RANDOM &&
+			    cpu->cd.mips.cpu_type.exc_model == EXC3K))
 				ic->f = instr(mfc0_select0);
 			if (rs == COPz_DMFCz && (iword & 7) == 0 &&
 			    rd != COP0_COUNT)
@@ -4393,6 +4438,14 @@ X(to_be_translated)
 			if (iword == 0x4100ffff) {
 				/*  R2020 DECstation write-loop thingy.  */
 				ic->f = instr(nop);
+			} else if (cpu->cd.mips.cpu_type.isa_level <= 1 &&
+			    !cpu->delay_slot) {
+				/*  BC0F, BC0T: the write buffer is empty.  */
+				ic->f = instr(cop0_bc);
+				ic->arg[1] = (iword >> 16) & 3;
+				ic->arg[2] = (int32_t) ((imm <<
+				    MIPS_INSTR_ALIGNMENT_SHIFT) +
+				    (addr & 0xffc) + 4);
 			} else {
 				if (!cpu->translation_readahead)
 					fatal_error(SUBSYS_CPU, "cpu", "Unimplemented COP0_BCzc\n");
