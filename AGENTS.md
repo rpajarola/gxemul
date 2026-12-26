@@ -16,6 +16,23 @@ test/boot.sh --all              # full boot suite
 source lint, without assets. To add a unit test, add a `test/unit/test_*.c`
 (a program using `unit.h`); it is found, built, and run automatically.
 
+CI (`.github/workflows/check.yml`) runs on Linux for every pull request:
+
+- **check**: a default build, which must use `-Werror`, and `make check`, with
+  gcc 13, gcc 14 and clang 18 (`CC=clang-18 ./configure` selects a compiler).
+- **sanitizers**: the same with ASan and UBSan, with gcc 14 and clang 18.
+- **boot suite**: `test/boot.sh --all`. The assets aren't on GitHub, so all
+  guests are skipped there; run it locally before a PR.
+
+To run the sanitizer check locally (`make clean` first if the tree was built
+with other flags):
+
+```sh
+export ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1
+CFLAGS="-fsanitize=address,undefined" ./configure
+make -j && make -j check
+```
+
 Assets (ROMs, disk images, install media) are **not** in the repo. They live
 under `$GXEMUL_ASSETS`; see `docs/assets.md`. Never commit them.
 

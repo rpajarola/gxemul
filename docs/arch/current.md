@@ -39,12 +39,13 @@ relative to the repository root. Line numbers are approximate and will drift.
     `MACHINE_REGISTER(name)`.
   - `src/devices/fonts/` → `font8x8.c`, `font8x10.c`, `font8x16.c`.
 - The 4 gcc warnings that the survey found in a default build, and those of
-  gcc 14 and of the Windows build, are fixed. clang is untested (`PLAN.md`
-  P0.5).
+  gcc 14 and of the Windows build, are fixed. clang 18 has no warnings.
 - CI (`.github/workflows/`): `build.yml` builds a Windows zip (MSYS2) and
   runs one smoke test (load `test/FileLoader_ELF_MIPS`, step 2 instrs, grep
   output). `release.yml` builds deb/pkg/zip. `docs.yml` publishes `doc/`.
-  No Linux build, sanitizer build, or boot test in CI.
+  `check.yml` builds on Linux and runs `make check` with gcc 13, gcc 14 and
+  clang 18, and with ASan+UBSan with gcc 14 and clang 18. It also runs
+  `test/boot.sh --all`, but without assets, so all guests are skipped.
 
 ## 2. Source layout
 
@@ -394,7 +395,7 @@ most machines; runs are not reproducible.
 
 ## 11. Tests present today
 
-- `make check` → `test/check.sh`: fast tests without assets; not in CI yet.
+- `make check` → `test/check.sh`: fast tests without assets; also run in CI.
   Runs the unit tests, loader smoke tests on `test/FileLoader_*`, and
   `test/check_delete_calls.sh`.
 - `test/unit/`: unit tests, one program per `test_*.c`, with the macros in
@@ -402,9 +403,10 @@ most machines; runs are not reproducible.
 - `test/boot.sh <guest>` / `--all`: headless boot tests through the control
   socket; exits with 77 (skip) if assets are missing. Guest files are in
   `test/guests/` (format in its `README.md`); only `decstation-4.4bsd` so far.
-  Not in `make check` or CI.
+  Not in `make check`. CI runs `--all`, but has no assets, so it only checks
+  the harness and the guest files.
 - `test/FileLoader_*`: sample binaries per loader/arch (used by `make check`
-  and the CI smoke test).
+  and the smoke test in `build.yml`).
 - `test/test_*_install.sh` + `.expect`: `expect`-driven NetBSD/OpenBSD
   installs (pmax R3000/R4400, arc, hpcmips, landisk, mvme88k, luna88k
   boot). They need ISOs at hard-coded relative paths (`../../emul/…`),
