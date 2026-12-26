@@ -1,0 +1,26 @@
+# Guest definition: MVME187 with its own ROM (187Bug 2.2), Motorola UNIX System
+# V/88 Release 4 (R40V4.1)
+#
+# The NVRAM next to the disk makes the ROM boot from the disk by itself, after
+# its self-tests, so nothing has to be typed.
+#
+# The disk was shut down cleanly: the root file system isn't checked, and there
+# is nothing to repair.
+#
+# There is a login on two serial ports. The output of both is in the log, but
+# expect only sees that of the console: "Console Login: ", not the "login: " of
+# the other port.
+#
+# The root password isn't known (it isn't empty), so "Console Login: " is the
+# last milestone.
+NAME="MVME187 - UNIX System V/88 R4.1"
+MACHINE_JSON="mvme187-sysvr4.json"
+NVRAM="disks/m88k_mvme187_sysvr4/nvram.bin"
+
+expect "MVME187 Debugger/Diagnostics Release Version 2.2" 60
+expect "Autoboot in progress" 400
+expect "SVR4 Disk Boot Loader" 60
+expect "Motorola m88k Version R40V4.1" 60
+expect "Node: motor41" 60
+expect "The system is ready." 180
+expect "Console Login: " 30
