@@ -62,7 +62,7 @@ X(illegal)
 	SYNCH_PC;
 	if (cpu->memory_rw(cpu, cpu->mem, cpu->pc, ib, 4, MEM_READ,
 	    CACHE_INSTRUCTION | NO_EXCEPTIONS))
-		iword = (ib[0] << 24) | (ib[1] << 16) | (ib[2] << 8) | ib[3];
+		iword = ((uint32_t) ib[0] << 24) | (ib[1] << 16) | (ib[2] << 8) | ib[3];
 	debugmsg_cpu(cpu, SUBSYS_CPU, "", VERBOSITY_ERROR,
 	    "unimplemented opcode 0x%08x at 0x%08x", iword, (int) cpu->pc);
 	m88k_exception(cpu, M88K_EXCEPTION_UNIMPLEMENTED_OPCODE, 0);
