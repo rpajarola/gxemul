@@ -364,6 +364,42 @@ first one: `test/guests/dec3000-osf1-1.2`.
 - Its `machine.json` and `run.sh` write to `rz26.img`, and connect to another
   host.
 
+### `axp_jensen_nt-3.1`
+
+Windows NT 3.1 for Alpha (build 528) on a DECpc AXP 150 (Jensen), computer name
+`AXPNT31`, installed with the QVision display card. Boot suite guest:
+`test/guests/jensen-nt-3.1`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/axp_jensen_nt-3.1/nt_disk.img` (SCSI ID 0) | 535657472 | `1ad0a89606ae9ac42b7ced61df1836337674d4b7fe2a1b21bb590363ecd05c27` |
+| `disks/axp_jensen_nt-3.1/nvram.bin.flash` (not used by the guest file) | 1048576 | `a8d9f71e21d642e909ebe82fd48c58c98b15edbd01450b4a81f944db04a2b09b` |
+| `roms/axp_jensen/jensen_v1_3.rom` (the same as the one next to the disk) | 1048576 | `b750008f4331b241fbdd2de482ec6aa7b45eccafb67b85b0694da02916308d12` |
+| `roms/axp_jensen/qvision.rom` (the same as the one next to the disk; only with the display) | 65536 | `0da74cd654f208d5ce690f6456b6d16cb70f4a427ca5dda84fc7abe67902a860` |
+
+- **Installed:** a finished installation, with networking (the driver of the DE422
+  card, and TCP/IP). The first partition is the FAT system partition (5 MB,
+  `\os\nt\osloader.exe`), the second one NTFS, with NT in `\winnt`.
+- **Boot with the display** (`qvision.rom` in slot 2, and a copy of
+  `nvram.bin.flash`): `Boot Windows NT Version 3.1` in the ARC console's boot menu
+  gets to the logon screen (Ctrl+Alt+Del). Keys typed during the power-up tests can
+  hang them.
+- **Boot on the serial console:** the firmware works on COM1, but NT needs a
+  display. It starts, and stops when the Win32 subsystem does (`STOP: c0000143`,
+  `KERNEL_VIDEO_DRIVER.SYS is bad or missing`; this is only in memory, not on the
+  serial line). So the guest file ends where the firmware starts the loader.
+- **Flash:** `nvram.bin.flash` has the boot selection, and an EISA configuration
+  with the QVision. Without that card, the firmware says that this configuration
+  must be fixed, and doesn't boot NT. The guest file starts without it, and adds the
+  boot selection in the ARC console's menus. There is no `nvram.bin`; none is needed.
+- **Date:** the ARC console shows the year 20 years too early, and doesn't boot NT
+  with the clock in 2012 or before, or in 2060.
+- **Login:** the passwords aren't known.
+- **State:** the NTFS volume isn't marked as needing a check.
+- `ecu18.img` is the EISA configuration floppy, and `ecu18_copy.img` a copy that has
+  been written to. `nt31_alpha.iso` is the installation CD. Not used by the guest.
+- Its `machine.json` and `run.sh` write to the disk, the floppy and the flash.
+
 ### `decstation_sprite`
 
 Sprite (kernel `KS.390 (ds5000) (5 Jan 93 14:59:42)`) on a DECstation 5000/200, host
