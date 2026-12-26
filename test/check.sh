@@ -139,6 +139,17 @@ smoke testsh test/FileLoader_ELF_SH5 'reg\ndump 0x1180 0x1190' \
 smoke barei960 test/FileLoader_B.OUT_i960 'reg\ndump 0 0x10' \
     'ip  = 0x00000000' '0030f08c 20000000 1e16805c 001ef05c'
 
+#  An instruction with a second word, disassembled when single-stepping, when
+#  stopping at an unimplemented instruction, and at a breakpoint:
+for a in 'step 1' 'continue' 'breakpoint add 0\ncontinue'; do
+	smoke barei960 test/FileLoader_B.OUT_i960 "$a" \
+	    '00000000: 8cf03000 00000020lda	0x20,g14'
+done
+
+#  Likewise, for a 32-bit instruction on a CPU with 16-bit alignment:
+smoke testriscv test/FileLoader_ELF_RISCV64 'pc=0x100f2\nstep 1' \
+    '00000000000100f2: 10878513'
+
 
 #
 #  Source lint:
