@@ -1,0 +1,38 @@
+# Guest definition: DECstation 5000/200 (KN02) with its own PROM, OSF/1 2.0
+#
+# The system was installed with a framebuffer. Here, the console is the serial
+# line instead. The installed kernel works with it, but /etc/inittab has the
+# login on the console commented out (xdm has the one on the framebuffer). It is
+# turned on in single-user mode, in the overlay, not in the original.
+#
+# /sbin/bcheckrc checks the file systems and mounts them writable. The disk was
+# shut down cleanly, so there is nothing to repair. The multi-user boot runs it
+# again, and says that /usr is busy; that is harmless.
+#
+# The PROM needs the ROM of the SCSI controller in slot 5 (PMAZ-AA) to boot
+# from the disk. The kernel calls itself X2.0-8, the login prompt says 2.0. The
+# root password isn't known, so "login:" is the last milestone.
+NAME="DECstation 5000/200 - OSF/1 2.0"
+MACHINE_JSON="decstation-osf1-2.0.json"
+NVRAM="disks/decstation_osf1-2.0/nvram.bin"
+
+expect "KN02-AA V5.3s" 30
+expect ">>" 60
+send "boot 5/rz0/vmunix\r"
+expect "OSF boot" 30
+expect "DEC OSF/1 X2.0-8" 30
+expect "rz0 at asc0" 30
+expect "INIT: SINGLE-USER MODE" 30
+expect "# " 30
+send "/sbin/bcheckrc\r"
+expect "/dev/rrz0g: File system unmounted cleanly" 30
+expect "/dev/rz0g on /usr type ufs" 30
+expect "# " 30
+send "ed - /etc/inittab\r/^#cons:/s/#//p\rw\rq\r"
+expect "cons:1234:respawn:" 30
+expect "# " 30
+send "exit\r"
+expect "INIT: New run level: 3" 30
+expect "The system is ready." 120
+expect "DEC OSF/1 Version 2.0" 30
+expect "login: " 30
