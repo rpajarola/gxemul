@@ -18,8 +18,8 @@ seed NVRAM, and datasheet PDFs.
 
 Out: anything a run **writes**, such as installer target disks (`nbsd_pmax.img`
 and the like), overlays, `nvram.bin` after a run, and console logs. Those go in
-a scratch directory (`test/boot.sh` uses `R:` copy-on-write overlays and a temp
-dir). Nothing under `$GXEMUL_ASSETS` is ever modified by a test.
+a scratch directory (`test/boot.sh` uses copy-on-write overlays, and a temp dir
+with a copy of the NVRAM). Nothing under `$GXEMUL_ASSETS` is ever modified by a test.
 
 ## Layout
 
@@ -297,6 +297,29 @@ stub `README.gxemul` notes the origin. None is yet confirmed clean.
 | `m88k_mvme187_sysvr3.2` [mvme187_sysvr3.2] | SysV R3.2, MVME187 | `mvme866_{1,2}.dd` |
 | `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
 | `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (IP6 support is in the tree since 1.0.36; see its `README.txt`) | `disk/dks0d1.img` |
+
+### `decstation_5000_240_ultrix-4.5`
+
+Ultrix 4.5 (Rev. 47) on a DECstation 5000/240, host name `mipsu45`, installed with
+a framebuffer (PMAGB-BA in slot 0). Boot suite guest:
+`test/guests/decstation-5000-240-ultrix-4.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_5000_240_ultrix-4.5/ultrix-4.5.img` (rz0) | 4290478080 | `0cc1a0f08e006bc516ba062019a13200cb3a6e80fe09691411e12289d3557b86` |
+| `disks/decstation_5000_240_ultrix-4.5/nvram.bin` | 50 | `e19efcb681a47ea798023591291cc1c26acd3ec32010b1900851c13405f88740` |
+| `roms/decstation_5000_240/kn03_aa_5.1b.bin` | 262144 | `c8365f5bdc65b6858f0aca2c61791db5ad50c6952518c87b4cd1ef2be9a07d49` |
+
+- **Boot:** the PROM stops at its prompt (`haltaction=h`, and `boot` isn't set).
+  On the serial console, `boot 3/rz0/genvmunix -a` boots multi-user. The
+  installed kernel, `/vmunix`, hangs right after `Starting at 0x80030000`
+  without the framebuffer.
+- **Login:** the root password isn't known. `/etc/ttys` has only the login on the
+  framebuffer; the guest file turns the one on the console on, in the overlay.
+  `boot 3/rz0/genvmunix` gives a root shell in single-user mode.
+- **State:** `/usr` and `/var` were unmounted cleanly, and the check of the root
+  file system finds nothing to repair.
+- Its `machine.json` and `run.sh` are for another computer, and write to the disk.
 
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install
