@@ -996,7 +996,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		imm = (instr[1] << 8) + instr[0];
 		if (imm >= 32768)
 			imm -= 65536;
-		addr = (dumpaddr + 4) + (imm << 2);
+		addr = (dumpaddr + 4) + (imm * 4);
 
 		if (hi6 == HI6_BEQ && rt == MIPS_GPR_ZERO &&
 		    rs == MIPS_GPR_ZERO)
@@ -1465,7 +1465,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		case REGIMM_BGEZALL:
 			printf("%s\t%s,", regimm_names[regimm5], regnames[rs]);
 
-			addr = (dumpaddr + 4) + (imm << 2);
+			addr = (dumpaddr + 4) + (imm * 4);
 
 			if (cpu->is_32bit)
 				printf("0x%08" PRIx32, (uint32_t) addr);

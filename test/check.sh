@@ -604,6 +604,14 @@ commands "settings without a value" testmips $ELF \
     'print verbose.x\nprint emul\nprint 0x1230+4' \
     'No match.' '0x1234'
 
+#  Disassembly of branches backwards:
+commands "branches backwards (unassemble)" testmips $ELF \
+    "put w 0xffffffff80011000, 0x1500fffe
+put w 0xffffffff80011004, 0x0500fffe
+unassemble 0xffffffff80011000" \
+    '1500fffe    bne	zr,t0,0xffffffff80010ffc' \
+    '0500fffe    bltz	t0,0xffffffff80011000'
+
 #  The MCP client should be told why there is no connection:
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' |
     $TIMEOUT $GXEMUL --mcp unix:/$Z 2> /dev/null > $OUT/log
