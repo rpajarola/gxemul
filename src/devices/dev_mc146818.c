@@ -45,6 +45,7 @@
 
 #include "cpu.h"
 #include "devices.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -65,6 +66,8 @@
 /*  The second 64 bytes of a 128-byte RTC (a DS12887 style part):  */
 #define	EXT_START	0x40
 #define	EXT_LEN		64
+/*  The time in the NVRAM file, see below:  */
+#define	CLOCK_LEN	(8 + 8 + 8 + 1)
 
 struct mc_data {
 	int		access_style;
@@ -113,14 +116,19 @@ struct mc_data {
 
 	/*
 	 *  A time set by the guest (by clearing the SET bit), which then
-	 *  runs on from there with the host's clock.  The day of the week
+	 *  runs on from there with guest_time().  The day of the week
 	 *  counts on from what was set, like on the real chip.
 	 */
 	int		guest_time_set;
 	time_t		guest_base;
-	time_t		host_base;
+	time_t		time_base;	/*  guest_time() then  */
 	int		guest_dow;
 	bool		clock_saved;	/*  the above is in the NVRAM file  */
+
+	/*  The time in the NVRAM file, which is kept as it is while the
+	    clock runs from a given date (see guest_time.c):  */
+	unsigned char	file_clock[CLOCK_LEN];
+	bool		have_file_clock;
 
 	time_t		last_update;	/*  for the Update-ended flag  */
 };
@@ -216,10 +224,10 @@ static void mc146818_set_guest_time(struct mc_data *d)
 	tm.tm_year = year < 70? year + 100 : year;
 
 	d->guest_base = timegm(&tm);
-	d->host_base = time(NULL);
+	d->time_base = guest_time();
 	d->guest_dow = r[MC_DOW] >= 1 && r[MC_DOW] <= 7? r[MC_DOW] : 1;
 	d->guest_time_set = 1;
-	d->last_update = d->host_base;
+	d->last_update = d->time_base;
 	d->clock_saved = false;
 }
 
@@ -235,6 +243,8 @@ static void mc146818_set_guest_time(struct mc_data *d)
  *  keeps it: "GXCLOCK1", the guest's and the host's time then (64-bit
  *  little-endian) and the day of the week.  The clock runs on while
  *  gxemul isn't running.  (Older versions read only the 50 bytes.)
+ *  With a given date (see guest_time.c), that time isn't used, and stays
+ *  in the file as it is.
  *
  *  With a 128-byte RTC (ext_bank), registers 64..127 follow, after
  *  "GXRTC128": the AlphaStation 200's SRM console keeps TIMER_TPS in
@@ -253,7 +263,6 @@ static int nvram_reg(int i)
 }
 
 #define	CLOCK_MAGIC	"GXCLOCK1"
-#define	CLOCK_LEN	(8 + 8 + 8 + 1)
 #define	EXT_MAGIC	"GXRTC128"
 
 static void put_le64(unsigned char *p, uint64_t x)
@@ -278,7 +287,7 @@ static bool nvram_has_changed(struct mc_data *d)
 {
 	int i;
 
-	if (d->guest_time_set && !d->clock_saved)
+	if (d->guest_time_set && !d->clock_saved && !guest_time_is_set())
 		return true;
 	if (!d->nvram_have_saved)
 		return d->nvram_dirty;
@@ -300,10 +309,16 @@ static void nvram_write(struct mc_data *d)
 	for (i = 0; i < nvram_len(d); i++)
 		saved[i] = d->reg[4 * nvram_reg(i)];
 	memcpy(buf, saved, MC_NVRAM_SIZE);
-	if (d->guest_time_set) {
+	if (guest_time_is_set()) {
+		if (d->have_file_clock) {
+			memcpy(buf + len, d->file_clock, CLOCK_LEN);
+			len += CLOCK_LEN;
+		}
+	} else if (d->guest_time_set) {
+		/*  (guest_time() is the host's time here.)  */
 		memcpy(buf + len, CLOCK_MAGIC, 8);
 		put_le64(buf + len + 8, (uint64_t) d->guest_base);
-		put_le64(buf + len + 16, (uint64_t) d->host_base);
+		put_le64(buf + len + 16, (uint64_t) d->time_base);
 		buf[len + 24] = d->guest_dow;
 		len += CLOCK_LEN;
 	}
@@ -346,14 +361,18 @@ static void nvram_read(struct mc_data *d)
 			unsigned char *p = buf + pos;
 			if (memcmp(p, CLOCK_MAGIC, 8) == 0 &&
 			    pos + CLOCK_LEN <= len) {
+				pos += CLOCK_LEN;
+				memcpy(d->file_clock, p, CLOCK_LEN);
+				d->have_file_clock = true;
+				if (guest_time_is_set())
+					continue;
 				d->guest_base = (time_t) get_le64(p + 8);
-				d->host_base = (time_t) get_le64(p + 16);
+				d->time_base = (time_t) get_le64(p + 16);
 				d->guest_dow = p[24];
 				if (d->guest_dow < 1 || d->guest_dow > 7)
 					d->guest_dow = 1;
 				d->guest_time_set = 1;
 				d->clock_saved = true;
-				pos += CLOCK_LEN;
 			} else if (memcmp(p, EXT_MAGIC, 8) == 0 &&
 			    pos + 8 + EXT_LEN <= len) {
 				if (d->ext_bank)
@@ -393,7 +412,7 @@ DEVICE_TICK(mc146818)
 {
 	struct mc_data *d = (struct mc_data *) extra;
 	int pti;
-	time_t now = time(NULL);
+	time_t now = guest_time();
 
 	periodic_catch_up(d);
 	pti = d->pending_timer_interrupts;
@@ -492,8 +511,8 @@ DEVICE_ACCESS(mc146818_jazz)
 /*
  *  mc146818_update_time():
  *
- *  This function updates the MC146818 registers by reading
- *  the host's clock.
+ *  This function updates the MC146818 registers to the guest's
+ *  time.
  */
 static void mc146818_update_time(struct mc_data *d)
 {
@@ -503,7 +522,7 @@ static void mc146818_update_time(struct mc_data *d)
 	if (d->guest_time_set) {
 		int days;
 
-		timet = d->guest_base + (time(NULL) - d->host_base);
+		timet = d->guest_base + (guest_time() - d->time_base);
 		tmp = gmtime(&timet);
 		days = timet / 86400 - d->guest_base / 86400;
 
@@ -523,7 +542,7 @@ static void mc146818_update_time(struct mc_data *d)
 		return;
 	}
 
-	timet = time(NULL);
+	timet = guest_time();
 	tmp = gmtime(&timet);
 
 	d->reg[4 * MC_SEC]   = tmp->tm_sec;
@@ -737,7 +756,7 @@ DEVICE_ACCESS(mc146818)
 	 *  made Sprite's clock stand still between them.)
 	 */
 	if (relative_addr == MC_REGA*4 || relative_addr == MC_REGC*4) {
-		timet = time(NULL);
+		timet = guest_time();
 		tmp = gmtime(&timet);
 		if (tmp->tm_sec != d->previous_second) {
 			d->n_seconds_elapsed ++;
@@ -775,7 +794,7 @@ DEVICE_ACCESS(mc146818)
 		    MC_NVRAM_SIZE) * 4 &&
 		    d->reg[relative_addr] != data[0]) {
 			d->nvram_dirty = true;
-			d->nvram_changed = time(NULL);
+			d->nvram_changed = guest_time();
 		}
 
 		switch (relative_addr) {
@@ -934,7 +953,7 @@ DEVICE_ACCESS(mc146818)
 			/*
 			 *  If the SET bit is set, then we don't automatically
 			 *  update the values.  Otherwise, we update them by
-			 *  reading from the host's clock:
+			 *  reading guest_time():
 			 */
 			if (d->reg[MC_REGB * 4] & MC_REGB_SET)
 				break;
@@ -1012,7 +1031,7 @@ void dev_mc146818_init(struct machine *machine, struct memory *mem,
 	}
 
 	/*
-	 *  The time registers always hold the host's time in 24-hour form,
+	 *  The time registers always hold the time in 24-hour form,
 	 *  so the battery-backed register B says so from the start, as on a
 	 *  machine whose clock was set up long ago. (OSF/1 otherwise "resets
 	 *  the TOY from 12-hour mode" and loses the time on every boot.)

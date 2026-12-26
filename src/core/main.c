@@ -47,6 +47,7 @@
 #include "diskimage.h"
 #include "display.h"
 #include "emul.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "machine_config.h"
 #include "misc.h"
@@ -262,6 +263,11 @@ static void usage(bool longusage)
 	    progname, progname);
 	printf("  --config machine.json\n"
 	       "            start emulation using the specified configuration file\n");
+	printf("  --date YYYY-MM-DD[THH:MM[:SS]]\n"
+	       "            start the guest's clock with this date and time "
+	       "(in UTC), instead\n"
+	       "            of the host's; this comes before \"date\" in a "
+	       "machine.json\n");
 	printf("  --record file.mp4\n"
 	       "            record the framebuffer window into a video (with "
 	       "ffmpeg) from\n"
@@ -908,6 +914,29 @@ int main(int argc, char *argv[])
 			break;
 		}
 
+	/*  --date YYYY-MM-DD[THH:MM[:SS]]:  */
+	const char *date_spec = NULL;
+	time_t date = 0;
+	for (i = 1; i < argc; i++)
+		if (strcmp(argv[i], "--date") == 0) {
+			if (i + 1 >= argc) {
+				fatal_error(SUBSYS_STARTUP, "main", "--date needs a date: "
+				    GUEST_TIME_FORMAT ".");
+					return 1;
+			}
+			date_spec = argv[i + 1];
+			if (!guest_time_parse(date_spec, &date)) {
+				fatal_error(SUBSYS_STARTUP, "main", "--date: \"%s\" isn't "
+				    "valid (it should be " GUEST_TIME_FORMAT
+				    ").", date_spec);
+					return 1;
+			}
+			memmove(&argv[i], &argv[i + 2],
+			    sizeof(char *) * (argc - i - 1));
+			argc -= 2;
+			break;
+		}
+
 	/*  --record file or --record-nonblack file:  */
 	for (i = 1; i < argc; i++)
 		if (strcmp(argv[i], "--record") == 0 ||
@@ -1016,6 +1045,9 @@ int main(int argc, char *argv[])
 
 	if (!quiet_mode)
 		print_banner();
+
+	if (date_spec != NULL)
+		guest_time_start_at(date);
 
 	if (chosen != NULL) {
 		/*  Set up the machine chosen in the window:  */

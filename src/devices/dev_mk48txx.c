@@ -29,7 +29,7 @@
  *
  *  The clock registers are the top eight bytes; reading them is done with
  *  the R bit (frozen copy), setting them with the W bit. The guest's time is
- *  kept as an offset from the host's. With an NVRAM file, the RAM and the
+ *  kept as an offset from guest_time(). With an NVRAM file, the RAM and the
  *  offset are kept there (8192 bytes, then the offset as text).
  */
 
@@ -42,6 +42,7 @@
 #include "device.h"
 #include "devices.h"
 #include "emul.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -57,10 +58,12 @@
 
 struct mk48txx_data {
 	uint8_t		ram[MK48TXX_LEN];
-	int64_t		offset;		/*  guest time - host time  */
+	int64_t		offset;		/*  from guest_time(), as set by the
+					    guest  */
+	int64_t		file_offset;	/*  ... as it is in the file  */
 	char		*nvram_file;
 	struct machine	*machine;
-	time_t		boot_time;	/*  host time at power-up  */
+	time_t		boot_time;	/*  guest_time() at power-up  */
 };
 
 static struct mk48txx_data *nvram_dev;
@@ -76,7 +79,11 @@ static void mk48txx_save(struct mk48txx_data *d)
 	if (f == NULL)
 		return;
 	fwrite(d->ram, 1, MK48TXX_LEN, f);
-	fprintf(f, "%lld\n", (long long) d->offset);
+	/*  (A clock which runs from a given date, see guest_time.c, leaves
+	    the one in the file as it is.)  */
+	if (!guest_time_is_set())
+		d->file_offset = d->offset;
+	fprintf(f, "%lld\n", (long long) d->file_offset);
 	fclose(f);
 }
 
@@ -94,28 +101,31 @@ static void mk48txx_load(struct mk48txx_data *d)
 	if (f == NULL)
 		return;
 	if (fread(d->ram, 1, MK48TXX_LEN, f) == MK48TXX_LEN &&
-	    fscanf(f, "%lld", &off) == 1)
-		d->offset = off;
+	    fscanf(f, "%lld", &off) == 1) {
+		d->file_offset = off;
+		if (!guest_time_is_set())
+			d->offset = off;
+	}
 	fclose(f);
 }
 
 
-/*  The host's time, or with an MVME187, the time at power-up plus the
+/*  guest_time(), or with an MVME187, the time at power-up plus the
     board's emulated time:  */
-static time_t host_now(struct mk48txx_data *d)
+static time_t clock_now(struct mk48txx_data *d)
 {
 	if (d->machine->md.mvme187 != NULL &&
 	    d->machine->machine_type == MACHINE_MVME88K)
 		return d->boot_time + (time_t) (dev_mvme187_time_us(
 		    d->machine->md.mvme187) / 1000000);
-	return time(NULL);
+	return guest_time();
 }
 
 
 /*  Copies the current time into the clock registers:  */
 static void mk48txx_update_regs(struct mk48txx_data *d)
 {
-	time_t t = host_now(d) + d->offset;
+	time_t t = clock_now(d) + d->offset;
 	struct tm *tmp = gmtime(&t);
 
 	d->ram[CLK + 1] = (d->ram[CLK + 1] & MK48TXX_SEC_STOP) |
@@ -143,7 +153,7 @@ static void mk48txx_set_time(struct mk48txx_data *d)
 	/*  Two-digit years: 70-99 are 19xx, the others 20xx.  */
 	tm.tm_year = year < 70 ? year + 100 : year;
 
-	d->offset = (int64_t) timegm(&tm) - (int64_t) host_now(d);
+	d->offset = (int64_t) timegm(&tm) - (int64_t) clock_now(d);
 	mk48txx_save(d);
 }
 
@@ -219,7 +229,7 @@ DEVINIT(mk48txx)
 	CHECK_ALLOCATION(d = (struct mk48txx_data *) malloc(sizeof(struct mk48txx_data)));
 	memset(d, 0, sizeof(struct mk48txx_data));
 	d->machine = devinit->machine;
-	d->boot_time = time(NULL);
+	d->boot_time = guest_time();
 
 	if (devinit->machine->nvram_filename != NULL &&
 	    devinit->machine->nvram_filename[0] && nvram_dev == NULL) {
