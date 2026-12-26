@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2 and X.5 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.16–X.18 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -490,6 +490,56 @@ and `div` with a negative operand don't raise the right exception.*
 - **Done when:** a test in `make check` fails before the change and passes after it;
   the OpenBSD guest gets past "starting network"; `make check` passes with the
   normal and the sanitizer build.
+
+### X.16 — PowerPC `fcmpu` NaN flag and `slw`/`srw`/`sraw` shift-count masking
+- **Scope:** found by `opcode-gym` (`testppc -C PPC750`, `macppc -e g4`):
+  - `fcmpu` (`src/cpus/cpu_ppc_instr.c:932–956`) sets `c = 1` when
+    `fra.nan | frb.nan`, then line 953 masks `((c & 0xe) << bf_shift)`, clearing
+    bit 0 (`CR[FU]`) so unordered NaN compares report `0` instead of `1`
+    (`fp.ieee.fcmpu.3`; also check `fcmpo`).
+  - `slw`, `sraw`, and `srw` (`src/cpus/cpu_ppc_instr.c:2040–2069`) mask the
+    shift amount with `& 31` instead of `& 63`. Per PowerPC PEM §8.2, shift
+    counts `32..63` (bit 26 set) must yield `0` (or `-1` for negative `sraw`,
+    updating `XER.CA` when any 1-bit is shifted out), and `srw` should shift a
+    32-bit unsigned value (compare `sld` at line 2043). Reproduced by
+    `int.shift.{slw,srw,sraw}.{4,5}`.
+- **May touch:** `src/cpus/cpu_ppc_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** unit tests that fail before the fix cover `fcmpu`/`fcmpo` with
+  NaN and `slw`/`srw`/`sraw` with shift counts `0`, `1`, `31`, `32`, `33`
+  (positive and negative, plus `XER.CA` for `sraw`); `make check` passes with
+  normal and sanitizer builds; `opcode-gym` `int.shift` and `fp.ieee` pass on
+  `testppc` and `macppc`; `test/boot.sh --all` passes.
+
+### X.17 — PowerPC `tw`/Program exception, 64-bit `addc`, and `PPC601` PVR
+- **Scope:** found by `opcode-gym` (`testppc` with `-C PPC750`, `-C PPC970`,
+  `-C PPC601`):
+  - `tw` (e.g. `tw 31, r0, r0`, opcode `0x7fe00008`, `trap.prog.tw.0`) and
+    unimplemented/illegal opcodes (`0x00000000`, `trap.prog.illegal.0`) drop
+    into the debugger instead of delivering Program exception `0x0700`
+    (`PPC_EXCEPTION_PRG` with appropriate `SRR1` trap/illegal bits).
+  - `PPC970` (64-bit mode) hits `[ cpu: Not yet for 64-bit mode ]` /
+    unimplemented on `addc` (`0x7c843014`) in `src/cpus/cpu_ppc_instr.c`.
+  - `PPC601` in `src/include/cpu_ppc.h:75` has `pvr = 0` instead of a valid
+    PPC601 PVR (`0x0001xxxx`, e.g. `0x00010001`), so `mfpvr` cannot detect
+    PPC601.
+- **May touch:** `src/cpus/cpu_ppc_instr.c`, `src/include/cpu_ppc.h`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** `tw`/`twi` and illegal opcodes raise `0x0700` cleanly (with
+  `SRR0`/`SRR1` per PEM §6.4.7), `addc` works in 64-bit mode, `PPC601` reports
+  `PVR >> 16 == 0x0001`, unit tests cover each fix, `make check` (normal +
+  sanitizers) and `test/boot.sh --all` pass.
+
+### X.18 — MC88110 `mulu.d` and `muls` instructions not decoded
+- **Scope:** found by `opcode-gym` (`testm88k -C 88110`: `int.88110.mulu_d`,
+  `int.88110.muls`). In `src/cpus/cpu_m88k_instr.c:2590–2665`, opcodes `0x6d`
+  (`mulu.d`) and `0x6e` (`muls`) are listed in the `r0` side-effect check at
+  lines 2660–2661, but have no decode cases in the `switch` above, causing
+  vector 5 (unimplemented opcode) traps on MC88110. Check the MC88110 User's
+  Manual for exact register-pair (`d`/`d+1`) and overflow semantics.
+- **May touch:** `src/cpus/cpu_m88k_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** `mulu.d` and `muls` execute on MC88110 (and still trap on
+  MC88100), covered by a unit test and `opcode-gym` `testm88k -C 88110` passing
+  all checks; `make check` (normal + sanitizers) and `test/boot.sh --all` pass.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
