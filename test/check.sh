@@ -579,6 +579,15 @@ else
 	fail "the same bootinfo in each run (pmax)" $OUT/log
 fi
 
+#  Long input at the prompt:
+printf "pc=0x${Z}ffffffff80011234\nquit\n" |
+    $TIMEOUT $GXEMUL $TESTMIPS $ELF > $OUT/log 2>&1
+if grep -x '0xffffffff80011234' $OUT/log > /dev/null; then
+	pass "long input at the prompt"
+else
+	fail "long input at the prompt" $OUT/log
+fi
+
 #  Settings which don't have a value:
 commands "settings without a value" testmips $ELF \
     'print verbose.x\nprint emul\nprint 0x1230+4' \
