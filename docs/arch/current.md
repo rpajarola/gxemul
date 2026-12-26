@@ -248,7 +248,8 @@ then `machine_run()` for each machine.
   `dev_luna88k`, `dev_dreamcast_rtc`, `dev_8253` (counter readback),
   `dev_rtc`, `dev_sgi_ip32`, `dev_vr41xx`, `dev_adb`, `dev_mvme187`,
   `lk201.c`, `dev_dp8573`, `dev_sgi_ip6` (8254 and refresh counter),
-  `dev_sgi_gr1` (vertical retrace), `dev_sgi_kbd`; flash/NVRAM write-back
+  `dev_sgi_gr1` (vertical retrace), `dev_sgi_kbd`, `dev_asc` (selection
+  timeout); flash/NVRAM write-back
   debounce via `time()` in `dev_avanti`, `dev_jensen`, `dev_mc146818`,
   `dev_dp8573`. Between two ticks, `dev_sgi_ip6`'s 8254 advances by CPU
   instruction count instead (`pit_advance()`).
