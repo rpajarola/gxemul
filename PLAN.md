@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.13 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.14 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -408,6 +408,7 @@ was tested.*
 - **Done when:** as for X.11, with tests in `make check`.
 
 ### X.13 — Small debugger and DECstation bugs
+*Done (PR #36).*
 - **Scope:** found while doing X.11 and X.12. Confirm each one first, then fix it:
   - `src/machines/machine_pmax.c`: the bootinfo struct isn't cleared, so bytes of
     the host's stack get into guest memory (0x8001fc20) and differ in each run
@@ -430,6 +431,27 @@ was tested.*
 - **May touch:** those files, `test/check.sh`, `test/unit/`.
 - **Done when:** as for X.11; two runs of the same DECstation boot have the same
   bootinfo in guest memory.
+
+### X.14 — A fixed guest date
+- **Why:** `decstation-osf1-1.0` passes or fails depending on the host's date and
+  time (see P0.3.<guest>), and boot tests should give the same result every day.
+- **Scope:** an option, on the command line and in `machine.json`, that sets the
+  date and time the guest's clock starts with. From there it runs on as it does
+  now. Without the option, nothing changes. All emulated clocks that read the
+  host's date have to use it: put this in one function instead of a change in
+  each device. `test/boot.sh` always sets it, to a date at which all guests pass;
+  a guest file can choose another. Then find out why OSF/1 1.0 fails at some
+  dates: is it a bug in the emulator or in the guest? Report the cause; fix it
+  only if it is a small change in a clock or timer device.
+- **Not:** virtual time (Phase 1), timers, or the speed of the clock.
+- **May touch:** the clock devices and other places that read the host's date,
+  `src/core/` (the option and the function), `src/include/`, `test/boot.sh`,
+  `test/check.sh`, `test/unit/`, `test/guests/README.md`,
+  `test/guests/decstation-osf1-1.0`, `doc/configfiles.html`, the man page.
+- **Done when:** a unit test covers the function; two runs with the option at
+  different host times show the same date in the guest; every guest passes 3
+  times with the fixed date while the host's clock is shifted; `make check`
+  passes with the normal and the sanitizer build.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
