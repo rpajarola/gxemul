@@ -871,6 +871,9 @@ abort();
 		}
 	}
 
+	/*  Don't let bytes of the host's stack into the guest's memory:  */
+	memset(&xx, 0, sizeof(xx));
+
 	xx.a.common.next = (char *)&xx.b - (char *)&xx;
 	xx.a.common.type = BTINFO_MAGIC;
 	xx.a.magic = BOOTINFO_MAGIC;

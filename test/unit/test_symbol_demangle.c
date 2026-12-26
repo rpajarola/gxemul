@@ -47,6 +47,18 @@ int main(void)
 	test("_ZN3abc5defghEc", "abc::defgh{char}");
 	test("_ZN1a2bcEjij", "a::bc{unsigned int,int,unsigned int}");
 
+	/*  Pointers and references, which belong to one argument only:  */
+	test("_ZN1aEPi", "a{int*}");
+	test("_ZN1aEPiPi", "a{int*,int*}");
+	test("_ZN1aEPPcicRlRl", "a{char**,int,char,long&,long&}");
+	test("_ZN1aEiPiiRi", "a{int,int*,int,int&}");
+	test("_ZN1aEPvi", "a{void*,int}");
+
+	/*  No name:  */
+	test("_ZNE", NULL);
+	test("_ZNEv", NULL);
+	test("_ZN0E", NULL);
+
 	/*  The name ends too early:  */
 	test("_ZN", NULL);
 	test("_ZN3", NULL);

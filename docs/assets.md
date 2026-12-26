@@ -364,6 +364,41 @@ first one: `test/guests/dec3000-osf1-1.2`.
 - Its `machine.json` and `run.sh` write to `rz26.img`, and connect to another
   host.
 
+### `decstation_5000_133_ultrix-4.5`
+
+Ultrix 4.5 (Rev. 47) on a DECstation 5000/133, host name `mipsu45`, installed with
+a framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-5000-133-ultrix-4.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_5000_133_ultrix-4.5/rz0.dsk` (rz0) | 4290478080 | `a173ba6d810e628e233322d1c1d4c6b01ab18bc649a661b177f8daaef8f77d1b` |
+| `disks/decstation_5000_133_ultrix-4.5/rz1.dsk` (rz1) | 1050255360 | `68d2c08e79b74ea5d1264baddaea85d984be67325332328ec707ae75a162f597` |
+| `disks/decstation_5000_133_ultrix-4.5/nvram.bin` (not used) | 50 | `b0fc3141cddcda75556a5a70ffc015712503ed8a9b7c9438d37d743e442321d0` |
+| `roms/decstation_5000_133/kn02_ba_5.7j.bin` | 262144 | `a18e530ebe26441e08dd139ce239ce3df2b4bb6538a52cd313d3bda9e67c3c01` |
+
+- **Installed:** base system, networking and NFS, X11/DECwindows and Motif,
+  development tools, DEC C and C++, manual pages, and unsupported software (68
+  subsets, listed by `/etc/setld -i`), and in `/usr/local` GNU tools, `bash`,
+  `gdb` and `ssh`. Both disks are needed: root is on `rz0a`, `/var` (a link to
+  `/usr/var`) on `rz0g`, and `/usr` on `rz1h` (the whole disk).
+- **Boot:** `boot 3/rz0/vmunix -a` boots multi-user; without `-a`, it gives a root
+  shell in single-user mode. The installed kernel works on the serial console too.
+  `/genvmunix` is only on `/usr`, where the PROM can't boot it from. But
+  `/etc/fstab` has `/var` before `/usr`, so `/var` isn't mounted, and the
+  multi-user boot ends in single-user mode, after `standard daemons:`. The guest
+  file changes the order, in the overlay; `mount -a` twice in single-user mode,
+  and then `exit`, works too.
+- `nvram.bin` has `boot=3/rz0/vmunix -a` and `haltaction=b`. The guest file starts
+  with an empty NVRAM, so that the PROM always stops at its prompt.
+- **Login:** the root password isn't known (it isn't empty). `/etc/ttys` has only
+  the login on the framebuffer; the guest file turns the one on the console on,
+  in the overlay.
+- **State:** shut down cleanly; the check of the file systems at boot finds
+  nothing to repair.
+- Its `machine.json` and `run.sh` are for another computer, write to the disks, and
+  connect to another host.
+
 ### `decstation_osf1-1.0`
 
 DEC OSF/1 V1.0 for MIPS on a DECstation 5000/200, host name `osf110s`, installed
@@ -431,6 +466,84 @@ directory have the same subsets. Boot suite guest:
   to repair. In single-user mode, `/sbin/bcheckrc` mounts the file systems
   writable.
 - Its `machine.json` and `run.sh` are for another computer and write to the disk.
+
+### `decstation_ultrix-3.1d`
+
+Ultrix V3.1D (Rev. 54) with Worksystem V2.2 on a DECstation 5000/200, host name
+`mipsu31d`, installed with a framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-ultrix-3.1d`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_ultrix-3.1d/rz0.dsk` (rz0) | 601374720 | `3a0a28a85929b80ab459262809400a031b610d11e74239679ed472ece8496153` |
+| `disks/decstation_ultrix-3.1d/nvram.bin` (not used) | 75 | `028fde98ce42c5f9d7d606804d634eeb26372aeb1db70ee2cc321ded01177fdf` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **Installed:** base system, networking and NFS, X11/DECwindows, development
+  tools, kernel configuration files, manual pages, document preparation, mail and
+  UUCP (`/etc/setld -i` lists the subsets). `/usr/local` has gcc 1.4.2, GNU make,
+  tar and gzip, and bash. Root is on `rz0a`, `/usr` on `rz0g`, `/home` on `rz0h`.
+  It has been used, and has user accounts.
+- **Boot:** `boot 5/rz0/vmunix` at the PROM's prompt gives a root shell in
+  single-user mode, on the serial console too; Ctrl-D there (not `exit`) goes on
+  to multi-user. `-a` boots multi-user directly. The directory's `nvram.bin`
+  makes the PROM do that by itself at power-on; with an empty NVRAM, it stops at
+  its prompt. Without the ROM of the SCSI controller, the PROM finds no disk.
+- **Network:** a fixed address, 10.3.0.99, with the gateway 10.3.0.1, set in
+  `/etc/rc.local`. It doesn't match the emulator's NAT.
+- **Login:** the root password isn't known (it isn't empty). `/etc/ttys` has only
+  the login on the framebuffer; the guest file turns the one on the console on,
+  in the overlay.
+- **State:** shut down cleanly. The file system check finds nothing to repair.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
+- The `.ufs` files in the directory are ULTRIX ConDist CDs (Oct 1993), not used by
+  the guest.
+
+### `decstation_ultrix-4.5`
+
+Ultrix V4.5 (Rev. 47) on a DECstation 5000/200, host name `mipsu45`, used with a
+framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-ultrix-4.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_ultrix-4.5/ultrix-4.5.img` (rz0) | 4290478080 | `0cc1a0f08e006bc516ba062019a13200cb3a6e80fe09691411e12289d3557b86` |
+| `disks/decstation_ultrix-4.5/ultrix-4.5-3min.img` (not used) | 4290478080 | `a48962de52c0fdad9c2b7ecae0e7521bc7b00b607fa1ab8d5e3a5c43339a925b` |
+| `disks/decstation_ultrix-4.5/nvram.bin` (not used) | 50 | `e19efcb681a47ea798023591291cc1c26acd3ec32010b1900851c13405f88740` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **Same files:** the disk and `nvram.bin` are identical to those in
+  `decstation_5000_240_ultrix-4.5`. `ultrix-4.5-3min.img` is another state of this
+  installation, used with a 5000/1xx (`gxemul-3min.ini`).
+- **Installed:** nearly everything: base system, networking and NFS,
+  X11/DECwindows and Motif, development tools, manual pages, document preparation,
+  and layered products (DEC C, C++, Fortran and Pascal, DECwrite, DECdesign, PHIGS,
+  ULTRIX/SQL, SoftPC, …; `/etc/setld -i` lists the subsets). `/usr/local` has GNU
+  tools (gcc, gdb, bash, make), Perl 5.004 and geomview. Root is on `rz0a`, `/usr`
+  on `rz0g`, `/var` on `rz0f`. It has been used, and has a user account.
+- **Boot:** `boot 5/rz0/vmunix` at the PROM's prompt gives a root shell in
+  single-user mode; `exit` there goes on to multi-user. `-a` boots multi-user
+  directly. With an empty NVRAM, the PROM stops at its prompt. With the directory's
+  `nvram.bin`, nothing more came on the serial console after the PROM's first
+  self-tests. Without the ROM of the SCSI controller, the PROM finds no disk.
+- **Network:** a fixed address, 10.3.0.99, set in `/etc/rc.local`. It doesn't match
+  the emulator's NAT. `/etc/fstab` has an NFS file system of the host `macbook`
+  (10.0.0.1), meant to be commented out: the boot doesn't mount it, but `mount -a`
+  by hand waits for it.
+- **Login:** the root password isn't known (it isn't empty). `/etc/ttys` has only
+  the login on the framebuffer; the guest file turns the one on the console on,
+  in the overlay.
+- **State:** shut down cleanly; `fsck -n` finds nothing to repair. But when the
+  guest's clock is earlier than the last write to the root file system
+  (Jan 1 2000, 02:06 MET), the check at a boot with `-a` "repairs" the root file
+  system and reboots. PROM emulation (`-e 3max -j vmunix`) sets the clock from the
+  host's, with the year 1999 in December 2026, so it did that then, and the
+  emulator ended.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
 
 ### `decstation_5000_240_ultrix-4.5`
 

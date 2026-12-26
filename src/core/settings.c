@@ -495,13 +495,15 @@ int settings_access(struct settings *settings, const char *fullname,
 
 	for (i=0; i<settings->n_settings; i++) {
 		size_t settings_name_len = strlen(settings->name[i]);
+		bool has_subsettings = settings->storage_type[i] ==
+		    SETTINGS_TYPE_SUBSETTINGS;
 
 		if (strncmp(fullname, settings->name[i],
 		    settings_name_len) != 0)
 			continue;
 
-		/*  Found the correct setting?  */
-		if (fullname[settings_name_len] == '\0') {
+		/*  Found the correct setting? (Subsettings have no value.)  */
+		if (fullname[settings_name_len] == '\0' && !has_subsettings) {
 			if (writeflag)
 				return settings_write(settings, i, valuep);
 			else
@@ -509,7 +511,7 @@ int settings_access(struct settings *settings, const char *fullname,
 		}
 
 		/*  Found a setting which has sub-settings?  */
-		if (fullname[settings_name_len] == '.') {
+		if (fullname[settings_name_len] == '.' && has_subsettings) {
 			/*  Recursive search:  */
 			return settings_access(
 			    (struct settings *)settings->ptr[i],

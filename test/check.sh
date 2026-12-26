@@ -79,17 +79,23 @@ fi
 #  Loader smoke tests:
 #
 #  smoke machine file commands expected...
+#  commands name machine files commands expected...
 #
 #  Loads a file, runs debugger commands, and checks that the output contains
 #  all of the expected strings.
 #
 smoke()
 {
-	name="load $(basename $2) ($1)"
-	machine=$1
-	file=$2
-	commands=$3
-	shift 3
+	commands "load $(basename $2) ($1)" "$@"
+}
+
+commands()
+{
+	name=$1
+	machine=$2
+	file=$3
+	commands=$4
+	shift 4
 
 	printf "$commands\nquit\n" |
 	    $TIMEOUT $GXEMUL -q -A -E $machine -V $file > $OUT/log 2>&1
@@ -285,12 +291,16 @@ refused_json "telnet ports" '"serial.telnet" must be false' \
     '"serial": { "telnet": true }'
 refused_json "devices" '"devices" must be empty' '"devices": [ "x" ]'
 
+refused_json "an empty date" '"boot.date" is empty' '"boot": { "date": "" }'
+refused_json "a date as a number" 'bad value of "boot.date"' \
+    '"boot": { "date": 2026 }'
+
 for a in d/disk.img b:d/disk.img t:d/disk.img ct:d/disk.img 0V:d/disk.img \
     'g16;63R:d/disk.img' 'o512R:d/disk.img' RV:d/disk.img; do
 	refused "disk $a" "disk \"$a\"" "MACHINE='-E testmips'" "DISKS='$a'"
 done
 for a in '-d d/disk.img' '-dd/disk.img' '-L tap0' '-x' '-X' '-ix' '-s v:x' \
-    '--config x' '-o --config' '--record x' '--vnc tcp:1' 'x.json'; do
+    '--config x' '-o --config' '--date' '-o --date' '--record x' '--vnc tcp:1' 'x.json'; do
 	refused "option $a" "\"" "MACHINE='-E testmips'" "EXTRA_FLAGS='$a'"
 done
 refused "a machine.json in ARGS" "use MACHINE_JSON" ARGS=d/x.json
@@ -340,6 +350,29 @@ boot $B/fake check-disks
 grep -F -e "-d 3Rg16;63;:$B/assets/d/disk.img -d 4tR:" $B/fake.args \
     > /dev/null || rc="$rc, wrong arguments"
 check_boot "runs with protected disks" 1 "exited prematurely" yes
+
+#  The guest always gets a date: the usual one, or its own.
+#
+#  has_date name expected-options: checks the result of boot
+has_date()
+{
+	[ "$(grep -o -e '--date [^ ]*' $B/fake.args)" = "$2" ] ||
+	    rc="$rc, wrong date"
+	check_boot "$1" 1 "exited prematurely" yes
+}
+
+echo 'MACHINE="-E testmips"' > $B/guests/check-date
+boot $B/fake check-date
+has_date "sets the usual date" "--date 2026-12-26T14:00:00"
+echo 'EXTRA_FLAGS="-M 64 --date 1995-02-03"' >> $B/guests/check-date
+boot $B/fake check-date
+has_date "keeps the date in EXTRA_FLAGS" "--date 1995-02-03"
+echo 'MACHINE_JSON=check-date.json' > $B/guests/check-date
+echo '{ "gxemul": 1, "boot": { "date": "1995-02-03" } }' > \
+    $B/guests/check-date.json
+boot $B/fake check-date
+grep -F '"date": "1995-02-03"' $B/fake.json > /dev/null || rc="$rc, no date"
+has_date "keeps the date in a machine.json" ""
 
 echo "ASSETS=d/missing" > $B/guests/check-missing
 boot $B/fake check-missing
@@ -481,7 +514,9 @@ ctl()
 	$TIMEOUT $GXEMUL --ctl unix:$OUT/sock --timeout 20 "$@" 2>&1
 }
 
-$TIMEOUT $GXEMUL $TESTMIPS --control unix:$OUT/sock $ELF \
+echo "ffffffff80012340 10 T short" > $OUT/symbols.txt
+echo "ffffffff80012350 10 T s$Z$Z" >> $OUT/symbols.txt
+$TIMEOUT $GXEMUL $TESTMIPS --control unix:$OUT/sock $ELF $OUT/symbols.txt \
     < /dev/null > $OUT/watch.log 2>&1 &
 i=0
 while [ ! -S $OUT/sock ] && [ $i -lt 20 ]; do
@@ -497,6 +532,8 @@ done
 	ctl trace_read
 	ctl raw "pc=$V"
 	ctl --wait continue
+	ctl disasm '{"addr":"0xffffffff80012344","count":1}'
+	ctl disasm '{"addr":"0xffffffff80012354","count":1}'
 	ctl raw "put w 0x${Z}ffffffff80010200, 0x${Z}12345678"
 	ctl quit
 } > $OUT/log
@@ -524,6 +561,14 @@ else
 	fail "long arguments (put)" $OUT/log
 fi
 
+#  The offset should be there once, also after a long name:
+if grep '"symbol":"short+0x4"' $OUT/log > /dev/null &&
+    grep "\"symbol\":\"s$Z$Z+0x4\"" $OUT/log > /dev/null; then
+	pass "symbols in disasm"
+else
+	fail "symbols in disasm" $OUT/log
+fi
+
 #  The longest boot path that fits before the arguments in the DECstation's
 #  argv, and one more character. ("6/tftp/" comes before the name.)
 PMAX="-q -A -E decstation -e 3max -V"
@@ -541,6 +586,105 @@ run "too long boot file name (pmax -j)" "name is too long (max 104 " \
     $PMAX -o -ARGS -j 0$NAME $ELF
 run "too long boot arguments (pmax -o)" "arguments are too long (max 1990 " \
     $PMAX -j k -o $(printf %01991d 0) $ELF
+
+#  The bootinfo of a DECstation should be the same in each run, without anything
+#  from the host after the "boot" string (which is followed by the next item):
+for a in 1 2; do
+	printf 'dump 0x8001fc00 0x8001fc80\nquit\n' |
+	    $TIMEOUT $GXEMUL $PMAX $ELF 2>&1 | grep '^0x8001fc' > $OUT/bootinfo$a
+done
+cat $OUT/bootinfo1 $OUT/bootinfo2 > $OUT/log
+if cmp $OUT/bootinfo1 $OUT/bootinfo2 >> $OUT/log 2>&1 &&
+    grep '^0x8001fc10  02000000 626f6f74 00000000 00000000 ' $OUT/bootinfo1 \
+    > /dev/null &&
+    [ $(grep -c '^0x8001fc[2-5]0  00000000 00000000 00000000 00000000 ' \
+    $OUT/bootinfo1) = 4 ] &&
+    grep '^0x8001fc60  00000000 00000000 03000000 00000000 ' $OUT/bootinfo1 \
+    > /dev/null; then
+	pass "the same bootinfo in each run (pmax)"
+else
+	fail "the same bootinfo in each run (pmax)" $OUT/log
+fi
+
+#  Long input at the prompt, and a long name of a subsystem:
+printf "pc=0x${Z}ffffffff80011234\nverbosity ${Z}x error\nquit\n" |
+    $TIMEOUT $GXEMUL $TESTMIPS $ELF > $OUT/log 2>&1
+if grep -x '0xffffffff80011234' $OUT/log > /dev/null; then
+	pass "long input at the prompt"
+else
+	fail "long input at the prompt" $OUT/log
+fi
+run "long subsystem name (verbosity)" "${Z}x   error" \
+    $TESTMIPS -c "verbosity ${Z}x error" $ELF
+
+#  A name which is both a register and a symbol:
+echo "ffffffff80012340 10 T sp" > $OUT/symbols.txt
+commands "both a register and a symbol" testmips "$ELF $OUT/symbols.txt" \
+    'print sp\nput w sp, 0\nput w 0xffffffff80011000, sp\nprint @sp\nprint #sp' \
+    'Multiple matches. Try prefixing with $, #, or @.' \
+    'for the address. Try prefixing with $, #, or @.' \
+    'for the data value. Try prefixing with $, #, or @.' \
+    '0xffffffff80012340' '0xffffffffa0007f00'
+
+#  Settings which don't have a value:
+commands "settings without a value" testmips $ELF \
+    'print verbose.x\nprint emul\nprint 0x1230+4' \
+    'No match.' '0x1234'
+
+#  Disassembly of branches backwards:
+commands "branches backwards (unassemble)" testmips $ELF \
+    "put w 0xffffffff80011000, 0x1500fffe
+put w 0xffffffff80011004, 0x0500fffe
+unassemble 0xffffffff80011000" \
+    '1500fffe    bne	zr,t0,0xffffffff80010ffc' \
+    '0500fffe    bltz	t0,0xffffffff80011000'
+
+#  The date that the guest's clock starts with. The PlayStation 2's is in RAM, as
+#  BCD numbers, and in Japanese time (9 hours later). The minutes and seconds
+#  aren't compared here. TZ is the host's time zone.
+#
+#  date_test name expected args...
+date_test()
+{
+	name=$1
+	expected=$2
+	shift 2
+
+	printf 'dump 0xa1fff010 0xa1fff020\nquit\n' |
+	    TZ=EST5EDT $TIMEOUT $GXEMUL -q -A -V "$@" > $OUT/log 2>&1
+	if grep "^0x00000000a1fff010  00....$expected 00000000 " $OUT/log \
+	    > /dev/null; then
+		pass "$name"
+	else
+		echo "(expected: $expected)" >> $OUT/log
+		fail "$name" $OUT/log
+	fi
+}
+
+#  (A machine.json is added to the list of recent machines in the home
+#  directory, which mustn't be the user's.)
+mkdir -p $OUT/home
+HOME=$(pwd)/$OUT/home
+XDG_CONFIG_HOME=$HOME/.config
+APPDATA=$HOME
+export HOME XDG_CONFIG_HOME APPDATA
+
+PS2="-E playstation2"
+date_test "date (--date)" "05 00040295" $PS2 --date 1995-02-03T20:05:06 $ELF
+date_test "date without a time (--date)" "09 00290200" \
+    $PS2 --date 2000-02-29 $ELF
+cat > $OUT/date.json << EOF
+{ "gxemul": 1, "machine": { "type": "playstation2" },
+  "boot": { "load": [ "$(pwd)/$ELF" ], "date": "1995-02-03T20:05" } }
+EOF
+date_test "date in a machine.json" "05 00040295" $OUT/date.json
+date_test "--date comes before the one in a machine.json" "09 00290200" \
+    --date 2000-02-29 $OUT/date.json
+run "invalid date (--date)" '"2026-02-29" isn'"'"'t valid' \
+    $TESTMIPS --date 2026-02-29 $ELF
+sed 's/1995-02-03T/1995-02-30T/' $OUT/date.json > $OUT/baddate.json
+run "invalid date in a machine.json" '"1995-02-30T20:05" isn'"'"'t valid' \
+    -q -A -V --control unix:$OUT/sock2 $OUT/baddate.json
 
 #  The MCP client should be told why there is no connection:
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' |

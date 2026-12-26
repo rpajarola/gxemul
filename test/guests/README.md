@@ -47,6 +47,17 @@ originals, and some connect to other hosts.
   to be left out of `"slots"`.
 - Only the keys in `test/boot.sh` are allowed, each once, and strings can't have backslashes.
 
+### The Date
+
+The guest's clock starts with the same date in each run, 2026-12-26 14:00:00 UTC (`GUEST_DATE` in
+`test/boot.sh`), and runs on from there, so the result doesn't depend on the host's clock. A guest
+which needs another date sets it with `--date` in `EXTRA_FLAGS`, or with `"date"` in the `"boot"` part of its
+JSON file (in the same format, e.g. `"2026-12-26T14:00:00"`).
+
+The date must be one at which all guests pass. `decstation-osf1-1.0` passes only at about half of all times
+(a bug in its kernel, see there); the usual date is 11 minutes after the start of a good period of 36
+minutes. Before changing it, check a new date with that guest.
+
 ### Step Commands
 
 The step commands define the interaction between the test harness and the guest serial console:

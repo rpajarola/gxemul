@@ -700,7 +700,7 @@ static void debugger_cmd_print(struct machine *m, char *args)
 		printf("No match.\n");
 		break;
 	case PARSE_MULTIPLE:
-		printf("Multiple matches. Try prefixing with %%, $, or @.\n");
+		printf("Multiple matches. Try prefixing with $, #, or @.\n");
 		break;
 	case PARSE_SETTINGS:
 		printf("%s = 0x%" PRIx64"\n", args, (uint64_t)tmp);
@@ -784,7 +784,7 @@ static void put(struct machine *m, char *copy)
 		return;
 	case PARSE_MULTIPLE:
 		printf("Multiple matches for the address."
-		    " Try prefixing with %%, $, or @.\n");
+		    " Try prefixing with $, #, or @.\n");
 		return;
 	case PARSE_SETTINGS:
 	case PARSE_SYMBOL:
@@ -802,7 +802,7 @@ static void put(struct machine *m, char *copy)
 		return;
 	case PARSE_MULTIPLE:
 		printf("Multiple matches for the data value."
-		    " Try prefixing with %%, $, or @.\n");
+		    " Try prefixing with $, #, or @.\n");
 		return;
 	case PARSE_SETTINGS:
 	case PARSE_SYMBOL:
@@ -1310,18 +1310,17 @@ static void debugger_cmd_verbosity(struct machine *m, char *args)
 	while (*n && *n != ' ')
 		n++;
 
-	char subsys_buf[100];
-	size_t len = n - subsystem;
-	if (len >= sizeof(subsys_buf))
-		len = sizeof(subsys_buf) - 1;
-	memcpy(subsys_buf, subsystem, len);
-	subsys_buf[len] = '\0';
+	/*  (A copy, because args is also the line in the command history.)  */
+	char *subsys_name;
+	CHECK_ALLOCATION(subsys_name = strdup(subsystem));
+	subsys_name[n - subsystem] = '\0';
 
 	while (*n == ' ')
 		n++;
 
 	if (*n == '\0') {
-		debugmsg_print_settings(subsys_buf);
+		debugmsg_print_settings(subsys_name);
+		free(subsys_name);
 		return;
 	}
 
@@ -1331,7 +1330,8 @@ static void debugger_cmd_verbosity(struct machine *m, char *args)
 		end++;
 	*end = '\0';
 
-	debugmsg_change_settings(subsys_buf, level_str);
+	debugmsg_change_settings(subsys_name, level_str);
+	free(subsys_name);
 }
 
 
