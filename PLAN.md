@@ -150,7 +150,7 @@ ended before printing the text.*
 
 ### P0.3.<guest> — One guest definition per job (after P0.3.0)
 *Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
-`decstation-osf1-1.0` (PR #33).*
+`decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34).*
 - **Hints:** a system installed with a framebuffer may need its generic kernel
   (the installed Ultrix kernel on the 5000/240 hangs without one; the cause isn't
   known) and a console login turned on in the overlay. `decstation_ultrix-4.5`
