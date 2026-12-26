@@ -76,12 +76,20 @@ static char *symbol_demangle_cplusplus_nested(const char *name)
 		if (*name == '0') {
 			name ++;
 		} else {
-			while (isdigit((int)*name)) {
+			while (isdigit((unsigned char)*name)) {
 				len *= 10;
 				len += (*name - '0');
 				name ++;
+
+				/*  Too long (and don't let len overflow):  */
+				if (len > MAXLEN)
+					goto fail;
 			}
 		}
+
+		/*  The name may be shorter than its length says:  */
+		if (strnlen(name, len) < len)
+			goto fail;
 
 		/*  Add ::  */
 		if (!first)
