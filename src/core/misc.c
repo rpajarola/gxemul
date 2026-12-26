@@ -244,33 +244,51 @@ int mymkstemp(char *templ)
 }
 
 
-#ifdef USE_STRLCPY_REPLACEMENTS
 /*
  *  mystrlcpy():
  *
- *  Quick hack strlcpy() replacement for systems that lack that function.
- *  NOTE: No length checking is done.
+ *  strlcpy() replacement for systems that lack that function (see configure).
+ *  It is always compiled, so that the unit test runs on all systems.
+ *
+ *  Copies as much of src as fits in size bytes including the terminating NUL,
+ *  which is always written unless size is 0. Returns the length of src; the
+ *  copy was truncated if that is >= size.
  */
 size_t mystrlcpy(char *dst, const char *src, size_t size)
 {
-	strcpy(dst, src);
-	return strlen(src);
+	size_t src_len = strlen(src);
+
+	if (size > 0) {
+		size_t n = src_len < size ? src_len : size - 1;
+
+		memcpy(dst, src, n);
+		dst[n] = '\0';
+	}
+
+	return src_len;
 }
 
 
 /*
  *  mystrlcat():
  *
- *  Quick hack strlcat() replacement for systems that lack that function.
- *  NOTE: No length checking is done.
+ *  strlcat() replacement for systems that lack that function. As above, always
+ *  compiled.
+ *
+ *  Appends as much of src as fits, when size is the size of the whole dst
+ *  buffer. Returns the length of the string it tried to make; the result was
+ *  truncated if that is >= size. If there is no NUL within the first size
+ *  bytes of dst, nothing is written, and the length of dst counts as size.
  */
 size_t mystrlcat(char *dst, const char *src, size_t size)
 {
-	size_t orig_dst_len = strlen(dst);
-	strcat(dst, src);
-	return strlen(src) + orig_dst_len;
+	size_t dst_len = 0;
+
+	while (dst_len < size && dst[dst_len] != '\0')
+		dst_len ++;
+
+	return dst_len + mystrlcpy(dst + dst_len, src, size - dst_len);
 }
-#endif
 
 
 /*
