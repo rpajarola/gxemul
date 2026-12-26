@@ -119,18 +119,55 @@ guest per job. P0.1, P0.7, X.1, X.2, X.5, X.9 and X.10 can run at any time.
   skipped (exit 77) when it isn't; a guest with a wrong expected string fails
   within its timeout and leaves a log; `--all` prints the summary.
 
-### P0.3.<guest> — One guest definition per job (after P0.2)
-- **Scope:** one file `test/guests/<machine>-<os>-<version>` for one guest that
-  boots today, with milestones from power-on to `login:` (or the furthest point
-  that works now, with the failure written down in the file). Add the guest's
-  assets (names + SHA-256, where to get them) to `docs/assets.md`.
-- **Starting candidates** (from the old `test/*.expect` scripts and `doc/`):
-  NetBSD/pmax R3000 and R4400, NetBSD/arc, NetBSD/hpcmips, OpenBSD/landisk,
-  OpenBSD/mvme88k, OpenBSD/luna88k, and the DEC 3000 / Jensen / Avanti guests
-  described in `doc/*-plan.md`. One guest per job.
-- **May touch:** the one guest file, `docs/assets.md`.
+### P0.3.0 — Safe `machine.json` guests in the harness (before P0.3.<guest>)
+- **Why:** most installed guests in `$GXEMUL_ASSETS/disks/` need a `machine.json`
+  (ROM, NVRAM, option cards). `test/boot.sh` passes such a file on as it is, and
+  only protects the disks in `DISKS`. The files next to the disks open disks and
+  `nvram.bin` writable, have absolute paths from another computer, and some
+  connect to a real host over L2TP or forward fixed host ports.
+- **Scope:** guests get their own JSON file, kept in the repo next to the guest
+  file (`test/guests/<guest>.json`), in which file names are relative to
+  `$GXEMUL_ASSETS`. For each run, `test/boot.sh` makes a private temporary
+  directory, puts a copy of the JSON there with the paths filled in, copies the
+  seed NVRAM (if the guest has one) there, runs the emulator with that, and
+  removes the directory afterwards. It refuses to start (exit 1, clear message)
+  if a disk or tape is neither `"overlay": true` nor `"readonly": true`, if the
+  NVRAM isn't the private copy, if the network is anything but NAT without
+  forwards or off, or if a disk in `DISKS` has no `R`, `r` or `c` prefix that
+  really protects it. `--all` ignores `.json` files, and fails if it finds no
+  guest files. Two runs at the same time don't disturb each other. On a failed
+  step, the output of the control client is in the log.
+- **May touch:** `test/boot.sh`, `test/guests/README.md`,
+  `test/guests/decstation-5000-240-ultrix-4.5` and its `.json` (as the example),
+  `test/check.sh` (tests of the refusals, without assets), `docs/assets.md`.
+- **Not:** the emulator source, Python or other new dependencies.
+- **Done when:** the Ultrix guest boots to `login:` 3 times in a row, headless on
+  the serial console; the SHA-256 of its disk, ROM and NVRAM files are the same
+  before and after, also after a run that is killed; each refusal is tested in
+  `make check`; `decstation-4.4bsd` still passes.
+
+### P0.3.<guest> — One guest definition per job (after P0.3.0)
+- **Scope:** one guest file `test/guests/<machine>-<os>-<version>` (plus its
+  `.json` if it needs one) for one guest that boots today, with milestones from
+  power-on to `login:`, or the furthest point that works now, with the failure
+  written down in the file. Serial console, no framebuffer. Update the guest's
+  entry in `docs/assets.md` (what is installed, login, how it boots, SHA-256).
+  If a disk wasn't shut down cleanly, the file system check at boot is part of
+  the milestones; don't repair the original.
+- **Installed guests to do** (dirs under `$GXEMUL_ASSETS/disks/`):
+  `decstation_ultrix-4.5` (5000/200), `decstation_5000_133_ultrix-4.5`,
+  `decstation_ultrix-3.1d`, `decstation_osf1-1.0`, `decstation_osf1-2.0`,
+  `decstation_sprite`, `axp_dec3000_osf1-1.2`, `axp_dec3000_vms-1.0`,
+  `m88k_mvme187_openbsd-5.5`, `m88k_mvme187_sysvr3.2`, `m88k_mvme187_sysvr4`,
+  `sgi_ip6_irix-4.0.5`. `axp_jensen_nt-3.1` has no text console once Windows NT
+  runs; its milestones end where the firmware output does.
+- **Later** (no installed disk yet, see `docs/assets.md`): NetBSD/pmax R3000 and
+  R4400, NetBSD/arc, NetBSD/hpcmips, OpenBSD/landisk, OpenBSD/mvme88k,
+  OpenBSD/luna88k; install media boots to the installer prompt are fine.
+- **May touch:** the one guest file and its `.json`, its entry in `docs/assets.md`.
 - **Done when:** `test/boot.sh test/guests/<file>` passes 3 runs in a row on
-  the agent's machine (with the asset present), and skips cleanly without it.
+  the agent's machine (with the asset present), skips cleanly without it, and
+  leaves the SHA-256 of the assets unchanged.
 
 ### P0.4 — `make check`
 - **Scope:** a `check` target in `Makefile.skel` that builds and runs fast tests
