@@ -2071,8 +2071,19 @@ X(extsw) {
 #endif
 }
 DOT2(extsw)
-X(slw) {	reg(ic->arg[2]) = (uint64_t)reg(ic->arg[0])
-		    << (reg(ic->arg[1]) & 31); }
+
+/*
+ *  The word shifts use the low 6 bits of rB as the shift count, so that all bits
+ *  can be shifted out. On 64-bit CPUs, slw and srw clear the high 32 bits of ra,
+ *  and sraw fills them with the sign bit. (PowerPC Programming Environments
+ *  Manual, chapter 8.)
+ */
+X(slw)
+{
+	uint32_t tmp = reg(ic->arg[0]);
+	int sh = reg(ic->arg[1]) & 63;
+	reg(ic->arg[2]) = sh >= 32 ? 0 : (uint32_t)(tmp << sh);
+}
 DOT2(slw)
 X(sld) {int sa = reg(ic->arg[1]) & 127;
 	if (sa >= 64)	reg(ic->arg[2]) = 0;
@@ -2080,26 +2091,26 @@ X(sld) {int sa = reg(ic->arg[1]) & 127;
 DOT2(sld)
 X(sraw)
 {
-	uint32_t tmp = reg(ic->arg[0]);
-	int i = 0, j = 0, sh = reg(ic->arg[1]) & 31;
+	int32_t tmp = reg(ic->arg[0]);
+	int sh = reg(ic->arg[1]) & 63;
+
+	/*  Shifting by 31 leaves only sign bits; with a larger count, the sign
+	    bit is shifted out too.  */
+	int ca = tmp < 0 && (sh >= 32 ||
+	    ((uint32_t)tmp & (((uint32_t)1 << sh) - 1)) != 0);
 
 	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (tmp & 0x80000000)
-		i = 1;
-	while (sh-- > 0) {
-		if (tmp & 1)
-			j ++;
-		tmp >>= 1;
-		if (tmp & 0x40000000)
-			tmp |= 0x80000000;
-	}
-	if (i && j>0)
+	if (ca)
 		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (int64_t)(int32_t)tmp;
+	reg(ic->arg[2]) = (int64_t)(tmp >> (sh >= 32 ? 31 : sh));
 }
 DOT2(sraw)
-X(srw) {	reg(ic->arg[2]) = (uint64_t)reg(ic->arg[0])
-		    >> (reg(ic->arg[1]) & 31); }
+X(srw)
+{
+	uint32_t tmp = reg(ic->arg[0]);
+	int sh = reg(ic->arg[1]) & 63;
+	reg(ic->arg[2]) = sh >= 32 ? 0 : tmp >> sh;
+}
 DOT2(srw)
 X(and) {	reg(ic->arg[2]) = reg(ic->arg[0]) & reg(ic->arg[1]); }
 DOT2(and)

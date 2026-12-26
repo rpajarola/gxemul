@@ -16,6 +16,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
+#include "thirdparty/ppc_spr.h"
 #include "settings.h"
 #include "timer.h"
 
