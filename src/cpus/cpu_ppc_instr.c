@@ -181,7 +181,39 @@ X(andi_dot)
 
 
 /*
+ *  Add two values and a carry bit, and set XER[CA] to the carry out.
+ *
+ *  All the instructions that set the carry, except shifts, are such a sum: to
+ *  subtract is to add the complement, plus 1. A 64-bit CPU in 32-bit mode has a
+ *  64-bit result too, but the carry is that out of the low 32 bits. (PowerPC
+ *  Programming Environments Manual, 64-bit edition, 4.2.1.1.)
+ *
+ *  arg[2] = pointer to destination register
+ */
+static void instr(add_carrying)(struct cpu *cpu, struct ppc_instr_call *ic,
+	MODE_uint_t a, MODE_uint_t b, int carry_in)
+{
+	MODE_uint_t sum = a + b + carry_in;
+
+	reg(ic->arg[2]) = sum;
+
+#ifndef MODE32
+	if (!(cpu->cd.ppc.msr & PPC_MSR_SF)) {
+		a = (uint32_t)a;
+		sum = (uint32_t)sum;
+	}
+#endif
+	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
+	if (sum < a || (carry_in && sum == a))
+		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
+}
+
+#define	PPC_CARRY_IN ((cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA) != 0)
+
+
+/*
  *  addic:  Add immediate, Carry.
+ *  subfic:  Subtract from immediate, Carry.
  *
  *  arg[0] = pointer to source register
  *  arg[1] = immediate value (int32_t or larger)
@@ -189,52 +221,12 @@ X(andi_dot)
  */
 X(addic)
 {
-	/*  TODO/NOTE: Only for 32-bit mode, so far!  */
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp2 += (uint32_t)ic->arg[1];
-	if ((tmp2 >> 32) != (tmp >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp2;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), (int32_t)ic->arg[1], 0);
 }
-
-
-/*
- *  subfic:  Subtract from immediate, Carry.
- *
- *  arg[0] = pointer to source uint64_t
- *  arg[1] = immediate value (int32_t or larger)
- *  arg[2] = pointer to destination uint64_t
- */
+DOT2(addic)
 X(subfic)
 {
-	MODE_uint_t tmp = (int64_t)(int32_t)ic->arg[1];
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (tmp >= reg(ic->arg[0]))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = tmp - reg(ic->arg[0]);
-}
-
-
-/*
- *  addic_dot:  Add immediate, Carry.
- *
- *  arg[0] = pointer to source uint64_t
- *  arg[1] = immediate value (int32_t or larger)
- *  arg[2] = pointer to destination uint64_t
- */
-X(addic_dot)
-{
-	/*  TODO/NOTE: Only for 32-bit mode, so far!  */
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp2 += (uint32_t)ic->arg[1];
-	if ((tmp2 >> 32) != (tmp >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp2;
-	update_cr0(cpu, (uint32_t)tmp2);
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), (int32_t)ic->arg[1], 1);
 }
 
 
@@ -2271,74 +2263,31 @@ DOT2(add)
 
 
 /*
- *  addc:  Add carrying.
+ *  addc, adde, addme, addze:  Add carrying, extended, to -1, and to zero.
  *
  *  arg[0] = pointer to source register ra
- *  arg[1] = pointer to source register rb
+ *  arg[1] = pointer to source register rb (addc and adde)
  *  arg[2] = pointer to destination register rt
  */
 X(addc)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp += (uint32_t)reg(ic->arg[1]);
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), reg(ic->arg[1]), 0);
 }
-
-
-/*
- *  adde:  Add extended, etc.
- *
- *  arg[0] = pointer to source register ra
- *  arg[1] = pointer to source register rb
- *  arg[2] = pointer to destination register rt
- */
+DOT2(addc)
 X(adde)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp += (uint32_t)reg(ic->arg[1]);
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), reg(ic->arg[1]),
+	    PPC_CARRY_IN);
 }
 DOT2(adde)
 X(addme)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	tmp += 0xffffffffULL;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), -1, PPC_CARRY_IN);
 }
 DOT2(addme)
 X(addze)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), 0, PPC_CARRY_IN);
 }
 DOT2(addze)
 
@@ -2357,54 +2306,23 @@ X(subf)
 DOT2(subf)
 X(subfc)
 {
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (reg(ic->arg[1]) >= reg(ic->arg[0]))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = reg(ic->arg[1]) - reg(ic->arg[0]);
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), reg(ic->arg[1]), 1);
 }
 DOT2(subfc)
 X(subfe)
 {
-	int old_ca = (cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA)? 1 : 0;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (reg(ic->arg[1]) == reg(ic->arg[0])) {
-		if (old_ca)
-			cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	} else if (reg(ic->arg[1]) >= reg(ic->arg[0]))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-
-	/*
-	 *  TODO: The register value calculation should be correct,
-	 *  but the CA bit calculation above is probably not.
-	 */
-
-	reg(ic->arg[2]) = reg(ic->arg[1]) - reg(ic->arg[0]) - (old_ca? 0 : 1);
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), reg(ic->arg[1]),
+	    PPC_CARRY_IN);
 }
 DOT2(subfe)
 X(subfme)
 {
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)(~reg(ic->arg[0]));
-	tmp += 0xffffffffULL;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != 0)
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), -1, PPC_CARRY_IN);
 }
 DOT2(subfme)
 X(subfze)
 {
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)(~reg(ic->arg[0]));
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), 0, PPC_CARRY_IN);
 }
 DOT2(subfze)
 
@@ -2974,7 +2892,7 @@ X(to_be_translated)
 	unsigned char *page;
 	unsigned char ib[4];
 	int main_opcode, rt, rs, ra, rb, rc, aa_bit, l_bit, lk_bit, spr, sh,
-	    xo, imm, load, size, update, zero, bf, bo, bi, bh, oe_bit, n64=0,
+	    xo, imm, load, size, update, zero, bf, bo, bi, bh, oe_bit,
 	    bfa, fp, byterev, nb, mb, me;
 	void (*samepage_function)(struct cpu *, struct ppc_instr_call *);
 	void (*rc_f)(struct cpu *, struct ppc_instr_call *);
@@ -3110,11 +3028,6 @@ X(to_be_translated)
 
 	case PPC_HI6_ADDIC:
 	case PPC_HI6_ADDIC_DOT:
-		if (cpu->cd.ppc.bits == 64) {
-			if (!cpu->translation_readahead)
-				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "addic for 64-bit: TODO\n");
-			goto bad;
-		}
 		rt = (iword >> 21) & 31;
 		ra = (iword >> 16) & 31;
 		imm = (int16_t)(iword & 0xffff);
@@ -3979,23 +3892,25 @@ X(to_be_translated)
 			case PPC_31_MULLW:  ic->f = instr(mullw); break;
 			case PPC_31_MULHW:  ic->f = instr(mulhw); break;
 			case PPC_31_MULHWU: ic->f = instr(mulhwu); break;
-			case PPC_31_DIVW:   ic->f = instr(divw); n64=1; break;
-			case PPC_31_DIVWU:  ic->f = instr(divwu); n64=1; break;
+			case PPC_31_DIVW:   ic->f = instr(divw); break;
+			case PPC_31_DIVWU:  ic->f = instr(divwu); break;
 			case PPC_31_ADD:    ic->f = instr(add); break;
-			case PPC_31_ADDC:   ic->f = instr(addc); n64=1; break;
-			case PPC_31_ADDE:   ic->f = instr(adde); n64=1; break;
-			case PPC_31_ADDME:  ic->f = instr(addme); n64=1; break;
-			case PPC_31_ADDZE:  ic->f = instr(addze); n64=1; break;
+			case PPC_31_ADDC:   ic->f = instr(addc); break;
+			case PPC_31_ADDE:   ic->f = instr(adde); break;
+			case PPC_31_ADDME:  ic->f = instr(addme); break;
+			case PPC_31_ADDZE:  ic->f = instr(addze); break;
 			case PPC_31_SUBF:   ic->f = instr(subf); break;
 			case PPC_31_SUBFC:  ic->f = instr(subfc); break;
-			case PPC_31_SUBFE:  ic->f = instr(subfe); n64=1; break;
-			case PPC_31_SUBFME: ic->f = instr(subfme); n64=1; break;
-			case PPC_31_SUBFZE: ic->f = instr(subfze); n64=1;break;
+			case PPC_31_SUBFE:  ic->f = instr(subfe); break;
+			case PPC_31_SUBFME: ic->f = instr(subfme); break;
+			case PPC_31_SUBFZE: ic->f = instr(subfze); break;
 			}
 			if (rc) {
 				switch (xo) {
 				case PPC_31_ADD:
 					ic->f = instr(add_dot); break;
+				case PPC_31_ADDC:
+					ic->f = instr(addc_dot); break;
 				case PPC_31_ADDE:
 					ic->f = instr(adde_dot); break;
 				case PPC_31_ADDME:
@@ -4031,11 +3946,6 @@ X(to_be_translated)
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
-			if (cpu->cd.ppc.bits == 64 && n64) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Not yet for 64-bit mode\n");
-				goto bad;
-			}
 			break;
 
 		case PPC_31_LVX:

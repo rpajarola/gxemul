@@ -1,6 +1,7 @@
 /*
  *  Unit test of the results and flags of some PowerPC instructions
- *  (src/cpus/cpu_ppc_instr.c): fcmpu and fcmpo, and shifts.
+ *  (src/cpus/cpu_ppc_instr.c): fcmpu and fcmpo, shifts, and those which add
+ *  or subtract with carry.
  *
  *  Small programs are run on emulated 32-bit and 64-bit CPUs. Each program, and
  *  each exception vector, ends with a branch to itself.
@@ -278,6 +279,135 @@ static void test_all_shifts(void)
 }
 
 
+/*
+ *  Instructions which set the carry: each is the sum of two values, and of the
+ *  old carry or a constant (64-bit edition, 4.2.1.1).
+ */
+#define	IMM		-1	/*  xo of those with an immediate value  */
+
+enum { REG_B, MINUS_1, ZERO };
+
+static const struct carry_test {
+	const char	*name;
+	int		opcode;
+	int		xo;
+	int		rc;
+	int		complement;	/*  of rA  */
+	int		b;
+	int		carry_in;	/*  0, 1, or -1 for the old carry  */
+} carry_tests[] = {
+	{ "addic",   12, IMM, 0, 0, REG_B, 0 },
+	{ "addic.",  13, IMM, 1, 0, REG_B, 0 },
+	{ "subfic",   8, IMM, 0, 1, REG_B, 1 },
+	{ "addc",    31,  10, 0, 0, REG_B, 0 },
+	{ "addc.",   31,  10, 1, 0, REG_B, 0 },
+	{ "adde",    31, 138, 0, 0, REG_B, -1 },
+	{ "adde.",   31, 138, 1, 0, REG_B, -1 },
+	{ "addme",   31, 234, 0, 0, MINUS_1, -1 },
+	{ "addme.",  31, 234, 1, 0, MINUS_1, -1 },
+	{ "addze",   31, 202, 0, 0, ZERO, -1 },
+	{ "addze.",  31, 202, 1, 0, ZERO, -1 },
+	{ "subfc",   31,   8, 0, 1, REG_B, 1 },
+	{ "subfc.",  31,   8, 1, 1, REG_B, 1 },
+	{ "subfe",   31, 136, 0, 1, REG_B, -1 },
+	{ "subfe.",  31, 136, 1, 1, REG_B, -1 },
+	{ "subfme",  31, 232, 0, 1, MINUS_1, -1 },
+	{ "subfme.", 31, 232, 1, 1, MINUS_1, -1 },
+	{ "subfze",  31, 200, 0, 1, ZERO, -1 },
+	{ "subfze.", 31, 200, 1, 1, ZERO, -1 },
+};
+
+
+static void test_carry(const struct carry_test *t, uint64_t a, uint64_t b,
+	uint32_t old_xer, uint64_t msr)
+{
+	uint32_t iword = ((uint32_t) t->opcode << 26) | (RD << 21) | (RA << 16);
+	uint64_t x = t->complement ? ~a : a, y, lo, hi;
+	int c = t->carry_in, carry, failed = unit_n_failed;
+
+	if (t->xo == IMM) {
+		iword |= b & 0xffff;
+		b = (int64_t)(int16_t) b;
+	} else
+		iword |= (t->b == REG_B ? RB << 11 : 0) | (t->xo << 1) | t->rc;
+
+	y = t->b == REG_B ? b : t->b == ZERO ? 0 : ~(uint64_t) 0;
+	if (c < 0)
+		c = (old_xer & XER_CA) != 0;
+
+	/*  Add the halves, to get the carry out of both:  */
+	lo = (uint64_t)(uint32_t) x + (uint32_t) y + c;
+	hi = (x >> 32) + (y >> 32) + (lo >> 32);
+	carry = !cpu->is_32bit && msr & PPC_MSR_SF ? hi >> 32 : lo >> 32;
+
+	run_integer(iword, a, b, old_xer, msr);
+	check_integer(hi << 32 | (uint32_t) lo,
+	    (old_xer & XER_SO) | (carry ? XER_CA : 0), t->rc);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s 0x%" PRIx64 ", 0x%" PRIx64 " (xer 0x%x, "
+		    "msr 0x%" PRIx64 ")\n", cpu->name, t->name, a, b,
+		    (int) old_xer, msr);
+}
+
+
+static void test_all_carry(void)
+{
+	static const uint64_t values[] = {
+		0, 1, 2, 0x7fff, 0x8000, 0x7fffffff, 0x80000000, 0xfffffffe,
+		0xffffffff, 0x100000000ULL, 0x100000001ULL, 0x1ffffffffULL,
+		0x7fffffffffffffffULL, 0x8000000000000000ULL,
+		0xffffffff00000000ULL, 0xffffffff80000000ULL,
+		0xfffffffffffffffeULL, 0xffffffffffffffffULL };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i, j;
+	int k;
+
+	for (i = 0; i < sizeof(carry_tests) / sizeof(carry_tests[0]); i++) {
+		const struct carry_test *t = &carry_tests[i];
+		int failed = unit_n_failed;
+
+		/*  All pairs of values, with each combination of k's bits:  */
+		for (j = 0; j < n * n && unit_n_failed == failed; j++)
+			for (k = 0; k < 8 && unit_n_failed == failed; k++) {
+				uint32_t xer = (k & 1 ? XER_SO : 0) |
+				    (k & 2 ? XER_CA : 0);
+				uint64_t msr = k & 4 ? PPC_MSR_SF : 0;
+
+				if (cpu->is_32bit && msr != 0)
+					continue;
+
+				/*  TODO: In 32-bit mode, a 64-bit CPU should
+				    compare only the low half of the result with
+				    zero, but update_cr0() doesn't, so CR0 isn't
+				    tested there.  */
+				if (!cpu->is_32bit && msr == 0 && t->rc)
+					continue;
+
+				test_carry(t, values[j / n], values[j % n],
+				    xer, msr);
+			}
+	}
+}
+
+
+/*  divw and divwu use only the low halves. The high half of the result, and thus
+    CR0 on a 64-bit CPU, is undefined.  */
+static void test_divide_word(void)
+{
+	run_integer(0x7c0003d6 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0x12345678ffffff9cULL, 0xffffffff00000007ULL, XER_CA, PPC_MSR_SF);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], (uint32_t) -14);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], XER_CA);
+
+	run_integer(0x7c000396 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0x12345678ffffff9cULL, 0xffffffff00000007ULL, 0, PPC_MSR_SF);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], 0xffffff9cU / 7);
+}
+
+
 int main(void)
 {
 	static const char *cpus[] = { "PPC601", "PPC750", "PPC970" };
@@ -291,6 +421,8 @@ int main(void)
 
 		test_all_fcmp();
 		test_all_shifts();
+		test_all_carry();
+		test_divide_word();
 	}
 
 	return unit_result();
