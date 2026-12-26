@@ -36,6 +36,9 @@
 
 #include "float_emul.h"
 
+/*  Opcodes which aren't in opcodes_ppc.h:  */
+#define	PPC_63_FCMPO		32
+
 
 #define DOT0(n) X(n ## _dot) { instr(n)(cpu,ic); \
 	update_cr0(cpu, reg(ic->arg[0])); }
@@ -923,36 +926,67 @@ X(fneg)
 
 
 /*
- *  fcmpu:  Floating-point Compare Unordered
+ *  fcmpu, fcmpo:  Floating-point Compare Unordered/Ordered
  *
  *  arg[0] = 28 - 4*bf  (bitfield shift)
  *  arg[1] = ptr to fra
  *  arg[2] = ptr to frb
+ *
+ *  The two differ only in which FPSCR exception bits a NaN sets. Those are
+ *  sticky, so nothing is cleared here. (PowerPC Programming Environments
+ *  Manual, chapter 8, and 2.1.4 about the FPSCR.)
+ *
+ *  TODO: The exception which an enabled invalid operation should cause.
  */
+static void instr(fcmp)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int ordered)
+{
+	const uint64_t quiet_bit = 1ULL << 51;
+	uint64_t a = *(uint64_t *)ic->arg[1], b = *(uint64_t *)ic->arg[2];
+	struct ieee_float_value fra, frb;
+	int bf_shift = ic->arg[0];
+	uint32_t c, vx = 0;
+
+	ieee_interpret_float_value(a, &fra, IEEE_FMT_D);
+	ieee_interpret_float_value(b, &frb, IEEE_FMT_D);
+	if (fra.nan || frb.nan) {
+		c = 1;
+		if ((fra.nan && !(a & quiet_bit)) ||
+		    (frb.nan && !(b & quiet_bit))) {
+			vx = PPC_FPSCR_VXNAN;
+			if (ordered && !(cpu->cd.ppc.fpscr & PPC_FPSCR_VE))
+				vx |= PPC_FPSCR_VXVC;
+		} else if (ordered)
+			vx = PPC_FPSCR_VXVC;
+	} else if (fra.f < frb.f)
+		c = 8;
+	else if (fra.f > frb.f)
+		c = 4;
+	else
+		c = 2;
+
+	cpu->cd.ppc.cr &= ~((uint32_t)0xf << bf_shift);
+	cpu->cd.ppc.cr |= (c << bf_shift);
+
+	/*  FX is set only when an exception bit goes from 0 to 1:  */
+	if (vx & ~cpu->cd.ppc.fpscr)
+		vx |= PPC_FPSCR_FX;
+	if (vx != 0)
+		vx |= PPC_FPSCR_VX;
+	if (vx != 0 && cpu->cd.ppc.fpscr & PPC_FPSCR_VE)
+		vx |= PPC_FPSCR_FEX;
+	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
+	cpu->cd.ppc.fpscr |= vx | (c << PPC_FPSCR_FPCC_SHIFT);
+}
 X(fcmpu)
 {
-	struct ieee_float_value fra, frb;
-	int bf_shift = ic->arg[0], c = 0;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[2], &frb, IEEE_FMT_D);
-	if (fra.nan | frb.nan) {
-		c = 1;
-	} else {
-		if (fra.f < frb.f)
-			c = 8;
-		else if (fra.f > frb.f)
-			c = 4;
-		else
-			c = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= ((c&0xe) << bf_shift);
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
+	instr(fcmp)(cpu, ic, 0);
+}
+X(fcmpo)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	instr(fcmp)(cpu, ic, 1);
 }
 
 
@@ -3847,7 +3881,9 @@ X(to_be_translated)
 		default:/*  Use all 10 bits of xo:  */
 			switch (xo) {
 			case PPC_63_FCMPU:
-				ic->f = instr(fcmpu);
+			case PPC_63_FCMPO:
+				ic->f = xo == PPC_63_FCMPU?
+				    instr(fcmpu) : instr(fcmpo);
 				ic->arg[0] = 28 - 4*(rt >> 2);
 				ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 				ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rb]);

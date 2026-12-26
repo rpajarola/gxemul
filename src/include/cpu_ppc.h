@@ -172,18 +172,20 @@ struct ppc_cpu {
 #define	PPC_MSR_LE	(1)		/*  Little-Endian Mode  */
 
 /*  Floating-point Status:  */
-#define	PPC_FPSCR_FX	(1 << 31)	/*  Exception summary  */
+#define	PPC_FPSCR_FX	(1U << 31)	/*  Exception summary  */
 #define	PPC_FPSCR_FEX	(1 << 30)	/*  Enabled Exception summary  */
 #define	PPC_FPSCR_VX	(1 << 29)	/*  Invalid Operation summary  */
 /*  .. TODO  */
-#define	PPC_FPSCR_VXNAN	(1 << 24)
+#define	PPC_FPSCR_VXNAN	(1 << 24)	/*  Invalid op.: signaling NaN  */
 /*  .. TODO  */
+#define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
 #define	PPC_FPSCR_FPCC	0x0000f000
 #define	PPC_FPSCR_FPCC_SHIFT	12
 #define	PPC_FPSCR_FL	(1 << 15)	/*  Less than  */
 #define	PPC_FPSCR_FG	(1 << 14)	/*  Greater than  */
 #define	PPC_FPSCR_FE	(1 << 13)	/*  Equal or Zero  */
 #define	PPC_FPSCR_FU	(1 << 12)	/*  Unordered or NaN  */
+#define	PPC_FPSCR_VE	(1 << 7)	/*  Invalid Operation enable  */
 
 /*  Exceptions:  */
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */
