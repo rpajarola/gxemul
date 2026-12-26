@@ -1395,18 +1395,11 @@ CTL_HANDLER(cmd_mem_write)
 static void add_symbol(cJSON *o, const char *key, struct machine *m,
 	uint64_t addr)
 {
-	uint64_t offset;
-	char *name = get_symbol_name(&m->symbol_context, addr, &offset);
-	char buf[300];
+	/*  (The name includes the offset, if there is one.)  */
+	char *name = get_symbol_name(&m->symbol_context, addr, NULL);
 
-	if (name == NULL)
-		return;
-	if (offset == 0)
+	if (name != NULL)
 		cJSON_AddStringToObject(o, key, name);
-	else {
-		snprintf(buf, sizeof(buf), "%s+0x%" PRIx64, name, offset);
-		cJSON_AddStringToObject(o, key, buf);
-	}
 }
 
 
