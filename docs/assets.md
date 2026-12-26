@@ -33,7 +33,7 @@ $GXEMUL_ASSETS/
   mame/roms/, mame/cfg/, mame/nvram/  MAME ROM sets and settings, for trace diffing against MAME
   other/                            other emulators' setups (TME, MAME tests, HP, Sun); not used by gxemul
   nvram/<arch>_<machine>/           seed NVRAM images                    (to add)
-  ref/                              datasheet / manual PDFs (input for P0.7) (to add)
+  ref/                              datasheet / manual PDFs, see docs/ref/README.md (to add)
 ```
 
 Rules:
@@ -92,7 +92,7 @@ it.
 | `decstation_5000_240/kn03_aa_5.1b.bin` | 256 KB | DECstation 5000/240 (3max+) system ROM, KN03-AA V5.1b | dump |
 | `decstation_3100/kn01_aa_7.0.bin` | 256 KB | DECstation 2100/3100 (pmax) PROM, KN01 V7.0. Docs call it `kn01-aa.v7.01.img` | own dump of the two AM27C1024 chips (`23-054E8-00`, `23-055E8-00`, both kept), interleaved per `README` |
 | `m88k_mvme187/187bug2.2.bin` | 1 MB | MVME187 187Bug EPROM | dump |
-| `sgi_ip6/ip6prom.BE.bin` | 512 KB | SGI Personal IRIS 4D/20 (IP6) PROM 4D1-3.1 Rev C. No IP6 machine in this tree yet | dump |
+| `sgi_ip6/ip6prom.BE.bin` | 512 KB | SGI Personal IRIS 4D/20 (IP6) PROM 4D1-3.1 Rev C (`doc/machine_sgi_ip6.html`) | dump |
 | `axp_dec3000_400/m400_v3_3.rom` | 512 KB | DEC 3000/400 SRM V3.3. Docs use `media/rom/m400_v3_3.rom` | `experiments/dec3000_extract_rom.py` from the firmware update kit |
 | `axp_dec3000_400/m400_v7_0.rom` | 512 KB | DEC 3000/400 SRM V7.0 (OSF/1, Digital UNIX) | `cat m400_v7_0-0-sand_sys.bin m400_v7_0-1-sand_io.bin` |
 | `axp_dec3000_400/m400_v{3_2,3_3,7_0}-{0,1,2}-sand_*.bin` | 256 KB each | parts the `.rom` files are built from | update kits |
@@ -296,7 +296,7 @@ stub `README.gxemul` notes the origin. None is yet confirmed clean.
 | `m88k_mvme187_openbsd-5.5` [mvme187_openbsd55] | OpenBSD 5.5, MVME187 | `disk0.img` |
 | `m88k_mvme187_sysvr3.2` [mvme187_sysvr3.2] | SysV R3.2, MVME187 | `mvme866_{1,2}.dd` |
 | `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
-| `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (needs the out-of-tree IP6 patch; see its `README.txt`) | `disk/dks0d1.img` |
+| `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (IP6 support is in the tree since 1.0.36; see its `README.txt`) | `disk/dks0d1.img` |
 
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install

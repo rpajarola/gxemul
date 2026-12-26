@@ -8,7 +8,7 @@ The roadmap is in `PLAN.md`; pick tasks from there.
 ```sh
 ./configure && make -j          # build
 make check                      # builds, then fast tests; must stay < ~2 min
-test/boot.sh <guest>            # one guest, headless              (TODO: add in P0.2)
+test/boot.sh <guest>            # one guest, headless; see test/guests/README.md
 test/boot.sh --all              # full boot suite
 ```
 
