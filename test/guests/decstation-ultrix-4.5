@@ -1,0 +1,39 @@
+# Guest definition: DECstation 5000/200 (KN02) with its own PROM, Ultrix 4.5
+#
+# The system was installed with a framebuffer. Here, the console is the serial
+# line instead. The installed kernel works with it, but /etc/ttys has no login
+# on the console, only on the framebuffer. This is turned on in single-user
+# mode, in the overlay, not in the original.
+#
+# The file systems are clean ("fsck -n" finds nothing). But if the guest's clock
+# is earlier than the last write to the root file system (Jan 1 2000, 02:06 MET),
+# the check at an automatic boot ("-a") says "SUMMARY INFORMATION BAD
+# (SALVAGED)", and Ultrix reboots. This guest avoids that in two ways:
+#
+#  - No NVRAM is given, so the clock isn't valid, and Ultrix takes the time from
+#    the root file system, whatever the host's date is. The PROM also stops at
+#    its prompt then.
+#  - Going on to multi-user from single-user mode skips the check.
+#
+# After such a reboot, the PROM doesn't boot by itself: it prints "?STX: boot"
+# with the usage, and its prompt.
+#
+# The PROM needs the ROM of the SCSI controller in slot 5 (PMAZ-AA) to boot
+# from the disk. The root password isn't known, so "login:" is the last
+# milestone.
+NAME="DECstation 5000/200 - Ultrix 4.5"
+MACHINE_JSON="decstation-ultrix-4.5.json"
+
+expect "KN02-AA V5.3s" 30
+expect ">>" 60
+send "boot 5/rz0/vmunix\r"
+expect "Ultrixboot - V4.5" 30
+expect "ULTRIX V4.5" 30
+expect "rz0 at asc0" 30
+expect "# " 30
+send "ed - /etc/ttys\r/^console/s/off/on/\rw\rq\r"
+expect "# " 30
+send "exit\r"
+expect "standard daemons:" 60
+expect "ULTRIX V4.5" 30
+expect "login: " 30
