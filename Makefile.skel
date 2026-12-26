@@ -13,6 +13,11 @@ build: do_src
 do_src:
 	cd src; $(MAKE)
 
+#  Fast tests, see test/check.sh:
+check: build
+	CC="$(CC)" CHECK_CFLAGS="$(CWARNINGS) $(COPTIM) $(DISPLAYINCLUDE) -Isrc/include" \
+	    CHECK_LIBS="$(LIBS)" sh test/check.sh
+
 install:
 	@echo Installing binaries, man page, and documentation...
 	mkdir -p $(DESTDIR)$(PREFIX)/bin
@@ -43,6 +48,7 @@ uninstall:
 
 clean:
 	rm -f $(BIN) *.d *core core.* *.gmon _* *.exe ktrace.out tmp_*.out* callgrind.out* cachegrind.out*
+	rm -rf test/out/unit; rmdir test/out 2> /dev/null; true
 	cd src; $(MAKE) clean
 
 #  experiments and demos are not cleaned on a normal clean, only on a clean_all.

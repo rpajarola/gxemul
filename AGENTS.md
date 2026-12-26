@@ -7,10 +7,14 @@ The roadmap is in `PLAN.md`; pick tasks from there.
 
 ```sh
 ./configure && make -j          # build
-make check                      # fast tests, must stay < ~2 min   (TODO: add in P0.4)
+make check                      # builds, then fast tests; must stay < ~2 min
 test/boot.sh <guest>            # one guest, headless              (TODO: add in P0.2)
 test/boot.sh --all              # full boot suite
 ```
+
+`make check` (`test/check.sh`) runs the unit tests, loader smoke tests, and
+source lint, without assets. To add a unit test, add a `test/unit/test_*.c`
+(a program using `unit.h`); it is found, built, and run automatically.
 
 Assets (ROMs, disk images, install media) are **not** in the repo. They live
 under `$GXEMUL_ASSETS`; see `docs/assets.md`. Never commit them.
