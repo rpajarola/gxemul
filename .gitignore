@@ -35,3 +35,6 @@ media/
 *.iso
 openvms_axp_1_0/
 experiments/vms/
+
+# Test harness output
+/test/out/
