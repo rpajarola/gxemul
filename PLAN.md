@@ -53,13 +53,17 @@ marked otherwise. Tick boxes and add notes as work lands.
 - [ ] **P0.3 Guest definitions.** One file per guest in `test/guests/` (machine,
       disk, expected milestones such as kernel banner, `/etc/rc`, `login:`).
       Cover every machine/OS combination that boots today.
-- [ ] **P0.4 Fast check.** `make check` (unit + quick tests) under ~2 minutes.
+- [x] **P0.4 Fast check.** `make check` (unit + quick tests) under ~2 minutes.
 - [ ] **P0.5 CI.** Build with `-Wall -Wextra -Werror`, ASan+UBSan build, `make check`,
       and the boot suite (nightly if too slow per-commit; boot jobs skip cleanly when
       assets are absent).
+      *Notes from P0.4: use `make -j check`; without `-j` a clean build plus the
+      tests takes almost 2 minutes. The sanitizer build needs X.3 first. Add gcc 14
+      or later and clang builds: gcc 14 found warnings that gcc 13 doesn't have,
+      and clang is still untested (see P0.8).*
 - [ ] **P0.6 Trace output.** Optional instruction trace and device-access trace in a
       stable, diffable text format (cycle/time, PC, op; or device, offset, size, value).
-- [ ] **P0.7 Reference docs.** `docs/ref/` (git-ignored if copyrighted): datasheets
+- [x] **P0.7 Reference docs.** `docs/ref/` (git-ignored if copyrighted): datasheets
       and hardware manuals converted with `pdftotext`, so they can be grepped.
 - [ ] **P0.8 Warning-clean build.** Fix the current gcc warnings and make `-Werror`
       the default, so the `AGENTS.md` rule holds. *(Do before other code tasks.)*
@@ -78,7 +82,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1 and X.2 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2 and X.4 to X.6 can run at any time; X.3 goes
+before P0.5.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -187,6 +192,39 @@ guest per job. P0.1, P0.7, X.1 and X.2 can run at any time.
   on stdin, as in `.github/workflows/build.yml`) finds a known byte sequence in
   `test/FileLoader_ELF_MIPS`; when P0.4 has landed, that check is in
   `make check`.
+
+### X.3 — Sanitizer build with `-Werror` (before P0.5)
+- **Scope:** an ASan+UBSan build (`-fsanitize=address,undefined`) fails with
+  `-Werror` at `src/debugger/debugger_cmds.c:733` and `src/file/file.c:348` and
+  `:353`. Fix the warnings without changing behaviour.
+- **May touch:** those two files.
+- **Done when:** the sanitizer build has no warnings, and `make check` passes
+  with it and with a normal build. If leak detection has to be off, say so.
+
+### X.4 — i960 disassembler prints varying words
+- **Scope:** for `test/FileLoader_B.OUT_i960` on `barei960`, the disassembler
+  prints a different second instruction word on each run, though memory is
+  correct. Possibly an uninitialized read; not investigated yet. Find the cause
+  and fix it.
+- **May touch:** the i960 CPU files in `src/cpus/`, `test/check.sh`. If the cause
+  is elsewhere, stop and report.
+- **Done when:** the output is the same on repeated runs and matches memory, and
+  `make check` tests it.
+
+### X.5 — Temporary file left after a failed load
+- **Scope:** when a gzipped executable unpacks but then fails to load (e.g. a
+  truncated ELF file), the unpacked `gxemul.*` file stays in the temp directory
+  (`/tmp`). Remove it on the error path too.
+- **May touch:** `src/file/`, the code that unpacks the file, `test/check.sh`.
+- **Done when:** loading a gzipped, truncated copy of `test/FileLoader_ELF_MIPS`
+  fails and leaves nothing behind, and `make check` tests it.
+
+### X.6 — Outdated docs
+- **Scope:** `docs/arch/current.md` section 11 says there is no `make check` or
+  unit-test framework; `AGENTS.md` still marks `test/boot.sh` as a TODO;
+  `docs/assets.md` should point to `docs/ref/README.md` for `ref/`.
+- **May touch:** those three files.
+- **Done when:** they match the tree.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
