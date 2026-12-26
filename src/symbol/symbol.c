@@ -40,7 +40,8 @@
 #include "symbol.h"
 
 
-#define	SYMBOLBUF_MAX	100
+/*  Nr of names returned by get_symbol_name() which are valid at a time:  */
+#define	N_SYMBOL_BUFS	8
 
 
 /*
@@ -91,28 +92,62 @@ int get_symbol_addr(struct symbol_context *sc, const char *symbol, uint64_t *add
 
 
 /*
+ *  get_symbol_buf():
+ *
+ *  Returns a buffer with room for a symbol's name, an offset, and color escape
+ *  sequences. Its size is returned in *sizep. The buffers are used in turn, and
+ *  grow when necessary, so usually nothing is allocated here.
+ */
+static char *get_symbol_buf(const struct symbol *s, size_t *sizep)
+{
+	static struct {
+		char	*buf;
+		size_t	size;
+	} bufs[N_SYMBOL_BUFS];
+	static int next = 0;
+
+	int i = next;
+	size_t size = strlen(s->name) + 50;
+
+	next = (next + 1) % N_SYMBOL_BUFS;
+
+	if (size > bufs[i].size) {
+		size += 100;
+		CHECK_ALLOCATION(bufs[i].buf = (char *)
+		    realloc(bufs[i].buf, size));
+		bufs[i].size = size;
+	}
+
+	*sizep = bufs[i].size;
+	return bufs[i].buf;
+}
+
+
+/*
  *  get_symbol_name_and_n_args():
  *
  *  Translate an address into a symbol name.  The return value is a pointer
- *  to a static char array, containing the symbol name.  (In other words,
- *  this function is not reentrant. This removes the need for memory allocation
- *  at the caller's side.)
+ *  to a static buffer, containing the symbol name, which can have any length.
+ *  It is valid until N_SYMBOL_BUFS more names have been returned.  (In other
+ *  words, this function is not reentrant. This removes the need for memory
+ *  allocation at the caller's side.)
  *
  *  If offset is not a NULL pointer, *offset is set to the offset within
  *  the symbol. For example, if there is a symbol at address 0x1000 with
  *  length 0x100, and a caller wants to know the symbol name of address
- *  0x1008, the symbol's name will be found in the static char array, and
+ *  0x1008, the symbol's name will be found in the static buffer, and
  *  *offset will be set to 0x8.
  *
  *  If n_argsp is non-NULL, *n_argsp is set to the symbol's n_args value.
  *
  *  If no symbol was found, NULL is returned instead.
  */
-static char symbol_buf[SYMBOLBUF_MAX+1];
 char *get_symbol_name_and_n_args(struct symbol_context *sc, uint64_t addr,
 	uint64_t *offset, int *n_argsp)
 {
 	struct symbol *s;
+	char *symbol_buf;
+	size_t size;
 
 	if (sc->n_symbols == 0)
 		return NULL;
@@ -120,7 +155,6 @@ char *get_symbol_name_and_n_args(struct symbol_context *sc, uint64_t addr,
 	if ((addr >> 32) == 0 && (addr & 0x80000000ULL))
 		addr |= 0xffffffff00000000ULL;
 
-	symbol_buf[0] = symbol_buf[SYMBOLBUF_MAX] = '\0';
 	if (offset != NULL)
 		*offset = 0;
 
@@ -130,11 +164,12 @@ char *get_symbol_name_and_n_args(struct symbol_context *sc, uint64_t addr,
 		while (s != NULL) {
 			/*  Found a match?  */
 			if (addr >= s->addr && addr < s->addr + s->len) {
+				symbol_buf = get_symbol_buf(s, &size);
 				if (addr == s->addr)
-					snprintf(symbol_buf, SYMBOLBUF_MAX,
+					snprintf(symbol_buf, size,
 					    "%s", s->name);
 				else
-					snprintf(symbol_buf, SYMBOLBUF_MAX,
+					snprintf(symbol_buf, size,
 					    "%s+0x%" PRIx64, s->name, (uint64_t)
 					    (addr - s->addr));
 				if (offset != NULL)
@@ -154,14 +189,15 @@ char *get_symbol_name_and_n_args(struct symbol_context *sc, uint64_t addr,
 
 			/*  Found a match?  */
 			if (addr >= s->addr && addr <= s->addr + (s->len - 1)) {
+				symbol_buf = get_symbol_buf(s, &size);
 				if (addr == s->addr)
-					snprintf(symbol_buf, SYMBOLBUF_MAX,
+					snprintf(symbol_buf, size,
 					    "%s%s%s",
 					    color_symbol_ptr(),
 					    s->name,
 					    color_normal_ptr());
 				else
-					snprintf(symbol_buf, SYMBOLBUF_MAX,
+					snprintf(symbol_buf, size,
 					    "%s%s%s+0x%" PRIx64,
 					    color_symbol_ptr(),
 					    s->name,
