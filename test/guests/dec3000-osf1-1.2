@@ -1,0 +1,30 @@
+# Guest definition: DEC 3000/400 (Alpha) with its own SRM console, OSF/1 AXP 1.2
+#
+# Without a framebuffer, the SRM console and OSF/1 use the serial line (the
+# SCC's printer port); no setting is needed. The installed kernel works with it,
+# and /etc/inittab has a login on the console.
+#
+# The power-up tests of the memory and ISDN fail, and that of the NVRAM gives a
+# warning (see doc/dec3000-plan.md). That is harmless.
+#
+# The boot command has to be short: with 16 or more characters sent at once,
+# including the return, 16 of them are lost ("boot -fl a dka0\r" is too long). So
+# the disk isn't named in it, but comes from the NVRAM (BOOTDEF_DEV = DKA0).
+# "-fl a" boots multi-user.
+#
+# The disk was shut down cleanly. The root password isn't known, so "login:" is
+# the last milestone.
+NAME="DEC 3000/400 - OSF/1 AXP 1.2"
+MACHINE_JSON="dec3000-osf1-1.2.json"
+NVRAM="disks/axp_dec3000_osf1-1.2/nvram.bin"
+
+expect "KN15-BA -V3.3" 60
+expect ">>>" 90
+send "boot -fl a\r"
+expect "OSF boot" 90
+expect "DEC OSF/1 T1.2-2" 60
+expect "rz0 at asc0" 60
+expect "/dev/rz0g on /usr type ufs" 60
+expect "The system is ready." 90
+expect "DEC OSF/1 Version 1.2" 30
+expect "login: " 30

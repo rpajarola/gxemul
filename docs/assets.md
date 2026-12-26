@@ -298,6 +298,39 @@ stub `README.gxemul` notes the origin. None is yet confirmed clean.
 | `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
 | `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (IP6 support is in the tree since 1.0.36; see its `README.txt`) | `disk/dks0d1.img` |
 
+### `axp_dec3000_osf1-1.2`
+
+DEC OSF/1 AXP V1.2 (it calls itself `DEC OSF/1 T1.2-2 (Rev. 5)`) on a DEC 3000/400
+(Alpha). Two disks, each with its own installation. Boot suite guest, with the
+first one: `test/guests/dec3000-osf1-1.2`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/axp_dec3000_osf1-1.2/rz26-osf1.2-installed.img` (rz0) | 1050040320 | `c1ff8058a9ece8a97aafe7c8f8ee75246e0e9c53b1f3e06e0a7b313cbec61360` |
+| `disks/axp_dec3000_osf1-1.2/rz26.img` (rz0, not used by the guest file) | 1050040320 | `c7dbb9364d9dc9ab8fb1164feb686dba151a680ce19dbb9cee4533df0040328f` |
+| `disks/axp_dec3000_osf1-1.2/nvram.bin` | 75 | `0133389dc7817c46160e166ffffdf0b0f3e140d67f25d9e3d2a2146d78d53f9e` |
+| `roms/axp_dec3000_400/m400_v3_3.rom` (the same as the one next to the disks) | 524288 | `0f7abade3a29ef580bb1b71f6532cd4de01d29c5673adc1dbc912c41618cd5cc` |
+
+- **`rz26-osf1.2-installed.img`:** as the installation left it, host name `alpha`,
+  with a kernel built without the framebuffer. Base system, networking, NFS, the
+  compiler back end, and what is needed to build a kernel; no X11 or manual pages.
+- **`rz26.img`:** the disk that `machine.json` uses, host name `osf112`, with a
+  kernel built for the framebuffer (PMAGB-BA). Nearly everything is installed
+  (X11/DECwindows, development tools, manual pages, Emacs), and it was used
+  afterwards. It boots to `login:` on the serial console in the same way.
+- On both, root is on `rz0a`, swap on `rz0b`, and `/usr` on `rz0g`
+  (`/usr/sbin/setld -i` lists the subsets). The network isn't configured.
+- **Boot:** the firmware (SRM) stops at its prompt (`AUTO_ACTION = HALT`). `boot`
+  or `boot -fl a` boots multi-user from `DKA0` (`BOOTDEF_DEV` and `BOOT_OSFLAGS` in
+  the NVRAM), and `boot -fl s` gives a root shell in single-user mode. Without a
+  framebuffer in slot 0, the console is the serial line. With an empty NVRAM, the
+  firmware first asks for the language.
+- **Login:** the root passwords aren't known. The login on the serial console is
+  already turned on.
+- **State:** both were shut down cleanly; the check at boot repairs nothing.
+- Its `machine.json` and `run.sh` write to `rz26.img`, and connect to another
+  host.
+
 ### `decstation_osf1-1.0`
 
 DEC OSF/1 V1.0 for MIPS on a DECstation 5000/200, host name `osf110s`, installed
