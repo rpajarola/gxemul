@@ -1,0 +1,115 @@
+# Guest definition: MVME187 with its own ROM (187Bug 2.2), OpenBSD/mvme88k 5.5
+#
+# The installation on this disk stopped halfway, because the file system was
+# full: there is no boot block, /dev is empty and there is no /etc/fstab. The
+# ROM can't boot it ("Illegal IPL Load Address"). So, this:
+#
+#  - starts OpenBSD's boot loader by hand, from its file in /usr/mdec, with the
+#    commands of the ROM. It loads the installer, /bsd.rd.
+#  - checks the file system, which wasn't unmounted, and does the missing steps
+#    of the installation in the installer's shell. All of this is in the
+#    overlay, not in the original. Removing /bsd.rd makes room for it.
+#  - boots the installed system with the ROM's own boot command.
+#
+# "login: " isn't reached, because of a bug in the emulator. /etc/rc hangs when
+# openssl makes a key ("generating isakmpd/iked RSA key..."), and without that
+# step, it hangs a little later. When a misaligned ld.d or st.d is in a delay
+# slot, m88k_exception() sets SNIP to that instruction, not to the target of the
+# branch. The kernel emulates the instruction, returns to it, and gets the same
+# exception again, forever. The last milestone is the last line before that.
+#
+# The root password is empty.
+NAME="MVME187 - OpenBSD 5.5"
+MACHINE_JSON="mvme187-openbsd-5.5.json"
+NVRAM="disks/m88k_mvme187_openbsd-5.5/nvram.bin"
+
+# The ROM, after its self-tests
+expect "MVME187 Debugger/Diagnostics Release Version 2.2" 60
+expect "Autoboot Failed" 400
+expect "Enter Menu #:" 30
+send "3\r"
+
+# Read /usr/mdec/bootsd (31744 bytes; the ROM's blocks have 256 bytes) to
+# 0x77ffe0. Its a.out header has 32 bytes, so the program is at 0x780000. The
+# ROM loses input that it doesn't expect yet, so each answer waits for its
+# question.
+expect "187-Diag>" 30
+send "IOP\r"
+expect "Controller LUN" 30
+send "\r"
+expect "Device LUN" 30
+send "\r"
+expect "Read/Write/Format" 30
+send "\r"
+expect "Memory Address" 30
+send "77FFE0\r"
+expect "Starting Block" 30
+send "C3E40\r"
+expect "Number of Blocks" 30
+send "80\r"
+expect "Address Modifier" 30
+send "\r"
+
+# The registers, as when the ROM starts a boot loader: r2 and r3 are the disk
+# and the controller (both 0 already), r5 is the address of the SCSI chip, r6
+# the entry point, and r8 and r9 are the start and end of the arguments. The
+# loader can't use this argument, and so it asks for a file name.
+expect "187-Diag>" 30
+send "MS 700000 'bsd.rd' 00\r"
+expect "187-Diag>" 30
+send "RM R05\r"
+expect "R05  =" 30
+send "FFF47000\r"
+expect "R06  =" 30
+send "780008\r"
+expect "R07  =" 30
+send "\r"
+expect "R08  =" 30
+send "700000\r"
+expect "R09  =" 30
+send "700007\r"
+expect "R10  =" 30
+send ".\r"
+expect "187-Diag>" 30
+send "GO 780008\r"
+expect "OpenBSD/mvme88k bootsd" 30
+expect "boot: : Input/output error" 60
+expect "boot: " 30
+send "bsd.rd\r"
+
+# The installer
+expect "OpenBSD 5.5" 60
+expect "sd0 at scsibus0 targ 0 lun 0" 60
+expect "OpenBSD/mvme88k 5.5 installation program" 60
+expect "hell" 30
+send "s\r"
+expect "# " 30
+send "fsck -fy /dev/rsd0a\r"
+expect "Phase 5 - Check Cyl groups" 120
+expect "FILE SYSTEM WAS MODIFIED" 30
+expect "# " 30
+send "mount /dev/sd0a /mnt && rm /mnt/bsd.rd && cd /mnt/dev\r"
+expect "# " 30
+send "sh MAKEDEV all\r"
+expect "# " 240
+send "echo /dev/sd0a / ffs rw 1 1 >/mnt/etc/fstab\r"
+expect "# " 30
+send "cp /mnt/usr/mdec/bootsd /mnt/boot; cd /mnt/usr/mdec\r"
+expect "# " 30
+send "./installboot /mnt/boot bootxx /dev/rsd0a\r"
+expect "# " 30
+send "cd /; umount /mnt; reboot\r"
+expect "syncing disks... done" 60
+
+# The installed system. (After a reset, the ROM doesn't boot by itself.)
+expect "MVME187 Debugger/Diagnostics Release Version 2.2" 60
+expect "Enter Menu #:" 400
+send "3\r"
+expect "187-Diag>" 30
+send "BO 0 0\r"
+expect "IPL loaded at" 30
+expect "OpenBSD/mvme88k bootsd" 30
+expect "GENERIC" 60
+expect "root on sd0a" 60
+expect "file system is clean; not checking" 60
+expect "starting network" 60

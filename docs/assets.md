@@ -321,6 +321,34 @@ a framebuffer (PMAGB-BA in slot 0). Boot suite guest:
   file system finds nothing to repair.
 - Its `machine.json` and `run.sh` are for another computer, and write to the disk.
 
+### `m88k_mvme187_openbsd-5.5`
+
+OpenBSD/mvme88k 5.5 (GENERIC #14) on a Motorola MVME187, one file system on the
+whole disk. The installation is **not complete**: it stopped when the file system
+was full. Boot suite guest: `test/guests/mvme187-openbsd-5.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/m88k_mvme187_openbsd-5.5/disk0.img` (sd0) | 525385728 | `46ce475c1cfc38bdb95a65b94947eae4fcc4107e2188abf238904c48d8a24b25` |
+| `disks/m88k_mvme187_openbsd-5.5/nvram.bin` | 8194 | `62cea8f284c30cd36343f1d50afd7e10037efe164401b495fcb870add3a0d404` |
+| `roms/m88k_mvme187/187bug2.2.bin` | 1048576 | `e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10` |
+
+The `187bug2.2.bin` next to the disk is the same as the one in `roms/`.
+
+- **Installed:** the sets are unpacked (with `/bsd` and `/bsd.rd`), but there is
+  no boot block, no `/boot`, no `/etc/fstab`, and only `MAKEDEV` in `/dev`. The
+  host name is still `noname.my.domain`.
+- **Boot:** the ROM can't boot the disk (`Illegal IPL Load Address: 00000000`).
+  The guest file starts `/usr/mdec/bootsd` with the commands of the ROM, does the
+  missing steps from the installer (`/bsd.rd`), and then boots with `BO 0 0`; all
+  in the overlay.
+- **Login:** `root` has no password. `login:` isn't reached: `/etc/rc` hangs
+  because of a bug in the emulator (see the guest file).
+- **State:** the file system wasn't unmounted, and has no free space. `fsck` finds
+  nothing to repair except the clean flag.
+- Its `mvme187.json` and `run.sh` write to the disk, and connect to another host
+  (L2TP).
+
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install
 run following the guest's `README.gxemul`.
