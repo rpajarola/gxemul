@@ -1,0 +1,57 @@
+# Guest definition: DECstation 5000/200 (KN02) with its own PROM, Sprite KS.390
+#
+# Sprite's console on this machine is always the framebuffer and the keyboard.
+# Without a framebuffer, the kernel prints through the PROM, which uses the
+# serial line, but only until it turns the interrupts on: when the serial chip
+# (DZ) says that it is ready to send, and Sprite itself has nothing to send, its
+# interrupt handler (XmitIntr() in dev/ds5000.md/devDC7085.c) turns the line's
+# transmitter off, and the PROM then waits for it forever. That is Sprite's own
+# doing. With a plain "boot 5/rz0/vmsprite", the last line is 'SCSI controller
+# "SCSI#0" in slot 5'.
+#
+# So the kernel is changed in memory, not on the disk: DevDC7085Reset() sets
+# CSR_RIE | CSR_MSE instead of CSR_TIE | CSR_RIE | CSR_MSE (0x0060, not 0x4060),
+# which leaves the DZ's transmit interrupt off. "boot -n" loads only the boot
+# program. Two of its instructions, just before it starts the kernel, load a
+# register that the kernel sets again anyway (gp). They are replaced by
+#	lui gp,0x800b
+#	sb zero,0x1e79(gp)
+# to change the byte in the kernel that it has loaded by then. The addresses are
+# those of the boot program and the vmsprite on this disk. The boot program takes
+# the name of the kernel from the PROM's variable "boot".
+#
+# The console's input is still the keyboard, which isn't there. What is typed after
+# "go" goes to another terminal, and stops the output, so "Login:" is the last
+# milestone.
+#
+# The network is off: the start-up files have an address that doesn't match the
+# emulator's NAT, and a call to a host in Berkeley. Sprite finds no other Sprite
+# server, and uses its own disk as the root. It says that the disk was just
+# checked, and doesn't check it.
+#
+# The PROM needs the ROM of the SCSI controller in slot 5 (PMAZ-AA) to boot
+# from the disk. With an empty NVRAM, it stops at its prompt.
+NAME="DECstation 5000/200 - Sprite"
+MACHINE_JSON="decstation-sprite.json"
+
+expect "KN02-AA V5.3s" 30
+expect ">>" 60
+send "setenv boot 5/rz0/vmsprite\r"
+expect ">>" 30
+send "boot -n 5/rz0/vmsprite\r"
+expect ">>" 60
+send "d 0x80a00048 0x3c1c800b\r"
+expect ">>" 30
+send "d 0x80a0004c 0xa3801e79\r"
+expect ">>" 30
+send "go\r"
+expect "Performing dec disk boot" 30
+expect "SPRITE VERSION KS.390" 60
+expect "SCSI controller \"SCSI#0\" in slot 5" 30
+expect "Installing the local disk as /." 60
+expect "/boot/cmds/initsprite starting up." 30
+expect "Looks like I'm the root server." 30
+expect "Disk is marked as just checked." 30
+expect "Starting RPC service" 30
+expect "Welcome to Sprite" 60
+expect "Login: " 30

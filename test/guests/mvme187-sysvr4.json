@@ -1,0 +1,17 @@
+{
+	"gxemul": 1,
+	"name": "MVME187 - UNIX System V/88 R4.1",
+	"machine": { "type": "mvme88k", "model": "mvme187", "memory_mb": 64 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_mvme187/187bug2.2.bin",
+		"nvram": "nvram.bin",
+		"skip_failing_tests": true
+	},
+	"drives": [
+		{ "file": "disks/m88k_mvme187_sysvr4/disk0.img",
+		  "kind": "disk", "id": 0, "overlay": true,
+		  "vendor": "SEAGATE", "product": "ST12400N" }
+	],
+	"network": { "mac": "08:00:2b:80:e2:8b", "nat": true }
+}
