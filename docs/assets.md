@@ -174,7 +174,7 @@ here.
 | `test_netbsd8.1_hpcmips_install` | `NetBSD-8.1-hpcmips.iso` | `media/netbsd-hpcmips/NetBSD-8.1-hpcmips.iso` | present |
 | | `netbsd.gz` | `media/netbsd-hpcmips/netbsd-8.1-hpcmips.gz` | present (extracted from the ISO) |
 | `test_openbsd_landisk_install` | `openbsd_landisk_4.5.iso` | `media/openbsd/openbsd_landisk_4.5.iso` | present (built from `media/openbsd/mirror.math.princeton.edu/pub/OpenBSD/`, see below) |
-| `test_openbsd_mvme88k_install` | `openbsd_mvme88k_4.5.iso` | n/a | **missing.** Until then, boot the installed OpenBSD 5.5 disk in `disks/m88k_mvme187_openbsd-5.5/` instead |
+| `test_openbsd_mvme88k_install` | `openbsd_mvme88k_4.5.iso` | `media/openbsd/openbsd_mvme88k_4.5.iso` | present (built from `…/pub/OpenBSD/4.5/mvme88k/`, which matches OpenBSD's `MD5`) |
 | `test_openbsd_luna88k_bootup` | `liveimage-luna88k-raw-20201206.img` | n/a | **unavailable** (that image can no longer be found). Replace it with an OpenBSD/luna88k disk installed from `media/openbsd/…/8.0/luna88k/` |
 
 The two kernels and the landisk ISO were made like this (the ISO's checksum
@@ -186,8 +186,10 @@ xorriso -osirrox on -indev media/netbsd-arc/arccd-5.0.iso \
         -extract /arc/binary/kernel/netbsd-RAMDISK.gz media/netbsd-arc/netbsd-arc-5.0-RAMDISK.gz
 xorriso -osirrox on -indev media/netbsd-hpcmips/NetBSD-8.1-hpcmips.iso \
         -extract /hpcmips/installation/netbsd.gz media/netbsd-hpcmips/netbsd-8.1-hpcmips.gz
-xorriso -as mkisofs -r -o media/openbsd/openbsd_landisk_4.5.iso \
-        media/openbsd/mirror.math.princeton.edu/pub/OpenBSD/     # root holds 4.5/landisk/
+xorriso -as mkisofs -r -o media/openbsd/openbsd_landisk_4.5.iso -graft-points \
+        4.5/landisk=media/openbsd/mirror.math.princeton.edu/pub/OpenBSD/4.5/landisk
+xorriso -as mkisofs -r -o media/openbsd/openbsd_mvme88k_4.5.iso -graft-points \
+        4.5/mvme88k=media/openbsd/mirror.math.princeton.edu/pub/OpenBSD/4.5/mvme88k
 ```
 
 ```
@@ -198,6 +200,7 @@ cdaf631b6e75957401f26aee184e1922f5111c3bee73b179472c1d8bc508e2eb  media/decstati
 cd9c2e82f18cee4c60e90cd30c0250feff424fceb8b461d9e7e0c1498ae08409  media/netbsd-arc/netbsd-arc-5.0-RAMDISK.gz
 7b7e4dc1bb4225c74800d1e5d6bb865fc5eabdfb404ffa7512d05fac85b039c8  media/netbsd-hpcmips/netbsd-8.1-hpcmips.gz
 eac77293569c13b132a6a773e606ef4bb3d6f9bf20eb37f2e4208ead2efa9dc2  media/openbsd/openbsd_landisk_4.5.iso  (local build)
+d3e7e5b1951131d1a667e55ac6e027938c73d559dcc8f856b3d42da34813c463  media/openbsd/openbsd_mvme88k_4.5.iso  (local build)
 ```
 
 ## Media named in `doc/`
@@ -217,7 +220,7 @@ Checksums for the `media/decstation/decstation_*` dirs are in their own
 | decstation | `mipsel-root-20011216.tgz`, `vmlinux-2.4.31` (Red Hat example) | n/a | missing, low priority |
 | decstation | `pmax.tar.Z` (Mach) | `media/decstation/decstation_mach-3.0/pmax.tar.Z` | present |
 | decstation | `ds5000-133_005eb.bin`, `ds5k133.zip` (MAME set), `pmagb-ba-rom.img` | `roms/decstation_5000_133/` | present (see ROMs) |
-| decstation | `DECstation5000_125_promdump.bin` | n/a | **missing** (make with `experiments/decprom_dump_txt_to_bin.c`) |
+| decstation | `DECstation5000_125_promdump.bin` | n/a | left out: only from a real 5000/125, and none is available. The 5000/1xx is covered by `kn02_ba_5.7j.bin` |
 | decstation | `decstation5000_200.bin`, `pmaz-aa.bin`, `pmad-aa.bin` (old names) | `roms/decstation_5000_200/kn02_aa_5.3s.bin` etc. | see ROMs |
 | configfiles | `kn01-aa.v7.01.img` (DECstation 3100 ROM) | `roms/decstation_3100/kn01_aa_7.0.bin` | present (own dump, V7.0) |
 | configfiles | `osf1_v3.iso` | `media/alpha/osf1_3.x/` (`.rar`) | TODO |
@@ -301,12 +304,10 @@ run following the guest's `README.gxemul`.
 
 ## Still to procure
 
-**A. Needed by tests that exist today**
-1. OpenBSD 4.5 `mvme88k/` directory (OpenBSD archive mirror), to build
-   `openbsd_mvme88k_4.5.iso`. Optional: the 5.5 disk can stand in.
+**A. Needed by tests that exist today:** nothing. Every asset the tests
+need is present, except the luna88k live image, which will be replaced (see above).
 
-**B. Firmware:** only `DECstation5000_125_promdump.bin` (5000/125, from a
-real machine). Optional.
+**B. Firmware:** nothing.
 
 **C. Media for guests documented in `doc/` (lower priority)**
 - NetBSD: `NetBSD-7.1.2-cobalt.iso`, `NetBSD-8.1-cats.iso`
