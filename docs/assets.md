@@ -298,6 +298,39 @@ stub `README.gxemul` notes the origin. None is yet confirmed clean.
 | `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
 | `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (IP6 support is in the tree since 1.0.36; see its `README.txt`) | `disk/dks0d1.img` |
 
+### `axp_dec3000_vms-1.0`
+
+OpenVMS AXP V1.0 on a DEC 3000/400 (Alpha). Boot suite guest:
+`test/guests/dec3000-vms-1.0`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/axp_dec3000_vms-1.0/rz26.img` (DKA0) | 1050040320 | `658b626929de1bb3713f6c1d95f6a7c80fe891b4dfb5ad54f8ccc8b5b3d597bb` |
+| `disks/axp_dec3000_vms-1.0/nvram.bin` | 50 | `9d2cdcd694b08610b3467770d49a502646726067eb5d2bfa68438878b4698818` |
+| `roms/axp_dec3000_400/m400_v3_3.rom` (the same as the one next to the disk) | 524288 | `0f7abade3a29ef580bb1b71f6532cd4de01d29c5673adc1dbc912c41618cd5cc` |
+
+- **Installed:** the base system (volume label `ALPHAVMS010`), and DECwindows Motif
+  1.2 for OpenVMS AXP. The node has no name. Of UCX (TCP/IP) 3.2, only the release
+  notes are there.
+- **Boot:** `boot dka0`; the firmware (SRM) stops at its prompt (`AUTO_ACTION =
+  HALT`), and `BOOTDEF_DEV` isn't set in the NVRAM. Without a framebuffer in slot
+  0, the console is the serial line, for VMS too.
+- **Date:** the clock always has the year 1970, with the host's month and day. VMS
+  asked for the date with the host in February and March, but not in December
+  (probably it asks if the clock is behind the last use, in November 1970).
+  `boot -fl 0,1 dka0` (sent in two parts) stops at `SYSBOOT>`, where `SET SETTIME 1`
+  and `CONTINUE` make it always ask.
+- **DECwindows:** at the end of the startup it says that the system parameter
+  `NPAGEDYN` (663552) should be at least 670000, and asks if AUTOGEN should change
+  that and reboot. With NO, the startup ends without DECwindows. YES isn't tested.
+- **Login:** the passwords aren't known. `Username:` comes when return is typed
+  after the startup process has logged out.
+- **State:** probably not shut down: the volume is still marked as mounted (write
+  count 1 in the storage control block). VMS boots without a message about it.
+- The other files are media: the V1.0 and V1.5-1H1 CDs, the ECO CDs, and the
+  layered products (`VMS_AXP_SPL_*`). The guest doesn't use them.
+- Its `machine.json` and `run.sh` write to `rz26.img`.
+
 ### `axp_dec3000_osf1-1.2`
 
 DEC OSF/1 AXP V1.2 (it calls itself `DEC OSF/1 T1.2-2 (Rev. 5)`) on a DEC 3000/400
@@ -507,6 +540,50 @@ Ultrix V3.1D (Rev. 54) with Worksystem V2.2 on a DECstation 5000/200, host name
   connect to another host.
 - The `.ufs` files in the directory are ULTRIX ConDist CDs (Oct 1993), not used by
   the guest.
+
+### `decstation_ultrix-4.5`
+
+Ultrix V4.5 (Rev. 47) on a DECstation 5000/200, host name `mipsu45`, used with a
+framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-ultrix-4.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_ultrix-4.5/ultrix-4.5.img` (rz0) | 4290478080 | `0cc1a0f08e006bc516ba062019a13200cb3a6e80fe09691411e12289d3557b86` |
+| `disks/decstation_ultrix-4.5/ultrix-4.5-3min.img` (not used) | 4290478080 | `a48962de52c0fdad9c2b7ecae0e7521bc7b00b607fa1ab8d5e3a5c43339a925b` |
+| `disks/decstation_ultrix-4.5/nvram.bin` (not used) | 50 | `e19efcb681a47ea798023591291cc1c26acd3ec32010b1900851c13405f88740` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **Same files:** the disk and `nvram.bin` are identical to those in
+  `decstation_5000_240_ultrix-4.5`. `ultrix-4.5-3min.img` is another state of this
+  installation, used with a 5000/1xx (`gxemul-3min.ini`).
+- **Installed:** nearly everything: base system, networking and NFS,
+  X11/DECwindows and Motif, development tools, manual pages, document preparation,
+  and layered products (DEC C, C++, Fortran and Pascal, DECwrite, DECdesign, PHIGS,
+  ULTRIX/SQL, SoftPC, …; `/etc/setld -i` lists the subsets). `/usr/local` has GNU
+  tools (gcc, gdb, bash, make), Perl 5.004 and geomview. Root is on `rz0a`, `/usr`
+  on `rz0g`, `/var` on `rz0f`. It has been used, and has a user account.
+- **Boot:** `boot 5/rz0/vmunix` at the PROM's prompt gives a root shell in
+  single-user mode; `exit` there goes on to multi-user. `-a` boots multi-user
+  directly. With an empty NVRAM, the PROM stops at its prompt. With the directory's
+  `nvram.bin`, nothing more came on the serial console after the PROM's first
+  self-tests. Without the ROM of the SCSI controller, the PROM finds no disk.
+- **Network:** a fixed address, 10.3.0.99, set in `/etc/rc.local`. It doesn't match
+  the emulator's NAT. `/etc/fstab` has an NFS file system of the host `macbook`
+  (10.0.0.1), meant to be commented out: the boot doesn't mount it, but `mount -a`
+  by hand waits for it.
+- **Login:** the root password isn't known (it isn't empty). `/etc/ttys` has only
+  the login on the framebuffer; the guest file turns the one on the console on,
+  in the overlay.
+- **State:** shut down cleanly; `fsck -n` finds nothing to repair. But when the
+  guest's clock is earlier than the last write to the root file system
+  (Jan 1 2000, 02:06 MET), the check at a boot with `-a` "repairs" the root file
+  system and reboots. PROM emulation (`-e 3max -j vmunix`) sets the clock from the
+  host's, with the year 1999 in December 2026, so it did that then, and the
+  emulator ended.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
 
 ### `decstation_5000_240_ultrix-4.5`
 
