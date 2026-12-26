@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-#  Fast tests: unit tests, loader smoke tests, and source lint. No assets are
-#  needed. Boot tests are in test/boot.sh.
+#  Fast tests: unit tests, loader smoke tests, tests of the boot test harness,
+#  and source lint. No assets are needed. Boot tests are in test/boot.sh.
 #
 #  Run this with "make check", which builds gxemul first, and passes the
 #  compiler and its flags in CC, CHECK_CFLAGS, and CHECK_LIBS.
@@ -151,6 +151,286 @@ smoke testriscv test/FileLoader_ELF_RISCV64 'pc=0x100f2\nstep 1' \
     '00000000000100f2: 10878513'
 
 
+#
+#  The boot test harness, test/boot.sh:
+#
+#  Guests which could change the assets, or use the host's network, must be
+#  refused before the emulator starts. The assets are small dummy files, and
+#  the "emulator" is a script, which notes that it was started.
+#
+B=$(pwd)/$OUT/boot
+mkdir -p $B/assets/d $B/guests $B/tmp
+for a in disk.img rom.bin nvram.bin nvram.bin.flash other.bin; do
+	echo "asset $a" > $B/assets/d/$a
+done
+printf ' \n{ "gxemul": 1 }\n' > $B/assets/d/config
+cksum $B/assets/d/* > $B/assets.cksum
+
+cat > $B/fake << 'EOF'
+#!/bin/sh
+[ "$1" = --ctl ] && exit 2
+echo "$@" > "$FAKE_OUT.args"
+pwd > "$FAKE_OUT.dir"
+cat machine.json > "$FAKE_OUT.json" 2> /dev/null
+cat nvram/* > "$FAKE_OUT.nvram" 2> /dev/null
+for a in nvram/*; do echo changed > "$a"; done
+[ -n "$FAKE_SLEEP" ] && exec sleep "$FAKE_SLEEP"
+exit 0
+EOF
+chmod +x $B/fake
+
+#  boot emulator guest: runs a guest file in $B/guests; sets rc
+boot()
+{
+	rm -f $B/fake.*
+	GXEMUL=$1 GXEMUL_ASSETS=$B/assets FAKE_OUT=$B/fake TMPDIR=$B/tmp \
+	    $TIMEOUT sh test/boot.sh $B/guests/$2 > $OUT/log 2>&1
+	rc=$?
+	rm -f test/out/$2.log
+}
+
+#  check_boot name rc text started: checks the result of boot
+check_boot()
+{
+	started=no
+	[ -f $B/fake.args ] && started=yes
+	if [ $rc = $2 ] && grep -F -e "$3" $OUT/log > /dev/null &&
+	    [ $started = $4 ] && [ -z "$(ls -A $B/tmp)" ] &&
+	    cksum $B/assets/d/* | cmp -s - $B/assets.cksum; then
+		pass "boot.sh $1"
+	else
+		echo "(exit code $rc, emulator started: $started;" \
+		    "expected $2, $4, and: $3)" >> $OUT/log
+		fail "boot.sh $1" $OUT/log
+	fi
+}
+
+#  refused name text guest-file-line...
+refused()
+{
+	name=$1
+	text=$2
+	shift 2
+	printf '%s\n' "$@" > $B/guests/check-refused
+	boot $B/fake check-refused
+	grep "^FAIL: check-refused (refused: " $OUT/log > /dev/null ||
+	    rc="$rc, not refused"
+	check_boot "refuses $name" 1 "$text" no
+}
+
+#  refused_json name text json: with this in the machine.json
+refused_json()
+{
+	printf '{ "gxemul": 1, %s }\n' "$3" > $B/guests/check-refused.json
+	refused "$1" "$2" MACHINE_JSON=check-refused.json
+}
+
+D='"file": "d/disk.img"'
+need='needs "overlay": true or "readonly": true'
+net='the network must be NAT without forwards, or off'
+nv='"boot.nvram" must be the name of the private copy'
+rel='file names must be relative to $GXEMUL_ASSETS'
+
+refused_json "a writable disk" "the disk \"d/disk.img\" $need" \
+    "\"drives\": [ { $D } ]"
+refused_json "a disk with overlay and readonly false" "$need" \
+    "\"drives\": [ { $D, \"overlay\": false, \"readonly\": false } ]"
+refused_json "a writable tape" "the tape \"d/disk.img\" $need" \
+    "\"drives\": [ { $D, \"kind\": \"tape\" } ]"
+refused_json "a writable floppy" "the floppy \"d/disk.img\" $need" \
+    "\"drives\": [ { $D, \"kind\": \"floppy\" } ]"
+refused_json "a writable second disk" "$need" \
+    "\"drives\": [ { $D, \"overlay\": true }, { $D } ]"
+refused_json "a writable disk without spaces" "$need" \
+    "\"drives\":[{\"overlay\":false,$D}]"
+refused_json "a writable disk over many lines" "$need" "\"drives\"
+	:
+	[ {
+	\"file\"
+	: \"d/disk.img\", \"product\":
+	\"overlay\" } ]"
+refused_json "overlay in a string" "$need" \
+    "\"drives\": [ { $D, \"product\": \"overlay: true\" } ]"
+refused_json "overlay twice" '"drives[].overlay" is there twice' \
+    "\"drives\": [ { $D, \"overlay\": false, \"overlay\": true } ]"
+refused_json "overlay as a string" 'bad value of "drives[].overlay"' \
+    "\"drives\": [ { $D, \"overlay\": \"true\" } ]"
+refused_json "an alias of readonly" 'unknown key "drives[].read_only"' \
+    "\"drives\": [ { $D, \"read_only\": true } ]"
+refused_json "an alias of file" 'unknown key "drives[].path"' \
+    '"drives": [ { "path": "d/disk.img" } ]'
+refused_json "a key in capitals" 'unknown key "Drives"' '"Drives": [ ]'
+refused_json "an escaped key" 'a string with a backslash' \
+    '"dr\u0069ves": [ ]'
+refused_json "drives twice" '"drives" is there twice' \
+    '"drives": [ ], "drives": [ ]'
+refused_json "an unknown kind of drive" 'unknown drive kind "CDROM"' \
+    "\"drives\": [ { $D, \"kind\": \"CDROM\" } ]"
+refused_json "text after the JSON" 'JSON syntax error' '"name": "" } {'
+refused_json "an absolute name" "$rel" '"boot": { "rom": "/etc/passwd" }'
+refused_json "a name with .." "$rel" '"slots": { "0": "d/../../x" }'
+refused_json "NVRAM in the assets" "$nv" '"boot": { "nvram": "d/nvram.bin" }'
+refused_json "NVRAM with an absolute name" "$nv" \
+    '"boot": { "nvram": "/tmp/nvram.bin" }'
+refused_json "NVRAM with .." "$nv" '"boot": { "nvram": ".." }'
+for a in '"udp": { "local_port": 5000 }' '"l2tpv3": true' '"tap": true' \
+    '"type": "l2tpv3"' '"tapdev": "tap0"' '"remotes": [ "host:1701" ]' \
+    '"forwards": [ "tcp:127.0.0.1:2323-:23" ]' \
+    '"nat": { "forwards": [ "tcp:127.0.0.1:2323-:23" ] }'; do
+	refused_json "network $a" "$net" "\"network\": { $a }"
+done
+refused_json "a display" '"display.enabled" must be false' \
+    '"display": { "enabled": true }'
+refused_json "telnet ports" '"serial.telnet" must be false' \
+    '"serial": { "telnet": true }'
+refused_json "devices" '"devices" must be empty' '"devices": [ "x" ]'
+
+for a in d/disk.img b:d/disk.img t:d/disk.img ct:d/disk.img 0V:d/disk.img \
+    'g16;63R:d/disk.img' 'o512R:d/disk.img' RV:d/disk.img; do
+	refused "disk $a" "disk \"$a\"" "MACHINE='-E testmips'" "DISKS='$a'"
+done
+for a in '-d d/disk.img' '-dd/disk.img' '-L tap0' '-x' '-X' '-ix' '-s v:x' \
+    '--config x' '-o --config' '--record x' '--vnc tcp:1' 'x.json'; do
+	refused "option $a" "\"" "MACHINE='-E testmips'" "EXTRA_FLAGS='$a'"
+done
+refused "a machine.json in ARGS" "use MACHINE_JSON" ARGS=d/x.json
+refused "a machine.json without .json" "use MACHINE_JSON" ARGS=d/config
+refused "a machine.json in the assets" "MACHINE_JSON must be in the same" \
+    MACHINE_JSON=../assets/d/config
+echo '{ "gxemul": 1, "boot": { "nvram": "nvram.bin" } }' > \
+    $B/guests/check-refused.json
+refused "NVRAM with another name" "NVRAM: the name of d/other.bin isn't" \
+    MACHINE_JSON=check-refused.json NVRAM=d/other.bin
+refused "NVRAM without a machine.json" "NVRAM needs a MACHINE_JSON" \
+    "MACHINE='-E testmips'" NVRAM=d/nvram.bin
+
+#  A safe guest is started, with the names filled in, and a copy of the NVRAM,
+#  which is removed afterwards:
+cat > $B/guests/check-safe.json << 'EOF'
+{ "gxemul": 1, "machine": { "type": "decstation", "memory_mb": 64 },
+  "boot": { "rom": "d/rom.bin", "load": [ "0x1000:d/other.bin" ],
+	"nvram": "nvram.bin", "bootarg": null },
+  "drives": [ { "file": "d/disk.img", "id": 0, "overlay": true },
+	{ "file": "d/disk.img", "kind": "tape", "readonly": true },
+	{ "file": "d/disk.img", "kind": "cdrom" },
+	{ "file": "", "kind": "tape" } ],
+  "slots": { "0": "d/rom.bin" }, "devices": [ ],
+  "network": { "mac": "", "nat": { "net": "10.0.0.0/8" } } }
+EOF
+cat > $B/guests/check-safe << 'EOF'
+MACHINE_JSON=check-safe.json
+NVRAM="d/nvram.bin d/nvram.bin.flash"
+EOF
+boot $B/fake check-safe
+{ echo asset nvram.bin; echo asset nvram.bin.flash; } > $B/nvram.expected
+if ! cmp -s $B/nvram.expected $B/fake.nvram ||
+    ! grep -F "\"rom\": \"$B/assets/d/rom.bin\"" $B/fake.json > /dev/null ||
+    ! grep -F "\"0x1000:$B/assets/d/other.bin\"" $B/fake.json > /dev/null ||
+    ! grep -F "\"nvram\": \"$(cat $B/fake.dir)/nvram/nvram.bin\"" \
+    $B/fake.json > /dev/null; then
+	rc="$rc, wrong files"
+fi
+check_boot "runs a safe machine.json" 1 "exited prematurely" yes
+
+cat > $B/guests/check-disks << 'EOF'
+MACHINE="-E testmips"
+DISKS="R:d/disk.img 1r:d/disk.img bc:d/disk.img 3Rg16;63;:d/disk.img 4tR:"
+EOF
+boot $B/fake check-disks
+grep -F -e "-d 3Rg16;63;:$B/assets/d/disk.img -d 4tR:" $B/fake.args \
+    > /dev/null || rc="$rc, wrong arguments"
+check_boot "runs with protected disks" 1 "exited prematurely" yes
+
+echo "ASSETS=d/missing" > $B/guests/check-missing
+boot $B/fake check-missing
+check_boot "skips a guest without its assets" 77 "missing asset: d/missing" no
+
+#  A run which is killed cleans up:
+rm -f $B/fake.*
+GXEMUL=$B/fake GXEMUL_ASSETS=$B/assets FAKE_OUT=$B/fake FAKE_SLEEP=30 \
+    TMPDIR=$B/tmp sh test/boot.sh $B/guests/check-safe > $OUT/log 2>&1 &
+pid=$!
+n=0
+while [ ! -f $B/fake.nvram ] && [ $n -lt 100 ]; do
+	sleep 0.1
+	n=$((n + 1))
+done
+kill $pid
+wait $pid
+rc=$?
+echo "(killed)" >> $OUT/log
+check_boot "cleans up when killed" 143 "(killed)" yes
+
+#  --all, in a copy of the directory without guests:
+mkdir -p $B/none/guests
+cp test/boot.sh $B/none
+echo '{ }' > $B/none/guests/x.json
+GXEMUL=$B/fake sh $B/none/boot.sh --all > $OUT/log 2>&1
+rc=$?
+rm -f $B/fake.*
+check_boot "--all fails without guests" 1 "no guest files" no
+
+#  An expect passes only if its text was there, also when the emulator ends.
+#  This program prints "ready", waits for a key, and halts a little later:
+#
+#	lui	t0,0xb000		(the console)
+#	ori	t1,zero,'r'		(... and the other characters)
+#	sb	t1,0(t0)
+# 1:	lb	t1,0(t0)
+#	beq	t1,zero,1b
+#	nop
+#	lui	t2,0x200
+# 2:	bne	t2,zero,2b
+#	addiu	t2,t2,-1
+#	sb	zero,16(t0)		(halt)
+# 3:	b	3b
+#	nop
+#
+{
+	printf '\074\010\260\000'
+	for a in r e a d y; do
+		printf "\\064\\011\\000$a\\241\\011\\000\\000"
+	done
+	printf '\201\011\000\000\021\040\377\376\000\000\000\000'
+	printf '\074\012\002\000\025\100\377\377\045\112\377\377'
+	printf '\241\000\000\020\020\000\377\377\000\000\000\000'
+} > $B/assets/d/halt.bin
+cksum $B/assets/d/* > $B/assets.cksum
+
+#  halts name rc text steps...
+halts()
+{
+	name=$1
+	want_rc=$2
+	text=$3
+	shift 3
+	{
+		echo 'MACHINE="-E testmips"'
+		echo 'ARGS="0x80010000:0:0x80010000:d/halt.bin"'
+		printf '%s\n' "$@"
+	} > $B/guests/check-halt
+	boot $(pwd)/gxemul check-halt
+	check_boot "$name" "$want_rc" "$text" no
+}
+
+halts "finds a string" 0 "PASS" 'expect ready 20'
+halts "finds a regex" 0 "PASS" 'expect "r(x|e)ad" 20'
+halts "string, but the emulator ends" 1 \
+    "emulator ended while waiting for string 'login:'" \
+    'expect ready 20' 'send x' 'expect "login:" 40'
+halts "regex, but the emulator ends" 1 \
+    "emulator ended while waiting for regex 'log(in|out):'" \
+    'expect ready 20' 'send x' 'expect "log(in|out):" 40'
+halts "string, but it times out" 1 "timed out waiting for string 'login:'" \
+    'expect "login:" 1'
+
+#  The output of the control client is in the log after a failed step:
+sh -c "GXEMUL_ASSETS=$B/assets TMPDIR=$B/tmp sh test/boot.sh \
+    $B/guests/check-halt" > $OUT/log 2>&1
+rc=$?
+cat test/out/check-halt.log >> $OUT/log
+rm -f test/out/check-halt.log
+check_boot "keeps the client's output" 1 "gxemul --ctl: timed out" no
 #
 #  Long names and arguments, which must work, or give a clear error:
 #
