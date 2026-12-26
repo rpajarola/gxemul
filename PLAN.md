@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.15 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2 and X.5 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -473,6 +473,11 @@ was tested.*
   passes with the normal and the sanitizer build.
 
 ### X.15 — M88K: misaligned access in a delay slot
+*Done (PR #45), for all precise exceptions. Found on the way, not fixed:
+`1 << 31` in `cpu_dyntrans.c` (the end of the translation bitmap code) is undefined;
+instruction access exceptions don't set SNIP and SFIP as the manual says; SXIP of an
+interrupt is the next instruction, not the last one; `fldcr`/`fstcr` in user mode
+and `div` with a negative operand don't raise the right exception.*
 - **Why:** OpenBSD 5.5 on the MVME187 hangs in `/etc/rc`. For a misaligned `ld.d` or
   `st.d` in a delay slot, `m88k_exception()` (`src/cpus/cpu_m88k.c`) sets SNIP to the
   instruction itself, not to the target of the branch. The kernel emulates the
