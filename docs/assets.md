@@ -491,6 +491,44 @@ a framebuffer (PMAGB-BA in slot 0). Boot suite guest:
   file system finds nothing to repair.
 - Its `machine.json` and `run.sh` are for another computer, and write to the disk.
 
+### `m88k_mvme187_sysvr4`
+
+Motorola UNIX System V/88 Release 4 (R40V4.1; the packages say FH40.41 RM06) on an
+MVME187, host name `motor41`. Boot suite guest: `test/guests/mvme187-sysvr4`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/m88k_mvme187_sysvr4/disk0.img` (SCSI ID 0) | 2141755392 | `da0dcfc2d87f32ce9e9d44e3d685282273971f0150402b391759fa6ddebc41e4` |
+| `disks/m88k_mvme187_sysvr4/nvram.bin` | 8194 | `656ec9020334627a89b5a85c0fa5fc4cd7d0411e66d85918a96ce3d262a9c146` |
+| `roms/m88k_mvme187/187bug2.2.bin` (the same as the one next to the disk) | 1048576 | `e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10` |
+
+- **Installed:** according to the package files on the disk, about everything: the
+  base system, TCP/IP, NFS, RFS and NIS, X11 and Motif (DeltaWINDOWS), the C
+  compiler and development system, manual pages, BSD and XENIX compatibility,
+  accounting, and drivers for many VME boards. Root, `/stand`, `/usr`, `/var`,
+  `/home` and `/tftpboot` are slices of the disk.
+- **Boot:** with this `nvram.bin`, the ROM boots from the disk by itself after its
+  self-tests, which take 1 to 3 minutes.
+- **Login:** on the console, and on another serial port. The root password isn't
+  known (it isn't empty).
+- **Network:** a fixed address, 10.3.0.93, on the on-board Ethernet. It doesn't
+  match the emulator's NAT.
+- **State:** shut down cleanly; the file systems aren't checked at boot.
+- **`sysvr4_preinstalled.img`** (545783808 bytes, SHA-256
+  `1fc4027ee1c32543e716360afffb2315d06e9a878ede5b999bb933627f7702ed`): the newer
+  R40V4.4 (FH40.44), host name `moto`, installed on an MVME197; `orig/`
+  has an earlier copy. Not used by the guest file: `/etc/vfstab` names the
+  MVME197's disk devices, so `/usr` and `/var` aren't mounted and it ends in
+  single-user mode, asking for the root password. It also wasn't shut down
+  cleanly. `doc/machine_mvme88k.html` says how to change `/etc/vfstab`.
+- **`mvme866_1.dd`, `mvme866_2.dd`:** two disks with Release 3.2, not 4: the same
+  files as in `m88k_mvme187_sysvr3.2`.
+- **Tapes:** `Motorola_m88k_SYSVR4_FH40.4{1,2,4}.tap` are the installation tapes
+  of R40V4.1, 4.2 and 4.4. `sysv_88k_install.tap` and `sysv_88k_backup.tap` are a
+  boot tape and a full backup of a system with R40V4.4, both from 2003 (the `.cptp`
+  files are the original dumps).
+- The `.json` and `run*.sh` files write to the disks and connect to another host.
+
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install
 run following the guest's `README.gxemul`.
