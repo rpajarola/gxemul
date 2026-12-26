@@ -1306,7 +1306,7 @@ X(fxcr)
  */
 X(xcr)
 {
-	uint32_t tmp, tmp2;
+	uint32_t tmp, tmp2 = 0;
 	SYNCH_PC;
 
 	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
