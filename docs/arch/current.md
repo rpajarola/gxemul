@@ -113,11 +113,10 @@ per-arch `cd` union.
   `machine_subtype` that:
   - sets `machine->machine_name`, `emulated_hz`, RAM sanity checks;
   - creates devices either with **`device_add(machine, "name addr=… irq=…")`**
-    (string-parsed, §6) or by **calling `dev_xxx_init(...)` directly**
+    (string-parsed, §6; e.g. `machine_sgi.c` 29×, `machine_test.c` 13×,
+    `machine_pmax.c` 7×) or by **calling `dev_xxx_init(...)` directly**
     (prototypes in `include/devices.h`), e.g. `dev_turbochannel_init()` in
     `machine_pmax.c` ~198;
-  - some setups also call `memory_device_register()` directly (e.g.
-    `machine_sgi.c` 29×, `machine_test.c` 13×, `machine_pmax.c` 7×);
   - pokes CPU internals where needed (e.g. `cpu->cd.mips.coproc[3] =
     mips_coproc_new(cpu, 3)` in `machine_pmax.c`);
   - then, if `machine->prom_emulation`, sets up PROM emulation data
