@@ -54,21 +54,16 @@ marked otherwise. Tick boxes and add notes as work lands.
       disk, expected milestones such as kernel banner, `/etc/rc`, `login:`).
       Cover every machine/OS combination that boots today.
 - [x] **P0.4 Fast check.** `make check` (unit + quick tests) under ~2 minutes.
-- [ ] **P0.5 CI.** Build with `-Wall -Wextra -Werror`, ASan+UBSan build, `make check`,
+- [x] **P0.5 CI.** Build with `-Wall -Wextra -Werror`, ASan+UBSan build, `make check`,
       and the boot suite (nightly if too slow per-commit; boot jobs skip cleanly when
       assets are absent).
-      *Notes from P0.4: use `make -j check`; without `-j` a clean build plus the
-      tests takes almost 2 minutes. Run the sanitizer build's `make check` with
-      `ASAN_OPTIONS=detect_leaks=0` (gxemul doesn't free everything at exit) and
-      `UBSAN_OPTIONS=halt_on_error=1` (otherwise undefined behaviour goes
-      unnoticed). Its boot tests can't use `halt_on_error` before X.8. Add gcc 14
-      or later and clang builds: gcc 14 found warnings that gcc 13 doesn't have,
-      and clang is still untested (see P0.8).*
+      *Done (PR #27): `check.yml` runs on every pull request. GitHub has no assets,
+      so it skips all guests; boot them locally before a PR.*
 - [ ] **P0.6 Trace output.** Optional instruction trace and device-access trace in a
       stable, diffable text format (cycle/time, PC, op; or device, offset, size, value).
 - [x] **P0.7 Reference docs.** `docs/ref/` (git-ignored if copyrighted): datasheets
       and hardware manuals converted with `pdftotext`, so they can be grepped.
-- [ ] **P0.8 Warning-clean build.** Fix the current gcc warnings and make `-Werror`
+- [x] **P0.8 Warning-clean build.** Fix the current gcc warnings and make `-Werror`
       the default, so the `AGENTS.md` rule holds. *(Do before other code tasks.)*
 
 **Done when:** `make check && test/boot.sh --all` runs unattended and reports
@@ -85,8 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.8 to X.10 can run at any time
-(X.9 after X.8, which changes the same file).
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.9 and X.10 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -270,6 +264,7 @@ buffer in `cpu_dyntrans.c`.*
   with the sanitizers; the Windows build passes.
 
 ### X.8 — Undefined behaviour found by UBSan while booting
+*Done (PR #26). Other guests may still reach more of it.*
 - **Scope:** booting `decstation-4.4bsd` with a sanitizer build reports a shift
   into the sign bit at `src/devices/dev_asc.c:984` and
   `src/cpus/cpu_dyntrans.c:1926`, and a signed overflow at
@@ -283,7 +278,7 @@ buffer in `cpu_dyntrans.c`.*
   `ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1`, and with a normal
   build; `make check` passes with both.
 
-### X.9 — MIPS integer overflow exceptions never happen (after X.8)
+### X.9 — MIPS integer overflow exceptions never happen
 - **Scope:** `add`, `addi`, `dadd` and `daddi` in `src/cpus/cpu_mips_instr.c` test
   for overflow after a signed addition. Signed overflow is undefined in C, so gcc
   `-O3` removes the test and the call to `mips_cpu_exception()`. `sub` and `dsub`
@@ -292,7 +287,8 @@ buffer in `cpu_dyntrans.c`.*
   `__builtin_add_overflow()`/`__builtin_sub_overflow()`. On overflow the
   destination register must stay unchanged. This changes what guests see.
 - **May touch:** `src/cpus/cpu_mips_instr.c`, `test/unit/`, `test/check.sh`.
-- **Done when:** a test that fails before the fix covers each instruction, with
+- **Done when:** a test that fails before the fix (in a `-O3` build) covers each
+  instruction, with
   overflow in both directions and just below it, on a 32-bit and a 64-bit CPU
   (`dadd`, `daddi` and `dsub` on 64-bit only); `make check` passes with the
   normal and the sanitizer build; `test/boot.sh --all` passes.
