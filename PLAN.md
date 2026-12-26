@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.9 and X.10 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.11 and X.12 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -316,6 +316,9 @@ buffer in `cpu_dyntrans.c`.*
   build; `make check` passes with both.
 
 ### X.9 — MIPS integer overflow exceptions never happen
+*Done (PR #29). `sub`/`dsub` were also wrong for the most negative number, and the
+exception was lost when the destination was the zero register. No 64-bit guest OS
+was tested.*
 - **Scope:** `add`, `addi`, `dadd` and `daddi` in `src/cpus/cpu_mips_instr.c` test
   for overflow after a signed addition. Signed overflow is undefined in C, so gcc
   `-O3` removes the test and the call to `mips_cpu_exception()`. `sub` and `dsub`
@@ -331,6 +334,7 @@ buffer in `cpu_dyntrans.c`.*
   normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ### X.10 — Truncated and overflowing strings
+*Done (PR #28). What it found on the way is in X.11 and X.12.*
 - **Scope:** found while doing X.7. Confirm each one first, then fix it:
   - `debugger_assignment()` (`src/debugger/debugger.c`) cuts the command to 72
     bytes, so a long `-c "pc=0x…"` sets the wrong value (confirmed).
@@ -348,6 +352,38 @@ buffer in `cpu_dyntrans.c`.*
 - **Done when:** each input that went wrong now works or gives a clear error,
   shown with a sanitizer build; `make check` has a test for the ones that can be
   scripted.
+
+### X.11 — Symbol names
+- **Scope:** found while doing X.10. Confirm each one first, then fix it:
+  - `src/symbol/symbol_demangle.c`: the length in a mangled C++ name isn't checked,
+    so `_ZN999foo` in a symbol file reads past the end of the name (confirmed with
+    ASan). Check the rest of the demangler for the same mistake.
+  - `get_symbol_name()` cuts names to 99 characters, which can also lose the
+    `+0x…` offset, and callers share its static buffer.
+  - The debugger's `@symbol` prefix never matches: `debugger_parse_name()` passes
+    the `@` on to `get_symbol_addr()`. `$` and `#` look the same in the code, but
+    weren't tried.
+  - `debugger_parse_name()` cuts setting names to 399 characters (only read).
+- **May touch:** `src/symbol/`, `src/include/symbol.h`, the file with
+  `debugger_parse_name()`, `test/unit/`; callers of `get_symbol_name()` only if its
+  interface has to change.
+- **Done when:** each input that went wrong now works or gives a clear error,
+  shown with a sanitizer build, with unit tests; `make check` passes with the
+  normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.12 — Remaining cut arguments
+- **Scope:** found while doing X.10. Confirm each one first, then fix it:
+  - `debugger_cmd_put()` (`src/debugger/debugger_cmds.c`) cuts its arguments to 199
+    characters, so a long `put` writes the wrong value (confirmed).
+  - `src/machines/machine_pmax.c`: the boot path is stored at argv+0x70 and the
+    arguments at argv+0xe0, so a boot path of 112 characters or more is overwritten
+    (confirmed). Give an error for what doesn't fit; don't move what fits today.
+  - `src/debugger/control.c`: `trace_entry.name[32]` cuts device names in
+    `trace_read` and in the stopped event (confirmed).
+  - `--mcp` tells the MCP client only "can't connect" when the socket path is too
+    long; the reason goes to stderr (`src/debugger/mcp.c`).
+- **May touch:** those files, `test/check.sh`, `test/unit/`.
+- **Done when:** as for X.11, with tests in `make check`.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
