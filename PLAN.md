@@ -163,6 +163,30 @@ guest per job. P0.1, P0.7, X.1, X.2, X.5, X.7 and X.8 can run at any time.
 - **Done when:** every asset named in `test/` and `doc/` is in the table or
   listed as deliberately left out.
 
+### P0.5 — CI
+- **Scope:** a new workflow `.github/workflows/check.yml` for pull requests,
+  pushes to `master`, and manual runs, on `ubuntu-24.04`, with these jobs:
+  - **build and check:** default `./configure`, `make -j`, `make -j check`, for
+    gcc 13, gcc 14 and clang 18 (a matrix). Fail if `-Werror` isn't in the flags.
+  - **sanitizers:** the same with `CFLAGS="-fsanitize=address,undefined"`,
+    `ASAN_OPTIONS=detect_leaks=0` and `UBSAN_OPTIONS=halt_on_error=1`, for gcc 14
+    and clang 18.
+  - **boot suite:** `test/boot.sh --all` with a normal build. The assets can't be
+    on GitHub (copyright), so all guests are skipped there: exit code 77 counts as
+    success and is shown as a skip in the job summary; 1 is a failure. This only
+    checks the harness and guest files; real boots stay a local step before a PR.
+  Show the logs of failed tests. Cancel older runs of the same pull request.
+  `permissions: contents: read`, no secrets, only `actions/*` actions in the
+  versions that the other workflows use. Describe the jobs in `AGENTS.md` ("Build
+  & test"), with the commands to run the sanitizer check locally.
+- **May touch:** `.github/workflows/check.yml`, `AGENTS.md`,
+  `docs/arch/current.md` (where it describes CI).
+- **Not:** a self-hosted runner (unsafe for a public repo: a pull request could
+  run code on it), changes to the existing workflows or the source.
+- **Done when:** the commands of every job pass locally, a deliberately broken
+  unit test and a new warning each make them fail, and the workflow passes on its
+  pull request (the orchestrator checks that).
+
 ### P0.7 — Reference docs tooling
 - **Scope:** `docs/ref/README.md` (what goes there, naming
   `<chip-or-board>-<doc-number>.txt`), a script `docs/ref/convert.sh` that runs
