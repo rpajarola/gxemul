@@ -1,6 +1,7 @@
 /*
  *  Unit test of the M88K integer instructions mulu.d, muls, and divu.d
- *  (src/cpus/cpu_m88k_instr.c), which the MC88110 has but the MC88100 hasn't.
+ *  (src/cpus/cpu_m88k_instr.c), which the MC88110 has. The MC88100 executes them
+ *  as mul and divu.
  *
  *  The page and section numbers are those of the MC88110 Second Generation RISC
  *  Microprocessor User's Manual (1991) and, where noted, of the MC88100 RISC
@@ -140,11 +141,24 @@ static const struct test tests_88100[] = {
 	{ "mul", 6, 2, MUL, 4, { 0x10000001 }, 0x11, PSR, 0,
 	    1, { 0x10000011 } },
 	{ "divu", 6, 2, DIVU, 4, { 7, 0 }, 2, PSR, 0, 1, { 3 } },
-	{ "mulu.d", 6, 2, MULU_D, 4, { 3 }, 4, PSR, UNIMPL, 0, { 0 } },
-	{ "mulu.d SFD1", 6, 2, MULU_D, 4, { 3 }, 4, PSR | SFD1, UNIMPL,
+
+	/*  Bits 9 and 8 of mul and divu aren't decoded (MC88100 manual, table
+	    3-9), so these are mul and divu, with a single register as the
+	    destination, which may be odd, and no overflow exception:  */
+	{ "mulu.d", 6, 2, MULU_D, 4, { 0x10000001 }, 0x11, PSR, 0,
+	    1, { 0x10000011 } },
+	{ "mulu.d odd", 7, 2, MULU_D, 4, { 3 }, 4, PSR, 0, 1, { 12 } },
+	{ "mulu.d r0", 0, 2, MULU_D, 4, { 3 }, 4, PSR, 0, 0, { 0 } },
+	{ "mulu.d SFD1", 6, 2, MULU_D, 4, { 3 }, 4, PSR | SFD1, SFU1,
 	    0, { 0 } },
-	{ "muls", 6, 2, MULS, 4, { 3 }, 4, PSR, UNIMPL, 0, { 0 } },
-	{ "divu.d", 6, 2, DIVU_D, 4, { 7, 0 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "muls", 6, 2, MULS, 4, { -7u }, 6, PSR, 0, 1, { -42u } },
+	{ "muls 2^32", 6, 2, MULS, 4, { 0x10000 }, 0x10000, PSR, 0,
+	    1, { 0 } },
+	{ "muls SFD1", 6, 2, MULS, 4, { 3 }, 4, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "divu.d", 6, 2, DIVU_D, 4, { 7, 1 }, 2, PSR, 0, 1, { 3 } },
+	{ "divu.d by 0", 6, 2, DIVU_D, 4, { 7, 1 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "divu.d SFD1", 6, 2, DIVU_D, 4, { 7, 1 }, 2, PSR | SFD1, SFU1,
+	    0, { 0 } },
 };
 
 #define	N(tests)	(sizeof(tests) / sizeof(tests[0]))

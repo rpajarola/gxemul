@@ -2720,12 +2720,23 @@ X(to_be_translated)
 		case 0x69:	/*  divu.d  */
 		case 0x6d:	/*  mulu.d  */
 		case 0x6e:	/*  muls    */
-			if (cpu->cd.m88k.cpu_type.type != 88110)
-				goto bad;
-
 			ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
+
+			/*  The MC88100 doesn't decode bits 9 and 8 of divu and
+			    mul, so there, these are just divu and mul. (MC88100
+			    User's Manual, 2nd ed., table 3-9.)  */
+			if (cpu->cd.m88k.cpu_type.type == 88100) {
+				if (((iword >> 8) & 0xff) == 0x69)
+					ic->f = instr(divu);
+				else
+					ic->f = instr(mul);
+				if (d == M88K_ZERO_REG)
+					ic->arg[0] = (size_t)
+					    &cpu->cd.m88k.zero_scratch;
+				break;
+			}
 
 			switch ((iword >> 8) & 0xff) {
 			case 0x69: ic->f = instr(divu_d); break;
