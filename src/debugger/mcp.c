@@ -37,6 +37,7 @@
  *  doc/control.html.
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -448,8 +449,13 @@ static bool conn_open(struct conn *c)
 	c->next_id = 1;
 	c->error[0] = '\0';
 	c->ctl_error = false;
+	errno = 0;
 	c->s = control_client_connect(mcp_spec);
-	if (c->s < 0)
+	if (c->s < 0 && errno == ENAMETOOLONG)
+		/*  (The reason first, in case the path doesn't fit.)  */
+		snprintf(c->error, sizeof(c->error), "can't connect: the "
+		    "socket's path is too long: %s", mcp_spec);
+	else if (c->s < 0)
 		snprintf(c->error, sizeof(c->error), "can't connect to %s; "
 		    "is gxemul running with --control %s?", mcp_spec, mcp_spec);
 	return c->s >= 0;
