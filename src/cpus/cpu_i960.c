@@ -420,9 +420,9 @@ int i960_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 	uint32_t iw;
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + (ib[3]<<24);
+		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t) ib[3]<<24);
 	else
-		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + (ib[0]<<24);
+		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t) ib[0]<<24);
 
 	const int opcode = iw >> 24;
 
@@ -466,9 +466,9 @@ int i960_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 
 	if (is_64bit_long_instruction) {
 		if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-			iw2 = ib[4] + (ib[5]<<8) + (ib[6]<<16) + (ib[7]<<24);
+			iw2 = ib[4] + (ib[5]<<8) + (ib[6]<<16) + ((uint32_t) ib[7]<<24);
 		else
-			iw2 = ib[7] + (ib[6]<<8) + (ib[5]<<16) + (ib[4]<<24);
+			iw2 = ib[7] + (ib[6]<<8) + (ib[5]<<16) + ((uint32_t) ib[4]<<24);
 
 		printf(" %08" PRIx32, (uint32_t) iw2);
 	} else {
