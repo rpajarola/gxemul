@@ -221,7 +221,7 @@ void emul_destroy(struct emul *emul)
 struct machine *emul_add_machine(struct emul *e, char *name)
 {
 	struct machine *m;
-	char tmpstr[20];
+	char tmpstr[32];
 	int i;
 
 	m = machine_new(name, e, e->n_machines);

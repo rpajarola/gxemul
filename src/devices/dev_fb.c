@@ -250,7 +250,7 @@ void framebuffer_blockcopyfill(struct vfb_data *d, int fillflag, int fill_r,
 	if (x2 >= d->xsize)	x2 = d->xsize-1;
 
 	dest_ofs = d->bytes_per_line * y1 + (d->bit_depth/8) * x1;
-	linelen = (x2-x1 + 1) * (d->bit_depth/8);
+	linelen = (size_t)(x2 - x1 + 1) * (d->bit_depth / 8);
 	/*  NOTE: linelen is nr of bytes, not pixels  */
 
 	if (fillflag) {

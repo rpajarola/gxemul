@@ -253,7 +253,7 @@ exception_return:
 	if (no_exceptions)
 		return 0;
 
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "{ arm memory fault: vaddr=0x%08x domain=%i dav=%i ap=%i "
+	debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "{ arm memory fault: vaddr=0x%08x domain=%i dav=%i ap=%i "
 	    "access=%i user=%i", (int)vaddr, domain, dav, ap,
 	    access, user);
 	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", " d=0x%08x d2=0x%08x pc=0x%08x }", d, d2, (int)cpu->pc);
@@ -262,7 +262,7 @@ exception_return:
 	if (instr)
 		arm_exception(cpu, ARM_EXCEPTION_PREF_ABT);
 	else {
-		cpu->cd.arm.far = vaddr;
+		cpu->cd.arm.far_reg = vaddr;
 		cpu->cd.arm.fsr = (domain << 4) | fs;
 		arm_exception(cpu, ARM_EXCEPTION_DATA_ABT);
 	}

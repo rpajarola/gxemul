@@ -1222,16 +1222,18 @@ static long client_message(struct vnc_client *c, const unsigned char *p,
 			debugmsg(vnc_subsys, "vnc", VERBOSITY_DEBUG,
 			    "[%i] SetEncodings:%s\n", (int) (c - clients), encbuf);
 		}
+#ifdef WITH_ZLIB
 		/*  The first encoding there is, in the client's order:  */
 		bool chosen = false;
+#endif
 		for (size_t i = 4; i < len; i += 4) {
 			int32_t e = (int32_t) get32(p + i);
 #ifdef WITH_ZLIB
 			if (!chosen && (e == ENC_ZRLE || e == ENC_ZLIB))
 				c->encoding = e;
-#endif
 			if (e == ENC_RAW || e == ENC_ZRLE || e == ENC_ZLIB)
 				chosen = true;
+#endif
 			if (e == ENC_DESKTOP_SIZE)
 				c->desktop_size = true;
 			if (e == ENC_DESKTOP_NAME)
