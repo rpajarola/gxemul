@@ -291,12 +291,16 @@ refused_json "telnet ports" '"serial.telnet" must be false' \
     '"serial": { "telnet": true }'
 refused_json "devices" '"devices" must be empty' '"devices": [ "x" ]'
 
+refused_json "an empty date" '"boot.date" is empty' '"boot": { "date": "" }'
+refused_json "a date as a number" 'bad value of "boot.date"' \
+    '"boot": { "date": 2026 }'
+
 for a in d/disk.img b:d/disk.img t:d/disk.img ct:d/disk.img 0V:d/disk.img \
     'g16;63R:d/disk.img' 'o512R:d/disk.img' RV:d/disk.img; do
 	refused "disk $a" "disk \"$a\"" "MACHINE='-E testmips'" "DISKS='$a'"
 done
 for a in '-d d/disk.img' '-dd/disk.img' '-L tap0' '-x' '-X' '-ix' '-s v:x' \
-    '--config x' '-o --config' '--record x' '--vnc tcp:1' 'x.json'; do
+    '--config x' '-o --config' '--date' '-o --date' '--record x' '--vnc tcp:1' 'x.json'; do
 	refused "option $a" "\"" "MACHINE='-E testmips'" "EXTRA_FLAGS='$a'"
 done
 refused "a machine.json in ARGS" "use MACHINE_JSON" ARGS=d/x.json
@@ -346,6 +350,29 @@ boot $B/fake check-disks
 grep -F -e "-d 3Rg16;63;:$B/assets/d/disk.img -d 4tR:" $B/fake.args \
     > /dev/null || rc="$rc, wrong arguments"
 check_boot "runs with protected disks" 1 "exited prematurely" yes
+
+#  The guest always gets a date: the usual one, or its own.
+#
+#  has_date name expected-options: checks the result of boot
+has_date()
+{
+	[ "$(grep -o -e '--date [^ ]*' $B/fake.args)" = "$2" ] ||
+	    rc="$rc, wrong date"
+	check_boot "$1" 1 "exited prematurely" yes
+}
+
+echo 'MACHINE="-E testmips"' > $B/guests/check-date
+boot $B/fake check-date
+has_date "sets the usual date" "--date 2026-12-26T14:00:00"
+echo 'EXTRA_FLAGS="-M 64 --date 1995-02-03"' >> $B/guests/check-date
+boot $B/fake check-date
+has_date "keeps the date in EXTRA_FLAGS" "--date 1995-02-03"
+echo 'MACHINE_JSON=check-date.json' > $B/guests/check-date
+echo '{ "gxemul": 1, "boot": { "date": "1995-02-03" } }' > \
+    $B/guests/check-date.json
+boot $B/fake check-date
+grep -F '"date": "1995-02-03"' $B/fake.json > /dev/null || rc="$rc, no date"
+has_date "keeps the date in a machine.json" ""
 
 echo "ASSETS=d/missing" > $B/guests/check-missing
 boot $B/fake check-missing

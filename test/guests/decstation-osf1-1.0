@@ -16,6 +16,16 @@
 # The PROM needs the ROM of the SCSI controller in slot 5 (PMAZ-AA) to boot
 # from the disk. The root password isn't known, so "login:" is the last
 # milestone.
+#
+# Whether this guest passes depends on its clock (which test/boot.sh sets). The
+# kernel's driver for the serial lines (dc) hangs up the console in dcscan(),
+# which kills the single-user shell, when it first sees the carrier, if
+# dc_cd_down() says that the carrier was away for more than 2 seconds. That
+# subtracts the time when the carrier went away, which is 0 as it never did, and
+# computes the microseconds in 32 bits: seconds since 1970 * 1000000, modulo
+# 2^32. As a signed number, that is over 2000000 in one half of each period of
+# 71.6 minutes (the guest's year is 1991, from its file system), and negative in
+# the other half, when it works.
 NAME="DECstation 5000/200 - OSF/1 1.0"
 MACHINE_JSON="decstation-osf1-1.0.json"
 NVRAM="disks/decstation_osf1-1.0/nvram.bin"
