@@ -2782,8 +2782,9 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 
 		/*  mulhdu, ldx, ldux, cntlzd, td, mulhd, mulld[o], tlbiel, lwax,
 		    lwaux, slbmte, slbie, divdu[o], divd[o], slbia, srd, srad,
-		    sradi, slbmfev, slbmfee  */
+		    sradi, slbmfev, slbmfee, and (optional) mtsrd, mtsrdin  */
 		case 9: case 21: case 53: case 58: case 68: case 73:
+		case 82: case 114:
 		case 233: case 745: case 274: case 341: case 373:
 		case 402: case 434: case 457: case 969: case 489: case 1001:
 		case 498: case 539: case 794: case 826: case 827:
