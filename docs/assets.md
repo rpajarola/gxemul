@@ -491,6 +491,39 @@ a framebuffer (PMAGB-BA in slot 0). Boot suite guest:
   file system finds nothing to repair.
 - Its `machine.json` and `run.sh` are for another computer, and write to the disk.
 
+### `m88k_mvme187_sysvr3.2`
+
+Motorola UNIX System V/88 Release 3.2 (R32V3, kernel version 950620) on an MVME187,
+host name `sl2klme`. Boot suite guest: `test/guests/mvme187-sysvr3.2`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/m88k_mvme187_sysvr3.2/mvme866_1.dd` (disk 0) | 520095744 | `8bea57eea36ff76137db73ebe25c3fcf41138917074196ee6cc6c94b58cf06d2` |
+| `disks/m88k_mvme187_sysvr3.2/mvme866_2.dd` (not used) | 520095744 | `8dac0c8c63a87029693e9a7d38361ab008d69009ec9daaa90fdecc3b957d2949` |
+| `disks/m88k_mvme187_sysvr3.2/nvram.bin` | 8194 | `27b9afd7d5b49c5250635c27e71dab76526388666dc9e689b5fd06b003089bd5` |
+| `roms/m88k_mvme187/187bug2.2.bin` | 1048576 | `e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10` |
+
+- **The two disks:** both have an installed R32V3 with the same host name, and both
+  boot to a login prompt. `mvme866_1.dd` has the newer kernel (950620), uses all
+  64 MB of memory, and also starts OSI/DP, an OSI network stack. `mvme866_2.dd` has
+  kernel version 940208, uses only 32 MB, and has a mistake in `/etc/inittab` that
+  makes `uugetty` print errors after the login prompt. The files with the same names
+  in `m88k_mvme187_sysvr4` are identical to these; they aren't Release 4.
+- **Installed:** the base system, with TCP/IP, NFS, `xdm` and the printer service
+  started at boot. Root and `/usr` are separate file systems (type S5). It has been
+  used, and has user accounts.
+- **Boot:** with the directory's `nvram.bin`, 187Bug runs its self-tests and then
+  boots from disk 0 by itself.
+- **Login:** the root password isn't known (it isn't empty). The "single user shell"
+  that the kernel offers at boot asks for it too.
+- **State:** shut down cleanly; the boot finds no file system to check. It was last
+  used on 22 June 1995; with a clock earlier than that, the boot stops and asks for
+  the date.
+- Its `.json` files and `run1.sh`/`run2.sh` are for another computer, write to
+  `nvram.bin`, and connect to another host. `mvme187.json` names a disk that isn't
+  there. The ROM next to the disks is the same as the one in `roms/`.
+- `orig/` has tapes and patches of Release 4 (FH40.4x), not used by the guest.
+
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install
 run following the guest's `README.gxemul`.
