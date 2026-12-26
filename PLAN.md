@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.11 and X.12 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2 and X.5 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -149,12 +149,42 @@ ended before printing the text.*
   `make check`; `decstation-4.4bsd` still passes.
 
 ### P0.3.<guest> — One guest definition per job (after P0.3.0)
-*Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`.*
+*Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
+`decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34),
+`dec3000-osf1-1.2` (PR #35), `decstation-ultrix-3.1d` (PR #37),
+`decstation-5000-133-ultrix-4.5` (PR #38), `decstation-ultrix-4.5` (PR #40),
+`dec3000-vms-1.0` (PR #41), `decstation-sprite` (PR #42; it changes one byte of the
+kernel in memory, as Sprite has no serial console there), `sgi-ip6-irix-4.0.5`
+(PR #43), `mvme187-sysvr4` (PR #44).*
+- **To look into:** with Ultrix 3.1D and Sprite, the PMAZ-AA's ROM prints a countdown over and
+  over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
+  with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
+  self-test `3/rtc/period` fails in the emulator. System V/88 R4.1 on the MVME187
+  uses a whole host core at the login prompt, R4.4 doesn't: maybe its idle loop isn't
+  recognised. The emulator prints `net ip UNIMPLEMENTED BROADCAST` on the console
+  when a guest's `routed` starts.
+- **Dates:** `test/boot.sh` starts every guest's clock at 2026-12-26 14:00 UTC; a
+  guest file can set another date (see `test/guests/README.md`). The kernel of
+  `decstation-osf1-1.0` has a bug that hangs up the console in one half of every
+  71.6 minutes, so check that guest before changing the date for all.
+- **On hold:** `mvme187-openbsd-5.5` (branch `p0.3-mvme187-openbsd-5.5`) ends at
+  "starting network" because of X.15. After that, extend it to `login:`.
 - **Hints:** a system installed with a framebuffer may need its generic kernel
   (the installed Ultrix kernel on the 5000/240 hangs without one; the cause isn't
-  known) and a console login turned on in the overlay. `decstation_ultrix-4.5`
-  repairs its root file system and then ends the emulator, so it may not reach
-  `login:` in one run. Parentheses make an `expect` a regular expression.
+  known) and a console login turned on in the overlay. Ultrix can "repair" a clean
+  root file system and reboot, if the guest's clock is earlier than the last write
+  to it; going on from single-user mode avoids the check. Parentheses make an `expect` a regular expression.
+  With the real PROM, a 5000/200 needs `pmaz_aa_5.3d.bin` in slot 5 to find its
+  disks. OSF/1 has the console login commented out in `/etc/inittab`, and a disk
+  that wasn't shut down cleanly needs `/sbin/bcheckrc` before changes in
+  single-user mode. The DEC 3000's SRM console loses characters when a command of
+  16 or more, including the return, is sent at once. Try each guest at other dates
+  and times of day too, with `--date` in `EXTRA_FLAGS`,
+  and in other months: VMS asked for the date in February but not in December.
+  A seed NVRAM can make the PROM boot by itself; without
+  `NVRAM`, the 5000/200's PROM stops at `>>`. The single-user shell of Ultrix 3.1
+  needs a Ctrl-D, not `exit`. If a multi-user boot ends in a single-user shell, run
+  `mount -a` by hand: `/etc/rc` hides the errors.
 - **Scope:** one guest file `test/guests/<machine>-<os>-<version>` (plus its
   `.json` if it needs one) for one guest that boots today, with milestones from
   power-on to `login:`, or the furthest point that works now, with the failure
@@ -362,6 +392,7 @@ was tested.*
   scripted.
 
 ### X.11 — Symbol names
+*Done (PR #32). `$` and `#` were broken too. What it found is in X.13.*
 - **Scope:** found while doing X.10. Confirm each one first, then fix it:
   - `src/symbol/symbol_demangle.c`: the length in a mangled C++ name isn't checked,
     so `_ZN999foo` in a symbol file reads past the end of the name (confirmed with
@@ -380,6 +411,7 @@ was tested.*
   normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ### X.12 — Remaining cut arguments
+*Done (PR #31). What it found is in X.13.*
 - **Scope:** found while doing X.10. Confirm each one first, then fix it:
   - `debugger_cmd_put()` (`src/debugger/debugger_cmds.c`) cuts its arguments to 199
     characters, so a long `put` writes the wrong value (confirmed).
@@ -392,6 +424,72 @@ was tested.*
     long; the reason goes to stderr (`src/debugger/mcp.c`).
 - **May touch:** those files, `test/check.sh`, `test/unit/`.
 - **Done when:** as for X.11, with tests in `make check`.
+
+### X.13 — Small debugger and DECstation bugs
+*Done (PR #36).*
+- **Scope:** found while doing X.11 and X.12. Confirm each one first, then fix it:
+  - `src/machines/machine_pmax.c`: the bootinfo struct isn't cleared, so bytes of
+    the host's stack get into guest memory (0x8001fc20) and differ in each run
+    (confirmed). Phase 1 needs repeatable runs. Check the other structs that are
+    copied to the guest there too.
+  - `settings_access()` (`src/core/settings.c`): `print verbose.x` takes an ordinary
+    setting for subsettings, and reads out of bounds (confirmed with ASan).
+  - `add_symbol()` (`src/debugger/control.c`) adds the offset twice, so `disasm`
+    returns `name+0x4+0x4` (confirmed), and its `buf[300]` cuts long names.
+  - `src/debugger/debugger.c`: input over 71 characters at the prompt is dropped
+    silently (`MAX_CMD_BUFLEN`, confirmed with piped input).
+  - `src/debugger/debugger_cmds.c`: the hint "Try prefixing with %, $, or @" should
+    say `#`, not `%` (in `print`, and twice in `put`). `verbosity` cuts subsystem
+    names to 99 characters (only read).
+  - `src/symbol/symbol_demangle.c`: the pointer counter isn't reset, so
+    `_ZN1aEPiPi` gives `a{int*,int}`; `_ZNE` gives an empty name (confirmed).
+  - Undefined left shifts at `src/cpus/cpu_mips.c:999` and
+    `src/cpus/cpu_mips_instr_loadstore.c:227` (reported by UBSan).
+- **Not:** the 499 character limit of the pmax `boot=` string (moves guest memory).
+- **May touch:** those files, `test/check.sh`, `test/unit/`.
+- **Done when:** as for X.11; two runs of the same DECstation boot have the same
+  bootinfo in guest memory.
+
+### X.14 — A fixed guest date
+*Done (PR #39). OSF/1 1.0 fails because of a bug in its own kernel.*
+- **Why:** `decstation-osf1-1.0` passes or fails depending on the host's date and
+  time (see P0.3.<guest>), and boot tests should give the same result every day.
+- **Scope:** an option, on the command line and in `machine.json`, that sets the
+  date and time the guest's clock starts with. From there it runs on as it does
+  now. Without the option, nothing changes. All emulated clocks that read the
+  host's date have to use it: put this in one function instead of a change in
+  each device. `test/boot.sh` always sets it, to a date at which all guests pass;
+  a guest file can choose another. Then find out why OSF/1 1.0 fails at some
+  dates: is it a bug in the emulator or in the guest? Report the cause; fix it
+  only if it is a small change in a clock or timer device.
+- **Not:** virtual time (Phase 1), timers, or the speed of the clock.
+- **May touch:** the clock devices and other places that read the host's date,
+  `src/core/` (the option and the function), `src/include/`, `test/boot.sh`,
+  `test/check.sh`, `test/unit/`, `test/guests/README.md`,
+  `test/guests/decstation-osf1-1.0`, `doc/configfiles.html`, the man page.
+- **Done when:** a unit test covers the function; two runs with the option at
+  different host times show the same date in the guest; every guest passes 3
+  times with the fixed date while the host's clock is shifted; `make check`
+  passes with the normal and the sanitizer build.
+
+### X.15 — M88K: misaligned access in a delay slot
+*Done (PR #45), for all precise exceptions. Found on the way, not fixed:
+`1 << 31` in `cpu_dyntrans.c` (the end of the translation bitmap code) is undefined;
+instruction access exceptions don't set SNIP and SFIP as the manual says; SXIP of an
+interrupt is the next instruction, not the last one; `fldcr`/`fstcr` in user mode
+and `div` with a negative operand don't raise the right exception.*
+- **Why:** OpenBSD 5.5 on the MVME187 hangs in `/etc/rc`. For a misaligned `ld.d` or
+  `st.d` in a delay slot, `m88k_exception()` (`src/cpus/cpu_m88k.c`) sets SNIP to the
+  instruction itself, not to the target of the branch. The kernel emulates the
+  instruction, returns to it, and gets the same exception forever.
+- **Scope:** confirm it first with a small test. Then set SXIP, SNIP and SFIP as the
+  MC88100 does. Check the other exceptions that share this code (traps, interrupts,
+  privilege violation, integer overflow, divide, unimplemented opcode) against the
+  MC88100 user's manual, and fix those that are wrong too.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a test in `make check` fails before the change and passes after it;
+  the OpenBSD guest gets past "starting network"; `make check` passes with the
+  normal and the sanitizer build.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 

@@ -700,7 +700,7 @@ static void debugger_cmd_print(struct machine *m, char *args)
 		printf("No match.\n");
 		break;
 	case PARSE_MULTIPLE:
-		printf("Multiple matches. Try prefixing with %%, $, or @.\n");
+		printf("Multiple matches. Try prefixing with $, #, or @.\n");
 		break;
 	case PARSE_SETTINGS:
 		printf("%s = 0x%" PRIx64"\n", args, (uint64_t)tmp);
@@ -719,19 +719,17 @@ static void debugger_cmd_print(struct machine *m, char *args)
 
 
 /*
- *  debugger_cmd_put():
+ *  put():
+ *
+ *  Helper for debugger_cmd_put(). Modifies copy.
  */
-static void debugger_cmd_put(struct machine *m, char *args)
+static void put(struct machine *m, char *copy)
 {
 	static char put_type = ' ';  /*  Remembered across multiple calls.  */
-	char copy[200];
 	int res, syntax_ok = 0;
 	char *p, *p2, *q = NULL;
 	uint64_t addr, data;
 	unsigned char a_byte;
-
-	strncpy(copy, args, sizeof(copy) - 1);
-	copy[sizeof(copy)-1] = '\0';
 
 	/*  syntax: put [b|h|w|d|q] addr, data  */
 
@@ -786,7 +784,7 @@ static void debugger_cmd_put(struct machine *m, char *args)
 		return;
 	case PARSE_MULTIPLE:
 		printf("Multiple matches for the address."
-		    " Try prefixing with %%, $, or @.\n");
+		    " Try prefixing with $, #, or @.\n");
 		return;
 	case PARSE_SETTINGS:
 	case PARSE_SYMBOL:
@@ -804,7 +802,7 @@ static void debugger_cmd_put(struct machine *m, char *args)
 		return;
 	case PARSE_MULTIPLE:
 		printf("Multiple matches for the data value."
-		    " Try prefixing with %%, $, or @.\n");
+		    " Try prefixing with $, #, or @.\n");
 		return;
 	case PARSE_SETTINGS:
 	case PARSE_SYMBOL:
@@ -893,6 +891,19 @@ static void debugger_cmd_put(struct machine *m, char *args)
 		printf("Unimplemented type '%c'\n", put_type);
 		return;
 	}
+}
+
+
+/*
+ *  debugger_cmd_put():
+ */
+static void debugger_cmd_put(struct machine *m, char *args)
+{
+	char *copy;
+
+	CHECK_ALLOCATION(copy = strdup(args));
+	put(m, copy);
+	free(copy);
 }
 
 
@@ -1299,18 +1310,17 @@ static void debugger_cmd_verbosity(struct machine *m, char *args)
 	while (*n && *n != ' ')
 		n++;
 
-	char subsys_buf[100];
-	size_t len = n - subsystem;
-	if (len >= sizeof(subsys_buf))
-		len = sizeof(subsys_buf) - 1;
-	memcpy(subsys_buf, subsystem, len);
-	subsys_buf[len] = '\0';
+	/*  (A copy, because args is also the line in the command history.)  */
+	char *subsys_name;
+	CHECK_ALLOCATION(subsys_name = strdup(subsystem));
+	subsys_name[n - subsystem] = '\0';
 
 	while (*n == ' ')
 		n++;
 
 	if (*n == '\0') {
-		debugmsg_print_settings(subsys_buf);
+		debugmsg_print_settings(subsys_name);
+		free(subsys_name);
 		return;
 	}
 
@@ -1320,7 +1330,8 @@ static void debugger_cmd_verbosity(struct machine *m, char *args)
 		end++;
 	*end = '\0';
 
-	debugmsg_change_settings(subsys_buf, level_str);
+	debugmsg_change_settings(subsys_name, level_str);
+	free(subsys_name);
 }
 
 

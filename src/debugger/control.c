@@ -107,7 +107,8 @@ struct trace_entry {
 	int		watch;
 
 	bool		device;
-	char		name[32];	/*  exception or device name  */
+	const char	*name;		/*  exception or device name, from
+					    trace_name()  */
 	int		code;		/*  exception code  */
 	uint64_t	addr;		/*  exception vaddr, or device offset  */
 	uint64_t	vector;		/*  exception: the handler  */
@@ -185,6 +186,10 @@ struct watch {
 	uint64_t	len;
 	bool		reads, writes;
 };
+
+/*  The names in the trace:  */
+static char **trace_names = NULL;
+static int n_trace_names = 0;
 
 static struct watch *watches = NULL;
 static int n_watches = 0;
@@ -1390,18 +1395,11 @@ CTL_HANDLER(cmd_mem_write)
 static void add_symbol(cJSON *o, const char *key, struct machine *m,
 	uint64_t addr)
 {
-	uint64_t offset;
-	char *name = get_symbol_name(&m->symbol_context, addr, &offset);
-	char buf[300];
+	/*  (The name includes the offset, if there is one.)  */
+	char *name = get_symbol_name(&m->symbol_context, addr, NULL);
 
-	if (name == NULL)
-		return;
-	if (offset == 0)
+	if (name != NULL)
 		cJSON_AddStringToObject(o, key, name);
-	else {
-		snprintf(buf, sizeof(buf), "%s+0x%" PRIx64, name, offset);
-		cJSON_AddStringToObject(o, key, buf);
-	}
 }
 
 
@@ -1853,6 +1851,26 @@ static void add_trace_entry(cJSON *o, struct trace_entry *e)
 
 
 /*
+ *  trace_name():
+ *
+ *  Returns a copy of an exception's or a device's name. There is one copy of
+ *  each name, which is never freed, because trace entries can be older than
+ *  the device's removal.
+ */
+static const char *trace_name(const char *name)
+{
+	for (int i = 0; i < n_trace_names; i++)
+		if (strcmp(trace_names[i], name) == 0)
+			return trace_names[i];
+
+	CHECK_ALLOCATION(trace_names = (char **) realloc(trace_names,
+	    sizeof(char *) * (n_trace_names + 1)));
+	CHECK_ALLOCATION(trace_names[n_trace_names] = strdup(name));
+	return trace_names[n_trace_names ++];
+}
+
+
+/*
  *  watch_saw():
  *
  *  A watch saw something: records it in the trace, and if the watch
@@ -1910,7 +1928,7 @@ bool control_exception(struct cpu *cpu, const char *name, int code,
 		e.cpu = cpu->cpu_id;
 		e.pc = from_pc;
 		e.is_32bit = cpu->is_32bit;
-		strlcpy(e.name, name, sizeof(e.name));
+		e.name = trace_name(name);
 		e.code = code;
 		e.addr = vaddr;
 		e.vector = CPU_ARCH_PC(cpu);
@@ -1947,7 +1965,7 @@ void control_device_access(struct cpu *cpu, const char *devname,
 		e.pc = CPU_ARCH_PC(cpu);
 		e.is_32bit = cpu->is_32bit;
 		e.device = true;
-		strlcpy(e.name, devname, sizeof(e.name));
+		e.name = trace_name(devname);
 		e.addr = offset;
 		e.len = len;
 		e.write = writeflag;
@@ -3363,6 +3381,12 @@ static int client_usage(void)
 }
 
 
+/*
+ *  control_client_connect():
+ *
+ *  Returns a socket, or -1. If a unix socket's path is too long, errno is
+ *  ENAMETOOLONG (which it isn't for other errors).
+ */
 int control_client_connect(const char *spec)
 {
 	int s;
@@ -3393,6 +3417,7 @@ int control_client_connect(const char *spec)
 			fprintf(stderr, "gxemul: the socket's path is too long"
 			    " (at most %i characters are possible)\n",
 			    (int) sizeof(sun.sun_path) - 1);
+			errno = ENAMETOOLONG;
 			return -1;
 		}
 

@@ -38,10 +38,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
 
 #include "cpu.h"
 #include "device.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -58,7 +58,6 @@ DEVICE_ACCESS(dreamcast_rtc)
 {
 	/*  struct dreamcast_rtc_data *d = extra;  */
 	uint64_t idata = 0, odata = 0;
-	struct timeval tv;
 
 	if (writeflag == MEM_WRITE)
 		idata = memory_readmax64(cpu, data, len);
@@ -75,10 +74,8 @@ DEVICE_ACCESS(dreamcast_rtc)
 		if (writeflag == MEM_WRITE)
 			break;
 
-		gettimeofday(&tv, NULL);
-
 		/*  Offset by 20 years:  */
-		odata = tv.tv_sec + 631152000;
+		odata = guest_time() + 631152000;
 
 		if (relative_addr == 0)
 			odata = (odata >> 16) & 0xffff;

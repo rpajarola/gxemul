@@ -1,0 +1,38 @@
+# Guest definition: DECstation 5000/200 (KN02) with its own PROM, Ultrix 3.1D
+#
+# The system was installed with a framebuffer. Here, the console is the serial
+# line instead. The installed kernel works with it, but /etc/ttys has no login
+# on the console, only on the framebuffer. This is turned on in single-user
+# mode, in the overlay, not in the original.
+#
+# The disk's own nvram.bin isn't used: it makes the PROM boot multi-user by
+# itself, and has a clock that runs on with the host's. With an empty NVRAM, the
+# PROM stops at its prompt, and Ultrix says that the clock isn't valid and takes
+# the time from the root file system.
+#
+# Before and after the boot loader's banner, the ROM of the SCSI controller counts
+# down from 10, for about 10 seconds each time, and prints the number over and
+# over (megabytes of output). It isn't known why; OSF/1 doesn't have this.
+#
+# The single-user shell ignores "exit" (it prints a new prompt), so it gets a
+# Ctrl-D. The disk was shut down cleanly, so there is nothing to repair.
+#
+# The PROM needs the ROM of the SCSI controller in slot 5 (PMAZ-AA) to boot
+# from the disk. The root password isn't known, so "login:" is the last
+# milestone.
+NAME="DECstation 5000/200 - Ultrix 3.1D"
+MACHINE_JSON="decstation-ultrix-3.1d.json"
+
+expect "KN02-AA V5.3s" 30
+expect ">>" 60
+send "boot 5/rz0/vmunix\r"
+expect "Ultrixboot - V3.0" 60
+expect "Ultrix V3.1D" 60
+expect "rz0 at asc0" 30
+expect "# " 30
+send "ed - /etc/ttys\r/^console/s/off/on/\rw\rq\r"
+expect "# " 30
+send "\004"
+expect "standard daemons:" 60
+expect "Ultrix V3.1D" 30
+expect "login: " 30

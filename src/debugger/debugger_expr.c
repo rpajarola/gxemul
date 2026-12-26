@@ -54,6 +54,40 @@ extern int debugger_cur_machine;
 
 
 /*
+ *  access_setting():
+ *
+ *  Reads or writes the setting called name, which is either a full name, or
+ *  relative to the global settings, the emulation, the current machine, or the
+ *  current CPU (tried in that order). Returns 1 on success, 0 otherwise.
+ */
+static int access_setting(const char *name, int writeflag, uint64_t *valuep)
+{
+	char prefixes[5][100] = { "", GLOBAL_SETTINGS_NAME".",
+	    GLOBAL_SETTINGS_NAME".emul." };
+	char *setting_name;
+	size_t size = sizeof(prefixes[0]) + strlen(name);
+	int match = 0;
+
+	snprintf(prefixes[3], sizeof(prefixes[3]),
+	    GLOBAL_SETTINGS_NAME".emul.machine[%i].", debugger_cur_machine);
+	snprintf(prefixes[4], sizeof(prefixes[4]),
+	    GLOBAL_SETTINGS_NAME".emul.machine[%i].cpu[%i].",
+	    debugger_cur_machine, debugger_cur_cpu);
+
+	CHECK_ALLOCATION(setting_name = (char *) malloc(size));
+
+	for (int i = 0; i < 5 && !match; i++) {
+		snprintf(setting_name, size, "%s%s", prefixes[i], name);
+		match = settings_access(global_settings, setting_name,
+		    writeflag, valuep) == SETTINGS_OK;
+	}
+
+	free(setting_name);
+	return match;
+}
+
+
+/*
  *  debugger_parse_name():
  *
  *  This function takes a string as input, and tries to match it to a register
@@ -124,53 +158,12 @@ int debugger_parse_name(struct machine *m, char *name, int writeflag,
 	skip_numeric  = name[0] == '#' || name[0] == '@';
 	skip_symbol   = name[0] == '$' || name[0] == '#';
 
-	if (!skip_settings) {
-		char setting_name[400];
-		int res;
+	/*  The prefix is not part of the name:  */
+	if (skip_settings || skip_numeric || skip_symbol)
+		name ++;
 
-		res = settings_access(global_settings, name, writeflag, valuep);
-		if (res == SETTINGS_OK)
-			match_settings = 1;
-
-		if (!match_settings) {
-			snprintf(setting_name, sizeof(setting_name),
-			    GLOBAL_SETTINGS_NAME".%s", name);
-			res = settings_access(global_settings, setting_name,
-			    writeflag, valuep);
-			if (res == SETTINGS_OK)
-				match_settings = 1;
-		}
-
-		if (!match_settings) {
-			snprintf(setting_name, sizeof(setting_name),
-			    GLOBAL_SETTINGS_NAME".emul.%s", name);
-			res = settings_access(global_settings, setting_name,
-			    writeflag, valuep);
-			if (res == SETTINGS_OK)
-				match_settings = 1;
-		}
-
-		if (!match_settings) {
-			snprintf(setting_name, sizeof(setting_name),
-			    GLOBAL_SETTINGS_NAME".emul.machine[%i].%s",
-			    debugger_cur_machine, name);
-			res = settings_access(global_settings, setting_name,
-			    writeflag, valuep);
-			if (res == SETTINGS_OK)
-				match_settings = 1;
-		}
-
-		if (!match_settings) {
-			snprintf(setting_name, sizeof(setting_name),
-			    GLOBAL_SETTINGS_NAME".emul.machine[%i]."
-			    "cpu[%i].%s", debugger_cur_machine,
-			    debugger_cur_cpu, name);
-			res = settings_access(global_settings, setting_name,
-			    writeflag, valuep);
-			if (res == SETTINGS_OK)
-				match_settings = 1;
-		}
-	}
+	if (!skip_settings)
+		match_settings = access_setting(name, writeflag, valuep);
 
 	/*  Check for a number match:  */
 	if (!skip_numeric && isdigit((int)name[0])) {

@@ -1,0 +1,45 @@
+# Guest definition: SGI Personal IRIS 4D/20 (IP6) with its own PROM, IRIX 4.0.5
+#
+# The system was installed with the graphics console, and its NVRAM still has
+# console=g. Without a display, the machine has no graphics board, so the PROM
+# says that it can't open gfx(0), and uses serial port 1. It then stops at its
+# menu instead of starting the system by itself. "setenv console d" (in the copy
+# of the NVRAM) makes the serial port the console for the boot loader and IRIX
+# too; without it, they work, but complain about gfx(0) first.
+#
+# The disk's own NVRAM is needed for the Ethernet address. With an empty one, the
+# PROM's Ethernet test fails, and IRIX stops at "The system is coming up."
+#
+# /etc/inittab already has a login on serial port 1. Root has no password.
+#
+# The disk was shut down cleanly, so there is no file system check. IRIX's date
+# is one day ahead (see doc/machine_sgi_ip6.html). If the date is earlier than
+# the last write to the disk (2026-11-30), IRIX takes the time from there and
+# boots in the same way.
+#
+# About 50 seconds after the login prompt, netlsd (a license server) prints an
+# error message on the console. The test is over long before that.
+NAME="SGI Personal IRIS 4D/20 - IRIX 4.0.5"
+MACHINE_JSON="sgi-ip6-irix-4.0.5.json"
+NVRAM="disks/sgi_ip6_irix-4.0.5/nvram.bin"
+
+expect "Interrupt mask registers test" 30
+expect "System Maintenance Menu" 30
+expect "Option" 30
+send "5\r"
+expect ">> " 30
+send "setenv console d\r"
+expect ">> " 30
+send "exit\r"
+expect "Option" 30
+send "1\r"
+expect "Starting up the system..." 30
+expect "IRIX Release 4.0.5 IP6" 30
+expect "The system is ready." 60
+expect "IRIS login: " 60
+send "root\r"
+expect "TERM = " 30
+send "\r"
+expect "IRIS 1# " 30
+send "uname -a\r"
+expect "IRIX IRIS 4.0.5 06151813 IP6" 30
