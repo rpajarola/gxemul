@@ -644,6 +644,138 @@ a framebuffer (PMAGB-BA in slot 0). Boot suite guest:
   file system finds nothing to repair.
 - Its `machine.json` and `run.sh` are for another computer, and write to the disk.
 
+### `m88k_mvme187_openbsd-5.5`
+
+OpenBSD/mvme88k 5.5 (GENERIC #14) on a Motorola MVME187, one file system on the
+whole disk. The installation is **not complete**: it stopped when the file system
+was full. Boot suite guest: `test/guests/mvme187-openbsd-5.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/m88k_mvme187_openbsd-5.5/disk0.img` (sd0) | 525385728 | `46ce475c1cfc38bdb95a65b94947eae4fcc4107e2188abf238904c48d8a24b25` |
+| `disks/m88k_mvme187_openbsd-5.5/nvram.bin` | 8194 | `62cea8f284c30cd36343f1d50afd7e10037efe164401b495fcb870add3a0d404` |
+| `roms/m88k_mvme187/187bug2.2.bin` | 1048576 | `e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10` |
+
+The `187bug2.2.bin` next to the disk is the same as the one in `roms/`.
+
+- **Installed:** the sets are unpacked (with `/bsd` and `/bsd.rd`), but there is
+  no boot block, no `/boot`, no `/etc/fstab`, and only `MAKEDEV` in `/dev`. The
+  host name is still `noname.my.domain`.
+- **Boot:** the ROM can't boot the disk (`Illegal IPL Load Address: 00000000`).
+  The guest file starts `/usr/mdec/bootsd` with the commands of the ROM, does the
+  missing steps from the installer (`/bsd.rd`), and then boots with `BO 0 0`; all
+  in the overlay.
+- **Login:** `root` has no password (not tried). The guest file turns off the keys
+  that `/etc/rc` makes on the first boot, and `sshd`, in the overlay: making them
+  takes more than 20 minutes.
+- **State:** the file system wasn't unmounted, and has no free space. `fsck` finds
+  nothing to repair except the clean flag.
+- Its `mvme187.json` and `run.sh` write to the disk, and connect to another host
+  (L2TP).
+
+### `m88k_mvme187_sysvr3.2`
+
+Motorola UNIX System V/88 Release 3.2 (R32V3, kernel version 950620) on an MVME187,
+host name `sl2klme`. Boot suite guest: `test/guests/mvme187-sysvr3.2`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/m88k_mvme187_sysvr3.2/mvme866_1.dd` (disk 0) | 520095744 | `8bea57eea36ff76137db73ebe25c3fcf41138917074196ee6cc6c94b58cf06d2` |
+| `disks/m88k_mvme187_sysvr3.2/mvme866_2.dd` (not used) | 520095744 | `8dac0c8c63a87029693e9a7d38361ab008d69009ec9daaa90fdecc3b957d2949` |
+| `disks/m88k_mvme187_sysvr3.2/nvram.bin` | 8194 | `27b9afd7d5b49c5250635c27e71dab76526388666dc9e689b5fd06b003089bd5` |
+| `roms/m88k_mvme187/187bug2.2.bin` | 1048576 | `e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10` |
+
+- **The two disks:** both have an installed R32V3 with the same host name, and both
+  boot to a login prompt. `mvme866_1.dd` has the newer kernel (950620), uses all
+  64 MB of memory, and also starts OSI/DP, an OSI network stack. `mvme866_2.dd` has
+  kernel version 940208, uses only 32 MB, and has a mistake in `/etc/inittab` that
+  makes `uugetty` print errors after the login prompt. The files with the same names
+  in `m88k_mvme187_sysvr4` are identical to these; they aren't Release 4.
+- **Installed:** the base system, with TCP/IP, NFS, `xdm` and the printer service
+  started at boot. Root and `/usr` are separate file systems (type S5). It has been
+  used, and has user accounts.
+- **Boot:** with the directory's `nvram.bin`, 187Bug runs its self-tests and then
+  boots from disk 0 by itself.
+- **Login:** the root password isn't known (it isn't empty). The "single user shell"
+  that the kernel offers at boot asks for it too.
+- **State:** shut down cleanly; the boot finds no file system to check. It was last
+  used on 22 June 1995; with a clock earlier than that, the boot stops and asks for
+  the date.
+- Its `.json` files and `run1.sh`/`run2.sh` are for another computer, write to
+  `nvram.bin`, and connect to another host. `mvme187.json` names a disk that isn't
+  there. The ROM next to the disks is the same as the one in `roms/`.
+- `orig/` has tapes and patches of Release 4 (FH40.4x), not used by the guest.
+
+### `m88k_mvme187_sysvr4`
+
+Motorola UNIX System V/88 Release 4 (R40V4.1; the packages say FH40.41 RM06) on an
+MVME187, host name `motor41`. Boot suite guest: `test/guests/mvme187-sysvr4`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/m88k_mvme187_sysvr4/disk0.img` (SCSI ID 0) | 2141755392 | `da0dcfc2d87f32ce9e9d44e3d685282273971f0150402b391759fa6ddebc41e4` |
+| `disks/m88k_mvme187_sysvr4/nvram.bin` | 8194 | `656ec9020334627a89b5a85c0fa5fc4cd7d0411e66d85918a96ce3d262a9c146` |
+| `roms/m88k_mvme187/187bug2.2.bin` (the same as the one next to the disk) | 1048576 | `e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10` |
+
+- **Installed:** according to the package files on the disk, about everything: the
+  base system, TCP/IP, NFS, RFS and NIS, X11 and Motif (DeltaWINDOWS), the C
+  compiler and development system, manual pages, BSD and XENIX compatibility,
+  accounting, and drivers for many VME boards. Root, `/stand`, `/usr`, `/var`,
+  `/home` and `/tftpboot` are slices of the disk.
+- **Boot:** with this `nvram.bin`, the ROM boots from the disk by itself after its
+  self-tests, which take 1 to 3 minutes.
+- **Login:** on the console, and on another serial port. The root password isn't
+  known (it isn't empty).
+- **Network:** a fixed address, 10.3.0.93, on the on-board Ethernet. It doesn't
+  match the emulator's NAT.
+- **State:** shut down cleanly; the file systems aren't checked at boot.
+- **`sysvr4_preinstalled.img`** (545783808 bytes, SHA-256
+  `1fc4027ee1c32543e716360afffb2315d06e9a878ede5b999bb933627f7702ed`): the newer
+  R40V4.4 (FH40.44), host name `moto`, installed on an MVME197; `orig/`
+  has an earlier copy. Not used by the guest file: `/etc/vfstab` names the
+  MVME197's disk devices, so `/usr` and `/var` aren't mounted and it ends in
+  single-user mode, asking for the root password. It also wasn't shut down
+  cleanly. `doc/machine_mvme88k.html` says how to change `/etc/vfstab`.
+- **`mvme866_1.dd`, `mvme866_2.dd`:** two disks with Release 3.2, not 4: the same
+  files as in `m88k_mvme187_sysvr3.2`.
+- **Tapes:** `Motorola_m88k_SYSVR4_FH40.4{1,2,4}.tap` are the installation tapes
+  of R40V4.1, 4.2 and 4.4. `sysv_88k_install.tap` and `sysv_88k_backup.tap` are a
+  boot tape and a full backup of a system with R40V4.4, both from 2003 (the `.cptp`
+  files are the original dumps).
+- The `.json` and `run*.sh` files write to the disks and connect to another host.
+
+### `sgi_ip6_irix-4.0.5`
+
+IRIX 4.0.5 on an SGI Personal IRIS 4D/20 (IP6), host name `IRIS`, installed with the
+graphics board. Boot suite guest: `test/guests/sgi-ip6-irix-4.0.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/sgi_ip6_irix-4.0.5/disk/dks0d1.img` (SCSI ID 1) | 1048707072 | `05f1101136ede92609570f55ca35da051187fc57b87d5274b242b3bc1adcb06a` |
+| `disks/sgi_ip6_irix-4.0.5/nvram.bin` | 330 | `a9e71f65b2c8a9c89eee8e2adce2f1b0b539ee9eb02d8585cfc2d988cebf08d5` |
+| `roms/sgi_ip6/ip6prom.BE.bin` (the same as the one next to the disk) | 524288 | `1074f41692979c3b1ccd26b948ff64033a41eb5125b804af7ac7827c5db58db0` |
+
+- **Installed:** `eoe1` and `eoe2` with X11, 4Dwm and the GL demos, Motif, Display
+  PostScript, ImageVision, IRIS Explorer, Inventor, Showcase, NetLS and NCK, the
+  IRIS Development Option 4.1.1 (ANSI C 3.10.1) and IRIS InSight (`versions` lists
+  the products). According to `README.txt`, `/usr/local` has GNU tools (gcc 3.0.4
+  and 2.8.1, make, bash, perl, …). Root is on partition 0, swap on 1, `/usr` on 6.
+- **Boot:** without a display, the machine has no graphics board. The PROM then
+  uses serial port 1, although the NVRAM has `console=g`, and stops at its menu:
+  `1` boots multi-user. `setenv console d` in the command monitor (`5`) avoids
+  error messages about `gfx(0)`. With the display, the PROM boots by itself.
+  With an empty NVRAM, there is no Ethernet address, and IRIX got no further than
+  `The system is coming up.`
+- **Network:** 10.0.0.1, with the gateway 10.0.0.254 (the emulator's NAT).
+- **Login:** `root` has no password, and serial port 1 has a login. (`README.txt`
+  says that no account has a password, but `sysadm`, `diag` and some system
+  accounts are locked.)
+- **State:** shut down cleanly on 2026-11-30 (UTC); there is no file system check at
+  boot. IRIX's date is one day ahead. With a date before the last write to the
+  disk, it takes the time from the file system, with a warning.
+- Its `machine.json`, `run.sh` and `run.cmd` write to the disk and the NVRAM, and
+  open ports on the host. `bin/` has an older gxemul.
+
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install
 run following the guest's `README.gxemul`.

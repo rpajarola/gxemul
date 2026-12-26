@@ -1,0 +1,38 @@
+# Guest definition: MVME187 with its own ROM (187Bug 2.2), Motorola UNIX System
+# V/88 Release 3.2 (R32V3)
+#
+# The disk's own nvram.bin is needed: with it, the ROM runs its self-tests at
+# power-on, and then boots from the disk by itself. Nothing is typed. (A
+# character that comes in during the self-tests stops them, and the ROM shows a
+# menu instead of booting.)
+#
+# The disk was shut down cleanly. If it weren't, there would be the text "root
+# file system needs checking" before the list of disks.
+#
+# With a clock earlier than 22 June 1995, when the root file system was last
+# used, the system stops and asks "Is the date ... correct? (y or n)".
+#
+# The root password isn't known, so the login prompt is the last milestone. The
+# "single user shell" that the kernel offers asks for that password too.
+NAME="MVME187 - System V/88 Release 3.2"
+MACHINE_JSON="mvme187-sysvr3.2.json"
+NVRAM="disks/m88k_mvme187_sysvr3.2/nvram.bin"
+
+# The ROM. The self-tests come before the autoboot.
+expect "MVME187 Debugger/Diagnostics Release Version 2.2" 60
+expect "Autoboot in progress" 400
+expect "IPL loaded at" 60
+expect "VME Disk IPL Version 10.4" 30
+
+# The kernel
+expect "UNIX System V/88 Release R32V3 M88100 Version 950620" 60
+expect "FUJITSU M2624F-512" 60
+expect "Default boot sequence continuing..." 60
+
+# Multi-user
+expect "The system is coming up." 60
+expect "mount -f S5 /dev/usr /usr" 60
+expect "Internet services provided." 60
+expect "NFS Startup complete." 60
+expect "The system is ready." 90
+expect "Console Login: " 60
