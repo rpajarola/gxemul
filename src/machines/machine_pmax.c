@@ -834,8 +834,10 @@ abort();
 	CHECK_ALLOCATION(machine->bootarg = (char *) malloc(BOOTARG_BUFLEN));
 	strlcpy(machine->bootarg, init_bootpath, BOOTARG_BUFLEN);
 	if (strlcat(machine->bootarg, machine->boot_kernel_filename,
-	    BOOTARG_BUFLEN) > BOOTARG_BUFLEN) {
-		fatal_error(SUBSYS_MACHINE, "pmax", "bootarg truncated?");
+	    BOOTARG_BUFLEN) >= BOOTARG_BUFLEN) {
+		fatal_error(SUBSYS_MACHINE, "pmax", "The boot file's name is "
+		    "too long (max %i characters).", BOOTARG_BUFLEN - 1 -
+		    (int) strlen(init_bootpath));
 	}
 
 	machine->bootstr = strdup("boot");

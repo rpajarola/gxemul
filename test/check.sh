@@ -431,6 +431,79 @@ rc=$?
 cat test/out/check-halt.log >> $OUT/log
 rm -f test/out/check-halt.log
 check_boot "keeps the client's output" 1 "gxemul --ctl: timed out" no
+#
+#  Long names and arguments, which must work, or give a clear error:
+#
+#  run name expected args...
+#
+#  Runs gxemul with "quit" as its input, and checks that the output contains
+#  the expected string.
+#
+run()
+{
+	name=$1
+	expected=$2
+	shift 2
+
+	echo quit | $TIMEOUT $GXEMUL "$@" > $OUT/log 2>&1
+	if grep -F -e "$expected" $OUT/log > /dev/null; then
+		pass "$name"
+	else
+		echo "(expected: $expected)" >> $OUT/log
+		fail "$name" $OUT/log
+	fi
+}
+
+ELF=test/FileLoader_ELF_MIPS
+TESTMIPS="-q -A -E testmips -V"
+Z=$(printf %0200d 0)
+
+run "long assignment (-c)" 0xffffffff80011234 \
+    $TESTMIPS -c "pc=0x${Z}ffffffff80011234" $ELF
+run "long boot file name (pmax -j)" "name is too long" \
+    -q -A -E decstation -e 3max -V -o "" -j $(printf %01993d 0) $ELF
+run "long socket path (--ctl)" "path is too long" --ctl unix:/$Z status
+
+#  Statistics with many fields:
+V=0xffffffff800100f8
+printf 'step 1\nquit\n' | $TIMEOUT $GXEMUL $TESTMIPS \
+    -s ovvvvvv:$OUT/stats $ELF > $OUT/log 2>&1
+if grep -x "$V $V $V $V $V $V" $OUT/stats >> $OUT/log 2>&1; then
+	pass "many statistics fields (-s)"
+else
+	fail "many statistics fields (-s)" $OUT/log
+fi
+
+#  A watch on a device with a long name. The first instruction is replaced by
+#  a load from that device ("ether [mac address, control]").
+ctl()
+{
+	$TIMEOUT $GXEMUL --ctl unix:$OUT/sock --timeout 20 "$@" 2>&1
+}
+
+$TIMEOUT $GXEMUL $TESTMIPS --control unix:$OUT/sock $ELF \
+    < /dev/null > $OUT/watch.log 2>&1 &
+i=0
+while [ ! -S $OUT/sock ] && [ $i -lt 20 ]; do
+	sleep 1
+	i=$((i + 1))
+done
+{
+	DEV=$(ctl devices | grep -o 'ether [^"]*, control]')
+	ctl watch_add "{\"kind\":\"device\",\"device\":\"$DEV\"}"
+	ctl raw 'v1=0xffffffffb4004000'
+	ctl raw "put w $V, 0x8c620000"
+	ctl --wait step
+	ctl trace_read
+	ctl quit
+} > $OUT/log
+wait
+if grep -F '"seq":0' $OUT/log > /dev/null; then
+	pass "watch on a device with a long name"
+else
+	cat $OUT/watch.log >> $OUT/log
+	fail "watch on a device with a long name" $OUT/log
+fi
 
 
 #
