@@ -58,7 +58,10 @@ marked otherwise. Tick boxes and add notes as work lands.
       and the boot suite (nightly if too slow per-commit; boot jobs skip cleanly when
       assets are absent).
       *Notes from P0.4: use `make -j check`; without `-j` a clean build plus the
-      tests takes almost 2 minutes. The sanitizer build needs X.3 first. Add gcc 14
+      tests takes almost 2 minutes. Run the sanitizer build's `make check` with
+      `ASAN_OPTIONS=detect_leaks=0` (gxemul doesn't free everything at exit) and
+      `UBSAN_OPTIONS=halt_on_error=1` (otherwise undefined behaviour goes
+      unnoticed). Its boot tests can't use `halt_on_error` before X.8. Add gcc 14
       or later and clang builds: gcc 14 found warnings that gcc 13 doesn't have,
       and clang is still untested (see P0.8).*
 - [ ] **P0.6 Trace output.** Optional instruction trace and device-access trace in a
@@ -82,8 +85,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2 and X.4 to X.6 can run at any time; X.3 goes
-before P0.5.
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.7 and X.8 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -194,6 +196,7 @@ before P0.5.
   `make check`.
 
 ### X.3 — Sanitizer build with `-Werror` (before P0.5)
+*Done (PR #24), including gcc 14, `dev_irqc.c` and the i960 shifts.*
 - **Scope:** an ASan+UBSan build (`-fsanitize=address,undefined`) fails with
   `-Werror` at `src/debugger/debugger_cmds.c:733` and `src/file/file.c:348` and
   `:353`. Fix the warnings without changing behaviour.
@@ -202,6 +205,8 @@ before P0.5.
   with it and with a normal build. If leak detection has to be off, say so.
 
 ### X.4 — i960 disassembler prints varying words
+*Done (PR #23), with the same bug on RISC-V. The cause was the instruction
+buffer in `cpu_dyntrans.c`.*
 - **Scope:** for `test/FileLoader_B.OUT_i960` on `barei960`, the disassembler
   prints a different second instruction word on each run, though memory is
   correct. Possibly an uninitialized read; not investigated yet. Find the cause
@@ -220,11 +225,36 @@ before P0.5.
   fails and leaves nothing behind, and `make check` tests it.
 
 ### X.6 — Outdated docs
+*Done (PR #22).*
 - **Scope:** `docs/arch/current.md` section 11 says there is no `make check` or
   unit-test framework; `AGENTS.md` still marks `test/boot.sh` as a TODO;
   `docs/assets.md` should point to `docs/ref/README.md` for `ref/`.
 - **May touch:** those three files.
 - **Done when:** they match the tree.
+
+### X.7 — `strlcpy`/`strlcat` replacements ignore the size
+- **Scope:** `mystrlcpy()` and `mystrlcat()` in `src/core/misc.c`, used where libc
+  has no `strlcpy` (e.g. Windows), call `strcpy`/`strcat` and ignore the size, so
+  a long string overflows the buffer. Make them behave like the BSD functions:
+  never write past `size`, always terminate if there is room, return the length
+  they tried to make. Write them from the man page's description, don't copy code.
+- **May touch:** `src/core/misc.c`, `src/include/misc.h`, `test/unit/`.
+- **Done when:** a unit test covers fitting, truncated, `size` 0 and (`strlcat`)
+  already full buffers, also on hosts whose libc has the functions, and passes
+  with the sanitizers; the Windows build passes.
+
+### X.8 — Undefined behaviour found by UBSan while booting
+- **Scope:** booting `decstation-4.4bsd` with a sanitizer build reports a shift
+  into the sign bit at `src/devices/dev_asc.c:984` and
+  `src/cpus/cpu_dyntrans.c:1926`, and a signed overflow at
+  `src/cpus/cpu_mips_instr.c:1930`. Fix these without changing results. About 20
+  other files shift a byte left by 24 as an `int` (`arcbios.c`, `dev_aha1742.c`,
+  the ARM, PPC, MIPS and M88K cores, …); `be32()`/`le32()` from X.1 can replace
+  those, so do them there or in later jobs.
+- **May touch:** those three files.
+- **Done when:** the guest boots with a sanitizer build and
+  `ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1`, and with a normal
+  build; `make check` passes with both.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
