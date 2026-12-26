@@ -152,8 +152,10 @@ ended before printing the text.*
 *Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
 `decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34),
 `dec3000-osf1-1.2` (PR #35), `decstation-ultrix-3.1d` (PR #37),
-`decstation-5000-133-ultrix-4.5` (PR #38), `decstation-ultrix-4.5` (PR #40).*
-- **To look into:** with Ultrix 3.1D, the PMAZ-AA's ROM prints a countdown over and
+`decstation-5000-133-ultrix-4.5` (PR #38), `decstation-ultrix-4.5` (PR #40),
+`dec3000-vms-1.0` (PR #41), `decstation-sprite` (PR #42; it changes one byte of the
+kernel in memory, as Sprite has no serial console there).*
+- **To look into:** with Ultrix 3.1D and Sprite, the PMAZ-AA's ROM prints a countdown over and
   over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
   with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
   self-test `3/rtc/period` fails in the emulator.
@@ -173,7 +175,9 @@ ended before printing the text.*
   that wasn't shut down cleanly needs `/sbin/bcheckrc` before changes in
   single-user mode. The DEC 3000's SRM console loses characters when a command of
   16 or more, including the return, is sent at once. Try each guest at other dates
-  and times of day too, with `--date` in `EXTRA_FLAGS`. A seed NVRAM can make the PROM boot by itself; without
+  and times of day too, with `--date` in `EXTRA_FLAGS`,
+  and in other months: VMS asked for the date in February but not in December.
+  A seed NVRAM can make the PROM boot by itself; without
   `NVRAM`, the 5000/200's PROM stops at `>>`. The single-user shell of Ultrix 3.1
   needs a Ctrl-D, not `exit`. If a multi-user boot ends in a single-user shell, run
   `mount -a` by hand: `/etc/rc` hides the errors.
