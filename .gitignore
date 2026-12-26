@@ -38,3 +38,8 @@ experiments/vms/
 
 # Test harness output
 /test/out/
+
+# Reference documents converted by docs/ref/convert.sh (mostly copyrighted)
+/docs/ref/*
+!/docs/ref/README.md
+!/docs/ref/convert.sh
