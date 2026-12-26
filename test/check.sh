@@ -579,14 +579,25 @@ else
 	fail "the same bootinfo in each run (pmax)" $OUT/log
 fi
 
-#  Long input at the prompt:
-printf "pc=0x${Z}ffffffff80011234\nquit\n" |
+#  Long input at the prompt, and a long name of a subsystem:
+printf "pc=0x${Z}ffffffff80011234\nverbosity ${Z}x error\nquit\n" |
     $TIMEOUT $GXEMUL $TESTMIPS $ELF > $OUT/log 2>&1
 if grep -x '0xffffffff80011234' $OUT/log > /dev/null; then
 	pass "long input at the prompt"
 else
 	fail "long input at the prompt" $OUT/log
 fi
+run "long subsystem name (verbosity)" "${Z}x   error" \
+    $TESTMIPS -c "verbosity ${Z}x error" $ELF
+
+#  A name which is both a register and a symbol:
+echo "ffffffff80012340 10 T sp" > $OUT/symbols.txt
+commands "both a register and a symbol" testmips "$ELF $OUT/symbols.txt" \
+    'print sp\nput w sp, 0\nput w 0xffffffff80011000, sp\nprint @sp\nprint #sp' \
+    'Multiple matches. Try prefixing with $, #, or @.' \
+    'for the address. Try prefixing with $, #, or @.' \
+    'for the data value. Try prefixing with $, #, or @.' \
+    '0xffffffff80012340' '0xffffffffa0007f00'
 
 #  Settings which don't have a value:
 commands "settings without a value" testmips $ELF \
