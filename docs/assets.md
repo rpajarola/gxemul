@@ -328,6 +328,44 @@ with a framebuffer (PMAG-BA in slot 0). Boot suite guest:
 - Its `machine.json` and `run.sh` are for another computer, write to the disk, and
   connect to another host.
 
+### `decstation_osf1-2.0`
+
+DEC OSF/1 V2.0 for MIPS on a DECstation 5000/200. The kernel says
+`X2.0-8 (Rev. 155)`, the login prompt `Version 2.0`. There are two finished
+installations, both used with a framebuffer (PMAG-BA in slot 0); the tapes in the
+directory have the same subsets. Boot suite guest:
+`test/guests/decstation-osf1-2.0`, with `osf1_2.0.dsk`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_osf1-2.0/osf1_2.0.dsk` (rz0) | 819201024 | `b9916c12b5be7d8bad3c6d8726e12e19c18d6952e9dc038a30ec63382b62c2a1` |
+| `disks/decstation_osf1-2.0/rz0.dsk` (not used) | 1050040320 | `cd481bd2544813c3f96deb0d9f3a4f89add0127a591044d9e4de322b1ac0d391` |
+| `disks/decstation_osf1-2.0/nvram.bin` | 50 | `cc2786e1f9910a9d811400edcddaf7075195f7a16b216dcbefba3bc7c4f2ae51` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **`osf1_2.0.dsk`:** host name `osf1mips`, with all 50 subsets of
+  `bl8_1kits.tap` and `bl8_2kits.tap`: base system, networking and NFS,
+  X11/DECwindows and Motif, development tools, manual pages, Emacs, and more
+  (`/usr/sbin/setld -i` lists them). It has been used, and has a user account.
+- **`rz0.dsk`:** host name `mipsosf120`, a "basic" installation of 11 subsets: base
+  system, networking, NFS, and X11/DECwindows, without development tools and
+  manual pages. It was hardly used after the installation. This is the disk in
+  the directory's `machine.json`. It boots to `login:` with the same steps.
+- On both, root is on `rz0a`, swap on `rz0b`, `/usr` on `rz0g`. No network
+  address is configured. The realtime subsets of `bl8_3_rt.tap` aren't installed.
+- **Boot:** the PROM stops at its prompt. `boot 5/rz0/vmunix -a` boots
+  multi-user, on the serial console too; without `-a`, it gives a root shell in
+  single-user mode. Without the ROM of the SCSI controller, the PROM finds no
+  disk.
+- **Login:** the root passwords aren't known (they aren't empty). `/etc/inittab`
+  has the login on the console commented out; the guest file turns it on, in the
+  overlay.
+- **State:** both disks were shut down cleanly, and the check at boot has nothing
+  to repair. In single-user mode, `/sbin/bcheckrc` mounts the file systems
+  writable.
+- Its `machine.json` and `run.sh` are for another computer and write to the disk.
+
 ### `decstation_5000_240_ultrix-4.5`
 
 Ultrix 4.5 (Rev. 47) on a DECstation 5000/240, host name `mipsu45`, installed with
