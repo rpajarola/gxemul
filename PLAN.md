@@ -120,6 +120,8 @@ guest per job. P0.1, P0.7, X.1, X.2, X.5, X.11 and X.12 can run at any time.
   within its timeout and leaves a log; `--all` prints the summary.
 
 ### P0.3.0 — Safe `machine.json` guests in the harness (before P0.3.<guest>)
+*Done (PR #30). It also fixed false passes: `expect` passed when the emulator
+ended before printing the text.*
 - **Why:** most installed guests in `$GXEMUL_ASSETS/disks/` need a `machine.json`
   (ROM, NVRAM, option cards). `test/boot.sh` passes such a file on as it is, and
   only protects the disks in `DISKS`. The files next to the disks open disks and
@@ -147,6 +149,12 @@ guest per job. P0.1, P0.7, X.1, X.2, X.5, X.11 and X.12 can run at any time.
   `make check`; `decstation-4.4bsd` still passes.
 
 ### P0.3.<guest> — One guest definition per job (after P0.3.0)
+*Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`.*
+- **Hints:** a system installed with a framebuffer may need its generic kernel
+  (the installed Ultrix kernel on the 5000/240 hangs without one; the cause isn't
+  known) and a console login turned on in the overlay. `decstation_ultrix-4.5`
+  repairs its root file system and then ends the emulator, so it may not reach
+  `login:` in one run. Parentheses make an `expect` a regular expression.
 - **Scope:** one guest file `test/guests/<machine>-<os>-<version>` (plus its
   `.json` if it needs one) for one guest that boots today, with milestones from
   power-on to `login:`, or the furthest point that works now, with the failure
