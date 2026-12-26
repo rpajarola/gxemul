@@ -1928,7 +1928,7 @@ X(addi)
 X(addiu)
 {
 	reg(ic->arg[1]) = (int32_t)
-	    ((int32_t)reg(ic->arg[0]) + (int32_t)ic->arg[2]);
+	    ((uint32_t)reg(ic->arg[0]) + (uint32_t)ic->arg[2]);
 }
 X(daddi)
 {

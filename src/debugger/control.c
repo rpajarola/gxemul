@@ -3419,7 +3419,9 @@ char *control_client_readline(int s, char **bufp, size_t *lenp,
 
 	*timed_out = false;
 	for (;;) {
-		char *nl = (char *) memchr(*bufp, '\n', *lenp);
+		/*  The buffer is NULL before the first read:  */
+		char *nl = *bufp == NULL? NULL :
+		    (char *) memchr(*bufp, '\n', *lenp);
 		if (nl != NULL) {
 			size_t linelen = nl - *bufp;
 			char *line;
