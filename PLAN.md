@@ -150,7 +150,12 @@ ended before printing the text.*
 
 ### P0.3.<guest> — One guest definition per job (after P0.3.0)
 *Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
-`decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34).*
+`decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34),
+`dec3000-osf1-1.2` (PR #35).*
+- **Known problem:** `decstation-osf1-1.0` passes or fails depending on the host's
+  date and time: on 2026-12-26 it passed at 12:03, 12:19 and 15:48 PST, and failed
+  at 06:48 and 12:49. The single-user shell ends by itself, and init goes on to run
+  level 3. The cause isn't known; it needs a guest date that a test can set.
 - **Hints:** a system installed with a framebuffer may need its generic kernel
   (the installed Ultrix kernel on the 5000/240 hangs without one; the cause isn't
   known) and a console login turned on in the overlay. `decstation_ultrix-4.5`
@@ -159,7 +164,9 @@ ended before printing the text.*
   With the real PROM, a 5000/200 needs `pmaz_aa_5.3d.bin` in slot 5 to find its
   disks. OSF/1 has the console login commented out in `/etc/inittab`, and a disk
   that wasn't shut down cleanly needs `/sbin/bcheckrc` before changes in
-  single-user mode.
+  single-user mode. The DEC 3000's SRM console loses characters when a command of
+  16 or more, including the return, is sent at once. Try each guest at other dates
+  and times of day too.
 - **Scope:** one guest file `test/guests/<machine>-<os>-<version>` (plus its
   `.json` if it needs one) for one guest that boots today, with milestones from
   power-on to `login:`, or the furthest point that works now, with the failure
