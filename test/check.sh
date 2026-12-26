@@ -79,17 +79,23 @@ fi
 #  Loader smoke tests:
 #
 #  smoke machine file commands expected...
+#  commands name machine files commands expected...
 #
 #  Loads a file, runs debugger commands, and checks that the output contains
 #  all of the expected strings.
 #
 smoke()
 {
-	name="load $(basename $2) ($1)"
-	machine=$1
-	file=$2
-	commands=$3
-	shift 3
+	commands "load $(basename $2) ($1)" "$@"
+}
+
+commands()
+{
+	name=$1
+	machine=$2
+	file=$3
+	commands=$4
+	shift 4
 
 	printf "$commands\nquit\n" |
 	    $TIMEOUT $GXEMUL -q -A -E $machine -V $file > $OUT/log 2>&1
@@ -560,6 +566,11 @@ if cmp $OUT/bootinfo1 $OUT/bootinfo2 >> $OUT/log 2>&1 &&
 else
 	fail "the same bootinfo in each run (pmax)" $OUT/log
 fi
+
+#  Settings which don't have a value:
+commands "settings without a value" testmips $ELF \
+    'print verbose.x\nprint emul\nprint 0x1230+4' \
+    'No match.' '0x1234'
 
 #  The MCP client should be told why there is no connection:
 echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' |
