@@ -366,6 +366,40 @@ directory have the same subsets. Boot suite guest:
   writable.
 - Its `machine.json` and `run.sh` are for another computer and write to the disk.
 
+### `decstation_ultrix-3.1d`
+
+Ultrix V3.1D (Rev. 54) with Worksystem V2.2 on a DECstation 5000/200, host name
+`mipsu31d`, installed with a framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-ultrix-3.1d`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_ultrix-3.1d/rz0.dsk` (rz0) | 601374720 | `3a0a28a85929b80ab459262809400a031b610d11e74239679ed472ece8496153` |
+| `disks/decstation_ultrix-3.1d/nvram.bin` (not used) | 75 | `028fde98ce42c5f9d7d606804d634eeb26372aeb1db70ee2cc321ded01177fdf` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **Installed:** base system, networking and NFS, X11/DECwindows, development
+  tools, kernel configuration files, manual pages, document preparation, mail and
+  UUCP (`/etc/setld -i` lists the subsets). `/usr/local` has gcc 1.4.2, GNU make,
+  tar and gzip, and bash. Root is on `rz0a`, `/usr` on `rz0g`, `/home` on `rz0h`.
+  It has been used, and has user accounts.
+- **Boot:** `boot 5/rz0/vmunix` at the PROM's prompt gives a root shell in
+  single-user mode, on the serial console too; Ctrl-D there (not `exit`) goes on
+  to multi-user. `-a` boots multi-user directly. The directory's `nvram.bin`
+  makes the PROM do that by itself at power-on; with an empty NVRAM, it stops at
+  its prompt. Without the ROM of the SCSI controller, the PROM finds no disk.
+- **Network:** a fixed address, 10.3.0.99, with the gateway 10.3.0.1, set in
+  `/etc/rc.local`. It doesn't match the emulator's NAT.
+- **Login:** the root password isn't known (it isn't empty). `/etc/ttys` has only
+  the login on the framebuffer; the guest file turns the one on the console on,
+  in the overlay.
+- **State:** shut down cleanly. The file system check finds nothing to repair.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
+- The `.ufs` files in the directory are ULTRIX ConDist CDs (Oct 1993), not used by
+  the guest.
+
 ### `decstation_5000_240_ultrix-4.5`
 
 Ultrix 4.5 (Rev. 47) on a DECstation 5000/240, host name `mipsu45`, installed with
