@@ -85,7 +85,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.7 and X.8 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.8 to X.10 can run at any time
+(X.9 after X.8, which changes the same file).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -257,6 +258,7 @@ buffer in `cpu_dyntrans.c`.*
 - **Done when:** they match the tree.
 
 ### X.7 — `strlcpy`/`strlcat` replacements ignore the size
+*Done (PR #25).*
 - **Scope:** `mystrlcpy()` and `mystrlcat()` in `src/core/misc.c`, used where libc
   has no `strlcpy` (e.g. Windows), call `strcpy`/`strcat` and ignore the size, so
   a long string overflows the buffer. Make them behave like the BSD functions:
@@ -275,10 +277,44 @@ buffer in `cpu_dyntrans.c`.*
   other files shift a byte left by 24 as an `int` (`arcbios.c`, `dev_aha1742.c`,
   the ARM, PPC, MIPS and M88K cores, …); `be32()`/`le32()` from X.1 can replace
   those, so do them there or in later jobs.
-- **May touch:** those three files.
+- **May touch:** those three files, and `src/debugger/control.c` (a NULL `memchr()`
+  argument in the `--ctl` client stops the boot test with `halt_on_error`).
 - **Done when:** the guest boots with a sanitizer build and
   `ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1`, and with a normal
   build; `make check` passes with both.
+
+### X.9 — MIPS integer overflow exceptions never happen (after X.8)
+- **Scope:** `add`, `addi`, `dadd` and `daddi` in `src/cpus/cpu_mips_instr.c` test
+  for overflow after a signed addition. Signed overflow is undefined in C, so gcc
+  `-O3` removes the test and the call to `mips_cpu_exception()`. `sub` and `dsub`
+  are written the same way (the call is gone from the 32-bit `dsub`), and the
+  source asks "Is this correct?" there; check them against the MIPS manual. Use
+  `__builtin_add_overflow()`/`__builtin_sub_overflow()`. On overflow the
+  destination register must stay unchanged. This changes what guests see.
+- **May touch:** `src/cpus/cpu_mips_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a test that fails before the fix covers each instruction, with
+  overflow in both directions and just below it, on a 32-bit and a 64-bit CPU
+  (`dadd`, `daddi` and `dsub` on 64-bit only); `make check` passes with the
+  normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.10 — Truncated and overflowing strings
+- **Scope:** found while doing X.7. Confirm each one first, then fix it:
+  - `debugger_assignment()` (`src/debugger/debugger.c`) cuts the command to 72
+    bytes, so a long `-c "pc=0x…"` sets the wrong value (confirmed).
+  - `src/machines/machine_pmax.c` ~836: `strlcat(...) > BOOTARG_BUFLEN` should be
+    `>=`.
+  - `src/debugger/control.c`: the client's `unix:` path (~3396) and watched device
+    names (~2055) are cut without an error.
+  - `gather_statistics()` (`src/cpus/cpu_dyntrans.c` ~68): `snprintf(buf +
+    strlen(buf), sizeof(buf), …)` passes the size of the whole buffer, so many
+    fields (`-s vpvp:file`) overflow the stack (confirmed with ASan).
+  - `symbol_readfile()` (`src/symbol/symbol.c`): `fscanf("%s")` into 80-byte
+    buffers without a width.
+  - `configure` still writes `USE_STRLCPY_REPLACEMENTS`, which X.7 made unused.
+- **May touch:** those files, `test/check.sh`, `test/unit/`.
+- **Done when:** each input that went wrong now works or gives a clear error,
+  shown with a sanitizer build; `make check` has a test for the ones that can be
+  scripted.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
