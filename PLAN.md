@@ -152,7 +152,7 @@ ended before printing the text.*
 *Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
 `decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34),
 `dec3000-osf1-1.2` (PR #35), `decstation-ultrix-3.1d` (PR #37),
-`decstation-5000-133-ultrix-4.5` (PR #38).*
+`decstation-5000-133-ultrix-4.5` (PR #38), `decstation-ultrix-4.5` (PR #40).*
 - **To look into:** with Ultrix 3.1D, the PMAZ-AA's ROM prints a countdown over and
   over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
   with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
