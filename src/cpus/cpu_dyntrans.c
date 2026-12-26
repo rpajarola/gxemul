@@ -1923,7 +1923,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 			    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_PADDR);
 
 		cpu->cd.DYNTRANS_ARCH.cur_physpage->
-		    translations_bitmap |= (1 << x);
+		    translations_bitmap |= ((uint32_t)1 << x);
 	}
 
 

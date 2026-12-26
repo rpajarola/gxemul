@@ -981,7 +981,7 @@ DEVICE_ACCESS(asc)
 	    d->dma_address_reg_memory[0] +
 	    (d->dma_address_reg_memory[1] << 8) +
 	    (d->dma_address_reg_memory[2] << 16) +
-	    (d->dma_address_reg_memory[3] << 24);
+	    ((uint32_t)d->dma_address_reg_memory[3] << 24);
 
 	if (regnr < 0x10) {
 		if (regnr == NCR_FIFO) {
