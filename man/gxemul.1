@@ -457,6 +457,22 @@ nor
 is used, then all output is confined to the terminal that
 .Nm
 started in.
+.It Fl -date Ar date
+Start the clock of the emulated machine with this date and time, instead of the
+host's. The clock then runs on from there. The date is
+.Ar YYYY-MM-DD ,
+.Ar YYYY-MM-DDTHH:MM ,
+or
+.Ar YYYY-MM-DDTHH:MM:SS ,
+in UTC, from 1970 to 2099, e.g. 1994-05-01T12:00:00. Without a time, it is
+00:00:00. The host's time zone makes no difference. This is used instead of a
+"date" in a
+.Pa machine.json .
+.Pp
+Each time gxemul starts, also by the Reset menu item, the clock starts with
+that date again. If an NVRAM file has a time that the guest set in an earlier
+run, then that isn't used, and is kept in the file for later runs without a
+date.
 .It Fl -vnc Ar tcp:port | tcp:host:port | unix:path
 Show the framebuffer to VNC clients instead of in a window (the first
 framebuffer window, of a machine with its display on). With

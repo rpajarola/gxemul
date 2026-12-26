@@ -41,11 +41,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
 
 #include "console.h"
 #include "cpu.h"
 #include "device.h"
+#include "guest_time.h"
 #include "interrupt.h"
 #include "machine.h"
 #include "memory.h"
@@ -223,12 +223,11 @@ static void adb_process_cmd(struct cpu *cpu, struct adb_data *d)
 		} else if (d->cur_output_offset == 2 &&
 		    d->output_buf[1] == 0x03) {
 			/*  Read RTC date/time:  */
-			struct timeval tv;
-			gettimeofday(&tv, NULL);
-			d->input_buf[0] = tv.tv_sec >> 24;
-			d->input_buf[1] = tv.tv_sec >> 16;
-			d->input_buf[2] = tv.tv_sec >>  8;
-			d->input_buf[3] = tv.tv_sec;
+			time_t t = guest_time();
+			d->input_buf[0] = t >> 24;
+			d->input_buf[1] = t >> 16;
+			d->input_buf[2] = t >>  8;
+			d->input_buf[3] = t;
 			d->cur_input_length = 4;
 		} else if (d->cur_output_offset == 2 &&
 		    d->output_buf[1] == 0x11) {

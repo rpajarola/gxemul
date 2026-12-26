@@ -25,6 +25,11 @@ GXEMUL="${GXEMUL:-$REPO_ROOT/gxemul}"
 GUESTS_DIR="$SCRIPT_DIR/guests"
 OUT_DIR="$SCRIPT_DIR/out"
 
+# The guest's clock starts with this date (UTC), unless the guest file sets
+# another, so that the result doesn't depend on the day. See "The Date" in
+# test/guests/README.md before changing it: OSF/1 1.0 fails half of the time.
+GUEST_DATE="2026-12-26T14:00:00"
+
 usage() {
     echo "Usage: $0 <guest-file>" >&2
     echo "       $0 --all" >&2
@@ -274,7 +279,7 @@ convert_json() {
             return "null"
         if (kind == "null")
             kind = "string"
-        if (tok != (kind ~ /^(file|load|nvram)$/ ? "string" : kind == "false" ? "bool" : kind))
+        if (tok != (kind ~ /^(file|load|nvram|date)$/ ? "string" : kind == "false" ? "bool" : kind))
             refuse("bad value of \"" path "\"")
         if (kind == "false" && val != "false")
             refuse("\"" path "\" must be false")
@@ -295,6 +300,12 @@ convert_json() {
                 refuse("\"boot.nvram\" must be the name of the private copy, without a directory (see NVRAM in test/guests/README.md): \"" val "\"")
             print val > "nvram_name"
             return quote(ENVIRON["NVRAM_DIR"] "/" val)
+        }
+        if (kind == "date") {
+            if (val == "")
+                refuse("\"boot.date\" is empty; leave it out for the usual date")
+            print val > "json_date"
+            return quote(val)
         }
         return kind == "string" ? quote(val) : val
     }
@@ -405,6 +416,7 @@ convert_json() {
         add("file", "boot.rom drives[].file")
         known["boot.load[]"] = "load"
         known["boot.nvram"] = "nvram"
+        known["boot.date"] = "date"
         add("false", "display.enabled serial.telnet")
     }
 
@@ -439,6 +451,13 @@ check_options() {
     for word in $2; do
         case "$word" in
             --vt100) [ -z "$option_value" ] && continue ;;
+            --date)
+                if [ -z "$option_value" ]; then
+                    option_value="$word"
+                    option_date=1
+                    continue
+                fi
+                ;;
             --*)     ;;
             *)
                 if [ -n "$option_value" ]; then
@@ -456,6 +475,7 @@ check_options() {
     done
     [ -z "$option_value" ] || refuse "\"$option_value\" in $1 needs a value"
 }
+option_date=""
 check_options MACHINE "$MACHINE"
 check_options EXTRA_FLAGS "$EXTRA_FLAGS"
 
@@ -535,6 +555,9 @@ fi
 set -- $MACHINE
 if [ -n "$MACHINE_JSON" ]; then
     set -- "$@" --config "$RUN_DIR/machine.json"
+fi
+if [ -z "$option_date" ] && [ ! -f json_date ]; then
+    set -- "$@" --date "$GUEST_DATE"
 fi
 for seed in $NVRAM; do
     cat "$(asset_path "$seed")" > "nvram/${seed##*/}"

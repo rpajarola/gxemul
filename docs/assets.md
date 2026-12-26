@@ -298,6 +298,39 @@ stub `README.gxemul` notes the origin. None is yet confirmed clean.
 | `m88k_mvme187_sysvr4` [mvme187_sysvr4] | SysV R4, MVME187 | `disk0.img`, `sysvr4_preinstalled.img`, `mvme866_{1,2}.dd` (+ FH40.4x tapes, 88open CDs) |
 | `sgi_ip6_irix-4.0.5` [iris4d20-irix405-gxemul] | IRIX 4.0.5 on IRIS 4D/20 (IP6 support is in the tree since 1.0.36; see its `README.txt`) | `disk/dks0d1.img` |
 
+### `axp_dec3000_vms-1.0`
+
+OpenVMS AXP V1.0 on a DEC 3000/400 (Alpha). Boot suite guest:
+`test/guests/dec3000-vms-1.0`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/axp_dec3000_vms-1.0/rz26.img` (DKA0) | 1050040320 | `658b626929de1bb3713f6c1d95f6a7c80fe891b4dfb5ad54f8ccc8b5b3d597bb` |
+| `disks/axp_dec3000_vms-1.0/nvram.bin` | 50 | `9d2cdcd694b08610b3467770d49a502646726067eb5d2bfa68438878b4698818` |
+| `roms/axp_dec3000_400/m400_v3_3.rom` (the same as the one next to the disk) | 524288 | `0f7abade3a29ef580bb1b71f6532cd4de01d29c5673adc1dbc912c41618cd5cc` |
+
+- **Installed:** the base system (volume label `ALPHAVMS010`), and DECwindows Motif
+  1.2 for OpenVMS AXP. The node has no name. Of UCX (TCP/IP) 3.2, only the release
+  notes are there.
+- **Boot:** `boot dka0`; the firmware (SRM) stops at its prompt (`AUTO_ACTION =
+  HALT`), and `BOOTDEF_DEV` isn't set in the NVRAM. Without a framebuffer in slot
+  0, the console is the serial line, for VMS too.
+- **Date:** the clock always has the year 1970, with the host's month and day. VMS
+  asked for the date with the host in February and March, but not in December
+  (probably it asks if the clock is behind the last use, in November 1970).
+  `boot -fl 0,1 dka0` (sent in two parts) stops at `SYSBOOT>`, where `SET SETTIME 1`
+  and `CONTINUE` make it always ask.
+- **DECwindows:** at the end of the startup it says that the system parameter
+  `NPAGEDYN` (663552) should be at least 670000, and asks if AUTOGEN should change
+  that and reboot. With NO, the startup ends without DECwindows. YES isn't tested.
+- **Login:** the passwords aren't known. `Username:` comes when return is typed
+  after the startup process has logged out.
+- **State:** probably not shut down: the volume is still marked as mounted (write
+  count 1 in the storage control block). VMS boots without a message about it.
+- The other files are media: the V1.0 and V1.5-1H1 CDs, the ECO CDs, and the
+  layered products (`VMS_AXP_SPL_*`). The guest doesn't use them.
+- Its `machine.json` and `run.sh` write to `rz26.img`.
+
 ### `axp_dec3000_osf1-1.2`
 
 DEC OSF/1 AXP V1.2 (it calls itself `DEC OSF/1 T1.2-2 (Rev. 5)`) on a DEC 3000/400
@@ -330,6 +363,46 @@ first one: `test/guests/dec3000-osf1-1.2`.
 - **State:** both were shut down cleanly; the check at boot repairs nothing.
 - Its `machine.json` and `run.sh` write to `rz26.img`, and connect to another
   host.
+
+### `decstation_sprite`
+
+Sprite (kernel `KS.390 (ds5000) (5 Jan 93 14:59:42)`) on a DECstation 5000/200, host
+name `mipssprite.servium`: the demonstration disk of the Sprite CD, set up for a
+machine with a framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-sprite`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_sprite/rz0.dsk` (rz0) | 83973120 | `98807da74c676c0a684236b9c3cee869835ac168e67e8bd57d662af6c04438e1` |
+| `disks/decstation_sprite/ds5000.bt` (not used) | 83973120 | `7d8b9014b4b376330004c3df582ab111696280b9477dc242353754944aab1ef2` |
+| `disks/decstation_sprite/nvram.bin` (not used) | 75 | `e9aa2dacde2954a9d3ee4e754ff5665c0a5f4f4f7dcbd1350c85fb602004c82e` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **`ds5000.bt`:** the disk image as it is on the CD (the MD5 is the one in
+  `doc/machine_decstation.html`). Its first boot asks for the host name and
+  addresses (`boot.txt`, also from the CD). `rz0.dsk` is a copy of it on which that
+  was done.
+- **Backups:** `rz0.dsk.bak` is an earlier copy that was set up with the same host
+  name. `rz0.dsk.bak2` is the same, followed by zeros up to 535657472 bytes, and
+  `rz0.dsk.bak3` is of that size too, with later changes. Not tried.
+- `sprite.tgz` and `sprite.iso` are from the CD. The first has the sources of the
+  kernel (`Sprite/src/kernel`) and of the boot program (`Sprite/src/boot/decprom`).
+- **Boot:** `boot 5/rz0/vmsprite` at the PROM's prompt. It boots multi-user, from
+  its own disk, without a network or a file server. The PROM needs the ROM of the
+  SCSI controller to find the disk.
+- **Serial console:** Sprite has none on this machine. It prints through the PROM
+  when there is no framebuffer, but its serial driver turns off the transmitter
+  that the PROM uses, so a normal boot hangs after `SCSI controller "SCSI#0" in
+  slot 5`. The guest file changes one byte of the kernel in memory, and then it
+  gets to `Login:`. Input is only taken from the keyboard, so one can't log in.
+- **Login:** root, without a password, according to `boot.txt`; not tried.
+- **Network:** a fixed address, 10.3.0.95, with the gateway 10.3.0.1. It doesn't
+  match the emulator's NAT, and is off for the test.
+- **State:** Sprite says that the disk is marked as just checked, and skips the
+  check. It also says `Attach "/dev/rsd00c" on "/": there was an error`, and goes on.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
 
 ### `decstation_5000_133_ultrix-4.5`
 
@@ -468,6 +541,50 @@ Ultrix V3.1D (Rev. 54) with Worksystem V2.2 on a DECstation 5000/200, host name
 - The `.ufs` files in the directory are ULTRIX ConDist CDs (Oct 1993), not used by
   the guest.
 
+### `decstation_ultrix-4.5`
+
+Ultrix V4.5 (Rev. 47) on a DECstation 5000/200, host name `mipsu45`, used with a
+framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-ultrix-4.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_ultrix-4.5/ultrix-4.5.img` (rz0) | 4290478080 | `0cc1a0f08e006bc516ba062019a13200cb3a6e80fe09691411e12289d3557b86` |
+| `disks/decstation_ultrix-4.5/ultrix-4.5-3min.img` (not used) | 4290478080 | `a48962de52c0fdad9c2b7ecae0e7521bc7b00b607fa1ab8d5e3a5c43339a925b` |
+| `disks/decstation_ultrix-4.5/nvram.bin` (not used) | 50 | `e19efcb681a47ea798023591291cc1c26acd3ec32010b1900851c13405f88740` |
+| `roms/decstation_5000_200/kn02_aa_5.3s.bin` | 262144 | `47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7` |
+| `roms/decstation_5000_200/pmaz_aa_5.3d.bin` (SCSI, slot 5) | 32768 | `ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1` |
+
+- **Same files:** the disk and `nvram.bin` are identical to those in
+  `decstation_5000_240_ultrix-4.5`. `ultrix-4.5-3min.img` is another state of this
+  installation, used with a 5000/1xx (`gxemul-3min.ini`).
+- **Installed:** nearly everything: base system, networking and NFS,
+  X11/DECwindows and Motif, development tools, manual pages, document preparation,
+  and layered products (DEC C, C++, Fortran and Pascal, DECwrite, DECdesign, PHIGS,
+  ULTRIX/SQL, SoftPC, …; `/etc/setld -i` lists the subsets). `/usr/local` has GNU
+  tools (gcc, gdb, bash, make), Perl 5.004 and geomview. Root is on `rz0a`, `/usr`
+  on `rz0g`, `/var` on `rz0f`. It has been used, and has a user account.
+- **Boot:** `boot 5/rz0/vmunix` at the PROM's prompt gives a root shell in
+  single-user mode; `exit` there goes on to multi-user. `-a` boots multi-user
+  directly. With an empty NVRAM, the PROM stops at its prompt. With the directory's
+  `nvram.bin`, nothing more came on the serial console after the PROM's first
+  self-tests. Without the ROM of the SCSI controller, the PROM finds no disk.
+- **Network:** a fixed address, 10.3.0.99, set in `/etc/rc.local`. It doesn't match
+  the emulator's NAT. `/etc/fstab` has an NFS file system of the host `macbook`
+  (10.0.0.1), meant to be commented out: the boot doesn't mount it, but `mount -a`
+  by hand waits for it.
+- **Login:** the root password isn't known (it isn't empty). `/etc/ttys` has only
+  the login on the framebuffer; the guest file turns the one on the console on,
+  in the overlay.
+- **State:** shut down cleanly; `fsck -n` finds nothing to repair. But when the
+  guest's clock is earlier than the last write to the root file system
+  (Jan 1 2000, 02:06 MET), the check at a boot with `-a` "repairs" the root file
+  system and reboots. PROM emulation (`-e 3max -j vmunix`) sets the clock from the
+  host's, with the year 1999 in December 2026, so it did that then, and the
+  emulator ended.
+- Its `machine.json` and `run.sh` are for another computer, write to the disk, and
+  connect to another host.
+
 ### `decstation_5000_240_ultrix-4.5`
 
 Ultrix 4.5 (Rev. 47) on a DECstation 5000/240, host name `mipsu45`, installed with
@@ -528,6 +645,38 @@ MVME187, host name `motor41`. Boot suite guest: `test/guests/mvme187-sysvr4`.
   boot tape and a full backup of a system with R40V4.4, both from 2003 (the `.cptp`
   files are the original dumps).
 - The `.json` and `run*.sh` files write to the disks and connect to another host.
+
+### `sgi_ip6_irix-4.0.5`
+
+IRIX 4.0.5 on an SGI Personal IRIS 4D/20 (IP6), host name `IRIS`, installed with the
+graphics board. Boot suite guest: `test/guests/sgi-ip6-irix-4.0.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/sgi_ip6_irix-4.0.5/disk/dks0d1.img` (SCSI ID 1) | 1048707072 | `05f1101136ede92609570f55ca35da051187fc57b87d5274b242b3bc1adcb06a` |
+| `disks/sgi_ip6_irix-4.0.5/nvram.bin` | 330 | `a9e71f65b2c8a9c89eee8e2adce2f1b0b539ee9eb02d8585cfc2d988cebf08d5` |
+| `roms/sgi_ip6/ip6prom.BE.bin` (the same as the one next to the disk) | 524288 | `1074f41692979c3b1ccd26b948ff64033a41eb5125b804af7ac7827c5db58db0` |
+
+- **Installed:** `eoe1` and `eoe2` with X11, 4Dwm and the GL demos, Motif, Display
+  PostScript, ImageVision, IRIS Explorer, Inventor, Showcase, NetLS and NCK, the
+  IRIS Development Option 4.1.1 (ANSI C 3.10.1) and IRIS InSight (`versions` lists
+  the products). According to `README.txt`, `/usr/local` has GNU tools (gcc 3.0.4
+  and 2.8.1, make, bash, perl, …). Root is on partition 0, swap on 1, `/usr` on 6.
+- **Boot:** without a display, the machine has no graphics board. The PROM then
+  uses serial port 1, although the NVRAM has `console=g`, and stops at its menu:
+  `1` boots multi-user. `setenv console d` in the command monitor (`5`) avoids
+  error messages about `gfx(0)`. With the display, the PROM boots by itself.
+  With an empty NVRAM, there is no Ethernet address, and IRIX got no further than
+  `The system is coming up.`
+- **Network:** 10.0.0.1, with the gateway 10.0.0.254 (the emulator's NAT).
+- **Login:** `root` has no password, and serial port 1 has a login. (`README.txt`
+  says that no account has a password, but `sysadm`, `diag` and some system
+  accounts are locked.)
+- **State:** shut down cleanly on 2026-11-30 (UTC); there is no file system check at
+  boot. IRIX's date is one day ahead. With a date before the last write to the
+  disk, it takes the time from the file system, with a warning.
+- Its `machine.json`, `run.sh` and `run.cmd` write to the disk and the NVRAM, and
+  open ports on the host. `bin/` has an older gxemul.
 
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install

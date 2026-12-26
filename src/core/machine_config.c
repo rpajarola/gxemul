@@ -41,7 +41,7 @@
  *	            "bootname": "", "bootarg": null, "netboot": false,
  *	            "start_paused": false, "nvram": "",
  *	            "skip_failing_tests": false,
- *	            "populate_ecu": true },
+ *	            "populate_ecu": true, "date": "" },
  *	  "drives": [ { "file": "disk.img", "kind": "disk", "bus": "default",
  *	                "id": -1, "readonly": false, "overlay": false,
  *	                "vendor": "", "product": "", "revision": "",
@@ -98,6 +98,7 @@
 #include "console.h"
 #include "diskimage.h"
 #include "emul.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "machine_config.h"
 #include "misc.h"
@@ -212,6 +213,7 @@ struct machine_config *machine_config_new(void)
 	c->populate_ecu = true;
 	c->bootname = xstrdup("");
 	c->nvram = xstrdup("");
+	c->date = xstrdup("");
 	c->scale = 0;
 	c->gfx_cards = -1;
 	c->net = true;
@@ -262,6 +264,7 @@ void machine_config_free(struct machine_config *c)
 	free(c->path); free(c->dir); free(c->name);
 	free(c->type); free(c->model); free(c->cpu); free(c->byte_order);
 	free(c->rom); free(c->bootname); free(c->bootarg); free(c->nvram);
+	free(c->date);
 	for (i = 0; i < c->n_load; i++)
 		free(c->load[i]);
 	free(c->load);
@@ -303,6 +306,7 @@ struct machine_config *machine_config_copy(const struct machine_config *src)
 	c->bootname = xstrdup(src->bootname);
 	c->bootarg = src->bootarg ? xstrdup(src->bootarg) : NULL;
 	c->nvram = xstrdup(src->nvram);
+	c->date = xstrdup(src->date);
 
 	c->n_load = 0; c->load = NULL;
 	for (i = 0; i < src->n_load; i++)
@@ -1187,7 +1191,7 @@ static const struct key_alias machine_aliases[] = {
 };
 
 static const char *boot_keys[] = {
-	"bootarg", "bootname", "load", "netboot", "nvram",
+	"bootarg", "bootname", "date", "load", "netboot", "nvram",
 	"populate_ecu", "prom_emulation", "rom", "skip_failing_tests",
 	"start_paused"
 };
@@ -1206,7 +1210,8 @@ static const struct key_alias boot_aliases[] = {
 	{ "paused", "start_paused" },
 	{ "pause", "start_paused" },
 	{ "skip_tests", "skip_failing_tests" },
-	{ "ecu", "populate_ecu" }
+	{ "ecu", "populate_ecu" },
+	{ "time", "date" }
 };
 
 static const char *drive_keys[] = {
@@ -1755,6 +1760,7 @@ struct machine_config *machine_config_parse(const char *text,
 		    &err);
 		get_bool(o, "boot", "populate_ecu", &c->populate_ecu,
 		    &err);
+		get_str(o, "boot", "date", &c->date, &err);
 	}
 
 	v = cJSON_GetObjectItemCaseSensitive(root, "drives");
@@ -1969,6 +1975,7 @@ bool machine_config_save(struct machine_config *c, const char *path,
 	cJSON_AddStringToObject(o, "nvram", c->nvram);
 	cJSON_AddBoolToObject(o, "skip_failing_tests", c->skip_failing_tests);
 	cJSON_AddBoolToObject(o, "populate_ecu", c->populate_ecu);
+	cJSON_AddStringToObject(o, "date", c->date);
 
 	a = cJSON_AddArrayToObject(root, "drives");
 	for (i = 0; i < c->n_drives; i++) {
@@ -2469,6 +2476,7 @@ char *machine_config_check_ex(const struct machine_config *c,
 {
 	char *err = NULL, *f;
 	int t, st, i, j;
+	time_t date;
 
 	if (!lookup_machine(c->type, c->model, &t, &st, &err))
 		return err;
@@ -2501,6 +2509,9 @@ char *machine_config_check_ex(const struct machine_config *c,
 		    machine_config_max_gfx_cards(c) == 1 ? "" : "s");
 	if (c->ncpus < 0)
 		return xstrdup("the number of CPUs can't be negative");
+	if (c->date[0] && !guest_time_parse(c->date, &date))
+		return xprintf("the date \"%s\" isn't valid (it should be "
+		    GUEST_TIME_FORMAT ")", c->date);
 
 	if (machine_config_uses_rom(c) && c->rom[0]) {
 		f = machine_config_resolve_rom(c, c->rom);
@@ -3509,6 +3520,7 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 	char *err = machine_config_check(c);
 	char **loads = NULL, *s;
 	int n_loads = 0, i;
+	time_t date;
 	bool ok;
 
 	if (err != NULL) {
@@ -3555,6 +3567,11 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 	if (c->bootarg != NULL && (!machine_config_uses_rom(c) ||
 	    machine_config_machine_type(c->type) == MACHINE_JENSEN))
 		m->boot_string_argument = xstrdup(c->bootarg);
+
+	/*  (--date on the command line comes first.)  */
+	if (c->date[0] && !guest_time_is_set() &&
+	    guest_time_parse(c->date, &date))
+		guest_time_start_at(date);
 
 	if (c->nvram[0])
 		m->nvram_filename = machine_config_resolve(c, c->nvram);
