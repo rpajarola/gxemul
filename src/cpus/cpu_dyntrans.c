@@ -293,12 +293,30 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 			cpu_register_dump(cpu->machine, cpu, 1, 0x1);
 		}
 		if (single_step || cpu->machine->instruction_trace) {
-			/*  TODO/Note: This must be large enough to hold
-			    any instruction for any ISA:  */
+			/*  The longest instruction that the disassembler
+			    decodes, which may be longer than the
+			    alignment:  */
+			const size_t unit = 1 << DYNTRANS_INSTR_ALIGNMENT_SHIFT;
+#if defined(DYNTRANS_I960)
+			unsigned char instr[8];
+#elif defined(DYNTRANS_RISCV)
+			unsigned char instr[4];
+#else
 			unsigned char instr[1 <<
 			    DYNTRANS_INSTR_ALIGNMENT_SHIFT];
+#endif
+			memset(instr, 0, sizeof(instr));
+
+			/*  The rest may not be part of the instruction, so
+			    it must not cause exceptions:  */
+			for (size_t ofs = unit; ofs < sizeof(instr);
+			    ofs += unit)
+				cpu->memory_rw(cpu, cpu->mem, cached_pc + ofs,
+				    &instr[ofs], unit, MEM_READ,
+				    CACHE_NONE | NO_EXCEPTIONS);
+
 			if (!cpu->memory_rw(cpu, cpu->mem, cached_pc, &instr[0],
-			    sizeof(instr), MEM_READ, CACHE_INSTRUCTION)) {
+			    unit, MEM_READ, CACHE_INSTRUCTION)) {
 				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "XXX_run_instr(): could not read "
 				    "the instruction\n");
 			} else {
@@ -318,7 +336,7 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 					int saved_delayslot = cpu->delay_slot;
 					cpu->memory_rw(cpu, cpu->mem, cached_pc
 					    + len, &instr[0],
-					    sizeof(instr), MEM_READ,
+					    unit, MEM_READ,
 					    CACHE_INSTRUCTION);
 					cpu->delay_slot = DELAYED;
 					cpu->pc += len;
