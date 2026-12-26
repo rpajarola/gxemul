@@ -487,7 +487,9 @@ ctl()
 	$TIMEOUT $GXEMUL --ctl unix:$OUT/sock --timeout 20 "$@" 2>&1
 }
 
-$TIMEOUT $GXEMUL $TESTMIPS --control unix:$OUT/sock $ELF \
+echo "ffffffff80012340 10 T short" > $OUT/symbols.txt
+echo "ffffffff80012350 10 T s$Z$Z" >> $OUT/symbols.txt
+$TIMEOUT $GXEMUL $TESTMIPS --control unix:$OUT/sock $ELF $OUT/symbols.txt \
     < /dev/null > $OUT/watch.log 2>&1 &
 i=0
 while [ ! -S $OUT/sock ] && [ $i -lt 20 ]; do
@@ -503,6 +505,8 @@ done
 	ctl trace_read
 	ctl raw "pc=$V"
 	ctl --wait continue
+	ctl disasm '{"addr":"0xffffffff80012344","count":1}'
+	ctl disasm '{"addr":"0xffffffff80012354","count":1}'
 	ctl raw "put w 0x${Z}ffffffff80010200, 0x${Z}12345678"
 	ctl quit
 } > $OUT/log
@@ -528,6 +532,14 @@ if grep -F '0xffffffff80010200: 12345678' $OUT/log > /dev/null; then
 	pass "long arguments (put)"
 else
 	fail "long arguments (put)" $OUT/log
+fi
+
+#  The offset should be there once, also after a long name:
+if grep '"symbol":"short+0x4"' $OUT/log > /dev/null &&
+    grep "\"symbol\":\"s$Z$Z+0x4\"" $OUT/log > /dev/null; then
+	pass "symbols in disasm"
+else
+	fail "symbols in disasm" $OUT/log
 fi
 
 #  The longest boot path that fits before the arguments in the DECstation's
