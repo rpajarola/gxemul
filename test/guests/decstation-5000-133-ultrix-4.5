@@ -1,0 +1,41 @@
+# Guest definition: DECstation 5000/133 (KN02-BA) with its own PROM, Ultrix 4.5
+#
+# The system was installed with a framebuffer (PMAG-BA in slot 0). Here, the
+# console is the serial line instead. The installed kernel works with it. Two
+# files are changed in single-user mode, in the overlay, not in the original:
+#
+#  - /etc/fstab has /var (a link to /usr/var) before /usr, which is on the
+#    second disk. So /var isn't mounted at the first try, /etc/rc ends at
+#    "cd /usr/spool", and the system goes to single-user mode, whether it was
+#    booted with -a or not. /usr is moved to the front.
+#  - /etc/ttys has no login on the console, only on the framebuffer.
+#
+# There is no NVRAM here on purpose. The one next to the disks has boot and
+# haltaction=b set: with it, the PROM only stops at its prompt because a
+# self-test fails in the emulator ("?TFL: 3/rtc/period"), and it would boot by
+# itself if that was fixed. With an empty NVRAM, it always stops. The guest's
+# clock isn't valid then, and Ultrix takes the date of the last shutdown (Nov 7
+# 1976) from the disk, so it doesn't depend on the host's date.
+#
+# The PROM's keyboard test fails too ("?STF"), as there is no keyboard. The
+# file systems are clean. The kernel's model name and clock speed ("Unknown
+# Clock Speed", or "Model 120") can differ from boot to boot. The root password
+# isn't known, so "login:" is the last milestone.
+NAME="DECstation 5000/133 - Ultrix 4.5"
+MACHINE_JSON="decstation-5000-133-ultrix-4.5.json"
+
+expect "KN02-BA V5.7j" 30
+expect ">>" 60
+send "boot 3/rz0/vmunix\r"
+expect "Ultrixboot - V4.5" 30
+expect "ULTRIX V4.5" 30
+expect "rz1 at asc0" 60
+expect "# " 60
+send "ed - /etc/fstab\r/rz1h/m1\rw\rq\r"
+expect "# " 30
+send "ed - /etc/ttys\r/^console/s/off/on/\rw\rq\r"
+expect "# " 30
+send "exit\r"
+expect "standard daemons:" 120
+expect "start errlog daemon" 60
+expect "login: " 60

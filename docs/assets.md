@@ -331,6 +331,41 @@ first one: `test/guests/dec3000-osf1-1.2`.
 - Its `machine.json` and `run.sh` write to `rz26.img`, and connect to another
   host.
 
+### `decstation_5000_133_ultrix-4.5`
+
+Ultrix 4.5 (Rev. 47) on a DECstation 5000/133, host name `mipsu45`, installed with
+a framebuffer (PMAG-BA in slot 0). Boot suite guest:
+`test/guests/decstation-5000-133-ultrix-4.5`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/decstation_5000_133_ultrix-4.5/rz0.dsk` (rz0) | 4290478080 | `a173ba6d810e628e233322d1c1d4c6b01ab18bc649a661b177f8daaef8f77d1b` |
+| `disks/decstation_5000_133_ultrix-4.5/rz1.dsk` (rz1) | 1050255360 | `68d2c08e79b74ea5d1264baddaea85d984be67325332328ec707ae75a162f597` |
+| `disks/decstation_5000_133_ultrix-4.5/nvram.bin` (not used) | 50 | `b0fc3141cddcda75556a5a70ffc015712503ed8a9b7c9438d37d743e442321d0` |
+| `roms/decstation_5000_133/kn02_ba_5.7j.bin` | 262144 | `a18e530ebe26441e08dd139ce239ce3df2b4bb6538a52cd313d3bda9e67c3c01` |
+
+- **Installed:** base system, networking and NFS, X11/DECwindows and Motif,
+  development tools, DEC C and C++, manual pages, and unsupported software (68
+  subsets, listed by `/etc/setld -i`), and in `/usr/local` GNU tools, `bash`,
+  `gdb` and `ssh`. Both disks are needed: root is on `rz0a`, `/var` (a link to
+  `/usr/var`) on `rz0g`, and `/usr` on `rz1h` (the whole disk).
+- **Boot:** `boot 3/rz0/vmunix -a` boots multi-user; without `-a`, it gives a root
+  shell in single-user mode. The installed kernel works on the serial console too.
+  `/genvmunix` is only on `/usr`, where the PROM can't boot it from. But
+  `/etc/fstab` has `/var` before `/usr`, so `/var` isn't mounted, and the
+  multi-user boot ends in single-user mode, after `standard daemons:`. The guest
+  file changes the order, in the overlay; `mount -a` twice in single-user mode,
+  and then `exit`, works too.
+- `nvram.bin` has `boot=3/rz0/vmunix -a` and `haltaction=b`. The guest file starts
+  with an empty NVRAM, so that the PROM always stops at its prompt.
+- **Login:** the root password isn't known (it isn't empty). `/etc/ttys` has only
+  the login on the framebuffer; the guest file turns the one on the console on,
+  in the overlay.
+- **State:** shut down cleanly; the check of the file systems at boot finds
+  nothing to repair.
+- Its `machine.json` and `run.sh` are for another computer, write to the disks, and
+  connect to another host.
+
 ### `decstation_osf1-1.0`
 
 DEC OSF/1 V1.0 for MIPS on a DECstation 5000/200, host name `osf110s`, installed
