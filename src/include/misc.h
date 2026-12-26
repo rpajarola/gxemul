@@ -250,8 +250,14 @@ extern int debugmsg_destinations;
 extern int *debugmsg_current_verbosity;
 extern size_t debugmsg_nr_of_subsystems;
 
-/*  Lets the compiler check debugmsg() etc. arguments like printf's:  */
-#if defined(__GNUC__) || defined(__clang__)
+/*  Lets the compiler check debugmsg() etc. arguments like printf's.
+    On Windows, plain "printf" means the old msvcrt formats (no %zu) to gcc;
+    mingw-w64's stdio.h says which ones its printf really takes.  */
+#if defined(__MINGW32__)
+#include <stdio.h>
+#define	GXEMUL_PRINTF(fmt_arg, first_arg)	\
+	__attribute__ ((format (__MINGW_PRINTF_FORMAT, fmt_arg, first_arg)))
+#elif defined(__GNUC__) || defined(__clang__)
 #define	GXEMUL_PRINTF(fmt_arg, first_arg)	\
 	__attribute__ ((format (printf, fmt_arg, first_arg)))
 #else
