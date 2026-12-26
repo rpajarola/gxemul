@@ -536,9 +536,27 @@ and `div` with a negative operand don't raise the right exception.*
   vector 5 (unimplemented opcode) traps on MC88110. Check the MC88110 User's
   Manual for exact register-pair (`d`/`d+1`) and overflow semantics.
 - **May touch:** `src/cpus/cpu_m88k_instr.c`, `test/unit/`, `test/check.sh`.
-- **Done when:** `mulu.d` and `muls` execute on MC88110 (and still trap on
-  MC88100), covered by a unit test and `opcode-gym` `testm88k -C 88110` passing
+- **Done when:** `mulu.d` and `muls` execute on MC88110 (and as `mul` on MC88100,
+  which doesn't decode bits 9 and 8: MC88100 User's Manual, page 3-73), covered by a unit test and `opcode-gym` `testm88k -C 88110` passing
   all checks; `make check` (normal + sanitizers) and `test/boot.sh --all` pass.
+
+### X.19 — M88K: integer divide and multiply exceptions (after X.18)
+- **Why:** a guest can crash the emulator: `div` of `0x80000000` by -1 ends gxemul
+  with SIGFPE. `div_imm` has the same division.
+- **Scope:** found while doing X.18, in `src/cpus/cpu_m88k_instr.c`. Check each one in
+  the MC88100 and MC88110 User's Manuals first:
+  - `div` and `div_imm`: `0x80000000 / -1` (an integer overflow exception on the
+    MC88110; look up the MC88100). Check `divu` and the other CPU families for the
+    same crash; only report those.
+  - `div` with a negative operand is an integer divide exception on the MC88100
+    (6.8.3), but the emulator computes the result.
+  - `mul`, `divu` and `div` on the MC88110, also with an immediate, trap when
+    `PSR[SFD1]` is set. The manual says that they don't.
+  - Other bits that the MC88100 doesn't decode still trap: `divu` 0x6a and 0x6b,
+    `mul` 0x6f, `div` 0x79 to 0x7b, `cmp` 0x7d to 0x7f.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check`
+  passes with the normal and the sanitizer build; the three MVME187 guests pass.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
