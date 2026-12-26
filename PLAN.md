@@ -155,11 +155,14 @@ ended before printing the text.*
 `decstation-5000-133-ultrix-4.5` (PR #38), `decstation-ultrix-4.5` (PR #40),
 `dec3000-vms-1.0` (PR #41), `decstation-sprite` (PR #42; it changes one byte of the
 kernel in memory, as Sprite has no serial console there), `sgi-ip6-irix-4.0.5`
-(PR #43).*
+(PR #43), `mvme187-sysvr4` (PR #44).*
 - **To look into:** with Ultrix 3.1D and Sprite, the PMAZ-AA's ROM prints a countdown over and
   over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
   with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
-  self-test `3/rtc/period` fails in the emulator.
+  self-test `3/rtc/period` fails in the emulator. System V/88 R4.1 on the MVME187
+  uses a whole host core at the login prompt, R4.4 doesn't: maybe its idle loop isn't
+  recognised. The emulator prints `net ip UNIMPLEMENTED BROADCAST` on the console
+  when a guest's `routed` starts.
 - **Dates:** `test/boot.sh` starts every guest's clock at 2026-12-26 14:00 UTC; a
   guest file can set another date (see `test/guests/README.md`). The kernel of
   `decstation-osf1-1.0` has a bug that hangs up the console in one half of every
