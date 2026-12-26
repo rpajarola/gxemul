@@ -230,7 +230,7 @@ X(beq_samepage_addiu)
 	MODE_uint_t rs = reg(ic->arg[0]), rt = reg(ic->arg[1]);
 	cpu->n_translated_instrs ++;
 	reg(ic[1].arg[1]) = (int32_t)
-	    ((int32_t)reg(ic[1].arg[0]) + (int32_t)ic[1].arg[2]);
+	    ((uint32_t)reg(ic[1].arg[0]) + (uint32_t)ic[1].arg[2]);
 	if (rs == rt)
 		cpu->cd.mips.next_ic = (struct mips_instr_call *) ic->arg[2];
 	else
@@ -287,7 +287,7 @@ X(bne_samepage_addiu)
 	MODE_uint_t rs = reg(ic->arg[0]), rt = reg(ic->arg[1]);
 	cpu->n_translated_instrs ++;
 	reg(ic[1].arg[1]) = (int32_t)
-	    ((int32_t)reg(ic[1].arg[0]) + (int32_t)ic[1].arg[2]);
+	    ((uint32_t)reg(ic[1].arg[0]) + (uint32_t)ic[1].arg[2]);
 	if (rs != rt)
 		cpu->cd.mips.next_ic = (struct mips_instr_call *) ic->arg[2];
 	else
@@ -1058,7 +1058,7 @@ X(jr_ra_addiu)
 	/*  jr ra, followed by an addiu  */
 	MODE_int_t rs = cpu->cd.mips.gpr[MIPS_GPR_RA];
 	reg(ic[1].arg[1]) = (int32_t)
-	    ((int32_t)reg(ic[1].arg[0]) + (int32_t)ic[1].arg[2]);
+	    ((uint32_t)reg(ic[1].arg[0]) + (uint32_t)ic[1].arg[2]);
 	cpu->pc = rs;
 	quick_pc_to_pointers(cpu);
 	cpu->n_translated_instrs ++;
@@ -3095,11 +3095,11 @@ X(addiu_bne_samepage_addiu)
 
 	cpu->n_translated_instrs += 2;
 	reg(ic[0].arg[1]) = (int32_t)
-	    ((int32_t)reg(ic[0].arg[0]) + (int32_t)ic[0].arg[2]);
+	    ((uint32_t)reg(ic[0].arg[0]) + (uint32_t)ic[0].arg[2]);
 	rs = reg(ic[1].arg[0]);
 	rt = reg(ic[1].arg[1]);
 	reg(ic[2].arg[1]) = (int32_t)
-	    ((int32_t)reg(ic[2].arg[0]) + (int32_t)ic[2].arg[2]);
+	    ((uint32_t)reg(ic[2].arg[0]) + (uint32_t)ic[2].arg[2]);
 	if (rs != rt)
 		cpu->cd.mips.next_ic = (struct mips_instr_call *) ic[1].arg[2];
 	else
@@ -3178,7 +3178,7 @@ X(lui_addiu)
 
 	reg(ic[0].arg[0]) = (int32_t)ic[0].arg[1];
 	reg(ic[1].arg[1]) = (int32_t)
-	    ((int32_t)reg(ic[1].arg[0]) + (int32_t)ic[1].arg[2]);
+	    ((uint32_t)reg(ic[1].arg[0]) + (uint32_t)ic[1].arg[2]);
 
 	cpu->n_translated_instrs ++;
 	cpu->cd.mips.next_ic = ic + 2;
@@ -3193,7 +3193,7 @@ X(lui_addiu)
 X(b_samepage_addiu)
 {
 	reg(ic[1].arg[1]) = (int32_t)
-	    ( (int32_t)reg(ic[1].arg[0]) + (int32_t)ic[1].arg[2] );
+	    ((uint32_t)reg(ic[1].arg[0]) + (uint32_t)ic[1].arg[2]);
 	cpu->n_translated_instrs ++;
 	cpu->cd.mips.next_ic = (struct mips_instr_call *) ic->arg[2];
 }
