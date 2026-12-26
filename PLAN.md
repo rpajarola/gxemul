@@ -44,10 +44,10 @@ marked otherwise. Tick boxes and add notes as work lands.
       tree is pure C (0 `.cc` files), so the `.cc` rules were dropped; `-Werror`
       is only enabled by `./configure --debug` and a default gcc build has 4
       warnings.*
-- [ ] **P0.1 Asset layout.** ROMs, disk images, install media live outside the repo
+- [x] **P0.1 Asset layout.** ROMs, disk images, install media live outside the repo
       under `$GXEMUL_ASSETS`. Document the expected tree in `docs/assets.md`
       (names + checksums, no files).
-- [ ] **P0.2 Headless boot harness.** `test/boot.sh <guest>`: runs the emulator with
+- [x] **P0.2 Headless boot harness.** `test/boot.sh <guest>`: runs the emulator with
       serial console on stdout, no framebuffer, matches expected strings with a
       timeout, exits 0/1, saves the console log on failure.
 - [ ] **P0.3 Guest definitions.** One file per guest in `test/guests/` (machine,
