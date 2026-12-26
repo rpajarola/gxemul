@@ -2305,7 +2305,7 @@ uint32_t dev_sgi_gr1_read(struct cpu *cpu, struct sgi_gr1_data *d,
 		debugmsg_cpu(cpu, d->subsys, "", VERBOSITY_DEBUG,
 		    "host reads 0x%04x: %s 0x%08x", offset,
 		    d->dma_out_valid? "DMA word" : "bus",
-		    d->dma_out_valid? d->dma_out_word : (int) ge->bus);
+		    d->dma_out_valid? d->dma_out_word : (uint32_t) ge->bus);
 		if (d->dma_out_valid) {
 			odata = d->dma_out_word;
 			d->dma_out_valid = 0;
