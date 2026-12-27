@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.16–X.18 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.16–X.18 and X.20 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -156,14 +156,19 @@ ended before printing the text.*
 `dec3000-vms-1.0` (PR #41), `decstation-sprite` (PR #42; it changes one byte of the
 kernel in memory, as Sprite has no serial console there), `sgi-ip6-irix-4.0.5`
 (PR #43), `mvme187-sysvr4` (PR #44), `mvme187-sysvr3.2` (PR #46),
-`mvme187-openbsd-5.5` (PR #47).*
+`mvme187-openbsd-5.5` (PR #47), `jensen-nt-3.1` (PR #48; it ends where the
+firmware starts NT's loader). All installed guests are done.*
 - **To look into:** with Ultrix 3.1D and Sprite, the PMAZ-AA's ROM prints a countdown over and
   over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
   with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
   self-test `3/rtc/period` fails in the emulator. System V/88 R4.1 on the MVME187
   uses a whole host core at the login prompt, R4.4 doesn't: maybe its idle loop isn't
   recognised. The emulator prints `net ip UNIMPLEMENTED BROADCAST` on the console
-  when a guest's `routed` starts.
+  when a guest's `routed` starts. The Jensen's ARC console shows the year 20 years
+  too early, and doesn't boot NT with a date in 2012 or before: probably the clock's
+  base year (`year_base` in `dev_mc146818.c`) isn't set for it. Windows NT's kernel
+  can send a message to a debugger, but only on COM2: if `expect` could read another
+  console, `jensen-nt-3.1` could show that the kernel starts.
 - **Dates:** `test/boot.sh` starts every guest's clock at 2026-12-26 14:00 UTC; a
   guest file can set another date (see `test/guests/README.md`). The kernel of
   `decstation-osf1-1.0` has a bug that hangs up the console in one half of every
@@ -557,6 +562,33 @@ and `div` with a negative operand don't raise the right exception.*
 - **May touch:** `src/cpus/cpu_m88k*.c`, `test/unit/`, `test/check.sh`.
 - **Done when:** a unit test covers each fix, and fails before it; `make check`
   passes with the normal and the sanitizer build; the three MVME187 guests pass.
+
+### X.20 — MIPS II immediate traps, directed FP converts, and reserved-opcode RI
+- **Scope:** found by `opcode-gym` (`testmips -C R3000` and `-C R4400`):
+  - `tgei`, `tgeiu`, `tlti`, `tltiu`, `teqi`, and `tnei`
+    (`src/cpus/cpu_mips_instr.c:4749`) check `cpu->cd.mips.cpu_type.isa_level < 32`
+    instead of `< 2`. Per MIPS IV ISA rev 3.2 Table A-18 these are MIPS II
+    instructions, so on MIPS II/III/IV CPUs (`R4000`, `R4400`, `R4600`, `R5000`,
+    `R10000`) they erroneously raise `EXCEPTION_RI` (`mips2.core.trap_notaken.1`,
+    `trap.mips2.tlti.0`).
+  - `trunc.w.fmt` (and `trunc.l.fmt`) in `src/cpus/cpu_mips_coproc.c:1620–1642`
+    call `FPU_OP_CVT` (using `FCSR.RM`) instead of truncating toward zero, so
+    `trunc.w.d(3.5)` returns `4` instead of `3` (`mips2.core.dir_cvt_w.trunc_w_d.1`).
+  - `round.w.fmt` (`0x0c`), `ceil.w.fmt` (`0x0e`), and `floor.w.fmt` (`0x0f`)
+    (plus MIPS III `.l` variants `0x08`, `0x0a`, `0x0b`) are unimplemented in
+    `src/cpus/cpu_mips_coproc.c` and drop into the debugger instead of executing
+    (`mips2.core.dir_cvt_w.{round,ceil,floor}_w_d`).
+  - Reserved `SPECIAL` opcode `0x0e` (`0x0000000e`) drops into the debugger
+    (`UNIMPLEMENTED`) instead of delivering `EXCEPTION_RI` (`ExcCode 10`,
+    `trap.core.ri.0`).
+- **May touch:** `src/cpus/cpu_mips_instr.c`, `src/cpus/cpu_mips_coproc.c`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** unit tests that fail before the fix cover immediate traps on a
+  MIPS III CPU (`R4400`) and `RI` on `R3000`, `round`/`trunc`/`ceil`/`floor.w.d`
+  (and `.l`) with positive/negative fractional and half-way inputs independent of
+  `FCSR.RM`, and `SPECIAL 0x0e` raising `EXCEPTION_RI`; `opcode-gym` passes 100%
+  on `testmips -C R3000` and `-C R4400`; `make check` (normal + sanitizers) and
+  `test/boot.sh --all` pass.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
