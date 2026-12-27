@@ -1,7 +1,8 @@
 /*
  *  Unit test of the M88K integer multiply and divide instructions and their
  *  exceptions (src/cpus/cpu_m88k_instr.c). mulu.d, muls, and divu.d are MC88110
- *  instructions; the MC88100 executes them as mul and divu.
+ *  instructions; the MC88100 executes them as mul and divu. Also ext, and bb1 with
+ *  bit 31, on both.
  *
  *  The page and section numbers are those of the MC88110 Second Generation RISC
  *  Microprocessor User's Manual (1991) and, where noted, of the MC88100 RISC
@@ -39,12 +40,14 @@
 #define	MULS		0x6e00
 #define	DIV		0x7800
 #define	CMP		0x7c00
+#define	EXT		0x9000
 
 /*  With b as a 16-bit immediate operand instead of register s2:  */
 #define	IMM(op)		((op) << 16)
 #define	DIVU_IMM	IMM(0x1a)
 #define	MUL_IMM		IMM(0x1b)
 #define	DIV_IMM		IMM(0x1e)
+#define	BB1		IMM(0x36)
 #define	IMMWORD(d,s1,func,imm)	(((uint32_t)(func) << 10) | \
 				    ((uint32_t)(d) << 21) | ((s1) << 16) | (imm))
 
@@ -63,6 +66,21 @@ extern struct settings *global_settings;
 
 static struct cpu *cpu;
 
+/*  Rows for both CPUs. ext takes a signed bit field: s2 is (width << 5) + offset.
+    (MC88100 manual, 2nd ed., chapter 3.) bb1 tests bit d, and branches to the next
+    instruction here.  */
+#define	BOTH_CPUS							\
+	{ "ext neg.", 6, 2, EXT, 4, { 0x00000f00 }, (4 << 5) + 8, PSR, 0, \
+	    1, { -1u } },						\
+	{ "ext pos.", 6, 2, EXT, 4, { 0xfffff7ff }, (4 << 5) + 8, PSR, 0, \
+	    1, { 7 } },							\
+	{ "ext 1 bit", 6, 2, EXT, 4, { 1 }, 1 << 5, PSR, 0,		\
+	    1, { -1u } },						\
+	{ "ext width 32", 6, 2, EXT, 4, { 0x80000000 }, 4, PSR, 0,	\
+	    1, { 0xf8000000 } },					\
+	{ "bb1 bit 31", 31, 2, BB1, 0, { 0x80000000 }, 1, PSR, 0,	\
+	    0, { 0 } }
+
 struct test {
 	const char	*name;
 	int		d, s1, func, s2;
@@ -75,6 +93,8 @@ struct test {
 };
 
 static const struct test tests_88110[] = {
+	BOTH_CPUS,
+
 	/*  The high word is in the first register (2.3.2, 10-59):  */
 	{ "mulu.d", 6, 2, MULU_D, 4, { 0x10000001 }, 0x10, PSR, 0,
 	    2, { 1, 0x10 } },
@@ -198,6 +218,8 @@ static const struct test tests_88110[] = {
 };
 
 static const struct test tests_88100[] = {
+	BOTH_CPUS,
+
 	{ "mul", 6, 2, MUL, 4, { 0x10000001 }, 0x11, PSR, 0,
 	    1, { 0x10000011 } },
 	{ "divu", 6, 2, DIVU, 4, { 7, 0 }, 2, PSR, 0, 1, { 3 } },

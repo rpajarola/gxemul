@@ -479,7 +479,7 @@ static void m88k_ext(struct cpu *cpu, struct m88k_instr_call *ic, int w, int o)
 	int32_t x = reg(ic->arg[1]);
 	x >>= o;	/*  signed (arithmetic) shift  */
 	if (w != 0) {
-		x <<= (32-w);
+		x = (uint32_t)x << (32-w);
 		x >>= (32-w);
 	}
 	reg(ic->arg[0]) = x;
@@ -2412,23 +2412,24 @@ static bool m88k_spin_loop(const unsigned char *page, int head, int end,
 			case 0x10: case 0x11: case 0x12:	/*  and, mask  */
 			case 0x13: case 0x16: case 0x17:	/*  or  */
 			case 0x1f:				/*  cmp imm  */
-				reads = 1 << s1;
-				writes = 1 << d;
+				reads = (uint32_t)1 << s1;
+				writes = (uint32_t)1 << d;
 				break;
 			case 0x3d:
 				if ((w & 0xfc00fc00) != 0xf4007c00)
 					return false;		/*  cmp  */
-				reads = (1 << s1) | (1 << s2);
-				writes = 1 << d;
+				reads = ((uint32_t)1 << s1) |
+				    ((uint32_t)1 << s2);
+				writes = (uint32_t)1 << d;
 				break;
 			case 0x34: case 0x35: case 0x36:	/*  bb0, bb1  */
 			case 0x37: case 0x3a: case 0x3b:	/*  bcnd  */
 			{
 				int target = a + 4 * (int16_t)(w & 0xffff);
 				if (op6 >= 0x3a)
-					reads = 1 << s1;	/*  bcnd  */
+					reads = (uint32_t)1 << s1;	/*  bcnd  */
 				else
-					reads = 1 << s1;	/*  bb  */
+					reads = (uint32_t)1 << s1;	/*  bb  */
 				if (a == end) {
 					if (target != head)
 						return false;
@@ -2855,7 +2856,7 @@ X(to_be_translated)
 		}
 
 		ic->arg[0] = (size_t) &cpu->cd.m88k.r[s1];
-		ic->arg[1] = (uint32_t) (1 << d);
+		ic->arg[1] = (uint32_t)1 << d;
 
 		offset = (addr & 0xffc) + d16;
 		ic->arg[2] = offset;
@@ -2946,7 +2947,7 @@ X(to_be_translated)
 
 		case 0x34:	/*  tb0  */
 		case 0x36:	/*  tb1  */
-			ic->arg[0] = 1 << d;
+			ic->arg[0] = (uint32_t)1 << d;
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = iword & 0x1ff;
 			switch (op10) {
