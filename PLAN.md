@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.26–X.30 and X.32 can run at any time
-(X.30 after X.26, which changes the same file, and X.32 after X.29).
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.26–X.28, X.30 and X.32 can run at any
+time (X.30 after X.26, which changes the same file).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -821,6 +821,7 @@ the assets.*
   with `-C 88100` and `-C 88110`; the three MVME187 guests pass.
 
 ### X.29 — Jensen: spurious interrupts (after X.22)
+*Done (PR #59). Both were real bugs. What it found is in X.32.*
 - **Scope:** found while doing X.22, only read in the code (`jensen_inta_access()` in
   `src/devices/dev_jensen.c`), so confirm it first:
   - With no active request, it returns vector 7 instead of the first PIC's base + 7
