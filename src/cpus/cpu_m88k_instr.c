@@ -1139,6 +1139,9 @@ X(fstcr)
  *  On the MC88100, r0 is not allowed as the destination: it causes an
  *  unimplemented opcode exception. (User's Manual, 2nd ed., table 3-4.) The
  *  MC88110 has no such exception. (User's Manual, table 4-5 and 7.5.4.1.)
+ *
+ *  fcvt is an instruction of the MC88110 only (User's Manual, page 10-29); it
+ *  isn't in tables 3-4 and 3-10 of the MC88100 User's Manual.
  */
 #define	FPECR_FIOV	0x80
 #define	FPECR_FUNIMP	0x40
@@ -1219,23 +1222,69 @@ static void fpu_exception_operand(struct cpu *cpu, int r, int t, uint32_t *high,
 	}
 }
 
-/*  A precise SFU1 exception for the instruction at the pc:  */
+/*
+ *  A precise SFU1 exception for the instruction at the pc.
+ *
+ *  The MC88110 has none of the registers with the operands and the operation:
+ *  fcr1 to fcr61 are unimplemented. (User's Manual, table 2-2.)
+ */
 static void fpu_precise(struct cpu *cpu, uint32_t iw, int cause)
 {
 	int s1 = (iw >> 16) & 31, s2 = iw & 31;
 	uint32_t *fcr = cpu->cd.m88k.fcr;
 
 	fcr[0] = cause;				/*  FPECR  */
-	fpu_exception_operand(cpu, s1, (iw >> 9) & 3, &fcr[1], &fcr[2]);
-	if (((iw >> 11) & 31) == 0x04) {
-		/*  flt: an integer, so FPHS2 is undefined.  */
-		fcr[3] = 0;			/*  FPHS2  */
-		fcr[4] = cpu->cd.m88k.r[s2];	/*  FPLS2  */
-	} else
-		fpu_exception_operand(cpu, s2, (iw >> 7) & 3, &fcr[3], &fcr[4]);
-	fcr[5] = iw & 0xffff;			/*  FPPT  */
-	fcr[5] = (fcr[5] & ~0x1f) | ((iw >> 21) & 31);
+
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		/*  The upper bit of each size field is cleared in FPPT.
+		    (User's Manual, 2nd ed., page 6-37.)
+		    XXX guess: the operands of an instruction with a reserved
+		    size are those of the size which is in FPPT.  */
+		iw &= ~0x540;
+
+		fpu_exception_operand(cpu, s1, (iw >> 9) & 3, &fcr[1], &fcr[2]);
+		if (((iw >> 11) & 31) == 0x04) {
+			/*  flt: an integer, so FPHS2 is undefined.  */
+			fcr[3] = 0;			/*  FPHS2  */
+			fcr[4] = cpu->cd.m88k.r[s2];	/*  FPLS2  */
+		} else
+			fpu_exception_operand(cpu, s2, (iw >> 7) & 3, &fcr[3],
+			    &fcr[4]);
+		fcr[5] = (iw & 0xffe0) | ((iw >> 21) & 31);	/*  FPPT  */
+	}
+
 	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
+}
+
+/*
+ *  MC88110: does the instruction have a double precision operand in a register
+ *  pair which starts with an odd-numbered register? That causes a floating point
+ *  unimplemented exception. (User's Manual, 2.3.2, table 4-5, and 7.5.4.1.)
+ */
+static bool fpu_odd_register_pair(uint32_t iw)
+{
+	bool d = ((iw >> 5) & 3) == 1 && (iw & (1 << 21));
+	bool s1 = ((iw >> 9) & 3) == 1 && (iw & (1 << 16));
+	bool s2 = ((iw >> 7) & 3) == 1 && (iw & 1);
+
+	switch ((iw >> 11) & 31) {
+	case 0x00:	/*  fmul  */
+	case 0x05:	/*  fadd  */
+	case 0x06:	/*  fsub  */
+	case 0x0e:	/*  fdiv  */
+		return d || s1 || s2;
+	case 0x01:	/*  fcvt  */
+		return d || s2;
+	case 0x04:	/*  flt: the source is an integer  */
+		return d;
+	case 0x07:	/*  fcmp: the result is a bit string  */
+		return s1 || s2;
+	case 0x09:	/*  int, nint, trnc: the result is an integer  */
+	case 0x0a:
+	case 0x0b:
+		return s2;
+	}
+	return false;	/*  (unimplemented anyway)  */
 }
 
 X(fpu)
@@ -1262,7 +1311,12 @@ X(fpu)
 		return;
 	}
 
-	if (d == M88K_ZERO_REG && cpu->cd.m88k.cpu_type.type == 88100) {
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		if (d == M88K_ZERO_REG || op == 0x01) {
+			fpu_precise(cpu, iw, FPECR_FUNIMP);
+			return;
+		}
+	} else if (fpu_odd_register_pair(iw)) {
 		fpu_precise(cpu, iw, FPECR_FUNIMP);
 		return;
 	}
