@@ -1738,6 +1738,28 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 		return 1;
 	}
 
+	/*
+	 *  cvt.l.fmt: Convert to long fixed-point
+	 *
+	 *  Added in MIPS III, from single or double (MIPS IV Instruction Set,
+	 *  rev 3.2, p. B-48, and table B-27).  Otherwise, see round.l above.
+	 */
+	if ((function & 0x001f003f) == 0x00000025) {
+		if (cpu->machine->instruction_trace || unassemble_only)
+			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.l.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
+		if (unassemble_only)
+			return 1;
+
+		if (cpu->cd.mips.cpu_type.isa_level < 3 ||
+		    (fmt != COP1_FMT_S && fmt != COP1_FMT_D)) {
+			fpu_exceptions(cpu, cp, FPE_E);
+			return 1;
+		}
+
+		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_L);
+		return 1;
+	}
+
 	return 0;
 }
 

@@ -4,7 +4,7 @@
  *
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
  *  o)  The reserved SPECIAL function 0x0e.
- *  o)  round, trunc, ceil, and floor, to .w and .l.
+ *  o)  round, trunc, ceil, and floor, to .w and .l, and cvt.l.
  *  o)  64-bit values in the register pair 31 and 0.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -237,6 +237,7 @@ static void test_reserved_special(void)
 #define	FLAG_I		0x00004
 
 #define	F_CVT_W		0x24
+#define	F_CVT_L		0x25
 
 /*  The functions are 8 (.l) or 12 (.w) + the rounding mode (R4000, p. B-62,
     and Table 6-4).  */
@@ -322,7 +323,7 @@ static void test_convert(const char *name, int fmt, int func, uint64_t v,
 {
 	struct mips_coproc *fpu = cpu->cd.mips.coproc[1];
 	int mips1 = cpu->cd.mips.cpu_type.isa_level < 2;
-	int to_l = func < 12;
+	int to_l = func < 12 || func == F_CVT_L;
 	int exception = cause & CAUSE_E || cause & (fcsr << 5);
 	int failed = unit_n_failed;
 	char s[80];
@@ -494,6 +495,36 @@ static void test_last_register_pair(void)
 }
 
 
+/*  cvt.l (R4000, p. B-28) rounds as the FCSR says:  */
+static void test_cvt_l(void)
+{
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int fr, rm;
+	size_t i;
+
+	for (i = 0; i < sizeof(fp_tests) / sizeof(fp_tests[0]); i++)
+	for (fr = 0; fr <= (level >= 3 && level != 32); fr++)
+	for (rm = 0; rm < 4; rm++) {
+		double value = fp_tests[i].value;
+		int64_t result = fp_tests[i].result[rm];
+		uint32_t cause = result != value ? CAUSE_I : 0;
+
+		if (result == NO || level < 3) {
+			cause = CAUSE_E;
+			result = 0;
+		}
+
+		test_convert_value("cvt", F_CVT_L, value, fr, rm, cause,
+		    result);
+		test_convert_value("cvt", F_CVT_L, value, fr, rm | ENABLE_I,
+		    cause, result);
+	}
+
+	/*  The source can't be fixed-point:  */
+	test_convert("cvt", FMT_W, F_CVT_L, 5, 0, 0, CAUSE_E, 0);
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 {
 	static char program[] = "test/FileLoader_ELF_MIPS";
@@ -523,6 +554,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 	test_immediate_traps();
 	test_reserved_special();
 	test_directed_converts();
+	test_cvt_l();
 	test_last_register_pair();
 }
 
