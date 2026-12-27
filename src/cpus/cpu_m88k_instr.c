@@ -2345,8 +2345,15 @@ X(to_be_translated)
 				ic->f = instr(dec_reg);
 		}
 
-		if (d == M88K_ZERO_REG)
-			ic->f = instr(nop);
+		/*  With r0 as the destination, divu and div still have to run,
+		    since they can cause an integer divide exception.  */
+		if (d == M88K_ZERO_REG) {
+			if (op26 == 0x1a || op26 == 0x1e)
+				ic->arg[0] = (size_t)
+				    &cpu->cd.m88k.zero_scratch;
+			else
+				ic->f = instr(nop);
+		}
 		break;
 
 	case 0x20:
