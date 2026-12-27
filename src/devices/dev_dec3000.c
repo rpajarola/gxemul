@@ -1148,6 +1148,17 @@ DEVICE_ACCESS(dec3000_io)
 	uint32_t off = pa & 0x0fffffff, tc, val;
 	int ok = 1;
 
+	/*
+	 *  The 21064 has no lock flag of its own: LDx_L and STx_C go to the
+	 *  system, which keeps the lock flag and address and decides whether
+	 *  a STx_C succeeds. On the DEC 3000, a CPU write to I/O space
+	 *  clears the lock: the console's memory test (LLSC) expects a STx_C
+	 *  to fail after a write to the IOCTL's SSR between LDx_L and STx_C,
+	 *  and to succeed after a load or store to another memory block.
+	 */
+	if (writeflag == MEM_WRITE && cpu != NULL)
+		cpu->cd.alpha.ll_flag = 0;
+
 	if (sparse) {
 		/*  Even longwords: data, at the dense offset * 2. Odd
 		    longwords: byte masks (written with STQ).  */

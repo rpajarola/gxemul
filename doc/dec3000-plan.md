@@ -241,8 +241,11 @@ Everything below is in `media/` (not in git).
       measurement must use something else (probably counted loop
       iterations against the RTC, i.e. the emulator's speed). Not
       understood yet.
-    - MEM: "test LLSC addr = 00200000" fails (store conditionals now
-      check the locked 32-byte block; not enough).
+    - MEM: OK. The LLSC subtest (0xef398 in V7.0) checks LDL_L/STL_C
+      against the system's lock logic: a STL_C must fail after a write
+      to the IOCTL's SSR between the two, and must succeed after a load
+      and a store to the block 512 KB (the B-cache size) away. The 21064
+      keeps no lock flag; the system does, and an I/O write clears it.
     - SCSI: OK, with a disk and the V1.2 CD attached (drives on a
       DEC 3000 default to SCSI). What it took:
       - dev_asc: reading an empty FIFO returns a byte and leaves it
