@@ -397,6 +397,16 @@ static void test_exception_types(void)
 
 		test_reserved_access(m | dr);
 
+		/*  A string of length zero causes no exception (6.4.3):  */
+		spr[SPR_XER] = 0;
+		test_one("lswx, 0 bytes", 0x7cc42c2a, CODE, (m | dr) & ~ee, 0);
+		test_one("stswx, 0 bytes", 0x7cc42d2a, CODE, (m | dr) & ~ee, 0);
+		spr[SPR_XER] = 1;
+		test_exception("lswx, 1 byte", is_603 ? 0x11 :
+		    PPC_EXCEPTION_DSI, 0x7cc42c2a, m | dr, 0, 0);
+		test_exception("stswx, 1 byte", is_603 ? 0x12 :
+		    PPC_EXCEPTION_DSI, 0x7cc42d2a, m | dr, 0, 0);
+
 		/*  A jump to an unmapped address:  */
 		spr[SPR_LR] = UNMAPPED;
 		if (cpu->is_32bit)
@@ -675,6 +685,80 @@ static void test_access_rights(void)
 	spr[SPR_IBAT0U] = old_u;
 	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
 	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*
+ *  lswx and stswx of 16 bytes, where only the first 8 are on a page which is
+ *  mapped. The instruction can be restarted after the handler has mapped the
+ *  other page. (6.1.4; some of the bytes may have been stored already.)
+ */
+#define	LSWX		0x7cc42c2a	/*  lswx r6,r4,r5  */
+#define	STSWX		0x7cc42d2a	/*  stswx r6,r4,r5  */
+static void test_string_exception(void)
+{
+	const uint32_t vsid = 0x123, data = PAGE_PHYS + 0xff8;
+	uint32_t pte = PAGE_TABLE + (((vsid ^ (UNMAPPED >> 12 & 0xffff) ^ 1) &
+	    0x3ff) << 6);
+	int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
+	int store, i, failed = unit_n_failed;
+	uint64_t *spr = cpu->cd.ppc.spr;
+
+	for (store = 0; store <= 1; store++) {
+		uint32_t vector = !is_603 ? 0x300 : store ? 0x1200 : 0x1100;
+
+		put(pte, 0);
+		map_page(0, 2);
+		for (i = 0; i < 4; i++) {
+			put(data + 4 * i, store ? 0 : 0x10111213 + i);
+			cpu->cd.ppc.gpr[6 + i] = 0x20212223 + i;
+		}
+		put(CODE, store ? STSWX : LSWX);
+		put(CODE + 4, B_SELF);
+		put(vector, B_SELF);
+		cpu->cd.ppc.gpr[4] = UNMAPPED;
+		cpu->cd.ppc.gpr[5] = 0xff8;
+		spr[SPR_XER] = 16;
+		spr[SPR_DSISR] = 0;
+		run(CODE, PPC_MSR_ME | PPC_MSR_DR);
+		CHECK_EQ(cpu->pc, vector);
+		CHECK_EQ(spr[SPR_SRR0], CODE);
+		CHECK_EQ(spr[SPR_XER], 16);
+		CHECK_EQ(cpu->cd.ppc.gpr[4], UNMAPPED);
+		CHECK_EQ(cpu->cd.ppc.gpr[5], 0xff8);
+		if (is_603) {
+			CHECK_EQ(spr[SPR_DMISS],
+			    UNMAPPED + 0x1000);
+		} else {
+			CHECK_EQ(spr[SPR_DAR], UNMAPPED + 0x1000);
+			CHECK_EQ(spr[SPR_DSISR], store ? 0x42000000 :
+			    0x40000000);
+		}
+
+		put(pte, 0x80000000 | (vsid << 7) | (UNMAPPED >> 22 & 0x3f));
+		put(pte + 4, (PAGE_PHYS + 0x1000) | 0x180 | 2);
+		put(vector, RFI);
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		run(vector, cpu->cd.ppc.msr);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		for (i = 0; i < 4; i++) {
+			unsigned char buf[4];
+
+			cpu->memory_rw(cpu, cpu->mem, data + 4 * i, buf, 4,
+			    MEM_READ, CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+			CHECK_EQ(memory_readmax64(cpu, buf, 4),
+			    (store ? 0x20212223U : 0x10111213U) + i);
+			CHECK_EQ(cpu->cd.ppc.gpr[6 + i],
+			    (store ? 0x20212223U : 0x10111213U) + i);
+		}
+		put(vector, B_SELF);
+	}
+	put(pte, 0);
+	map_page(0, -1);
+	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: lswx or stswx\n", cpu->name);
 }
 
 
@@ -1122,6 +1206,8 @@ static void test_cpu_exceptions(const char *cpu_name)
 		test_relocation(0);
 		test_relocation(1);
 		test_access_rights();
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+			test_string_exception();
 		test_user_mode();
 	} else {
 		test_return_mode("rfi", RFI);
@@ -1237,8 +1323,6 @@ static void test_cpu(const char *cpu_name)
 		test_unimplemented("mfdcr", 0x7c000286);
 	else
 		test_places("mfdcr", 0x7c000286, SRR1_ILLEGAL);
-
-	test_unimplemented("crnand", 0x4c0001c2);
 
 	/*  mulhw and mulhwu have no OE bit:  */
 	test_places("mulhw, OE", 0x7c000496, SRR1_ILLEGAL);

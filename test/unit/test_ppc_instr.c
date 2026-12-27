@@ -1,8 +1,6 @@
 /*
  *  Unit test of the results and flags of some PowerPC instructions
- *  (src/cpus/cpu_ppc_instr.c): fcmpu and fcmpo, shifts, and those which add
- *  or subtract with carry, or with overflow; and of the processor version
- *  register.
+ *  (src/cpus/cpu_ppc_instr.c), and of the processor version register.
  *
  *  Small programs are run on emulated 32-bit and 64-bit CPUs. Each program, and
  *  each exception vector, ends with a branch to itself.
@@ -601,7 +599,7 @@ static void test_condition_register(void)
 		{ "crand", 257, 0x8 }, { "crandc", 129, 0x4 },
 		{ "creqv", 289, 0x9 }, { "cror", 449, 0xe },
 		{ "crorc", 417, 0xd }, { "crnor", 33, 0x1 },
-		{ "crxor", 193, 0x6 },
+		{ "crxor", 193, 0x6 }, { "crnand", 225, 0x7 },
 	};
 	size_t i;
 	int j, bt, ba, bb, failed;
@@ -1497,6 +1495,150 @@ static void test_load_multiple(void)
 }
 
 
+/*  mcrxr: XER[0-3] is moved to a field of the CR, and cleared. The rest of the
+    XER, which is the byte count, isn't changed.  */
+static void test_mcrxr(void)
+{
+	int i, failed = unit_n_failed;
+
+	for (i = 0; i < 128; i++) {
+		int crf = i >> 4, shift = 28 - 4 * crf;
+		uint32_t cr = i & 1 ? 0x369cf05a : 0xc9630fa5;
+
+		put(CODE, 0x7c000400 | (crf << 23));
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.cr = cr;
+		cpu->cd.ppc.spr[SPR_XER] = ((uint64_t)(i & 15) << 28) | 0x55;
+		run(CODE, 0);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.cr, (cr & ~(0xfU << shift)) |
+		    ((uint32_t)(i & 15) << shift));
+		CHECK_EQ(cpu->cd.ppc.spr[SPR_XER], 0x55);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: mcrxr\n", cpu->name);
+}
+
+
+/*
+ *  lswx and stswx: the byte count, 0 to 127, is in the XER. Each register has
+ *  four bytes (the low half of a 64-bit one), and r0 follows r31. The bytes of the
+ *  last register which lswx doesn't fill are cleared.
+ *
+ *  r4 and r5 are the address. The result is undefined if they are loaded too; the
+ *  601 skips them, and so does the emulator. (601 manual, page 10-110.)
+ */
+#define	STRING_BYTE(i)	(((i) * 7 + 0x83) & 0xff)
+static void test_string_indexed(void)
+{
+	unsigned char mem[160];
+	uint64_t gpr[32];
+	int i, j, n, first, offset, failed;
+
+	for (n = 0; n < 128; n++)
+	    for (first = 6; first < 32; first += 5)
+		for (offset = 0; offset < 4; offset++) {
+			uint64_t addr = DATA + 8 + offset;
+
+			failed = unit_n_failed;
+
+			/*  lswx  */
+			for (i = 0; i < 160; i++)
+				mem[i] = STRING_BYTE(i);
+			cpu->memory_rw(cpu, cpu->mem, DATA, mem, 160, MEM_WRITE,
+			    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+			for (i = 0; i < 32; i++)
+				gpr[i] = OLD_RD + i;
+			if (cpu->is_32bit)
+				for (i = 0; i < 32; i++)
+					gpr[i] = (uint32_t) gpr[i];
+			gpr[RA] = addr + 0x10000;
+			gpr[RB] = cpu->is_32bit ? 0xffff0000 :
+			    0xffffffffffff0000ULL;
+			memcpy(cpu->cd.ppc.gpr, gpr, sizeof(gpr));
+			put(CODE, 0x7c04042a | (first << 21) | (RB << 11));
+			put(CODE + 4, B_SELF);
+			cpu->cd.ppc.spr[SPR_XER] = XER_SO | XER_CA | n;
+			cpu->cd.ppc.cr = 0x05555555;
+			run(CODE, PPC_MSR_SF);
+
+			for (i = 0; i < n; i++) {
+				j = (first + i / 4) & 31;
+				if (j == RA || j == RB)
+					continue;
+				if (i % 4 == 0)
+					gpr[j] = 0;
+				gpr[j] |= (uint64_t) STRING_BYTE(8 + offset + i)
+				    << (24 - 8 * (i % 4));
+			}
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.cr, 0x05555555);
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_XER], XER_SO | XER_CA | n);
+			for (i = 0; i < 32; i++) {
+				/*  Undefined (but not changed):  */
+				if (n == 0 && i == first)
+					continue;
+				CHECK_EQ(cpu->cd.ppc.gpr[i], gpr[i]);
+			}
+
+			/*  stswx  */
+			for (i = 0; i < 32; i++)
+				gpr[i] = (i * 0x04040404 + 0x00010203) |
+				    (cpu->is_32bit ? 0 : 0x5a5a5a5a00000000ULL);
+			gpr[RA] = addr - 0x100;
+			gpr[RB] = 0x100;
+			memcpy(cpu->cd.ppc.gpr, gpr, sizeof(gpr));
+			put(CODE, 0x7c04052a | (first << 21) | (RB << 11));
+			run(CODE, PPC_MSR_SF);
+
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_XER], XER_SO | XER_CA | n);
+			for (i = 0; i < 32; i++)
+				CHECK_EQ(cpu->cd.ppc.gpr[i], gpr[i]);
+			for (i = 0; i < n; i++)
+				mem[8 + offset + i] =
+				    gpr[(first + i / 4) & 31] >>
+				    (24 - 8 * (i % 4));
+			for (i = 0; i < 160; i++) {
+				unsigned char b;
+
+				cpu->memory_rw(cpu, cpu->mem, DATA + i, &b, 1,
+				    MEM_READ, CACHE_NONE | NO_EXCEPTIONS |
+				    PHYSICAL);
+				CHECK_EQ(b, mem[i]);
+			}
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: lswx or stswx r%i, %i bytes "
+				    "at DATA + %i\n", cpu->name, first, n,
+				    8 + offset);
+				return;
+			}
+		}
+
+	/*  If the field of rA is 0, then the address is rB, and r0 is loaded:
+	    lswx r30,0,r5; stswx r30,0,r4  */
+	put(DATA, 0x01020304);
+	put(DATA + 4, 0x05060708);
+	put(DATA + 8, 0x090a0b0c);
+	put(CODE, 0x7fc02c2a);
+	put(CODE + 4, 0x7fc0252a);
+	put(CODE + 8, B_SELF);
+	cpu->cd.ppc.gpr[0] = 0x55555555;
+	cpu->cd.ppc.gpr[RA] = DATA + 0x20;
+	cpu->cd.ppc.gpr[RB] = DATA;
+	cpu->cd.ppc.spr[SPR_XER] = 12;
+	run(CODE, PPC_MSR_SF);
+	CHECK_EQ(cpu->pc, CODE + 8);
+	CHECK_EQ(cpu->cd.ppc.gpr[30], 0x01020304);
+	CHECK_EQ(cpu->cd.ppc.gpr[31], 0x05060708);
+	CHECK_EQ(cpu->cd.ppc.gpr[0], 0x090a0b0c);
+	CHECK_EQ(get64(DATA + 0x20), 0x0102030405060708ULL);
+	CHECK_EQ(get64(DATA + 0x28) >> 32, 0x090a0b0c);
+}
+
+
 /*  mtsrin and mfsrin (only implemented for 32-bit CPUs):  */
 static void test_segment_register(void)
 {
@@ -1552,16 +1694,16 @@ static void test_32bit_addresses(void)
 		{ "stdcx.",	0x7cc429ad, 0, 0, 8 },
 	};
 	const uint64_t data = 0x89abcdef01234567ULL;
-	size_t i;
+	size_t i, j;
 	int failed;
 
 	for (i = 0; i < 2 * sizeof(ops) / sizeof(ops[0]); i++) {
-		size_t j = i / 2;
 		/*  With a wrap-around from the end to the start:  */
 		uint64_t ra = HIGH | (i & 1 ? 0xfffffff8 : DATA);
 		uint64_t ea = (uint32_t)(ra + 16);
 		uint64_t old = OLD_DATA;
 
+		j = i / 2;
 		failed = unit_n_failed;
 		put(ea, old >> 32);
 		put(ea + 4, (uint32_t) old);
@@ -1589,20 +1731,24 @@ static void test_32bit_addresses(void)
 	}
 
 	/*  Those which do more than one access: stmw r30, lmw r30, stswi r30,
-	    and lswi r30 with 8 bytes, all from DATA, or from 0xfffffffc to 3;
-	    and dcbz.  */
-	for (i = 0; i < 2; i++) {
-		uint64_t ra = HIGH | (i ? 0xfffffffc : DATA);
+	    and lswi r30 with 8 bytes, or stswx r30 and lswx r30 instead of the
+	    last two, all from DATA, or from 0xfffffffc to 3; and dcbz.  */
+	for (j = 0; j < 4; j++) {
+		uint64_t ra = HIGH | (j & 1 ? 0xfffffffc : DATA);
+
+		i = j & 1;
 
 		failed = unit_n_failed;
 		put(DATA, 0);
 		put(DATA + 4, 0);
 		put(CODE, 0xbfc40000);
 		put(CODE + 4, 0xbbc40000);
-		put(CODE + 8, 0x7fc445aa);
-		put(CODE + 12, 0x7fc444aa);
+		put(CODE + 8, j & 2 ? 0x7fc42d2a : 0x7fc445aa);
+		put(CODE + 12, j & 2 ? 0x7fc42c2a : 0x7fc444aa);
 		put(CODE + 16, B_SELF);
 		cpu->cd.ppc.gpr[RA] = ra;
+		cpu->cd.ppc.gpr[RB] = 0;
+		cpu->cd.ppc.spr[SPR_XER] = 8;
 		cpu->cd.ppc.gpr[30] = HIGH | 0x89abcdef;
 		cpu->cd.ppc.gpr[31] = HIGH | 0x1234567;
 		run(CODE, 0);
@@ -1799,6 +1945,8 @@ int main(void)
 		test_divide_undefined();
 		test_all_loadstore();
 		test_load_multiple();
+		test_mcrxr();
+		test_string_indexed();
 		if (cpu->is_32bit)
 			test_segment_register();
 		test_all_disassemble();

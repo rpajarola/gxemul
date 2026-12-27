@@ -1548,6 +1548,19 @@ X(mcrf)
 
 
 /*
+ *  mcrxr:  Move the four highest bits of XER to condition register, and clear them
+ *
+ *  arg[0] = 28-4*bf
+ */
+X(mcrxr)
+{
+	instr(set_cr_field)(cpu, ic->arg[0],
+	    (cpu->cd.ppc.spr[SPR_XER] >> 28) & 0xf);
+	cpu->cd.ppc.spr[SPR_XER] &= 0x0fffffff;
+}
+
+
+/*
  *  crand, crxor etc:  Condition Register operations
  *
  *  arg[0] = copy of the instruction word
@@ -1568,6 +1581,15 @@ X(crandc) {
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
 	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (ba & !bb)
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
+}
+X(crnand) {
+	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
+	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
+	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
+	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
+	if (!(ba & bb))
 		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(creqv) {
@@ -1903,75 +1925,113 @@ X(stmw) {
 /*
  *  Load/store string:
  *
+ *  Each register has four bytes (in its low half, on a 64-bit CPU), and r0
+ *  follows r31. A load changes no registers if there is an exception. A store may
+ *  have written some of the bytes then. (PowerPC Programming Environments Manual,
+ *  6.1.4.)
+ *
+ *  skip_ra and skip_rb are registers which aren't loaded, or -1.
+ */
+static void instr(load_string)(struct cpu *cpu, struct ppc_instr_call *ic,
+	MODE_uint_t addr, int rt, int nb, int skip_ra, int skip_rb)
+{
+	unsigned char d[128];
+	int i;
+
+	instr(sync_pc)(cpu, ic);
+
+	for (i = 0; i < nb; i++)
+		if (cpu->memory_rw(cpu, cpu->mem, EA(addr + i), &d[i], 1,
+		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
+			/*  exception  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
+		}
+
+	/*  The bytes of the last register which aren't filled are cleared.
+	    (Chapter 8, lswi.)  */
+	for (i = 0; i < nb; i += 4) {
+		uint32_t word = 0;
+		int j;
+
+		for (j = 0; j < 4 && i + j < nb; j++)
+			word |= (uint32_t)d[i + j] << (24 - 8*j);
+		if (rt != skip_ra && rt != skip_rb)
+			cpu->cd.ppc.gpr[rt] = word;
+		rt = (rt + 1) & 31;
+	}
+}
+static void instr(store_string)(struct cpu *cpu, struct ppc_instr_call *ic,
+	MODE_uint_t addr, int rs, int nb)
+{
+	int i;
+
+	instr(sync_pc)(cpu, ic);
+
+	for (i = 0; i < nb; i++) {
+		unsigned char d = cpu->cd.ppc.gpr[(rs + i/4) & 31] >>
+		    (24 - 8*(i & 3));
+
+		if (cpu->memory_rw(cpu, cpu->mem, EA(addr + i), &d, 1,
+		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
+			/*  exception  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
+		}
+	}
+}
+
+
+/*
+ *  lswi, stswi:  Load/store string immediate
+ *
  *  arg[0] = rs   (well, rt for lswi)
  *  arg[1] = ptr to ra (or ptr to zero)
  *  arg[2] = nb
  */
 X(lswi)
 {
-	MODE_uint_t addr = reg(ic->arg[1]);
-	int rt = ic->arg[0], nb = ic->arg[2];
-	int sub = 0;
-
-	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
-	    / sizeof(struct ppc_instr_call);
-	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1)
-	    << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
-
-	while (nb > 0) {
-		unsigned char d;
-		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), &d, 1,
-		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
-			/*  exception  */
-			return;
-		}
-
-		/*  Each register is cleared first, so the bytes which aren't
-		    filled are zero. (PowerPC Programming Environments Manual,
-		    chapter 8, lswi.)  */
-		if (sub == 0)
-			cpu->cd.ppc.gpr[rt] = 0;
-		cpu->cd.ppc.gpr[rt] |= (uint32_t)d << (24-8*sub);
-		sub ++;
-		if (sub == 4) {
-			rt = (rt + 1) & 31;
-			sub = 0;
-		}
-		addr ++;
-		nb --;
-	}
+	instr(load_string)(cpu, ic, reg(ic->arg[1]), ic->arg[0], ic->arg[2],
+	    -1, -1);
 }
 X(stswi)
 {
-	MODE_uint_t addr = reg(ic->arg[1]);
-	int rs = ic->arg[0], nb = ic->arg[2];
-	uint32_t cur = cpu->cd.ppc.gpr[rs];
-	int sub = 0;
+	instr(store_string)(cpu, ic, reg(ic->arg[1]), ic->arg[0], ic->arg[2]);
+}
 
-	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
-	    / sizeof(struct ppc_instr_call);
-	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1)
-	    << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
 
-	while (nb > 0) {
-		unsigned char d = cur >> 24;
-		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), &d, 1,
-		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
-			/*  exception  */
-			return;
-		}
-		cur <<= 8;
-		sub ++;
-		if (sub == 4) {
-			rs = (rs + 1) & 31;
-			sub = 0;
-			cur = cpu->cd.ppc.gpr[rs];
-		}
-		addr ++;
-		nb --;
-	}
+/*
+ *  lswx, stswx:  Load/store string indexed. The number of bytes is in XER.
+ *
+ *  If it is zero, then there is no access, and no exception. (6.4.3.) The value of
+ *  rt is undefined then; it isn't changed here.
+ *
+ *  If ra or rb is one of the registers to be loaded, then the result is undefined,
+ *  or the instruction is illegal. The 601 and the 405 skip these registers. (601
+ *  manual, page 10-110; 405 manual, page 9-87, which has the exception that the
+ *  last register is always loaded; that isn't done here.) XXX guess: the others
+ *  do so too.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(lswx)
+{
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31;
+
+	instr(load_string)(cpu, ic, (ra == 0 ? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb], rt, cpu->cd.ppc.spr[SPR_XER] & 127,
+	    ra == 0 ? -1 : ra, rb);
+}
+X(stswx)
+{
+	uint32_t iw = ic->arg[0];
+	int rs = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31;
+
+	instr(store_string)(cpu, ic, (ra == 0 ? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb], rs, cpu->cd.ppc.spr[SPR_XER] & 127);
 }
 
 
@@ -2722,13 +2782,7 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		return is_601;
 
 	case 19:
-		switch (xo) {
-		case 51:	/*  rfci  */
-			return is_405;
-		case PPC_19_CRNAND:
-			return 1;
-		}
-		return 0;
+		return xo == 51 && is_405;	/*  rfci  */
 
 	case 30:
 		switch ((iword >> 2) & 7) {
@@ -2741,8 +2795,7 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 	case 31:
 		switch (xo) {
 
-		/*  dcbi, mcrxr, lswx, stswx  */
-		case 470: case 512: case 533: case 661:
+		case PPC_31_DCBI:
 			return 1;
 
 		case 758:	/*  dcba  */
@@ -3326,6 +3379,7 @@ X(to_be_translated)
 
 		case PPC_19_CRAND:
 		case PPC_19_CRANDC:
+		case PPC_19_CRNAND:
 		case PPC_19_CREQV:
 		case PPC_19_CROR:
 		case PPC_19_CRORC:
@@ -3334,6 +3388,7 @@ X(to_be_translated)
 			switch (xo) {
 			case PPC_19_CRAND:  ic->f = instr(crand); break;
 			case PPC_19_CRANDC: ic->f = instr(crandc); break;
+			case PPC_19_CRNAND: ic->f = instr(crnand); break;
 			case PPC_19_CREQV:  ic->f = instr(creqv); break;
 			case PPC_19_CROR:   ic->f = instr(cror); break;
 			case PPC_19_CRORC:  ic->f = instr(crorc); break;
@@ -3541,6 +3596,15 @@ X(to_be_translated)
 			ic->f = instr(mtmsr);
 			break;
 
+		case PPC_31_MCRXR:
+			/*  XXX guess: the 970 has it too. It is obsolete since
+			    version 2.01 of the architecture. (64-bit edition,
+			    revision log.)  */
+			bf = (iword >> 23) & 7;
+			ic->arg[0] = 28 - 4*bf;
+			ic->f = instr(mcrxr);
+			break;
+
 		case PPC_31_MTCRF:
 			rs = (iword >> 21) & 31;
 			{
@@ -3719,6 +3783,12 @@ X(to_be_translated)
 			case PPC_31_LSWI:  ic->f = instr(lswi); break;
 			case PPC_31_STSWI: ic->f = instr(stswi); break;
 			}
+			break;
+
+		case PPC_31_LSWX:
+		case PPC_31_STSWX:
+			ic->arg[0] = iword;
+			ic->f = xo == PPC_31_LSWX? instr(lswx) : instr(stswx);
 			break;
 
 		case PPC_31_WRTEEI:
