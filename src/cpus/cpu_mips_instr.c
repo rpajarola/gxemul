@@ -2152,6 +2152,19 @@ X(cop1_slow)
 
 
 /*
+ *  cop1_reserved:  A coprocessor 1 instruction which the CPU doesn't have.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop1_reserved)
+{
+	COPROC_AVAILABILITY_CHECK(1);
+
+	coproc_cop1_reserved(cpu, ic->arg[0]);
+}
+
+
+/*
  *  syscall, break:  Synchronize the PC and cause an exception.
  */
 X(syscall)
@@ -4465,6 +4478,12 @@ X(to_be_translated)
 			break;
 		}
 
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(cop1_reserved);
+			ic->arg[0] = iword;
+			break;
+		}
+
 		/*  Bits 25..21 are floating point main opcode:  */
 		switch (rs) {
 
@@ -4481,17 +4500,6 @@ X(to_be_translated)
 					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: branch in delay slot 4\n");
 				goto bad;
 			}
-			if (cpu->cd.mips.cpu_type.isa_level <= 3 &&
-			    ic->arg[0] != 0) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Attempt to execute a non-cc-0 "
-					    "BC* instruction on an isa level "
-					    "%i cpu. TODO: How should this be "
-					    "handled?",
-					    cpu->cd.mips.cpu_type.isa_level);
-				goto bad;
-			}
-
 			break;
 
 		case COPz_DMFCz:

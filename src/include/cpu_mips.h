@@ -352,6 +352,7 @@ void coproc_register_read(struct cpu *cpu,
 void coproc_register_write(struct cpu *cpu,
         struct mips_coproc *cp, int reg_nr, uint64_t *ptr, int flag64,
 	int select);
+void coproc_cop1_reserved(struct cpu *cpu, uint32_t iword);
 void coproc_tlbpr(struct cpu *cpu, int readflag);
 void coproc_tlbwri(struct cpu *cpu, int randomflag);
 void coproc_rfe(struct cpu *cpu);

@@ -1642,8 +1642,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	 *
 	 *  The .w forms were added in MIPS II, the .l forms in MIPS III, and the
 	 *  source must be single or double (MIPS IV Instruction Set, rev 3.2,
-	 *  table B-27).  Otherwise, they are Unimplemented Operations, like any
-	 *  reserved function or format (R4000 User's Manual, 2nd ed., p. 196).
+	 *  table B-27); see mips_has_instruction().
 	 */
 	if ((function & 0x001f0038) == 0x00000008) {
 		static const char *names[4] = {
@@ -1655,12 +1654,6 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 			    to_w? "w" : "l", fmtname[fmt], fd, fs);
 		if (unassemble_only)
 			return 1;
-
-		if (cpu->cd.mips.cpu_type.isa_level < (to_w? 2 : 3) ||
-		    (fmt != COP1_FMT_S && fmt != COP1_FMT_D)) {
-			fpu_exceptions(cpu, cp, FPE_E);
-			return 1;
-		}
 
 		fpu_op(cpu, cp, FPU_OP_ROUND + (function & 3), fmt, -1, fs, fd,
 		    -1, to_w? COP1_FMT_W : COP1_FMT_L);
@@ -1738,29 +1731,59 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 		return 1;
 	}
 
-	/*
-	 *  cvt.l.fmt: Convert to long fixed-point
-	 *
-	 *  Added in MIPS III, from single or double (MIPS IV Instruction Set,
-	 *  rev 3.2, p. B-48, and table B-27).  Otherwise, see round.l above.
-	 */
+	/*  cvt.l.fmt: Convert to long fixed-point  */
 	if ((function & 0x001f003f) == 0x00000025) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.l.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
 			return 1;
 
-		if (cpu->cd.mips.cpu_type.isa_level < 3 ||
-		    (fmt != COP1_FMT_S && fmt != COP1_FMT_D)) {
-			fpu_exceptions(cpu, cp, FPE_E);
-			return 1;
-		}
-
 		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_L);
 		return 1;
 	}
 
 	return 0;
+}
+
+
+/*
+ *  coproc_cop1_reserved():
+ *
+ *  Causes the exception for a COP1 instruction which the CPU doesn't have (see
+ *  mips_has_instruction()).  Coprocessor 1 must be usable.
+ *
+ *  Which exception it is depends on the implementation (MIPS IV Instruction
+ *  Set, rev 3.2, p. B-127).  Those with a manual have:
+ *
+ *	MIPS32/64:	Reserved Instruction (MIPS32 Architecture For
+ *			Programmers, vol. II-A, rev 3.02, p. 288).
+ *	Others:		Unimplemented Operation, except for a reserved branch
+ *			(R4000 User's Manual, 2nd ed., p. B-61 and B-62; VR4300
+ *			User's Manual, p. 613 and 614).
+ *	TX79, R5900,	Reserved Instruction for a reserved rs field (TX79 Core
+ *	R4650:		Architecture User's Manual, p. D-40; EE Core Instruction
+ *			Set Manual, p. 395 and 406; IDT79R4640/R4650 Hardware
+ *			User's Manual, p. B-46).
+ *
+ *  XXX guess: MIPS I and II, and the reserved functions of the TX79 and R5900,
+ *  are like the R4000.
+ */
+void coproc_cop1_reserved(struct cpu *cpu, uint32_t iword)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+	int fmt = (iword >> 21) & 31;
+	int ri = type->isa_level >= 32 || fmt == COPz_BCzc;
+
+	if (type->rev == MIPS_TX7900 || type->rev == MIPS_R5900 ||
+	    (type->rev == MIPS_R4650 && type->isa_level == 3))  /*  not TX39  */
+		ri |= fmt < COP1_FMT_S;
+	if (type->rev == MIPS_R5900)
+		ri |= fmt != COP1_FMT_S && fmt != COP1_FMT_W;
+
+	if (ri)
+		mips_cpu_exception(cpu, EXCEPTION_RI, 0, 0, 0, 0, 0, 0);
+	else
+		fpu_exceptions(cpu, cpu->cd.mips.coproc[1], FPE_E);
 }
 
 

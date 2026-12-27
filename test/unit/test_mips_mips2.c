@@ -5,6 +5,7 @@
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
  *  o)  Reserved and unimplemented SPECIAL and REGIMM instructions.
  *  o)  round, trunc, ceil, and floor, to .w and .l, and cvt.l.
+ *  o)  Reserved and unimplemented COP1 instructions.
  *  o)  64-bit values in the register pair 31 and 0.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -219,13 +220,14 @@ static void test_immediate_traps(void)
 
 
 /*
- *  Runs an instruction which the CPU has but the emulator doesn't implement, and
- *  checks that the emulation stops at it, without an exception.
+ *  Runs an instruction which the CPU has but the emulator doesn't implement,
+ *  and checks that the emulation stops, instead of an exception for a reserved
+ *  one.
  */
 static void test_stop(const char *name, uint32_t iword, uint32_t status)
 {
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
-	int failed = unit_n_failed;
+	int failed = unit_n_failed, exccode;
 
 	put(CODE, iword);
 	put_loop(CODE + 4);
@@ -233,8 +235,9 @@ static void test_stop(const char *name, uint32_t iword, uint32_t status)
 	run(CODE, status);
 
 	CHECK(!cpu->running);
-	CHECK_EQ(cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK, 0);
-	CHECK_EQ(cop0[COP0_EPC], 0);
+	exccode = (cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK) >>
+	    CAUSE_EXCCODE_SHIFT;
+	CHECK(exccode != EXCEPTION_RI && exccode != EXCEPTION_FPE);
 
 	if (unit_n_failed != failed)
 		printf("    ^ %s: %s (0x%08" PRIx32 ") should stop\n",
@@ -244,8 +247,8 @@ static void test_stop(const char *name, uint32_t iword, uint32_t status)
 
 /*
  *  Instructions of the SPECIAL and REGIMM classes that the emulator doesn't
- *  implement: they are a Reserved Instruction exception (R4000, p. 139) except on
- *  the CPUs that have them. SPECIAL is 0..0x3f here, and REGIMM is 0x40 + rt.
+ *  implement: they are a Reserved Instruction exception (R4000, p. 139) except
+ *  on the CPUs that have them. SPECIAL is 0..0x3f here, and REGIMM 0x40 + rt.
  *
  *  See the manuals listed at mips_has_instruction().
  */
@@ -256,7 +259,8 @@ static const struct {
 	const char	*cpus;		/*  CPUs that have it  */
 } unimplemented[] = {
 	/*  movf, movt:  */
-	{ 0x01, " R5000 R10000 VR5432 RM7000 4Kc 4KEc 24KEc 5KE SB1 " },
+	{ 0x01, " R5000 R10000 VR5432 RM7000 4Kc 4KEc 24KEc 5KE SB1 "
+	    "SR7100 " },
 	{ 0x0e, " TX3920 " },				/*  sdbbp  */
 	{ 0x28, " R5900 TX7901 VR4121 VR4181 " },	/*  mfsa, macc  */
 	{ 0x29, " R5900 TX7901 VR4121 VR4181 " },	/*  mtsa, dmacc  */
@@ -403,6 +407,44 @@ static uint64_t sign_extend(uint64_t x)
 
 
 /*
+ *  Checks that a COP1 instruction is reserved: an unimplemented operation, or a
+ *  Reserved Instruction exception on MIPS32/64 (and if ri is set). Without CU1,
+ *  it is a Coprocessor Unusable exception.
+ */
+static void test_cop1_reserved(const char *name, uint32_t iword, int ri)
+{
+	struct mips_coproc *fpu = cpu->cd.mips.coproc[1];
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int failed = unit_n_failed;
+	uint64_t regs[32];
+	int bd;
+
+	ri |= level >= 32;
+	memcpy(regs, fpu->reg, sizeof(regs));
+
+	for (bd = 0; bd <= 1; bd++) {
+		fpu->fcr[MIPS_FPU_FCSR] = 1;
+
+		/*  (On MIPS I, an unimplemented operation is hardware interrupt
+		    5, which isn't enabled here.)  */
+		test_exception(name, iword, CODE, bd, CU1,
+		    ri ? EXCEPTION_RI : level >= 2 ? EXCEPTION_FPE : -1);
+		CHECK_EQ(fpu->fcr[MIPS_FPU_FCSR], ri ? 1 : CAUSE_E | 1);
+		if (!ri && level < 2)
+			CHECK_EQ(cop0[COP0_CAUSE] & 0x8000, 0x8000);
+
+		test_exception(name, iword, CODE, bd, 0, EXCEPTION_CPU);
+	}
+
+	CHECK(memcmp(regs, fpu->reg, sizeof(regs)) == 0);
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s (0x%08" PRIx32 ") is reserved\n",
+		    cpu->cd.mips.cpu_type.name, name, iword);
+}
+
+
+/*
  *  Runs a conversion of the 64-bit value v in fs. expected is the result, if
  *  cause (in the FCSR) has no enabled exception and isn't "unimplemented
  *  operation"; otherwise, there is an exception, and fd isn't changed.
@@ -472,6 +514,24 @@ static void test_convert_value(const char *name, int func, double value,
 }
 
 
+/*  MIPS III, but not release 1 of MIPS32 (R4000, table B-1; MIPS32, vol. I, rev
+    0.95, table A-12):  */
+static int has_long(void)
+{
+	int level = cpu->cd.mips.cpu_type.isa_level;
+
+	return level >= 3 &&
+	    (level != 32 || cpu->cd.mips.cpu_type.isa_revision >= 2);
+}
+
+
+static uint32_t cop1(int fmt, int ft, int function)
+{
+	return (0x11U << 26) | (fmt << 21) | (ft << 16) | (FS << 11) |
+	    (FD << 6) | function;
+}
+
+
 static void test_directed_converts(void)
 {
 	int level = cpu->cd.mips.cpu_type.isa_level;
@@ -487,13 +547,16 @@ static void test_directed_converts(void)
 		int64_t result = fp_tests[i].result[func & 3];
 		uint32_t inexact = result != value ? CAUSE_I : 0;
 
+		if (func < 12 ? !has_long() : level < 2) {
+			test_cop1_reserved(name, cop1(FMT_D, 0, func), 0);
+			continue;
+		}
+
 		/*
 		 *  Values which don't fit are left to the operating system
-		 *  (R4000, table 7-2), and so are the instructions that the
-		 *  CPU doesn't have (R4000, p. 196; ISA, table B-27):
+		 *  (R4000, table 7-2):
 		 */
-		if (result == NO || level < (func < 12 ? 3 : 2) ||
-		    (func >= 12 && result != (int32_t) result)) {
+		if (result == NO || (func >= 12 && result != (int32_t) result)) {
 			test_convert_value(name, func, value, fr, rm,
 			    CAUSE_E, 0);
 			continue;
@@ -506,8 +569,7 @@ static void test_directed_converts(void)
 
 	/*  The source can't be fixed-point:  */
 	for (func = 8; func < 16; func++)
-		test_convert(fp_names[func & 3], FMT_W, func, 5, 0, 0,
-		    CAUSE_E, 0);
+		test_cop1_reserved(fp_names[func & 3], cop1(FMT_W, 0, func), 0);
 
 	/*  In contrast, cvt.w uses the FCSR's rounding mode:  */
 	for (rm = 0; rm < 4; rm++) {
@@ -598,7 +660,11 @@ static void test_cvt_l(void)
 		int64_t result = fp_tests[i].result[rm];
 		uint32_t cause = result != value ? CAUSE_I : 0;
 
-		if (result == NO || level < 3) {
+		if (!has_long()) {
+			test_cop1_reserved("cvt.l", cop1(FMT_D, 0, F_CVT_L), 0);
+			continue;
+		}
+		if (result == NO) {
 			cause = CAUSE_E;
 			result = 0;
 		}
@@ -610,7 +676,111 @@ static void test_cvt_l(void)
 	}
 
 	/*  The source can't be fixed-point:  */
-	test_convert("cvt", FMT_W, F_CVT_L, 5, 0, 0, CAUSE_E, 0);
+	test_cop1_reserved("cvt.l.w", cop1(FMT_W, 0, F_CVT_L), 0);
+}
+
+
+/*
+ *  Other COP1 instructions, all of which are reserved except on some CPUs,
+ *  where the emulator doesn't implement them. See mips_has_instruction() again.
+ */
+#define	FMT_L		21
+#define	FMT_PS		22
+#define	MIPS4		" R5000 R10000 VR5432 RM7000 "
+#define	MIPS3D		" SB1 SR7100 "
+#define	MIPS64		" 5KE " MIPS3D
+
+static const struct {
+	int		fmt;
+	int		func;
+	const char	*cpus;		/*  CPUs that have it  */
+} cop1_unimplemented[] = {
+	/*  movcf, movz, movn, recip, rsqrt, cvt.ps:  */
+	{ FMT_S, 0x11, MIPS4 MIPS64 " 4Kc 4KEc 24KEc " },
+	{ FMT_S, 0x12, MIPS4 MIPS64 " 4Kc 4KEc 24KEc " },
+	{ FMT_D, 0x13, MIPS4 MIPS64 " 4Kc 4KEc 24KEc " },
+	{ FMT_S, 0x15, MIPS4 MIPS64 " 4KEc 24KEc " },
+	{ FMT_S, 0x16, MIPS4 MIPS64 " 4KEc 24KEc R5900 " },
+	{ FMT_D, 0x16, MIPS4 MIPS64 " 4KEc 24KEc " },
+	{ FMT_S, 0x26, MIPS64 " 4KEc 24KEc " },
+	{ FMT_D, 0x26, "" },
+
+	/*  adda, suba, mula, and madd, msub, madda, msuba, or MIPS-3D:  */
+	{ FMT_S, 0x18, " R5900 " }, { FMT_S, 0x19, " R5900 " },
+	{ FMT_S, 0x1a, " R5900 " }, { FMT_S, 0x1b, "" },
+	{ FMT_S, 0x1c, " R5900 " MIPS3D }, { FMT_S, 0x1d, " R5900 " MIPS3D },
+	{ FMT_S, 0x1e, " R5900 " MIPS3D }, { FMT_S, 0x1f, " R5900 " MIPS3D },
+	{ FMT_D, 0x18, "" }, { FMT_D, 0x1c, MIPS3D }, { FMT_D, 0x1f, MIPS3D },
+
+	/*  max, min:  */
+	{ FMT_S, 0x28, " R5900 " }, { FMT_S, 0x29, " R5900 " },
+	{ FMT_D, 0x28, "" },
+
+	{ FMT_S, 0x10, "" }, { FMT_S, 0x14, "" }, { FMT_S, 0x17, "" },
+	{ FMT_S, 0x20, "" }, { FMT_D, 0x21, "" },
+	{ FMT_S, 0x22, "" }, { FMT_S, 0x23, "" }, { FMT_S, 0x27, "" },
+	{ FMT_S, 0x2a, "" }, { FMT_S, 0x2b, "" }, { FMT_S, 0x2c, "" },
+	{ FMT_S, 0x2d, "" }, { FMT_S, 0x2e, "" }, { FMT_S, 0x2f, "" },
+
+	/*  Fixed-point can only be converted:  */
+	{ FMT_W, 0x00, "" }, { FMT_W, 0x04, "" }, { FMT_W, 0x05, "" },
+	{ FMT_W, 0x06, "" }, { FMT_W, 0x11, "" }, { FMT_W, 0x24, "" },
+	{ FMT_W, 0x32, "" }, { FMT_W, 0x26, MIPS3D },
+};
+
+
+static void test_cop1_unimplemented(void)
+{
+	/*  mfhc1, mthc1, bc1any2, bc1any4, and undefined ones:  */
+	static const struct {
+		int		rs;
+		const char	*cpus;
+	} rs_tests[] = {
+		{ 0x03, " 4KEc 24KEc 5KE " }, { 0x07, " 4KEc 24KEc 5KE " },
+		{ 0x09, MIPS3D }, { 0x0a, MIPS3D },
+		{ 0x0b, "" }, { 0x0f, "" }, { 0x12, "" }, { 0x13, "" },
+		{ 0x17, "" }, { 0x18, "" }, { 0x1f, "" },
+	};
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	size_t i;
+
+	for (i = 0; i < sizeof(cop1_unimplemented) /
+	    sizeof(cop1_unimplemented[0]); i++) {
+		uint32_t iword = cop1(cop1_unimplemented[i].fmt, 0,
+		    cop1_unimplemented[i].func);
+
+		if (cpu_in(cop1_unimplemented[i].cpus))
+			test_stop("cop1", iword, CU1);
+		else
+			test_cop1_reserved("cop1", iword, cpu_in(" R5900 ") &&
+			    cop1_unimplemented[i].fmt == FMT_D);
+	}
+
+	for (i = 0; i < sizeof(rs_tests) / sizeof(rs_tests[0]); i++) {
+		int rs = rs_tests[i].rs;
+
+		if (cpu_in(rs_tests[i].cpus))
+			test_stop("cop1 rs", cop1(rs, 0, 0), CU1);
+		else
+			test_cop1_reserved("cop1 rs", cop1(rs, 0, 0),
+			    cpu_in(" R5900 ") ||
+			    (cpu_in(" TX7901 R4650 ") && rs < 0x10));
+	}
+
+	if (level < 2)
+		test_cop1_reserved("sqrt.d", cop1(FMT_D, 0, 0x04), 0);
+
+	if (!cpu_in(MIPS64 " 4KEc 24KEc "))
+		test_cop1_reserved("add.ps", cop1(FMT_PS, 0, 0),
+		    cpu_in(" R5900 "));
+	if (!has_long())
+		test_cop1_reserved("cvt.s.l", cop1(FMT_L, 0, 0x20), 0);
+
+	/*  bc1f and bc1t with condition code 1 are MIPS IV:  */
+	if (level < 4) {
+		test_cop1_reserved("bc1f 1", 0x45040003, 1);
+		test_cop1_reserved("bc1t 7", 0x451d0003, 1);
+	}
 }
 
 
@@ -660,6 +830,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 
 	test_directed_converts();
 	test_cvt_l();
+	test_cop1_unimplemented();
 	test_last_register_pair();
 }
 
@@ -696,6 +867,7 @@ int main(void)
 	test_cpu(emul, "4KEc", NULL);
 	test_cpu(emul, "24KEc", NULL);
 	test_cpu(emul, "5KE", "SB1");
+	test_cpu(emul, "5KE", "SR7100");
 
 	test_cpu(emul, "R3000", "TX3920");	/*  MIPS I, and more  */
 	test_cpu(emul, "R3000", "R6000");	/*  MIPS II  */
