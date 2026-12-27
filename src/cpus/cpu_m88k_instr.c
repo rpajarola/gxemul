@@ -2180,7 +2180,7 @@ static bool m88k_spin_loop(const unsigned char *page, int head, int end,
 
 	for (pass = 0; pass < 2; pass++) {
 		for (a = head; a <= last; a += 4) {
-			uint32_t w = (page[a] << 24) | (page[a+1] << 16) |
+			uint32_t w = ((uint32_t) page[a] << 24) | (page[a+1] << 16) |
 			    (page[a+2] << 8) | page[a+3];
 			int op6 = w >> 26, d = (w >> 21) & 31,
 			    s1 = (w >> 16) & 31, s2 = w & 31;
