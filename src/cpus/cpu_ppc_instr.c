@@ -91,14 +91,11 @@ static void instr(program_exception)(struct cpu *cpu,
 {
 	uint64_t low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
 	    / sizeof(struct ppc_instr_call);
-	uint64_t sf = cpu->cd.ppc.msr & PPC_MSR_SF;
 
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
 	ppc_exception(cpu, PPC_EXCEPTION_PRG);
-
-	/*  ppc_exception() clears the cause bits, but also the copy of SF.  */
-	cpu->cd.ppc.spr[SPR_SRR1] |= sf | cause;
+	cpu->cd.ppc.spr[SPR_SRR1] |= cause;
 }
 
 
@@ -909,16 +906,43 @@ X(dcbz)
 
 
 /*
+ *  Set VX and FEX in the FPSCR, which are summaries of the other exception bits,
+ *  and of those which are enabled. (PowerPC Programming Environments Manual,
+ *  2.1.4.)
+ *
+ *  TODO: The exception which FEX should cause, if MSR[FE0] or MSR[FE1] is set.
+ */
+static void instr(fpscr_summary)(struct cpu *cpu)
+{
+	uint32_t f = cpu->cd.ppc.fpscr & ~(PPC_FPSCR_VX | PPC_FPSCR_FEX);
+
+	if (f & PPC_FPSCR_VXALL)
+		f |= PPC_FPSCR_VX;
+	if ((f & PPC_FPSCR_VX && f & PPC_FPSCR_VE) ||
+	    (f & PPC_FPSCR_OX && f & PPC_FPSCR_OE) ||
+	    (f & PPC_FPSCR_UX && f & PPC_FPSCR_UE) ||
+	    (f & PPC_FPSCR_ZX && f & PPC_FPSCR_ZE) ||
+	    (f & PPC_FPSCR_XX && f & PPC_FPSCR_XE))
+		f |= PPC_FPSCR_FEX;
+
+	cpu->cd.ppc.fpscr = f;
+}
+
+
+/*
  *  mtfsf:  Copy FPR into the FPSCR.
  *
  *  arg[0] = ptr to frb
  *  arg[1] = mask
+ *
+ *  FEX and VX can't be set directly.
  */
 X(mtfsf)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	cpu->cd.ppc.fpscr &= ~ic->arg[1];
 	cpu->cd.ppc.fpscr |= (ic->arg[1] & (*(uint64_t *)ic->arg[0]));
+	instr(fpscr_summary)(cpu);
 }
 
 
@@ -983,6 +1007,19 @@ X(fneg)
 
 
 /*
+ *  Set exception bits in the FPSCR, which are sticky. FX is set only when one of
+ *  them goes from 0 to 1.
+ */
+static void instr(fpscr_set_exceptions)(struct cpu *cpu, uint32_t bits)
+{
+	if (bits & ~cpu->cd.ppc.fpscr)
+		bits |= PPC_FPSCR_FX;
+	cpu->cd.ppc.fpscr |= bits;
+	instr(fpscr_summary)(cpu);
+}
+
+
+/*
  *  fcmpu, fcmpo:  Floating-point Compare Unordered/Ordered
  *
  *  arg[0] = 28 - 4*bf  (bitfield shift)
@@ -1025,15 +1062,10 @@ static void instr(fcmp)(struct cpu *cpu, struct ppc_instr_call *ic,
 	cpu->cd.ppc.cr &= ~((uint32_t)0xf << bf_shift);
 	cpu->cd.ppc.cr |= (c << bf_shift);
 
-	/*  FX is set only when an exception bit goes from 0 to 1:  */
-	if (vx & ~cpu->cd.ppc.fpscr)
-		vx |= PPC_FPSCR_FX;
-	if (vx != 0)
-		vx |= PPC_FPSCR_VX;
-	if (vx != 0 && cpu->cd.ppc.fpscr & PPC_FPSCR_VE)
-		vx |= PPC_FPSCR_FEX;
 	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
-	cpu->cd.ppc.fpscr |= vx | (c << PPC_FPSCR_FPCC_SHIFT);
+	cpu->cd.ppc.fpscr |= c << PPC_FPSCR_FPCC_SHIFT;
+	if (vx != 0)
+		instr(fpscr_set_exceptions)(cpu, vx);
 }
 X(fcmpu)
 {
@@ -1052,18 +1084,34 @@ X(fcmpo)
  *
  *  arg[0] = ptr to frb
  *  arg[1] = ptr to frt
+ *
+ *  A NaN stays the same NaN, except that it becomes quiet, and that the bits
+ *  which single precision doesn't have are cleared. (PowerPC Programming
+ *  Environments Manual, 64-bit edition, C.4.1.)
+ *
+ *  TODO: The rounding mode, FR, FI, OX, UX, XX, and the class bit of FPRF.
  */
 X(frsp)
 {
+	const uint64_t quiet_bit = 1ULL << 51;
+	uint64_t b;
 	struct ieee_float_value frb;
-	float fl = 0.0;
-	int c = 0;
+	float fl;
+	int c;
 
 	CHECK_FOR_FPU_EXCEPTION;
 
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[0], &frb, IEEE_FMT_D);
+	b = *(uint64_t *)ic->arg[0];
+	ieee_interpret_float_value(b, &frb, IEEE_FMT_D);
 	if (frb.nan) {
 		c = 1;
+		if (!(b & quiet_bit)) {
+			instr(fpscr_set_exceptions)(cpu, PPC_FPSCR_VXNAN);
+			/*  If enabled, frt and FPRF aren't changed:  */
+			if (cpu->cd.ppc.fpscr & PPC_FPSCR_VE)
+				return;
+		}
+		b = (b | quiet_bit) & ~0x1fffffffULL;
 	} else {
 		fl = frb.f;
 		if (fl < 0.0)
@@ -1072,11 +1120,11 @@ X(frsp)
 			c = 4;
 		else
 			c = 2;
+		b = ieee_store_float_value(fl, IEEE_FMT_D);
 	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
+	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
 	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
-	(*(uint64_t *)ic->arg[1]) = ieee_store_float_value(fl, IEEE_FMT_D);
+	(*(uint64_t *)ic->arg[1]) = b;
 }
 
 
@@ -1493,6 +1541,25 @@ X(mfsrin)
 
 
 /*
+ *  ROTL64, ROTL32 and MASK, as in the PowerPC Programming Environments Manual.
+ *  Bit 0 is the highest bit. If mb > me, then the mask wraps around.
+ */
+static uint64_t instr(rotl64)(uint64_t x, int n)
+{
+	return n == 0 ? x : (x << n) | (x >> (64 - n));
+}
+static uint32_t instr(rotl32)(uint32_t x, int n)
+{
+	return n == 0 ? x : (x << n) | (x >> (32 - n));
+}
+static uint64_t instr(mask64)(int mb, int me)
+{
+	uint64_t from_mb = ~(uint64_t)0 >> mb, to_me = ~(uint64_t)0 << (63-me);
+	return mb <= me ? from_mb & to_me : from_mb | to_me;
+}
+
+
+/*
  *  rldicl:
  *
  *  arg[0] = copy of the instruction word
@@ -1504,18 +1571,8 @@ X(rldicl)
 	int sh = ((ic->arg[0] >> 11) & 31) | ((ic->arg[0] & 2) << 4);
 	int mb = ((ic->arg[0] >> 6) & 31) | (ic->arg[0] & 0x20);
 	int rc = ic->arg[0] & 1;
-	uint64_t tmp = cpu->cd.ppc.gpr[rs], tmp2;
-	/*  TODO: Fix this, its performance is awful:  */
-	while (sh-- != 0) {
-		int b = (tmp >> 63) & 1;
-		tmp = (tmp << 1) | b;
-	}
-	tmp2 = 0;
-	while (mb <= 63) {
-		tmp |= ((uint64_t)1 << (63-mb));
-		mb ++;
-	}
-	cpu->cd.ppc.gpr[ra] = tmp & tmp2;
+	uint64_t tmp = instr(rotl64)(cpu->cd.ppc.gpr[rs], sh);
+	cpu->cd.ppc.gpr[ra] = tmp & instr(mask64)(mb, 63);
 	if (rc)
 		update_cr0(cpu, cpu->cd.ppc.gpr[ra]);
 }
@@ -1559,20 +1616,9 @@ X(rldimi)
 	int sh = ((iw >> 11) & 31) | ((iw & 2) << 4);
 	int mb = ((iw >> 6) & 31) | (iw & 0x20);
 	int rc = ic->arg[0] & 1;
-	int m;
-	uint64_t tmp, s = cpu->cd.ppc.gpr[rs];
-	/*  TODO: Fix this, its performance is awful:  */
-	while (sh-- != 0) {
-		int b = (s >> 63) & 1;
-		s = (s << 1) | b;
-	}
-	m = mb; tmp = 0;
-	do {
-		tmp |= ((uint64_t)1 << (63-m));
-		m ++;
-	} while (m != 63 - sh);
-	cpu->cd.ppc.gpr[ra] &= ~tmp;
-	cpu->cd.ppc.gpr[ra] |= (tmp & s);
+	uint64_t mask = instr(mask64)(mb, 63 - sh);
+	uint64_t tmp = instr(rotl64)(cpu->cd.ppc.gpr[rs], sh);
+	cpu->cd.ppc.gpr[ra] = (cpu->cd.ppc.gpr[ra] & ~mask) | (tmp & mask);
 	if (rc)
 		update_cr0(cpu, cpu->cd.ppc.gpr[ra]);
 }
@@ -1591,8 +1637,7 @@ X(rlwnm)
 	int rs = (iword >> 21) & 31;
 	int rb = (iword >> 11) & 31;
 	int sh = cpu->cd.ppc.gpr[rb] & 0x1f;
-	tmp = (uint32_t)cpu->cd.ppc.gpr[rs];
-	tmp = (tmp << sh) | (tmp >> (32-sh));
+	tmp = instr(rotl32)(cpu->cd.ppc.gpr[rs], sh);
 	tmp &= (uint32_t)ic->arg[1];
 	reg(ic->arg[0]) = tmp;
 }
@@ -1611,8 +1656,7 @@ X(rlwinm)
 	uint32_t tmp, iword = ic->arg[2];
 	int rs = (iword >> 21) & 31;
 	int sh = (iword >> 11) & 31;
-	tmp = (uint32_t)cpu->cd.ppc.gpr[rs];
-	tmp = (tmp << sh) | (tmp >> (32-sh));
+	tmp = instr(rotl32)(cpu->cd.ppc.gpr[rs], sh);
 	tmp &= (uint32_t)ic->arg[1];
 	reg(ic->arg[0]) = tmp;
 }
@@ -1628,14 +1672,14 @@ DOT0(rlwinm)
  */
 X(rlwimi)
 {
-	MODE_uint_t tmp = reg(ic->arg[0]), ra = reg(ic->arg[1]);
-	uint32_t iword = ic->arg[2];
+	MODE_uint_t ra = reg(ic->arg[1]);
+	uint32_t tmp, iword = ic->arg[2];
 	int sh = (iword >> 11) & 31;
 	int mb = (iword >> 6) & 31;
 	int me = (iword >> 1) & 31;   
 	int rc = iword & 1;
 
-	tmp = (tmp << sh) | (tmp >> (32-sh));
+	tmp = instr(rotl32)(reg(ic->arg[0]), sh);
 
 	for (;;) {
 		uint64_t mask;
@@ -1707,63 +1751,63 @@ X(crand) {
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (ba & bb)
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crandc) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
-	if (!(ba & bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
+	if (ba & !bb)
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(creqv) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (!(ba ^ bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(cror) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (ba | bb)
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crorc) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
-	if (!(ba | bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
+	if (ba | !bb)
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crnor) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (!(ba | bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crxor) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (ba ^ bb)
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 
 
@@ -1825,17 +1869,28 @@ X(mtctr) {
 
 /*
  *  rfi[d]:  Return from Interrupt
+ *
+ *  rfi is optional on a 64-bit CPU, where it is a part of the "64-bit bridge"
+ *  for 32-bit operating systems. "Depending on the implementation, additional
+ *  bits from SRR1 may be restored to the MSR." (PowerPC Programming Environments
+ *  Manual, version 2.0, 7.9.2.)  XXX guess: SF is one of them. Exceptions always
+ *  set it, so without this, 32-bit code would continue in 64-bit mode.
  */
 X(rfi)
 {
-	uint64_t tmp;
+	uint64_t tmp, mask = 0xffff;
+
+	if (!cpu->is_32bit)
+		mask |= PPC_MSR_SF;
 
 	reg_access_msr(cpu, &tmp, 0, 0);
-	tmp &= ~0xffff;
-	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & 0xffff);
+	tmp &= ~mask;
+	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
 	reg_access_msr(cpu, &tmp, 1, 0);
 
 	cpu->pc = cpu->cd.ppc.spr[SPR_SRR0];
+	if (!(tmp & PPC_MSR_SF))
+		cpu->pc = (uint32_t)cpu->pc;
 	quick_pc_to_pointers(cpu);
 }
 X(rfid)
@@ -1916,18 +1971,25 @@ X(mtmsr)
  *  wrteei:  Write EE immediate  (on PPC405GP)
  *
  *  arg[0] = either 0 or 0x8000
+ *  arg[1] = page offset of the next instruction
  */
 X(wrteei)
 {
 	/*  TODO: check permission!  */
+	MODE_uint_t old_pc;
 	uint64_t x;
 
 	/*  Synchronize the PC (pointing to _after_ this instruction)  */
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[1];
+	old_pc = cpu->pc;
 
 	reg_access_msr(cpu, &x, 0, 0);
 	x = (x & ~0x8000) | ic->arg[0];
 	reg_access_msr(cpu, &x, 1, 1);
+
+	/*  If there was no exception, go back again, as in mtmsr above:  */
+	if ((MODE_uint_t)cpu->pc == old_pc)
+		cpu->pc -= 4;
 }
 
 
@@ -1952,7 +2014,8 @@ X(mtcrf)
  */
 X(mulli)
 {
-	reg(ic->arg[2]) = (uint32_t)(reg(ic->arg[0]) * (int32_t)ic->arg[1]);
+	reg(ic->arg[2]) = reg(ic->arg[0]) *
+	    (MODE_uint_t)(int64_t)(int32_t)ic->arg[1];
 }
 
 
@@ -2207,8 +2270,10 @@ DOT1(neg)
  */
 X(mullw)
 {
-	int32_t sum = (int32_t)reg(ic->arg[0]) * (int32_t)reg(ic->arg[1]);
-	reg(ic->arg[2]) = (int32_t)sum;
+	/*  On a 64-bit CPU, the result is the whole 64-bit product.  */
+	int64_t product = (int64_t)(int32_t)reg(ic->arg[0])
+	    * (int64_t)(int32_t)reg(ic->arg[1]);
+	reg(ic->arg[2]) = product;
 }
 DOT2(mullw)
 X(mulhw)
@@ -2227,11 +2292,17 @@ X(mulhwu)
 	reg(ic->arg[2]) = sum >> 32;
 }
 DOT2(mulhwu)
+
+/*
+ *  The result of a division by zero, or of 0x80000000 / -1, is undefined, and
+ *  neither causes an exception. (PowerPC Programming Environments Manual,
+ *  chapter 8.)  XXX guess: it is zero.
+ */
 X(divw)
 {
 	int32_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	int32_t sum;
-	if (b == 0)
+	if (b == 0 || (a == INT32_MIN && b == -1))
 		sum = 0;
 	else
 		sum = a / b;
@@ -3120,7 +3191,20 @@ X(to_be_translated)
 		case PPC_HI6_LHZU: load=1; size=1; update=1; break;
 		case PPC_HI6_LWZ:  load=1; size=2; break;
 		case PPC_HI6_LWZU: load=1; size=2; update=1; break;
-		case PPC_HI6_LD:   load=1; size=3; break;
+		case PPC_HI6_LD:
+			/*  Bits 30-31 tell which one it is, and are not a part
+			    of the offset:  */
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
+			imm &= ~3;
+			load = 1;
+			switch (iword & 3) {
+			case 0:	/*  ld  */  size = 3; break;
+			case 1:	/*  ldu  */ size = 3; update = 1; break;
+			case 2:	/*  lwa  */ size = 2; zero = 0; break;
+			default:goto unknown;
+			}
+			break;
 		case PPC_HI6_LFD:  load=1; size=3; fp=1;ic->f=instr(lfd);break;
 		case PPC_HI6_LFS:  load=1; size=2; fp=1;ic->f=instr(lfs);break;
 		case PPC_HI6_STB:  break;
@@ -3129,7 +3213,17 @@ X(to_be_translated)
 		case PPC_HI6_STHU: size=1; update=1; break;
 		case PPC_HI6_STW:  size=2; break;
 		case PPC_HI6_STWU: size=2; update=1; break;
-		case PPC_HI6_STD:  size=3; break;
+		case PPC_HI6_STD:
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
+			imm &= ~3;
+			size = 3;
+			switch (iword & 3) {
+			case 0:	/*  std  */  break;
+			case 1:	/*  stdu  */ update = 1; break;
+			default:goto unknown;
+			}
+			break;
 		case PPC_HI6_STFD: size=3; fp=1; ic->f = instr(stfd); break;
 		case PPC_HI6_STFS: size=2; fp=1; ic->f = instr(stfs); break;
 		}
@@ -3704,6 +3798,7 @@ X(to_be_translated)
 
 		case PPC_31_WRTEEI:
 			ic->arg[0] = iword & 0x8000;
+			ic->arg[1] = (addr & 0xfff) + 4;
 			ic->f = instr(wrteei);
 			break;
 
@@ -4102,7 +4197,7 @@ X(to_be_translated)
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				ic->arg[1] = 0;
 				for (bi=7; bi>=0; bi--) {
-					ic->arg[1] <<= 8;
+					ic->arg[1] <<= 4;
 					if (iword & (1 << (17+bi)))
 						ic->arg[1] |= 0xf;
 				}

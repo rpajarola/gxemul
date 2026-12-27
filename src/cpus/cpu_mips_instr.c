@@ -4093,6 +4093,12 @@ X(to_be_translated)
 			ic->f = instr(nop);
 			break;
 
+		case 0x0e:
+			/*  Reserved in MIPS I to IV (MIPS IV Instruction Set,
+			    rev 3.2, tables A-37 to A-40).  */
+			ic->f = instr(reserved);
+			break;
+
 		default:goto bad;
 		}
 		break;
@@ -4746,7 +4752,8 @@ X(to_be_translated)
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
 			ic->arg[2] = (int64_t)(int16_t)imm;
 
-			if (cpu->cd.mips.cpu_type.isa_level < 32) {
+			/*  (MIPS IV Instruction Set, rev 3.2, table A-18)  */
+			if (cpu->cd.mips.cpu_type.isa_level < 2) {
 				static int warning = 0;
 				if (!warning && !cpu->translation_readahead) {
 					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING! Trap opcode used, but"
