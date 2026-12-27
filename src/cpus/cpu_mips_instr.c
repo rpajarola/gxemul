@@ -2152,6 +2152,19 @@ X(cop1_slow)
 
 
 /*
+ *  cop1_reserved:  A coprocessor 1 instruction which the CPU doesn't have.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop1_reserved)
+{
+	COPROC_AVAILABILITY_CHECK(1);
+
+	coproc_cop1_reserved(cpu, ic->arg[0]);
+}
+
+
+/*
  *  syscall, break:  Synchronize the PC and cause an exception.
  */
 X(syscall)
@@ -2674,6 +2687,9 @@ X(scd)
  *  arg[0] = ptr to coprocessor register
  *  arg[1] = ptr to rs (base pointer register)
  *  arg[2] = int32_t imm
+ *
+ *  With FR=0, the high half of a 64-bit value is in the next register (after
+ *  register 31: 0; that such a pair is undefined doesn't matter here).
  */
 X(lwc1)
 {
@@ -2703,7 +2719,7 @@ X(ldc1)
 {
 	int use_fp_pairs =
 	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR);
-	uint64_t fpr, *backup_ptr;
+	uint64_t fpr, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
 
 	COPROC_AVAILABILITY_CHECK(1);
 
@@ -2720,7 +2736,7 @@ X(ldc1)
 
 	if (use_fp_pairs) {
 		backup_ptr[0] = (int64_t)(int32_t) fpr;
-		backup_ptr[1] = (int64_t)(int32_t) (fpr >> 32);
+		regs[(backup_ptr - regs + 1) & 31] = (int64_t)(int32_t) (fpr >> 32);
 	} else {
 		*backup_ptr = fpr;
 	}
@@ -2731,7 +2747,7 @@ X(sdc1)
 {
 	int use_fp_pairs =
 	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR);
-	uint64_t fpr, *backup_ptr;
+	uint64_t fpr, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
 
 	COPROC_AVAILABILITY_CHECK(1);
 
@@ -2740,7 +2756,7 @@ X(sdc1)
 
 	if (use_fp_pairs) {
 		uint32_t lo = backup_ptr[0];
-		uint32_t hi = backup_ptr[1];
+		uint32_t hi = regs[(backup_ptr - regs + 1) & 31];
 		fpr = (((uint64_t)hi) << 32) | lo;
 	} else {
 		fpr = *backup_ptr;
@@ -3783,6 +3799,11 @@ X(to_be_translated)
 	switch (main_opcode) {
 
 	case HI6_SPECIAL:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		switch (s6) {
 
 		case SPECIAL_SLL:
@@ -4093,12 +4114,6 @@ X(to_be_translated)
 			ic->f = instr(nop);
 			break;
 
-		case 0x0e:
-			/*  Reserved in MIPS I to IV (MIPS IV Instruction Set,
-			    rev 3.2, tables A-37 to A-40).  */
-			ic->f = instr(reserved);
-			break;
-
 		default:goto bad;
 		}
 		break;
@@ -4111,6 +4126,11 @@ X(to_be_translated)
 	case HI6_BLEZL:
 	case HI6_BGTZ:
 	case HI6_BGTZL:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		samepage_function = NULL;  /*  get rid of a compiler warning  */
 		switch (main_opcode) {
 		case HI6_BEQ:
@@ -4463,6 +4483,12 @@ X(to_be_translated)
 			break;
 		}
 
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(cop1_reserved);
+			ic->arg[0] = iword;
+			break;
+		}
+
 		/*  Bits 25..21 are floating point main opcode:  */
 		switch (rs) {
 
@@ -4479,17 +4505,6 @@ X(to_be_translated)
 					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: branch in delay slot 4\n");
 				goto bad;
 			}
-			if (cpu->cd.mips.cpu_type.isa_level <= 3 &&
-			    ic->arg[0] != 0) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Attempt to execute a non-cc-0 "
-					    "BC* instruction on an isa level "
-					    "%i cpu. TODO: How should this be "
-					    "handled?",
-					    cpu->cd.mips.cpu_type.isa_level);
-				goto bad;
-			}
-
 			break;
 
 		case COPz_DMFCz:
@@ -4670,6 +4685,11 @@ X(to_be_translated)
 		break;
 
 	case HI6_REGIMM:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		switch (rt) {
 		case REGIMM_BGEZ:
 		case REGIMM_BGEZL:
@@ -4751,20 +4771,6 @@ X(to_be_translated)
 			}
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
 			ic->arg[2] = (int64_t)(int16_t)imm;
-
-			/*  (MIPS IV Instruction Set, rev 3.2, table A-18)  */
-			if (cpu->cd.mips.cpu_type.isa_level < 2) {
-				static int warning = 0;
-				if (!warning && !cpu->translation_readahead) {
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING! Trap opcode used, but"
-					    " the %s processor does not implement "
-					    "such instructions. Only printing this "
-					    "warning once. ]",
-					    cpu->cd.mips.cpu_type.name);
-					warning = 1;
-				}
-				ic->f = instr(reserved);
-			}
 			break;
 
 		default:if (!cpu->translation_readahead)

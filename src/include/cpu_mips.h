@@ -334,6 +334,7 @@ void mips_cpu_set_r3000_cache_sizes(struct cpu *cpu, int icache_size,
 void mips_cpu_exception(struct cpu *cpu, int exccode, int tlb, uint64_t vaddr,
         /*  uint64_t pagemask,  */  int coproc_nr, uint64_t vaddr_vpn2,
         int vaddr_asid, int x_64);
+int mips_has_instruction(struct cpu *cpu, uint32_t iword);
 int mips_cpu_run(struct emul *emul, struct machine *machine);
 void mips_cpu_dumpinfo(struct cpu *cpu, bool verbose);
 void mips_cpu_list_available_types(void);
@@ -351,6 +352,7 @@ void coproc_register_read(struct cpu *cpu,
 void coproc_register_write(struct cpu *cpu,
         struct mips_coproc *cp, int reg_nr, uint64_t *ptr, int flag64,
 	int select);
+void coproc_cop1_reserved(struct cpu *cpu, uint32_t iword);
 void coproc_tlbpr(struct cpu *cpu, int readflag);
 void coproc_tlbwri(struct cpu *cpu, int randomflag);
 void coproc_rfe(struct cpu *cpu);

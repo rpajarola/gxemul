@@ -1816,6 +1816,231 @@ void mips_cpu_reset(struct cpu *cpu)
 
 
 /*
+ *  mips_has_cop1_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.
+ */
+static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	int level = type->isa_level;
+	int release2 = level >= 32 && type->isa_revision >= 2;
+	int is_r5900 = type->rev == MIPS_R5900;
+	int fmt = (iword >> 21) & 0x1f, function = iword & 0x3f;
+
+	/*  64-bit fixed-point, and paired-single:  */
+	int has_l = level == 3 || level == 4 || level == 64 || release2;
+	int has_ps = level == 64 || release2;
+	int has_mips3d = type->rev == 0x400 + MIPS_SB1 ||
+	    type->rev == 0x500 + MIPS_SR7100;
+
+	switch (fmt) {
+
+	case COPz_MFCz:		case COPz_MTCz:
+	case COPz_DMFCz:	case COPz_DMTCz:	/*  (64-bit)  */
+	case COPz_CFCz:		case COPz_CTCz:
+		return 1;
+
+	case 0x03:		/*  mfhc1  */
+	case 0x07:		/*  mthc1  */
+		return release2;
+
+	case COPz_BCzc:
+		/*  bc1fl and bc1tl:  (XXX guess: a TX39 with an FPU has them,
+		    like its other branches of this kind)  */
+		if (iword & 0x20000 && level < 2 && type->rev != MIPS_TX3900)
+			return 0;
+
+		/*  Only MIPS IV has condition codes 1..7:  */
+		return level >= 4 || ((iword >> 18) & 7) == 0;
+
+	case 0x09:		/*  bc1any2  */
+	case 0x0a:		/*  bc1any4  */
+		return has_mips3d;
+
+	case COP1_FMT_S:
+	case COP1_FMT_D:
+		/*
+		 *  The R5900 has no double precision, and some functions of its
+		 *  own.  The rest is "undefined", not reserved.
+		 *
+		 *  XXX: Double precision, and the others up to 0x0f and from
+		 *  0x20, are accepted here, as if it were a TX79.
+		 */
+		if (is_r5900 && fmt == COP1_FMT_S) {
+			switch (function) {
+			case 0x16:				/*  rsqrt  */
+			case 0x18: case 0x19: case 0x1a:	/*  adda, suba,
+								    mula  */
+			case 0x1c: case 0x1d:		/*  madd, msub  */
+			case 0x1e: case 0x1f:		/*  madda, msuba  */
+			case 0x28: case 0x29:		/*  max, min  */
+				return 1;
+			}
+		}
+
+		switch (function) {
+		case 0x00: case 0x01: case 0x02: case 0x03:	/*  add...  */
+		case 0x05: case 0x06: case 0x07:	/*  abs, mov, neg  */
+		case 0x24:				/*  cvt.w  */
+			return 1;
+		case 0x04:				/*  sqrt  */
+		case 0x0c: case 0x0d: case 0x0e: case 0x0f:	/*  round.w... */
+			return level >= 2;
+		case 0x08: case 0x09: case 0x0a: case 0x0b:	/*  round.l... */
+		case 0x25:				/*  cvt.l  */
+			return has_l;
+		case 0x11: case 0x12: case 0x13:	/*  movcf, movz, movn  */
+			return level >= 4;
+		case 0x15: case 0x16:			/*  recip, rsqrt  */
+			return level == 4 || level == 64 || release2;
+		case 0x1c: case 0x1d: case 0x1e: case 0x1f:	/*  recip2...  */
+			return has_mips3d;
+		case 0x20:				/*  cvt.s  */
+			return fmt == COP1_FMT_D;
+		case 0x21:				/*  cvt.d  */
+			return fmt == COP1_FMT_S;
+		case 0x26:				/*  cvt.ps  */
+			return fmt == COP1_FMT_S && has_ps;
+		}
+		return function >= 0x30;		/*  c.cond  */
+
+	case COP1_FMT_W:
+	case COP1_FMT_L:
+		if (fmt == COP1_FMT_L && !has_l)
+			return 0;
+		return function == 0x20 || function == 0x21 ||
+		    (function == 0x26 && fmt == COP1_FMT_W && has_mips3d);
+
+	case COP1_FMT_PS:
+		if (!has_ps)
+			return 0;
+		switch (function) {
+		case 0x00: case 0x01: case 0x02:	/*  add, sub, mul  */
+		case 0x05: case 0x06: case 0x07:	/*  abs, mov, neg  */
+		case 0x11: case 0x12: case 0x13:	/*  movcf, movz, movn  */
+		case 0x20: case 0x28:			/*  cvt.s.pu, .pl  */
+		case 0x2c: case 0x2d: case 0x2e: case 0x2f:	/*  pll...  */
+			return 1;
+		case 0x18: case 0x1a:			/*  addr, mulr  */
+		case 0x1c: case 0x1d: case 0x1e: case 0x1f:	/*  recip2...  */
+		case 0x24:				/*  cvt.pw  */
+			return has_mips3d;
+		}
+		return function >= 0x30;		/*  c.cond  */
+	}
+
+	return 0;
+}
+
+
+/*
+ *  mips_has_instruction():
+ *
+ *  Tells whether the emulated CPU has an instruction of the SPECIAL, REGIMM, or
+ *  COP1 class, or a branch likely.  If not, it causes an exception, as on a
+ *  real CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved()).
+ *  If it does, but it isn't implemented, the emulation stops, which shows it to
+ *  the user.
+ *
+ *  64-bit instructions aren't checked here; see x64 in to_be_translated.
+ *
+ *  The sources are:
+ *
+ *	MIPS IV Instruction Set, rev 3.2: tables A-37 to A-41, and
+ *	B-23 to B-27.
+ *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3,
+ *	A.4, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
+ *	VR4100 Series Architecture User's Manual, p. 383.
+ *	VR5432 User's Manual, vol. 2: p. 565, and table 16-7, p. 332 (MIPS IV
+ *	instructions which are not in the figure on p. 565).
+ *	TX39 Family Core Architecture User's Manual, p. 196.
+ *	TX79 Core Architecture User's Manual, p. A-141, A-142, D-40, D-41.
+ *	EE Core Instruction Set Manual, p. 397, 398, 406, 407 (R5900).
+ *	SB-1 User's Manual, table 4-9 (MIPS-3D).
+ *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
+ *
+ *  XXX guess: the Allegrex has movz and movn (from memory; no manual), and the
+ *  other CPUs without a manual here (RM5200, RM7000, ...) add nothing to these
+ *  classes.  In doubt (MIPS-3D on the SR7100), this returns 1.
+ */
+int mips_has_instruction(struct cpu *cpu, uint32_t iword)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+	int level = type->isa_level;
+	int release2 = level >= 32 && type->isa_revision >= 2;
+	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
+	int is_tx39 = type->rev == MIPS_TX3900 && level == 1;  /*  not R4650  */
+	int is_allegrex = type->rev == 0 && level == 2;
+
+	switch (iword >> 26) {
+
+	case HI6_SPECIAL:
+		switch (iword & 0x3f) {
+		case 0x01:		/*  movf, movt  */
+			return level >= 4;
+		case SPECIAL_MOVZ:
+		case SPECIAL_MOVN:
+			return level >= 4 || is_r5900 || is_allegrex;
+		case 0x0e:		/*  sdbbp  */
+			return is_tx39;
+		case SPECIAL_MFSA:	/*  or madd16, macc  */
+		case SPECIAL_MTSA:	/*  or dmadd16, dmacc  */
+			return is_r5900 || type->rev == MIPS_R4100;
+		case SPECIAL_SYNC:
+			return level >= 2 || is_tx39;
+		case SPECIAL_TGE:	case SPECIAL_TGEU:
+		case SPECIAL_TLT:	case SPECIAL_TLTU:
+		case SPECIAL_TEQ:	case SPECIAL_TNE:
+			return level >= 2;
+		case 0x05: case 0x15: case 0x35: case 0x37:
+		case 0x39: case 0x3d:
+			return 0;
+		}
+		return 1;
+
+	case HI6_REGIMM:
+		/*
+		 *  XXX guess: On MIPS I, the undefined ones "may" cause the
+		 *  exception (MIPS IV Instruction Set, p. A-190), and they do
+		 *  not on a TX39.  What they do instead isn't documented.
+		 */
+		switch ((iword >> 16) & 0x1f) {
+		case REGIMM_BLTZ:	case REGIMM_BGEZ:
+		case REGIMM_BLTZAL:	case REGIMM_BGEZAL:
+			return 1;
+		case REGIMM_BLTZL:	case REGIMM_BGEZL:
+		case REGIMM_BLTZALL:	case REGIMM_BGEZALL:
+			return level >= 2 || is_tx39;
+		case REGIMM_TGEI:	case REGIMM_TGEIU:
+		case REGIMM_TLTI:	case REGIMM_TLTIU:
+		case REGIMM_TEQI:	case REGIMM_TNEI:
+			return level >= 2;
+		case REGIMM_MTSAB:
+		case REGIMM_MTSAH:
+			return is_r5900;
+		case 0x1c:		/*  bposge32 (DSP ASE)  */
+			return type->rev == 0x100 + MIPS_24KE;
+		case REGIMM_SYNCI:
+			return release2;
+		}
+		return 0;
+
+	case HI6_BEQL:
+	case HI6_BNEL:
+	case HI6_BLEZL:
+	case HI6_BGTZL:
+		return level >= 2 || is_tx39;
+
+	case HI6_COP1:
+		return mips_has_cop1_instruction(type, iword);
+	}
+
+	return 1;
+}
+
+
+/*
  *  mips_cpu_exception():
  *
  *  Cause an exception in a CPU.  This sets a couple of coprocessor 0
