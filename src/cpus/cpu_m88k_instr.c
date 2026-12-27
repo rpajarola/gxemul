@@ -728,6 +728,43 @@ X(sub_imm)
 
 
 /*
+ *  add_simm, sub_simm, div_simm, cmp_simm:  Immediate operand with bit 15 set, on
+ *                                           the MC88110
+ *
+ *  In the signed immediate mode of the MC88110 (PSR[SGN]), the immediate operands
+ *  of these instructions are sign-extended. (User's Manual, 2.2.4.1.2, table 3-1,
+ *  and table 10-2.)
+ *
+ *  arg[0] = pointer to register d
+ *  arg[1] = pointer to register s1
+ *  arg[2] = the zero-extended operand, which has bit 15 set (or else the mode
+ *           makes no difference, and add_imm etc. are used)
+ */
+static inline uint32_t m88k_simm(struct cpu *cpu, uint32_t imm)
+{
+	return cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SGN ?
+	    imm | 0xffff0000 : imm;
+}
+static void m88k_add_sub_simm(struct cpu *cpu, struct m88k_instr_call *ic,
+	bool sub)
+{
+	int64_t s1 = (int32_t) reg(ic->arg[1]);
+	int64_t s2 = (int32_t) m88k_simm(cpu, ic->arg[2]);
+	int64_t res = sub ? s1 - s2 : s1 + s2;
+
+	if (res != (int32_t) res) {
+		SYNCH_PC;
+		m88k_exception(cpu, M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+	} else
+		reg(ic->arg[0]) = res;
+}
+X(add_simm)	{ m88k_add_sub_simm(cpu, ic, false); }
+X(sub_simm)	{ m88k_add_sub_simm(cpu, ic, true); }
+X(div_simm)	{ m88k_div(cpu, ic, m88k_simm(cpu, ic->arg[2])); }
+X(cmp_simm)	{ m88k_cmp(cpu, ic, m88k_simm(cpu, ic->arg[2])); }
+
+
+/*
  *  or:     	d = s1 | s2
  *  or_c:     	d = s1 | ~s2
  *  or_r0:  	d =      s2
@@ -1598,6 +1635,38 @@ X(ld_d_r0)
 
 
 /*
+ *  loadstore_simm:  ld and st with an immediate index with bit 15 set, on the
+ *                   MC88110
+ *
+ *  The index is sign-extended in the signed immediate mode, like the operand of
+ *  add_simm etc. (User's Manual, table 3-1 and pages 10-47 and 10-76.)
+ *
+ *  arg[0] = index into m88k_loadstore[] (a NO_PC_SYNC variant), and the number of
+ *           register d in bits 16 and up
+ *  arg[1] = pointer to register s1
+ *  arg[2] = the zero-extended index
+ */
+X(loadstore_simm)
+{
+	int ls = ic->arg[0] & 0xffff, d = ic->arg[0] >> 16;
+	struct m88k_instr_call call;
+
+	SYNCH_PC;
+
+	/*  A load into r0 is discarded. For ld.d, see ld_d_r0.  */
+	call.f = m88k_loadstore[ls];
+	call.arg[0] = (size_t) &cpu->cd.m88k.r[d];
+	if (d == M88K_ZERO_REG && !(ls & M88K_LOADSTORE_STORE) && (ls & 3) != 3)
+		call.arg[0] = (size_t) &cpu->cd.m88k.zero_scratch;
+	call.arg[1] = ic->arg[1];
+	call.arg[2] = m88k_simm(cpu, ic->arg[2]);
+	call.f(cpu, &call);
+
+	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
+}
+
+
+/*
  *  xmem_slow:  Unoptimized xmem (exchange register with memory)
  *
  *  arg[0] = copy of the instruction word
@@ -2347,6 +2416,13 @@ X(to_be_translated)
 					ic->arg[0] = ls + M88K_LOADSTORE_NO_PC_SYNC;
 				}
 			}
+
+			if (cpu->cd.m88k.cpu_type.type == 88110 &&
+			    imm16 & 0x8000) {
+				ic->f = instr(loadstore_simm);
+				ic->arg[0] = (ls + M88K_LOADSTORE_NO_PC_SYNC) |
+				    (d << 16);
+			}
 		}
 		break;
 
@@ -2384,6 +2460,14 @@ X(to_be_translated)
 		case 0x1d: ic->f = instr(sub_imm); break;
 		case 0x1e: ic->f = instr(div_imm); break;
 		case 0x1f: ic->f = instr(cmp_imm); break;
+		}
+		if (cpu->cd.m88k.cpu_type.type == 88110 && imm16 & 0x8000) {
+			switch (op26) {
+			case 0x1c: ic->f = instr(add_simm); break;
+			case 0x1d: ic->f = instr(sub_simm); break;
+			case 0x1e: ic->f = instr(div_simm); break;
+			case 0x1f: ic->f = instr(cmp_simm); break;
+			}
 		}
 
 		ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
