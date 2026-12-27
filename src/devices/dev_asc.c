@@ -403,10 +403,10 @@ static int dev_asc_transfer(struct cpu *cpu, struct asc_data *d, int dmaflag)
 					lenIn2 = 65536;
 				size_t count = lenIn2;
 
-                                if (lenIn < lenIn2 && !d->live_phase) {
-                                        debugmsg(SUBSYS_DEVICE, "asc", VERBOSITY_DEBUG, "{ asc: data in, lenIn=%zu lenIn2=%zu "
-					    "}", lenIn, lenIn2);
-                                }
+				if (lenIn < lenIn2)
+					debugmsg(d->subsys, "asc", VERBOSITY_DEBUG,
+					    "data_in, the target has %zu of %zu "
+					    "bytes\n", lenIn, lenIn2);
 
 				/*  TODO: check lenIn2 in a similar way?  */
 				if (lenIn + (d->dma_address_reg &
@@ -416,8 +416,16 @@ static int dev_asc_transfer(struct cpu *cpu, struct asc_data *d, int dmaflag)
 					    (ASC_DMA_SIZE-1));
 
 				if (lenIn2 > lenIn) {
-					memset(d->dma + (d->dma_address_reg &
-					    (ASC_DMA_SIZE-1)), 0, lenIn2);
+					/*  The part of the count that the
+					    target doesn't send is zeroed in
+					    the buffer, as before. (A real
+					    chip leaves it alone.)  */
+					size_t ofs = d->dma_address_reg &
+					    (ASC_DMA_SIZE-1);
+					size_t z = lenIn2;
+					if (ofs + z > ASC_DMA_SIZE)
+						z = ASC_DMA_SIZE - ofs;
+					memset(d->dma + ofs, 0, z);
 					lenIn2 = lenIn;
 				}
 
@@ -473,12 +481,19 @@ static int dev_asc_transfer(struct cpu *cpu, struct asc_data *d, int dmaflag)
 
 				/*
 				 *  The transfer counter counts down to what is
-				 *  left: with live_phase, a target that sent
-				 *  less than the count leaves the rest (and no
-				 *  Terminal Count).
+				 *  left. A target that sent less than the
+				 *  count went to the status phase before the
+				 *  counter reached zero: the 53C94 stops the
+				 *  transfer at the phase change with a Bus
+				 *  Service interrupt, the counter holds the
+				 *  bytes not moved, and there is no Terminal
+				 *  Count. The driver gets the length of the
+				 *  data from that, e.g. of a tape record
+				 *  shorter than the READ (variable blocks),
+				 *  or of none at a filemark.
 				 */
 				lenIn = 0;
-				if (d->live_phase && count > lenIn2)
+				if (count > lenIn2)
 					lenIn = count - lenIn2;
 
 				d->reg_ro[NCR_TCL] = lenIn & 255;
