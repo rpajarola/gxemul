@@ -132,6 +132,7 @@ struct ppc_cpu {
 
 	int		irq_asserted;	/*  External Interrupt flag  */
 	int		dec_intr_pending;/* Decrementer interrupt pending  */
+	int		exception_taken;/*  Set by ppc_exception()  */
 	uint64_t	zero;		/*  A zero register  */
 
 	uint32_t	cr;		/*  Condition Register  */
@@ -239,9 +240,11 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
+#define	PPC_EXCEPTION_TRACE	0xd	/*  Trace  */
 #define	PPC_EXCEPTION_ITLBMISS	0x10	/*  603: Instruction TLB miss  */
 #define	PPC_EXCEPTION_DTLBMISS_L 0x11	/*  603: Data TLB miss, load  */
 #define	PPC_EXCEPTION_DTLBMISS_S 0x12	/*  603: Data TLB miss, store  */
+#define	PPC_EXCEPTION_TRACE_601	0x20	/*  601: Run mode/trace  */
 #define	PPC_EXCEPTION_VEC	0xf20	/*  AltiVec unavailable. (This is the
 					    offset of the vector itself.)  */
 

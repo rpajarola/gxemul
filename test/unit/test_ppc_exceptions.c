@@ -22,6 +22,9 @@
 
 #include "test_ppc.h"
 
+
+extern bool single_step;
+
 #define	RA		4
 #define	RB		5
 
@@ -282,11 +285,14 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 	for (i = 0; i < 4; i++)
 		CHECK_EQ(cpu->cd.ppc.gpr[i], (is_miss ? 0x200U : 0x100U) + i);
 
-	/*  rfi clears TGPR, whatever is in the same bit of SRR1 (WAY):  */
+	/*  rfi clears TGPR, whatever is in the same bit of SRR1 (WAY). (The next
+	    instruction must not be traced.)  */
 	if (is_miss) {
+		msr &= ~(uint64_t) (PPC_MSR_SE | PPC_MSR_BE);
 		put(vector, RFI);
 		spr[SPR_SRR0] = CODE + 4;
-		spr[SPR_SRR1] |= PPC_MSR_TGPR;
+		spr[SPR_SRR1] = (spr[SPR_SRR1] & ~(uint64_t) (PPC_MSR_SE |
+		    PPC_MSR_BE)) | PPC_MSR_TGPR;
 		run(vector, cpu->cd.ppc.msr);
 		CHECK_EQ(cpu->pc, CODE + 4);
 		CHECK_EQ(cpu->cd.ppc.msr, msr & (0xffff | PPC_MSR_ILE));
@@ -336,6 +342,7 @@ static void test_exception_types(void)
 	const uint64_t all = all_msr_bits();
 	const uint64_t ee = PPC_MSR_EE, fp = PPC_MSR_FP;
 	const uint64_t ir = PPC_MSR_IR, dr = PPC_MSR_DR;
+	const uint64_t no_trace = ~(ee | PPC_MSR_SE | PPC_MSR_BE);
 	uint64_t *spr = cpu->cd.ppc.spr;
 	int bit, inv, is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
 
@@ -399,10 +406,11 @@ static void test_exception_types(void)
 
 		test_reserved_access(m | dr);
 
-		/*  A string of length zero causes no exception (6.4.3):  */
+		/*  A string of length zero causes no exception (6.4.3), other
+		    than a Trace exception, see test_trace():  */
 		spr[SPR_XER] = 0;
-		test_one("lswx, 0 bytes", 0x7cc42c2a, CODE, (m | dr) & ~ee, 0);
-		test_one("stswx, 0 bytes", 0x7cc42d2a, CODE, (m | dr) & ~ee, 0);
+		test_one("lswx, 0 bytes", 0x7cc42c2a, CODE, (m | dr) & no_trace, 0);
+		test_one("stswx, 0 bytes", 0x7cc42d2a, CODE, (m | dr) & no_trace, 0);
 		spr[SPR_XER] = 1;
 		test_exception("lswx, 1 byte", is_603 ? 0x11 :
 		    PPC_EXCEPTION_DSI, 0x7cc42c2a, m | dr, 0, 0);
@@ -1448,6 +1456,214 @@ static void test_privileged(void)
 }
 
 
+/*
+ *  The Trace exception: after each instruction if MSR[SE] is set, and after each
+ *  branch if MSR[BE] is set (which the 601 doesn't have). It isn't caused by rfi,
+ *  nor by instructions which cause another exception. (6.4.11 in the 32-bit
+ *  edition, 6.4.13 in the 64-bit one; 601 manual, 5.4.12.2.)
+ */
+#define	ADDI_R6		0x38c60001	/*  addi r6,r6,1  */
+#define	ADDI_R7		0x38e70001	/*  addi r7,r7,1  */
+#define	MTMSR_R4	0x7c800124
+#define	ISYNC		0x4c00012c
+static void test_trace_one(const char *name, uint32_t iword, uint64_t addr,
+	uint64_t trace, uint32_t vector, uint64_t srr0)
+{
+	const uint64_t msr = (cpu->is_32bit ? 0 : PPC_MSR_SF) | PPC_MSR_ME |
+	    PPC_MSR_RI | trace;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	int failed = unit_n_failed;
+
+	put(addr, iword);
+	put(addr + 4, ADDI_R6);
+	put(addr + 8, B_SELF);
+	put(CODE + 0x2000, ADDI_R6);
+	put(CODE + 0x2004, B_SELF);
+	cpu->cd.ppc.gpr[4] = msr;
+	cpu->cd.ppc.gpr[5] = CODE;
+	cpu->cd.ppc.gpr[6] = 0;
+	spr[SPR_LR] = CODE + 0x2000;
+	spr[SPR_SRR0] = spr[SPR_SRR1] = 0x5555;
+	run(addr, msr);
+	if (vector == 0) {
+		CHECK_EQ(cpu->pc, srr0);
+		CHECK_EQ(spr[SPR_SRR0], 0x5555);
+		CHECK_EQ(cpu->cd.ppc.msr, msr);
+	} else {
+		CHECK_EQ(cpu->pc, vector);
+		CHECK_EQ(spr[SPR_SRR0], srr0);
+		CHECK_EQ(spr[SPR_SRR1] & ~0xf0000ULL, msr);
+		CHECK_EQ(cpu->cd.ppc.msr, msr & (PPC_MSR_SF | PPC_MSR_ME));
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s at 0x%x, msr 0x%" PRIx64 "\n", cpu->name,
+		    name, (int) addr, msr);
+}
+
+
+static void test_trace(void)
+{
+	const int is_601 = cpu->cd.ppc.cpu_type.flags & PPC_601;
+	const int no_isync = strcmp(cpu->name, "PPC750") == 0 ||
+	    strncmp(cpu->name, "PPC603", 6) == 0;
+	const uint32_t vector = is_601 ? 0x2000 : 0xd00;
+	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
+	const uint64_t se = PPC_MSR_SE, be = PPC_MSR_BE;
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		branch;		/*  1 or 2: taken  */
+	} ops[] = {
+		{ "nop",	NOP, 0 },
+		{ "addi",	ADDI_R6, 0 },
+		{ "lwz",	0x80e50000, 0 },
+		{ "stw",	0x90e50100, 0 },
+		{ "mfmsr",	0x7ce000a6, 0 },
+		{ "mtmsr",	MTMSR_R4, 0 },
+		{ "sync",	0x7c0004ac, 0 },
+		{ "tw, no trap", 0x7c000008, 0 },
+		{ "blr",	BLR, 2 },
+		{ "blrl",	0x4e800021, 2 },
+		{ "bltlr, not taken", 0x4d800020, 1 },
+		{ "bc, not taken", 0x41800100, 1 },
+		{ "bcl, not taken", 0x41800101, 1 },
+	};
+	uint64_t *spr = cpu->cd.ppc.spr;
+	size_t i;
+	int j, n, failed;
+
+	put(vector, B_SELF);
+	cpu->cd.ppc.cr = 0;
+
+	for (i = 0; i < 3 * sizeof(ops) / sizeof(ops[0]); i++) {
+		int o = i / 3, branch = ops[o].branch;
+		uint64_t addr = CODE + (i % 3 == 0 ? 0 : i % 3 == 1 ? 0x100 :
+		    0xffc);
+		uint64_t next = branch == 2 ? CODE + 0x2000 : addr + 4;
+
+		test_trace_one(ops[o].name, ops[o].iword, addr, se, vector,
+		    next);
+		if (is_601)
+			test_trace_one(ops[o].name, ops[o].iword, addr, be, 0,
+			    next + 4);
+		else {
+			test_trace_one(ops[o].name, ops[o].iword, addr, be,
+			    vector, branch ? next : addr + 8);
+			test_trace_one(ops[o].name, ops[o].iword, addr, se | be,
+			    vector, next);
+		}
+	}
+
+	/*  Branches forwards on the same page, and to another one:  */
+	test_trace_one("b", 0x48000040, CODE, se, vector, CODE + 0x40);
+	test_trace_one("bl", 0x48002001, CODE, se, vector, CODE + 0x2000);
+	if (!is_601)
+		test_trace_one("b", 0x48002000, CODE, be, vector,
+		    CODE + 0x2000);
+
+	/*  Other exceptions:  */
+	test_trace_one("sc", SC, CODE, se | be, 0xc00, CODE + 4);
+	test_trace_one("trap", TRAP, CODE, se | be, 0x700, CODE);
+	test_trace_one("illegal", 0, CODE, se | be, 0x700, CODE);
+	test_trace_one("fadd", FADD, CODE, se | be, 0x800, CODE);
+
+	/*  isync isn't traced on the 603e and the 750 (4.5.11 in both manuals):  */
+	test_trace_one("isync", ISYNC, CODE, se, vector, CODE + (no_isync ? 8 :
+	    4));
+	CHECK_EQ(cpu->cd.ppc.gpr[6], no_isync);
+
+	/*  In the debugger's single-step mode:  */
+	single_step = true;
+	test_trace_one("single-step", ADDI_R6, CODE, se, vector, CODE + 4);
+	test_trace_one("single-step", BLR, CODE, se, vector, CODE + 0x2000);
+	single_step = false;
+
+	/*  mtmsr which sets SE isn't traced, but the next instruction is. If it
+	    clears SE, then that ends immediately (601 manual, 5.4.12.1).  */
+	failed = unit_n_failed;
+	for (i = 0; i < 2; i++) {
+		uint64_t addr = CODE + (i ? 0xffc : 0);
+
+		put(addr, MTMSR_R4);
+		put(addr + 4, ADDI_R6);
+		put(addr + 8, ADDI_R6);
+		put(addr + 12, B_SELF);
+		cpu->cd.ppc.gpr[4] = PPC_MSR_ME | se;
+		cpu->cd.ppc.gpr[6] = 0;
+		run(addr, sf | PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, vector);
+		CHECK_EQ(spr[SPR_SRR0], addr + 8);
+		CHECK_EQ(spr[SPR_SRR1], sf | PPC_MSR_ME | se);
+		CHECK_EQ(cpu->cd.ppc.gpr[6], 1);
+
+		cpu->cd.ppc.gpr[4] = PPC_MSR_ME;
+		cpu->cd.ppc.gpr[6] = 0;
+		run(addr, sf | PPC_MSR_ME | se);
+		CHECK_EQ(cpu->pc, addr + 4);
+		run(cpu->pc, cpu->cd.ppc.msr);
+		CHECK_EQ(cpu->pc, addr + 12);
+		CHECK_EQ(cpu->cd.ppc.gpr[6], 2);
+	}
+
+	/*  mtmsr enables a pending interrupt too: the Trace exception is the
+	    first one (table 6-4).  */
+	put(CODE, MTMSR_R4);
+	cpu->cd.ppc.gpr[4] = PPC_MSR_ME | PPC_MSR_EE | se;
+	cpu->cd.ppc.irq_asserted = 1;
+	run(CODE, sf | PPC_MSR_ME | se);
+	cpu->cd.ppc.irq_asserted = 0;
+	CHECK_EQ(cpu->pc, vector);
+	CHECK_EQ(spr[SPR_SRR1], sf | PPC_MSR_ME | PPC_MSR_EE | se);
+	if (unit_n_failed != failed)
+		printf("    ^ %s: trace and mtmsr\n", cpu->name);
+
+	/*  A handler which counts, and returns with rfi. This runs longer than
+	    the emulator executes instructions at once. The loop is traced, and
+	    li and mtctr before it, but not the mtmsr after it.  */
+	for (j = 0; j < (is_601 ? 1 : 2); j++) {
+		failed = unit_n_failed;
+		put(vector, ADDI_R7);
+		put(vector + 4, RFI);
+		put(CODE, 0x38605000);			/*  li r3,0x5000  */
+		put(CODE + 4, 0x7c6903a6);		/*  mtctr r3  */
+		put(CODE + 8, ADDI_R6);
+		put(CODE + 12, NOP);
+		put(CODE + 16, 0x4200fff8);		/*  bdnz CODE+8  */
+		put(CODE + 20, MTMSR_R4);
+		put(CODE + 24, B_SELF);
+		cpu->cd.ppc.gpr[4] = PPC_MSR_ME;
+		cpu->cd.ppc.gpr[6] = cpu->cd.ppc.gpr[7] = 0;
+		run(CODE, sf | PPC_MSR_ME | (j ? be : se));
+		for (n = 0; n < 200000 && (cpu->pc != CODE + 24 ||
+		    cpu->cd.ppc.msr & (se | be)); n++)
+			cpu->run_instr(cpu);
+		CHECK_EQ(cpu->pc, CODE + 24);
+		CHECK_EQ(cpu->cd.ppc.gpr[6], 0x5000);
+		CHECK_EQ(cpu->cd.ppc.gpr[7], j ? 0x5000 : 3 * 0x5000 + 2);
+		if (unit_n_failed != failed)
+			printf("    ^ %s: trace handler, %s\n", cpu->name,
+			    j ? "BE" : "SE");
+	}
+	put(vector, B_SELF);
+
+	/*  The traced instruction can't be fetched:  */
+	if (cpu->is_32bit) {
+		uint32_t isi = strncmp(cpu->name, "PPC603", 6) == 0 ? 0x1000 :
+		    0x400;
+
+		put(CODE, RFI);
+		put(isi, B_SELF);
+		spr[SPR_SRR0] = UNMAPPED;
+		spr[SPR_SRR1] = PPC_MSR_ME | PPC_MSR_IR | se;
+		run(CODE, PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, isi);
+		CHECK_EQ(spr[SPR_SRR0], UNMAPPED);
+		CHECK_EQ(spr[SPR_SRR1] & 0xffff, PPC_MSR_ME | PPC_MSR_IR | se);
+	}
+}
+
+
 static void test_cpu_exceptions(const char *cpu_name)
 {
 	if (!ppc_new_cpu(cpu_name))
@@ -1466,8 +1682,10 @@ static void test_cpu_exceptions(const char *cpu_name)
 	test_privileged();
 
 	test_fp_unavailable();
-	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP)) {
 		test_fp_exceptions();
+		test_trace();
+	}
 
 	if (cpu->is_32bit) {
 		test_relocation(0);

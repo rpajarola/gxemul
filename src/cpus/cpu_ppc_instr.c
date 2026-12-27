@@ -1867,6 +1867,54 @@ X(mtctr) {
 
 
 /*
+ *  trace:  Execute one instruction, and then cause a Trace exception
+ *
+ *  While MSR[SE] or MSR[BE] is set, trace_call is always the next instruction
+ *  call, and the PC is that of the next instruction. So this costs nothing while
+ *  they aren't set. (The PowerPC emulation has no instruction combinations, so
+ *  each translated instruction is a single one.)
+ */
+X(trace);
+static struct ppc_instr_call instr(trace_call) = { instr(trace), { 0, 0, 0 } };
+X(trace)
+{
+	uint64_t trace_bits = ppc_trace_bits(cpu);
+	uint32_t iword;
+
+	/*  This may cause an exception, if there is no translation:  */
+	cpu->cd.ppc.exception_taken = 0;
+	quick_pc_to_pointers(cpu);
+	if (cpu->cd.ppc.exception_taken || !cpu->running)
+		return;
+
+	iword = ppc_iword_at_pc(cpu);
+	ic = cpu->cd.ppc.next_ic ++;
+	ic->f(cpu, ic);
+	if (cpu->cd.ppc.exception_taken || !cpu->running)
+		return;
+
+	/*  Synchronize the PC (unless this was an mtmsr or rfi, which have
+	    already done it):  */
+	if (cpu->cd.ppc.next_ic != &instr(trace_call)) {
+		int low_pc = cpu->cd.ppc.next_ic - cpu->cd.ppc.cur_ic_page;
+
+		cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) <<
+		    PPC_INSTR_ALIGNMENT_SHIFT);
+		cpu->pc = EA(cpu->pc + ((uint64_t)low_pc <<
+		    PPC_INSTR_ALIGNMENT_SHIFT));
+	}
+
+	ppc_trace_exception(cpu, iword, trace_bits);
+	if (cpu->cd.ppc.exception_taken)
+		return;
+	if (ppc_trace_bits(cpu) != 0)
+		cpu->cd.ppc.next_ic = &instr(trace_call);
+	else
+		quick_pc_to_pointers(cpu);
+}
+
+
+/*
  *  rfi[d]:  Return from Interrupt
  *
  *  rfi is optional on a 64-bit CPU, where it is a part of the "64-bit bridge"
@@ -1896,7 +1944,11 @@ static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask)
 
 	cpu->pc = EA(cpu->cd.ppc.spr[SPR_SRR0]) &
 	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
-	if (!ppc_fp_msr_changed(cpu, old_msr))
+	if (ppc_fp_msr_changed(cpu, old_msr))
+		return;
+	if (ppc_trace_bits(cpu) != 0)
+		cpu->cd.ppc.next_ic = &instr(trace_call);
+	else
 		quick_pc_to_pointers(cpu);
 }
 X(rfi)
@@ -1952,6 +2004,7 @@ X(mtmsr)
 {
 	MODE_uint_t old_pc;
 	uint64_t x = reg(ic->arg[0]), old_msr = cpu->cd.ppc.msr;
+	int tracing;
 
 	CHECK_PRIVILEGE;
 
@@ -1965,15 +2018,24 @@ X(mtmsr)
 		x = (y & 0xffffffff00000000ULL) | (x & 0xffffffffULL);
 	}
 
-	reg_access_msr(cpu, &x, 1, 1);
+	/*  If this mtmsr is traced, then that comes before an interrupt.
+	    (6.1.5.)  */
+	tracing = x & ppc_trace_bits(cpu) & PPC_MSR_SE;
+
+	reg_access_msr(cpu, &x, 1, !tracing);
 
 	/*
 	 *  Super-ugly hack:  If the pc wasn't changed (i.e. if there was no
 	 *  exception while accessing the msr), then we _decrease_ the PC by 4
 	 *  again. This is because the next ic could be an end_of_page.
 	 */
-	if ((MODE_uint_t)cpu->pc == old_pc && !ppc_fp_msr_changed(cpu, old_msr))
-		cpu->pc -= 4;
+	if ((MODE_uint_t)cpu->pc == old_pc &&
+	    !ppc_fp_msr_changed(cpu, old_msr)) {
+		if (ppc_trace_bits(cpu) != 0)
+			cpu->cd.ppc.next_ic = &instr(trace_call);
+		else
+			cpu->pc -= 4;
+	}
 }
 
 

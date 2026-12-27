@@ -59,6 +59,8 @@ void ppc32_pc_to_pointers(struct cpu *);
 
 void ppc_irq_interrupt_assert(struct interrupt *interrupt);
 void ppc_irq_interrupt_deassert(struct interrupt *interrupt);
+static int ppc_run_or_trace(struct cpu *cpu);
+static int ppc32_run_or_trace(struct cpu *cpu);
 
 
 /*
@@ -120,14 +122,14 @@ int ppc_cpu_new(struct cpu *cpu, struct memory *mem, struct machine *machine,
 	cpu->is_32bit = (cpu->cd.ppc.bits == 32)? 1 : 0;
 
 	if (cpu->is_32bit) {
-		cpu->run_instr = ppc32_run_instr;
+		cpu->run_instr = ppc32_run_or_trace;
 		cpu->update_translation_table = ppc32_update_translation_table;
 		cpu->invalidate_translation_caches =
 		    ppc32_invalidate_translation_caches;
 		cpu->invalidate_code_translation =
 		    ppc32_invalidate_code_translation;
 	} else {
-		cpu->run_instr = ppc_run_instr;
+		cpu->run_instr = ppc_run_or_trace;
 		cpu->update_translation_table = ppc_update_translation_table;
 		cpu->invalidate_translation_caches =
 		    ppc_invalidate_translation_caches;
@@ -299,6 +301,77 @@ static void switch_tgpr(struct cpu *cpu, uint64_t old_msr)
 
 
 /*
+ *  ppc_trace_bits():
+ *
+ *  Returns the bits of the MSR which are set and which turn on the Trace
+ *  exception: SE for all instructions, and BE for branches. The 601 doesn't have
+ *  BE. (PowerPC 601 User's Manual, 2.3.1.) The 405 has other bits there, and
+ *  debug events instead.
+ *
+ *  The Trace exception is optional. XXX guess: all other CPUs have it.
+ */
+static uint64_t ppc_trace_bits(struct cpu *cpu)
+{
+	int flags = cpu->cd.ppc.cpu_type.flags;
+
+	if (flags & PPC_NOFP)
+		return 0;
+	return cpu->cd.ppc.msr & (flags & PPC_601 ? PPC_MSR_SE :
+	    PPC_MSR_SE | PPC_MSR_BE);
+}
+
+
+/*
+ *  ppc_trace_exception():
+ *
+ *  Called with the PC at the next instruction, after iword has been executed with
+ *  these trace bits set, without causing an exception. This causes the Trace
+ *  exception, if there should be one.
+ *
+ *  rfi isn't traced. If an mtmsr clears SE, then this ends immediately. (PowerPC
+ *  Programming Environments Manual, 6.4.11 in the 32-bit and 6.4.13 in the 64-bit
+ *  edition; 601 manual, 5.4.12. XXX guess: the latter is so on the others too.)
+ *
+ *  The 603e and the 750 don't trace isync either. (4.5.11 in the manuals of both.
+ *  XXX guess: the 603 doesn't, and the others do, as the architecture says.)
+ */
+static void ppc_trace_exception(struct cpu *cpu, uint32_t iword,
+	uint64_t trace_bits)
+{
+	int main_opcode = iword >> 26, xo = (iword >> 1) & 1023;
+	int pvr = cpu->cd.ppc.cpu_type.pvr >> 16;
+	int branch = main_opcode == PPC_HI6_B || main_opcode == PPC_HI6_BC ||
+	    (main_opcode == PPC_HI6_19 && (xo == PPC_19_BCLR ||
+	    xo == PPC_19_BCCTR));
+
+	trace_bits &= ppc_trace_bits(cpu);
+	if (!(trace_bits & PPC_MSR_SE) && !(trace_bits & PPC_MSR_BE && branch))
+		return;
+
+	if (main_opcode == PPC_HI6_19 && (xo == PPC_19_RFI || xo == PPC_19_RFID
+	    || (xo == PPC_19_ISYNC && (pvr == 8 ||
+	    cpu->cd.ppc.cpu_type.flags & PPC_603))))
+		return;
+
+	ppc_exception(cpu, cpu->cd.ppc.cpu_type.flags & PPC_601 ?
+	    PPC_EXCEPTION_TRACE_601 : PPC_EXCEPTION_TRACE);
+}
+
+
+/*  The instruction word at the PC, or 0 if it can't be read:  */
+static uint32_t ppc_iword_at_pc(struct cpu *cpu)
+{
+	unsigned char buf[4];
+
+	if (cpu->memory_rw(cpu, cpu->mem, cpu->pc, buf, sizeof(buf), MEM_READ,
+	    CACHE_INSTRUCTION | NO_EXCEPTIONS) != MEMORY_ACCESS_OK)
+		return 0;
+	return ((uint32_t)buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) |
+	    buf[3];
+}
+
+
+/*
  *  reg_access_msr():
  */
 void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
@@ -384,6 +457,8 @@ void ppc_exception(struct cpu *cpu, int exception_nr)
 	    PPC_MSR_FE0 | PPC_MSR_SE | PPC_MSR_BE | PPC_MSR_FE1 | PPC_MSR_IR |
 	    PPC_MSR_DR | PPC_MSR_PMM | PPC_MSR_RI;
 	uint64_t msr_set = cpu->is_32bit ? 0 : PPC_MSR_SF;
+
+	cpu->cd.ppc.exception_taken = 1;
 
 	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
 		/*  405:  */
@@ -1932,3 +2007,75 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 #include "tmp_ppc_tail.c"
 
 
+/*
+ *  run_or_trace():
+ *
+ *  This is cpu->run_instr. While a trace bit is set in the MSR, the instructions
+ *  are executed one at a time, by instr(trace). ("run" ends before that, or
+ *  starts it itself, if a trace bit is set while it runs.)
+ */
+static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
+	void (*trace)(struct cpu *, struct ppc_instr_call *))
+{
+	uint64_t trace_bits = ppc_trace_bits(cpu);
+	uint32_t iword, old;
+	int n = 0;
+
+	if (trace_bits == 0)
+		return run(cpu);
+
+	if (single_step || cpu->machine->instruction_trace ||
+	    cpu->machine->register_dump) {
+		/*  "run" executes only one instruction now:  */
+		iword = ppc_iword_at_pc(cpu);
+		cpu->cd.ppc.exception_taken = 0;
+		n = run(cpu);
+		if (!cpu->cd.ppc.exception_taken && cpu->running)
+			ppc_trace_exception(cpu, iword, trace_bits);
+		return n;
+	}
+
+	/*  Interrupts have priority. "run" starts with them.  */
+	if (cpu->cd.ppc.msr & PPC_MSR_EE && (cpu->cd.ppc.dec_intr_pending ||
+	    cpu->cd.ppc.irq_asserted))
+		return run(cpu);
+
+	/*  SE causes an exception after the first instruction, but with BE, there
+	    may be many until the next branch. Stop early for a device event, like
+	    "run".  */
+	cpu->n_translated_instrs = 0;
+	cpu->dyntrans_chunk = 100;
+	if (cpu->machine->events.n > 0) {
+		int64_t left = (int64_t) (cpu->machine->events.next -
+		    cpu->ninstrs);
+		if (left < cpu->dyntrans_chunk)
+			cpu->dyntrans_chunk = left < 1 ? 1 : left;
+	}
+	do {
+		trace(cpu, NULL);
+		n ++;
+	} while (n < cpu->dyntrans_chunk && cpu->running &&
+	    ppc_trace_bits(cpu) != 0);
+
+	/*  The same as at the end of "run":  */
+	old = cpu->cd.ppc.spr[SPR_DEC];
+	cpu->cd.ppc.spr[SPR_DEC] = (uint32_t) (old - n);
+	if ((old >> 31) == 0 && (cpu->cd.ppc.spr[SPR_DEC] >> 31) == 1 &&
+	    !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC))
+		cpu->cd.ppc.dec_intr_pending = 1;
+	old = cpu->cd.ppc.spr[SPR_TBL];
+	cpu->cd.ppc.spr[SPR_TBL] = (uint32_t) (old + n);
+	if (cpu->cd.ppc.spr[SPR_TBL] < old)
+		cpu->cd.ppc.spr[SPR_TBU] ++;
+	cpu->ninstrs += n;
+	cpu->n_translated_instrs = 0;
+	return n;
+}
+static int ppc_run_or_trace(struct cpu *cpu)
+{
+	return run_or_trace(cpu, ppc_run_instr, ppc_instr_trace);
+}
+static int ppc32_run_or_trace(struct cpu *cpu)
+{
+	return run_or_trace(cpu, ppc32_run_instr, ppc32_instr_trace);
+}
