@@ -2707,7 +2707,9 @@ X(ll)
 	cpu->cd.mips.rmw = 1;
 	cpu->cd.mips.rmw_addr = addr;
 	cpu->cd.mips.rmw_len = sizeof(word);
-	if (cpu->cd.mips.cpu_type.exc_model != MMU10K)
+	/*  (An R10000 doesn't change the register: VR10000 Series User's
+	    Manual, p. 231.)  */
+	if (cpu->cd.mips.cpu_type.mmu_model != MMU10K)
 		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] =
 		    (addr >> 4) & 0xffffffffULL;
 
@@ -2745,7 +2747,7 @@ X(lld)
 	cpu->cd.mips.rmw = 1;
 	cpu->cd.mips.rmw_addr = addr;
 	cpu->cd.mips.rmw_len = sizeof(word);
-	if (cpu->cd.mips.cpu_type.exc_model != MMU10K)
+	if (cpu->cd.mips.cpu_type.mmu_model != MMU10K)
 		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] =
 		    (addr >> 4) & 0xffffffffULL;
 

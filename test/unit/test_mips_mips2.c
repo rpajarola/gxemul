@@ -2051,6 +2051,29 @@ static void test_cop0_usable(void)
 }
 
 
+/*
+ *  ll and lld write the address to LLAddr (R4000, p. 93), but not on the R10000,
+ *  where it is a scratch register (VR10000 Series User's Manual, p. 231).
+ */
+static void test_lladdr(void)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t addr = KSEG0 + 0x30000;
+
+	if (!cpu_in(" R4400 R10000 "))
+		return;
+
+	cpu->cd.mips.gpr[RS] = addr;
+	cop0[COP0_LLADDR] = 0x1234;
+	test_exception("ll", 0xc0850000, CODE, 0, 0, -1);
+	CHECK_EQ(cop0[COP0_LLADDR] != 0x1234, !cpu_in(" R10000 "));
+
+	cop0[COP0_LLADDR] = 0x1234;
+	test_exception("lld", 0xd0850000, CODE, 0, 0, -1);
+	CHECK_EQ(cop0[COP0_LLADDR] != 0x1234, !cpu_in(" R10000 "));
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -2095,6 +2118,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_divide_overflow();
 	test_moves_to_zero();
 	test_ll_sc();
+	test_lladdr();
 	test_mult_rd();
 	test_64bit_only();
 	test_dmfc0();
