@@ -3,6 +3,7 @@
  *  (src/cpus/cpu_mips_instr.c and cpu_mips_coproc.c):
  *
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
+ *  o)  Register traps, sync, movz, and movn, which not all CPUs have.
  *  o)  Reserved and unimplemented SPECIAL and REGIMM instructions.
  *  o)  round, trunc, ceil, and floor, to .w and .l, and cvt.l.
  *  o)  Reserved and unimplemented COP1 instructions.
@@ -153,6 +154,16 @@ static void test_exceptions(const char *name, uint32_t iword, int exccode)
 }
 
 
+/*  Returns true if the CPU is in the list, which has spaces around names.  */
+static int cpu_in(const char *cpus)
+{
+	char name[32];
+
+	snprintf(name, sizeof(name), " %s ", cpu->cd.mips.cpu_type.name);
+	return strstr(cpus, name) != NULL;
+}
+
+
 /*  The immediate traps (ISA, table A-18, and table A-38 for the encoding):  */
 #define	TGEI		8
 #define	TGEIU		9
@@ -246,6 +257,45 @@ static void test_stop(const char *name, uint32_t iword, uint32_t status)
 
 
 /*
+ *  Instructions that were added after MIPS I (ISA, table A-41): the traps and
+ *  sync in MIPS II, movz and movn in MIPS IV. Some CPUs have a few of them,
+ *  though they are of a lower level.
+ */
+static void test_added_instructions(void)
+{
+	static const char *traps[8] = {
+	    "tge", "tgeu", "tlt", "tltu", "teq", NULL, "tne", NULL };
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int has_movz = level >= 4 || cpu_in(" R5900 TX7901 ");
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int i;
+
+	/*  With two equal registers; tge, tgeu, and teq trap:  */
+	for (i = 0; i < 8; i++)
+		if (traps[i] != NULL)
+			test_exceptions(traps[i], (RS << 21) | (RS << 16) |
+			    0x30 | i, level < 2 ? EXCEPTION_RI :
+			    i < 2 || i == 4 ? EXCEPTION_TR : -1);
+
+	test_exceptions("sync", 0x0000000f,
+	    level >= 2 || cpu_in(" TX3920 ") ? -1 : EXCEPTION_RI);
+
+	/*  movz and movn, $5,rs,$0; and movn $0:  */
+	gpr[RS] = 42;
+	gpr[5] = 1;
+	test_exceptions("movz", (RS << 21) | (5 << 11) | 0x0a,
+	    has_movz ? -1 : EXCEPTION_RI);
+	CHECK_EQ(regval(gpr[5]), has_movz ? 42 : 1);
+	gpr[5] = 1;
+	test_exceptions("movn", (RS << 21) | (5 << 11) | 0x0b,
+	    has_movz ? -1 : EXCEPTION_RI);
+	CHECK_EQ(regval(gpr[5]), 1);
+	test_exceptions("movn", (RS << 21) | 0x0b,
+	    has_movz ? -1 : EXCEPTION_RI);
+}
+
+
+/*
  *  Instructions of the SPECIAL and REGIMM classes that the emulator doesn't
  *  implement: they are a Reserved Instruction exception (R4000, p. 139) except
  *  on the CPUs that have them. SPECIAL is 0..0x3f here, and REGIMM 0x40 + rt.
@@ -277,16 +327,6 @@ static const struct {
 	{ REGIMM(0x17), "" }, { REGIMM(0x1a), "" }, { REGIMM(0x1b), "" },
 	{ REGIMM(0x1d), "" }, { REGIMM(0x1e), "" },
 };
-
-
-/*  Returns true if the CPU is in the list, which has spaces around names.  */
-static int cpu_in(const char *cpus)
-{
-	char name[32];
-
-	snprintf(name, sizeof(name), " %s ", cpu->cd.mips.cpu_type.name);
-	return strstr(cpus, name) != NULL;
-}
 
 
 static void test_unimplemented(void)
@@ -824,6 +864,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	put_loop(KSEG0 + 0x180);
 
 	test_immediate_traps();
+	test_added_instructions();
 	test_unimplemented();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
 		return;

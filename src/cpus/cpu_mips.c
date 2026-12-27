@@ -1951,10 +1951,11 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *	TX79 Core Architecture User's Manual, p. A-141, A-142, D-40, D-41.
  *	EE Core Instruction Set Manual, p. 397, 398, 406, 407 (R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
+ *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
  *
- *  XXX guess: the CPUs without a manual here (R4650, RM5200, RM7000, ...)
- *  add nothing to these classes.  In doubt (MIPS-3D on the SR7100), this
- *  returns 1.
+ *  XXX guess: the Allegrex has movz and movn (from memory; no manual), and the
+ *  other CPUs without a manual here (RM5200, RM7000, ...) add nothing to these
+ *  classes.  In doubt (MIPS-3D on the SR7100), this returns 1.
  */
 int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 {
@@ -1963,6 +1964,7 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	int release2 = level >= 32 && type->isa_revision >= 2;
 	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
 	int is_tx39 = type->rev == MIPS_TX3900 && level == 1;  /*  not R4650  */
+	int is_allegrex = type->rev == 0 && level == 2;
 
 	switch (iword >> 26) {
 
@@ -1970,11 +1972,20 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 		switch (iword & 0x3f) {
 		case 0x01:		/*  movf, movt  */
 			return level >= 4;
+		case SPECIAL_MOVZ:
+		case SPECIAL_MOVN:
+			return level >= 4 || is_r5900 || is_allegrex;
 		case 0x0e:		/*  sdbbp  */
 			return is_tx39;
 		case SPECIAL_MFSA:	/*  or madd16, macc  */
 		case SPECIAL_MTSA:	/*  or dmadd16, dmacc  */
 			return is_r5900 || type->rev == MIPS_R4100;
+		case SPECIAL_SYNC:
+			return level >= 2 || is_tx39;
+		case SPECIAL_TGE:	case SPECIAL_TGEU:
+		case SPECIAL_TLT:	case SPECIAL_TLTU:
+		case SPECIAL_TEQ:	case SPECIAL_TNE:
+			return level >= 2;
 		case 0x05: case 0x15: case 0x35: case 0x37:
 		case 0x39: case 0x3d:
 			return 0;
