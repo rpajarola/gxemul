@@ -274,7 +274,14 @@ Everything below is in `media/` (not in git).
     - ISDN: a register-level 79C30A model. Each indirect register has
       its size from the data sheet, and DR wraps to its first byte after
       the last one (the register test writes LPR, 0xa2, and reads it
-      back without loading CR again).
+      back without loading CR again). MAP analog loopback (Ba to Bb or
+      Bc), the D channel data link controller far enough for the LIU
+      loopback test (TAR, FRAR/SRAR, DSR1/DSR2/DER, receive FIFO, IR and
+      the chip's INT on SIR<13>), and IOCTL ISDN DMA: one longword each
+      way per 16K-instruction tick (a 125 us frame) between memory and
+      the serial port channels Bd/Be/Bf, page-end next pointer loads
+      (SIR<22>/<21>) and overrun (SIR<20>) when no next pointer was
+      written. ISDN self-test: OK.
     - SCC: OK. IOCTL SCC DMA (comm port and printer port, transmit and
       receive, as on the 3MIN's IOASIC but with 34-bit pointers). Needed
       in dev_scc: a reset discards the receive FIFO, a disabled receiver
@@ -459,7 +466,7 @@ Everything below is in `media/` (not in git).
       offsets; the vector in memory holds the cells' addresses), and
       the PCBs (state at 0x6c), UCBs (status at 0x88, current IRP at
       0x78) and the timer queue can be read with the control socket.
-  - TODO: FEPROM programming, ISDN DMA, the LANCE reset and DMA
+  - TODO: FEPROM programming, ISDN audio, the LANCE reset and DMA
     enable bits in SSR, the real serial ROM version, the HX option ROM's self-test
     (TC0 ?? 300 with the fake ROM), mouse input under X.
 

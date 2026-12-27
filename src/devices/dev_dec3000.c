@@ -98,15 +98,26 @@
 #define	IOCTL_COMM_RX		(0x040 >> 4)
 #define	IOCTL_PRT_TX		(0x050 >> 4)
 #define	IOCTL_PRT_RX		(0x060 >> 4)
+#define	IOCTL_ISDN_TX		(0x080 >> 4)	/*  ISDN DMA pointers  */
+#define	IOCTL_ISDN_TX_NEXT	(0x090 >> 4)
+#define	IOCTL_ISDN_RX		(0x0a0 >> 4)
+#define	IOCTL_ISDN_RX_NEXT	(0x0b0 >> 4)
 #define	IOCTL_SSR		(0x100 >> 4)
 #define	IOCTL_SIR		(0x110 >> 4)
 #define	IOCTL_SIMR		(0x120 >> 4)
 #define	IOCTL_SAR		(0x130 >> 4)
+#define	IOCTL_ISDN_TX_DATA	(0x140 >> 4)
+#define	IOCTL_ISDN_RX_DATA	(0x150 >> 4)
 #define	N_IOCTL_REGS		32
 
 #define	SSR_ROM_SINGLE		(1 << 26)
 #define	SSR_ROM_SELECT		(1 << 9)	/*  TODO: and <7>?  */
 #define	SSR_LANCE_DMA		(1 << 16)
+#define	SSR_ISDN_TX_DMA		(1 << 20)
+#define	SSR_ISDN_RX_DMA		(1 << 19)
+#define	SIR_ISDN_TX_LOAD	(1 << 22)
+#define	SIR_ISDN_RX_LOAD	(1 << 21)
+#define	SIR_ISDN_OVERRUN	(1 << 20)
 #define	SIR_ALT_CONSOLE		(1 << 3)
 #define	SIR_ISDN		13		/*  79C30A INT  */
 
@@ -161,6 +172,8 @@ struct dec3000_data {
 	/*  IOCTL:  */
 	uint32_t		ioctl_reg[N_IOCTL_REGS];
 	uint32_t		sir_dev;	/*  SIR<15:0>, from devices  */
+	int			isdn_next_valid[2];	/*  TX, RX  */
+	int			isdn_dma_wait[2];
 	unsigned char		esar[32];
 	void			*scc[2];
 	struct cpu		*cpu;		/*  for DMA  */
@@ -441,6 +454,8 @@ static void scc_dma(struct dec3000_data *d, int rx_max)
 }
 
 
+static void isdn_dma_frame(struct dec3000_data *d);
+
 DEVICE_TICK(dec3000)
 {
 	struct dec3000_data *d = (struct dec3000_data *) extra;
@@ -448,6 +463,10 @@ DEVICE_TICK(dec3000)
 	if (d->ioctl_reg[IOCTL_SSR] & (scc_dma_bits[0].rx_en |
 	    scc_dma_bits[1].rx_en))
 		scc_dma(d, 1);
+
+	/*  One 125 us ISDN frame per tick (16K instructions).  */
+	if (d->ioctl_reg[IOCTL_SSR] & (SSR_ISDN_TX_DMA | SSR_ISDN_RX_DMA))
+		isdn_dma_frame(d);
 }
 
 
@@ -500,6 +519,16 @@ static void ioctl_regs_access(struct dec3000_data *d, uint32_t off,
 		d->ioctl_reg[IOCTL_SIR] &= *val | 0xffff;
 		break;
 	case IOCTL_SAR:
+		break;
+	case IOCTL_ISDN_TX_NEXT:
+	case IOCTL_ISDN_RX_NEXT:
+		d->ioctl_reg[r] = *val;
+		d->isdn_next_valid[r == IOCTL_ISDN_RX_NEXT] = 1;
+		break;
+	case IOCTL_ISDN_TX:
+	case IOCTL_ISDN_RX:
+		d->ioctl_reg[r] = *val;
+		d->isdn_dma_wait[r == IOCTL_ISDN_RX] = 0;
 		break;
 	default:
 		d->ioctl_reg[r] = *val;
@@ -799,6 +828,113 @@ static void isdn_init_written(struct dec3000_data *d)
 	d->isdn_dtx_n = d->isdn_drx_n = d->isdn_drx_end = 0;
 	d->isdn_dsr1 = d->isdn_dsr2 = d->isdn_der = 0;
 	d->isdn_ir = 0;
+}
+
+
+/*
+ *  What the MUX sends out on serial port channel chan (6 Bd, 7 Be, 8 Bf),
+ *  given the bytes in[] that came in on Bd, Be and Bf. A channel gets
+ *  its data from the highest MCR that names it (MCR3 first); a channel
+ *  named in both halves of an MCR is looped back. Only connections
+ *  between serial port channels are modelled: others send ff (idle).
+ */
+static uint8_t isdn_sp_out(struct dec3000_data *d, int chan,
+	const uint8_t *in)
+{
+	int i, src;
+
+	if (!(d->isdn_ind[0x21][0] & 3))
+		return 0xff;
+	for (i = 0x43; i >= 0x41; i--) {
+		int p1 = d->isdn_ind[i][0] >> 4, p2 = d->isdn_ind[i][0] & 15;
+		if (p1 == chan)
+			src = p2;
+		else if (p2 == chan)
+			src = p1;
+		else
+			continue;
+		return (src >= 6 && src <= 8)? in[src - 6] : 0xff;
+	}
+	return 0xff;
+}
+
+/*
+ *  ISDN DMA in the IOCTL: the 79C30A's serial port (Bd, Be, Bf) to and
+ *  from memory, one longword each way per 125 us frame, Bd in <23:16>,
+ *  Be in <15:8>, Bf in <7:0>. Each direction (SSR<20> transmit, SSR<19>
+ *  receive) has a pointer and a next pointer. At the end of a 4 KB page
+ *  the next pointer is loaded and SIR<22> (transmit) or SIR<21> (receive)
+ *  is set, asking for a new next pointer. If none was written since the
+ *  last load, SIR<20> (overrun) is set and that direction waits, losing
+ *  frames, until software writes its pointer or next pointer.
+ */
+static int isdn_dma_step(struct dec3000_data *d, int rx)
+{
+	uint32_t *ptr = &d->ioctl_reg[rx? IOCTL_ISDN_RX : IOCTL_ISDN_TX];
+	uint32_t next = d->ioctl_reg[rx? IOCTL_ISDN_RX_NEXT :
+	    IOCTL_ISDN_TX_NEXT];
+	uint32_t load = rx? SIR_ISDN_RX_LOAD : SIR_ISDN_TX_LOAD;
+
+	if (!d->isdn_dma_wait[rx])
+		return 1;
+	if (!d->isdn_next_valid[rx])
+		return 0;
+	*ptr = next;
+	d->isdn_next_valid[rx] = 0;
+	d->isdn_dma_wait[rx] = 0;
+	d->ioctl_reg[IOCTL_SIR] |= load;
+	return 1;
+}
+
+static void isdn_dma_advance(struct dec3000_data *d, int rx)
+{
+	uint32_t *ptr = &d->ioctl_reg[rx? IOCTL_ISDN_RX : IOCTL_ISDN_TX];
+	uint64_t addr = dma_ptr_to_addr(*ptr) + 4;
+
+	*ptr = dma_addr_to_ptr(addr);
+	if ((addr & 0xfff) != 0)
+		return;
+	d->isdn_dma_wait[rx] = 1;
+	if (!isdn_dma_step(d, rx))
+		d->ioctl_reg[IOCTL_SIR] |= SIR_ISDN_OVERRUN;
+}
+
+static void isdn_dma_frame(struct dec3000_data *d)
+{
+	uint32_t ssr = d->ioctl_reg[IOCTL_SSR], w;
+	unsigned char word[4];
+	uint8_t in[3];
+	int i;
+
+	if (d->cpu == NULL)
+		return;
+
+	if ((ssr & SSR_ISDN_TX_DMA) && isdn_dma_step(d, 0)) {
+		d->cpu->memory_rw(d->cpu, d->cpu->mem,
+		    dma_ptr_to_addr(d->ioctl_reg[IOCTL_ISDN_TX]), word,
+		    sizeof(word), MEM_READ, NO_EXCEPTIONS | PHYSICAL);
+		d->ioctl_reg[IOCTL_ISDN_TX_DATA] = word[0] | (word[1] << 8) |
+		    (word[2] << 16) | ((uint32_t)word[3] << 24);
+		isdn_dma_advance(d, 0);
+	}
+
+	w = d->ioctl_reg[IOCTL_ISDN_TX_DATA];
+	for (i = 0; i < 3; i++)
+		in[i] = w >> (16 - 8 * i);
+	w = 0;
+	for (i = 0; i < 3; i++)
+		w |= isdn_sp_out(d, 6 + i, in) << (16 - 8 * i);
+	d->ioctl_reg[IOCTL_ISDN_RX_DATA] = w;
+
+	if ((ssr & SSR_ISDN_RX_DMA) && isdn_dma_step(d, 1)) {
+		word[0] = w; word[1] = w >> 8; word[2] = w >> 16; word[3] = 0;
+		d->cpu->memory_rw(d->cpu, d->cpu->mem,
+		    dma_ptr_to_addr(d->ioctl_reg[IOCTL_ISDN_RX]), word,
+		    sizeof(word), MEM_WRITE, NO_EXCEPTIONS | PHYSICAL);
+		isdn_dma_advance(d, 1);
+	}
+
+	update_ioctl_irq(d);
 }
 
 
