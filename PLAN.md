@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.26–X.30 and X.32 can run at any time
-(X.30 after X.26, which changes the same file, and X.32 after X.29).
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.26, X.27, X.30 and X.32–X.34 can run
+at any time (X.30 after X.26, and X.34 after X.27, which change the same files).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -794,6 +794,8 @@ the assets.*
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ### X.28 — M88K: r0 as destination, and other exceptions (after X.24)
+*Done (PR #60). SXIP is still a guess if an interrupt comes right after a taken branch.
+What it found is in X.33.*
 - **Scope:** found while doing X.15, X.19 and X.24, in `src/cpus/cpu_m88k*.c`. Check
   each one in the manuals first. The first four are confirmed with a test:
   1. `xcr r0,rS,crN` overwrites r0, which must always be zero. (`ldcr`, `fldcr` and
@@ -821,6 +823,7 @@ the assets.*
   with `-C 88100` and `-C 88110`; the three MVME187 guests pass.
 
 ### X.29 — Jensen: spurious interrupts (after X.22)
+*Done (PR #59). Both were real bugs. What it found is in X.32.*
 - **Scope:** found while doing X.22, only read in the code (`jensen_inta_access()` in
   `src/devices/dev_jensen.c`), so confirm it first:
   - With no active request, it returns vector 7 instead of the first PIC's base + 7
@@ -883,6 +886,49 @@ the assets.*
   with the normal and the sanitizer build; `test/boot.sh --all` passes, with
   `jensen-nt-3.1` three times. List the machines that use the shared code and have no
   boot test.
+
+### X.33 — M88K: exceptions of the MC88110, and remaining bugs (after X.28)
+- **Scope:** found while doing X.28, only read in the code (`src/cpus/cpu_m88k*.c`), so
+  confirm each one in the manuals and with a test first. In this order:
+  1. `ld.d` and `st.d` with r31 (the pair r31/r0) stop the emulator.
+  2. `fcmpu` of the MC88110 may run as `fcmp`.
+  3. MC88100: `fstcr` and `fxcr` can write fcr1 to fcr8, which are read-only (manual,
+     pages 3-59 and 3-61).
+  4. MC88110: access to fcr1 to fcr61 in supervisor mode should be a floating point
+     unimplemented exception (7.5.4.1). `xmem` with an immediate index is accepted, but
+     isn't in its manual (page 10-90).
+  5. MC88110: exceptions and `rte` use the shadow pointers of the MC88100. The real one
+     has EXIP, with a delay slot bit, and ENIP (7.3.2 to 7.3.4).
+  6. MC88100: `rte` ignores the E bits of SNIP and SFIP (6.7.2).
+- **Not in this job:** the exact SXIP of an interrupt after a taken branch, which needs a
+  change in `src/cpus/cpu_dyntrans.c`.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `src/include/cpu_m88k.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k`
+  with `-C 88100` and `-C 88110`; the three MVME187 guests pass.
+
+### X.34 — MIPS: more CPU bugs (after X.27)
+- **Scope:** found while doing X.27, in `src/cpus/cpu_mips*.c`; most of them only read in
+  the code, so confirm each one in the manuals and with a test first. In this order:
+  1. `sc $0` writes its success flag to `$0` (confirmed), and so may `scd`. `ll` and
+     `lld` with `$0` stop the emulator. Unaligned `ll` and `sc` don't cause an exception.
+  2. `mult` with a nonzero rd on CPUs other than the R5900 runs as a plain `mult`; this
+     includes the multiply-accumulate instructions of the VR5432.
+  3. Instructions that the CPU doesn't have: `ll`, `sc`, `lld`, `scd` on the VR41xx;
+     `dmfc0` and `dmtc0` on the R5900 and TX79; `dext*`, `dsbh` and `dshd` on 32-bit
+     release 2 CPUs; `c.cond` with a nonzero cc before MIPS IV.
+  4. `pref` on the R5900 and TX79 stops the emulator. `dins*` isn't implemented.
+  5. `mfc0`, `dmfc0` and `cfc0` don't check whether coprocessor 0 is usable, and skip the
+     access if the destination is `$0`.
+  6. `exc_model` is compared with `MMU10K`, which is an MMU model.
+- **Not in this job:** the TX79's multimedia instructions, setup of the R6000 and
+  Allegrex, and the Status bit that enables MIPS IV instructions in user mode.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 

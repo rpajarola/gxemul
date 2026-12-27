@@ -35,6 +35,7 @@
     (0 = single, 1 = double precision)  */
 #define	OP(op,t1,t2,td)	(((op) << 11) | ((t1) << 9) | ((t2) << 7) | ((td) << 5))
 #define	FMUL		0x00
+#define	FCVT		0x01
 #define	FLT		0x04
 #define	FADD		0x05
 #define	FSUB		0x06
@@ -43,6 +44,8 @@
 #define	NINT		0x0a
 #define	TRNC		0x0b
 #define	FDIV		0x0e
+#define	HAS_S1(op)	((op) != FCVT && (op) != FLT && (op) != INT && \
+			    (op) != NINT && (op) != TRNC)
 
 #define	RA		2		/*  source 1, or r2:r3  */
 #define	RB		4		/*  source 2, or r4:r5  */
@@ -139,6 +142,26 @@ static const struct test tests_88100[] = {
 	    { 0x3ff80000, 0, 0x7ff80000, 0 }, 0x10 },
 	{ "trnc.ss overflow", OP(TRNC,0,0,0), { 0, 0 }, { 0x7f000000, 0 }, 0x1f,
 	    { 0, 0, 0x7fe00000, 0 }, 0x80 },
+
+	/*  Not an instruction of the MC88100 (table 3-4 and 3-10):  */
+	{ "fcvt.sd", OP(FCVT,0,1,0), { 0, 0 }, D_0_1, 0,
+	    { 0, 0, 0x3fb99999, 0x9999999a }, M88K_FPECR_FUNIMP },
+	{ "fcvt.ds", OP(FCVT,0,0,1), { 0, 0 }, S_0_1, 0,
+	    { 0, 0, 0x07b99999, 0xa0000000 }, M88K_FPECR_FUNIMP },
+
+	/*  Reserved sizes; the upper bit of each isn't in FPPT (6.8.1.8):  */
+	{ "fadd size 2", OP(FADD,2,2,2), S_1_5, S_3, 0,
+	    { 0x07f80000, 0, 0x78080000, 0 }, M88K_FPECR_FUNIMP },
+	{ "fadd size 3", OP(FADD,3,3,3), D_1_5, D_0_1, 0,
+	    { 0x3ff80000, 0, 0x3fb99999, 0x9999999a }, M88K_FPECR_FUNIMP },
+	{ "fmul d size 2", OP(FMUL,0,1,2), S_1_5, D_0_1, 0,
+	    { 0x07f80000, 0, 0x3fb99999, 0x9999999a }, M88K_FPECR_FUNIMP },
+};
+
+/*  Only on the MC88110:  */
+static const struct test tests_88110[] = {
+	{ "fcvt.sd", OP(FCVT,0,1,0), { 0, 0 }, D_0_1, 0, { 0 }, 0 },
+	{ "fcvt.ds", OP(FCVT,0,0,1), { 0, 0 }, S_0_1, 0, { 0 }, 0 },
 };
 
 #define	N(tests)	(sizeof(tests) / sizeof(tests[0]))
@@ -159,8 +182,7 @@ static void run(const struct test *t, int d, uint32_t psr)
 {
 	uint32_t *r = cpu->cd.m88k.r, *cr = cpu->cd.m88k.cr;
 	uint32_t *fcr = cpu->cd.m88k.fcr;
-	int op = t->op >> 11, i;
-	int has_s1 = op != FLT && op != INT && op != NINT && op != TRNC;
+	int i;
 
 	for (i = 0; i < N_M88K_REGS; i++)
 		r[i] = 0x01010101 * (uint32_t) i;
@@ -177,7 +199,7 @@ static void run(const struct test *t, int d, uint32_t psr)
 	fcr[FPCR] = t->fpcr;
 
 	put(CODE, (0x21u << 26) | ((uint32_t) d << 21) |
-	    ((has_s1 ? RA : 0) << 16) | t->op | RB);
+	    ((HAS_S1(t->op >> 11) ? RA : 0) << 16) | t->op | RB);
 	put(CODE + 4, BR_SELF);
 	cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
 	cpu->pc = CODE;
@@ -226,14 +248,14 @@ static void check_fp_registers(const struct test *t, int d, uint32_t cause)
 	int op = t->op >> 11;
 
 	CHECK_EQ(fcr[FPECR], cause);
-	if (op != FLT && op != INT && op != NINT && op != TRNC) {
+	if (HAS_S1(op)) {
 		CHECK_EQ(fcr[1], t->operands[0]);
 		CHECK_EQ(fcr[2], t->operands[1]);
 	}
 	if (op != FLT)
 		CHECK_EQ(fcr[3], t->operands[2]);
 	CHECK_EQ(fcr[4], t->operands[3]);
-	CHECK_EQ(fcr[5], t->op | (uint32_t) d);		/*  6.8.1.8  */
+	CHECK_EQ(fcr[5], (t->op & ~OP(0,2,2,2)) | (uint32_t) d);  /*  6.8.1.8  */
 }
 
 
@@ -288,6 +310,88 @@ static void run_test(const struct test *t)
 
 	if (unit_n_failed != failed)
 		printf("    ^ %s on the %s\n", t->name, cpu->name);
+}
+
+
+/*
+ *  On the MC88110, a double precision operand in an odd-numbered register pair
+ *  causes a floating point unimplemented exception. (MC88110 manual, 2.3.2,
+ *  table 4-5, and 7.5.4.1.) It has none of the registers fcr1 to fcr61 (table
+ *  2-2).
+ *
+ *  The MC88100 has no such exception.
+ */
+static void test_register_pairs(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	op;
+		int		d, s1, s2;
+		int		odd;
+	} pairs[] = {
+		{ "fadd.ddd", OP(FADD,1,1,1), 6, 2, 4, 0 },
+		{ "fadd.ddd odd d", OP(FADD,1,1,1), 7, 2, 4, 1 },
+		{ "fadd.ddd odd s1", OP(FADD,1,1,1), 6, 3, 4, 1 },
+		{ "fadd.ddd odd s2", OP(FADD,1,1,1), 6, 2, 5, 1 },
+		{ "fadd.sss odd", OP(FADD,0,0,0), 7, 3, 5, 0 },
+		{ "fsub.dss odd d", OP(FSUB,0,0,1), 7, 2, 4, 1 },
+		{ "fsub.dss odd s1", OP(FSUB,0,0,1), 6, 3, 4, 0 },
+		{ "fmul.sds odd s1", OP(FMUL,1,0,0), 6, 3, 4, 1 },
+		{ "fmul.sds odd d", OP(FMUL,1,0,0), 7, 2, 5, 0 },
+		{ "fdiv.ssd odd s2", OP(FDIV,0,1,0), 6, 2, 5, 1 },
+
+		/*  The results of these, and the source of flt, are single
+		    registers:  */
+		{ "fcmp.sdd odd d", OP(FCMP,1,1,0), 7, 2, 4, 0 },
+		{ "fcmp.sdd odd s1", OP(FCMP,1,1,0), 6, 3, 4, 1 },
+		{ "int.sd odd d", OP(INT,0,1,0), 7, 0, 4, 0 },
+		{ "int.sd odd s2", OP(INT,0,1,0), 6, 0, 5, 1 },
+		{ "nint.sd odd s2", OP(NINT,0,1,0), 6, 0, 5, 1 },
+		{ "trnc.sd odd s2", OP(TRNC,0,1,0), 6, 0, 5, 1 },
+		{ "flt.ds odd s2", OP(FLT,0,0,1), 6, 0, 5, 0 },
+		{ "flt.ds odd d", OP(FLT,0,0,1), 7, 0, 4, 1 },
+	};
+	uint32_t *r = cpu->cd.m88k.r, *fcr = cpu->cd.m88k.fcr;
+	int is_88110 = cpu->cd.m88k.cpu_type.type == 88110;
+	size_t i;
+	int j;
+
+	for (i = 0; i < N(pairs); i++) {
+		int failed = unit_n_failed;
+
+		/*  Any operands will do; these are normalized numbers.  */
+		for (j = 0; j < N_M88K_REGS; j++)
+			r[j] = j == 0 ? 0 : 0x3f800000 + (uint32_t) j;
+		for (j = 1; j < 9; j++)
+			fcr[j] = 0x100 + j;
+		fcr[FPECR] = 0;
+		fcr[FPCR] = 0;
+		cpu->cd.m88k.cr[M88K_CR_PSR] = PSR;
+		cpu->cd.m88k.cr[M88K_CR_VBR] = VBR;
+
+		put(CODE, (0x21u << 26) | ((uint32_t) pairs[i].d << 21) |
+		    (pairs[i].s1 << 16) | pairs[i].op | pairs[i].s2);
+		put(CODE + 4, BR_SELF);
+		cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
+		cpu->pc = CODE;
+		cpu->delay_slot = 0;
+		cpu->run_instr(cpu);
+
+		if (is_88110 && pairs[i].odd) {
+			check_exception(PSR);
+			CHECK_EQ(fcr[FPECR], M88K_FPECR_FUNIMP);
+			for (j = 1; j < N_M88K_REGS; j++)
+				CHECK_EQ(r[j], 0x3f800000 + (uint32_t) j);
+		} else {
+			CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+			CHECK_EQ(fcr[FPECR], 0);
+		}
+		for (j = 1; j < 9; j++)
+			CHECK_EQ(fcr[j], 0x100 + (uint32_t) j);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s on the %s\n", pairs[i].name, cpu->name);
+	}
 }
 
 
@@ -346,7 +450,11 @@ static void test_cpu(const char *cpu_name)
 	if (cpu->cd.m88k.cpu_type.type == 88100)
 		for (i = 0; i < N(tests_88100); i++)
 			run_test(&tests_88100[i]);
+	else
+		for (i = 0; i < N(tests_88110); i++)
+			run_test(&tests_88110[i]);
 
+	test_register_pairs();
 	test_control_registers();
 }
 

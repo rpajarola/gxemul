@@ -410,6 +410,12 @@ DEVICE_ACCESS(jensen_spare)
  *  82357 ISP uses two cycles:
  *    Cycle 1: captures vector, returns 0xff on data bus
  *    Cycle 2: drives the captured vector
+ *
+ *  If the request is gone at the first cycle (a spurious interrupt), an 8259
+ *  answers with its IR7, but doesn't set the in-service bit for it (Intel
+ *  8259A datasheet, 231468-003, "Interrupt Sequence" and "Edge and Level
+ *  Triggered Modes", pages 7 and 18). If that is the second PIC, the first
+ *  one did have a request, on IR2, so that is in service.
  */
 DEVICE_ACCESS(jensen_inta)
 {
@@ -426,6 +432,7 @@ DEVICE_ACCESS(jensen_inta)
 			struct pic8259_data *pic2 = d->machine->isa_pic_data.pic2;
 			int active1 = pic1->irr & ~pic1->ier;
 
+			vector = pic1->irq_base + 7;
 			if (active1) {
 				for (irq = 0; irq < 8; irq++) {
 					if (active1 & (1 << irq))
@@ -439,8 +446,8 @@ DEVICE_ACCESS(jensen_inta)
 							if (active2 & (1 << irq2))
 								break;
 						}
+						pic2->isr |= (1 << irq2);
 					}
-					pic2->isr |= (1 << irq2);
 					pic1->isr |= (1 << 2);
 					vector = pic2->irq_base + irq2;
 				} else if (irq < 8) {
