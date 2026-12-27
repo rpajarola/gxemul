@@ -26,6 +26,7 @@
 #define	RB		5
 
 #define	SRR1_ILLEGAL	0x00080000	/*  bit 12, or 44 of a 64-bit CPU  */
+#define	SRR1_PRIV	0x00040000	/*  bit 13, or 45  */
 #define	SRR1_TRAP	0x00020000	/*  bit 14, or 46  */
 
 #define	RFI		0x4c000064
@@ -70,7 +71,8 @@ static void test_one(const char *name, uint32_t iword, uint64_t addr,
 			    bit is kept. (405 manual, 5.5.5.)  */
 			CHECK_EQ(spr[SPR_SRR1], msr);
 			CHECK_EQ(spr[SPR_ESR], 0x80000000 |
-			    (cause == SRR1_TRAP ? 0x02000000 : 0x08000000));
+			    (cause == SRR1_TRAP ? 0x02000000 :
+			    cause == SRR1_PRIV ? 0x04000000 : 0x08000000));
 		} else
 			CHECK_EQ(spr[SPR_SRR1], msr | cause);
 		CHECK_EQ(cpu->cd.ppc.msr & (PPC_MSR_EE | PPC_MSR_PR |
@@ -1293,6 +1295,159 @@ static void test_altivec(void)
 }
 
 
+/*
+ *  Supervisor instructions in user mode: a Program exception, whose cause is in
+ *  SRR1[13] (or ESR[PPR] on the 405), and nothing else happens. (6.4.7 and 8.2 in
+ *  the 32-bit edition, 6.4.9 in the 64-bit one; 601 manual, 3.2 and tables 3-40
+ *  and 3-41; 405 manual, tables 2-9 and 5-16.)
+ *
+ *  Those which only other CPUs have are illegal, in user mode too.
+ */
+#define	MFSPR(rt, n)	(0x7c0002a6 | ((rt) << 21) | (((n) & 31) << 16) | \
+			    (((n) >> 5) << 11))
+#define	MTSPR(n, rs)	(MFSPR(rs, n) | 0x100)
+static void test_privileged(void)
+{
+	enum { ALL, BITS32, BITS64, ONLY_603, ONLY_405, NOT_405 };
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		cpus;
+	} ops[] = {
+		{ "mfmsr",	0x7cc000a6, ALL },
+		{ "mtmsr",	0x7cc00124, ALL },
+		{ "rfi",	0x4c000064, ALL },
+		{ "tlbie",	0x7c003264, NOT_405 },
+		{ "tlbsync",	0x7c00046c, ALL },
+		{ "tlbia",	0x7c0002e4, ALL },
+		{ "dcbi",	0x7c0033ac, ALL },
+		{ "mfsr",	0x7cc504a6, BITS32 },
+		{ "mfsrin",	0x7cc03526, BITS32 },
+		{ "mtsr",	0x7cc501a4, BITS32 },
+		{ "mtsrin",	0x7cc031e4, BITS32 },
+		{ "tlbld",	0x7c0037a4, ONLY_603 },
+		{ "tlbli",	0x7c0037e4, ONLY_603 },
+		{ "mtmsrd",	0x7cc00164, BITS64 },
+		{ "mtmsrd, L",	0x7cc10164, BITS64 },
+		{ "rfid",	0x4c000024, BITS64 },
+		{ "slbia",	0x7c0003e4, BITS64 },
+		{ "slbie",	0x7c003364, BITS64 },
+		{ "slbmte",	0x7cc03324, BITS64 },
+		{ "slbmfev",	0x7cc036a6, BITS64 },
+		{ "slbmfee",	0x7cc03726, BITS64 },
+		{ "wrteei",	0x7c008146, ONLY_405 },
+		{ "wrtee",	0x7cc00106, ONLY_405 },
+		{ "rfci",	0x4c000066, ONLY_405 },
+		{ "mfdcr",	0x7cc00286, ONLY_405 },
+		{ "dccci",	0x7c00338c, ONLY_405 },
+		{ "dcread",	0x7cc033cc, ONLY_405 },
+		{ "iccci",	0x7c00378c, ONLY_405 },
+		{ "icread",	0x7c0037cc, ONLY_405 },
+		{ "tlbre",	0x7cc03764, ONLY_405 },
+	};
+	/*  XER, LR, CTR, then the 405's USPRG0 (also VRSAVE elsewhere):  */
+	static const int user_sprs[] = { 1, 8, 9, 256 };
+	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
+	const uint64_t user = sf | PPC_MSR_ME | PPC_MSR_PR;
+	const int is_405 = strcmp(cpu->name, "PPC405GP") == 0;
+	const int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	size_t i;
+	int n, changes, failed;
+
+	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		int c = ops[i].cpus;
+		int has = c == ALL || (c == BITS32 && cpu->is_32bit) ||
+		    (c == BITS64 && !cpu->is_32bit) || (c == ONLY_603 && is_603)
+		    || (c == ONLY_405 && is_405) || (c == NOT_405 && !is_405);
+		uint32_t cr = cpu->cd.ppc.cr;
+
+		/*  The emulator has segment registers, and tlbie, on the 405,
+		    and can't execute mfsr etc. on 64-bit CPUs. Neither is
+		    tested here.  */
+		if (!has && (c == NOT_405 || c == BITS32))
+			continue;
+		if (c == BITS32 && is_405)
+			continue;
+
+		failed = unit_n_failed;
+		cpu->cd.ppc.gpr[6] = 0x12345678;
+		cpu->cd.ppc.sr[5] = 0x55;
+		cpu->cd.ppc.sr[1] = 0x11;
+		test_one(ops[i].name, ops[i].iword, CODE, user,
+		    has ? SRR1_PRIV : SRR1_ILLEGAL);
+		test_one(ops[i].name, ops[i].iword, CODE + 0xffc,
+		    user | PPC_MSR_EE | PPC_MSR_FP | PPC_MSR_RI,
+		    has ? SRR1_PRIV : SRR1_ILLEGAL);
+		CHECK_EQ(cpu->cd.ppc.gpr[6], 0x12345678);
+		CHECK_EQ(cpu->cd.ppc.sr[5], 0x55);
+		CHECK_EQ(cpu->cd.ppc.sr[1], 0x11);
+		CHECK_EQ(cpu->cd.ppc.cr, cr);
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->name, ops[i].name);
+	}
+	cpu->cd.ppc.sr[5] = cpu->cd.ppc.sr[1] = 0;
+
+	/*  mfspr and mtspr: the highest bit of the first half of the field, as it
+	    is in the instruction, tells which registers are supervisor ones, even
+	    if they don't exist.  */
+	failed = unit_n_failed;
+	for (n = 0; n < 1024 && unit_n_failed == failed; n++) {
+		uint64_t old = spr[n];
+
+		if (!(n & 16))
+			continue;
+		cpu->cd.ppc.gpr[6] = 0x12345678;
+		test_one("mfspr", MFSPR(6, n), CODE, user, SRR1_PRIV);
+		CHECK_EQ(cpu->cd.ppc.gpr[6], 0x12345678);
+
+		/*  These are changed by the exception, or by the time:  */
+		changes = n == SPR_SRR0 || n == SPR_SRR1 || n == SPR_ESR ||
+		    n == SPR_DEC || n == SPR_TBL;
+		if (!changes && n != SPR_EVPR)
+			spr[n] = 0x5678;
+		cpu->cd.ppc.gpr[6] = ~spr[n];
+		test_one("mtspr", MTSPR(n, 6), CODE, user, SRR1_PRIV);
+		if (!changes)
+			CHECK_EQ(spr[n], n == SPR_EVPR ? old : 0x5678);
+		spr[n] = old;
+		if (unit_n_failed != failed)
+			printf("    ^ %s: SPR %i\n", cpu->name, n);
+	}
+	if (is_405)
+		return;
+
+	/*  The time base is written with other numbers than those for mftb, except
+	    on the 750, which also has these (MPC750 manual, table 2-48):  */
+	test_one("mtspr 268", MTSPR(268, 6), CODE, user, SRR1_PRIV);
+	test_one("mtspr 269", MTSPR(269, 6), CODE, user, SRR1_PRIV);
+	test_one("mftb", 0x7ccc42e6, CODE, user, 0);
+	test_one("mftbu", 0x7ccd42e6, CODE, user, 0);
+
+	for (i = 0; i < sizeof(user_sprs) / sizeof(user_sprs[0]); i++) {
+		cpu->cd.ppc.gpr[6] = 0x12340 + 4 * i;
+		test_one("mtspr", MTSPR(user_sprs[i], 6), CODE, user, 0);
+		test_one("mfspr", MFSPR(7, user_sprs[i]), CODE, user, 0);
+		CHECK_EQ(cpu->cd.ppc.gpr[7], 0x12340 + 4 * i);
+	}
+	spr[SPR_XER] = 0;
+
+	/*  The same instruction, first in supervisor mode, and then in user mode,
+	    without translating it again: mfmsr r6; mtmsr r7; b CODE  */
+	put(CODE, 0x7cc000a6);
+	put(CODE + 4, 0x7ce00124);
+	put(CODE + 8, 0x4bfffff8);
+	put(0x700, B_SELF);
+	cpu->cd.ppc.gpr[6] = 0;
+	cpu->cd.ppc.gpr[7] = PPC_MSR_ME | PPC_MSR_PR;
+	run(CODE, sf | PPC_MSR_ME);
+	CHECK_EQ(cpu->pc, 0x700);
+	CHECK_EQ(spr[SPR_SRR0], CODE);
+	CHECK_EQ(spr[SPR_SRR1], user | SRR1_PRIV);
+	CHECK_EQ(cpu->cd.ppc.gpr[6], sf | PPC_MSR_ME);
+}
+
+
 static void test_cpu_exceptions(const char *cpu_name)
 {
 	if (!ppc_new_cpu(cpu_name))
@@ -1308,6 +1463,7 @@ static void test_cpu_exceptions(const char *cpu_name)
 		test_603_tlb();
 	if (cpu->cd.ppc.cpu_type.altivec)
 		test_altivec();
+	test_privileged();
 
 	test_fp_unavailable();
 	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))

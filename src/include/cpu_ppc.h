@@ -248,6 +248,7 @@ struct ppc_cpu {
 /*  SRR1 bits which tell the cause of a Program exception:  */
 #define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
 #define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */
+#define	PPC_SRR1_PRG_PRIV	(1 << 18)	/*  Privileged instruction  */
 #define	PPC_SRR1_PRG_TRAP	(1 << 17)	/*  Trap instruction  */
 #define	PPC_SRR1_PRG_NEXT	(1 << 16)	/*  SRR0 is a later instruction  */
 
@@ -261,6 +262,10 @@ struct ppc_cpu {
 #define	PPC_SRR1_TLB_INSTR	(1 << 18)	/*  Instruction TLB  */
 #define	PPC_SRR1_TLB_WAY	(1 << 17)	/*  Way to replace  */
 #define	PPC_SRR1_TLB_STORE	(1 << 16)	/*  Data TLB: a store  */
+
+/*  This bit is set in the numbers of SPRs which only the supervisor can access.
+    (It is the highest one of the first half of the field in the instruction.)  */
+#define	PPC_SPR_SUPERVISOR	0x10
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */

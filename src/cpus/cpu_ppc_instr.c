@@ -133,7 +133,7 @@ static void instr(program_exception)(struct cpu *cpu,
 	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
 		cpu->cd.ppc.spr[SPR_ESR] &= ESR_MCI;
 		cpu->cd.ppc.spr[SPR_ESR] |= cause == PPC_SRR1_PRG_TRAP ?
-		    ESR_PTR : ESR_PIL;
+		    ESR_PTR : cause == PPC_SRR1_PRG_PRIV ? ESR_PPR : ESR_PIL;
 	} else
 		cpu->cd.ppc.spr[SPR_SRR1] |= cause;
 }
@@ -150,6 +150,23 @@ static void instr(program_exception)(struct cpu *cpu,
 		if (!(cpu->cd.ppc.msr & PPC_MSR_VEC)) {			\
 			instr(sync_pc)(cpu, ic);			\
 			ppc_exception(cpu, PPC_EXCEPTION_VEC);		\
+			return;						\
+		}							\
+	} while (0)
+
+
+/*
+ *  Supervisor instructions cause an exception in user mode. (PowerPC Programming
+ *  Environments Manual, 6.4.7 in the 32-bit and 6.4.9 in the 64-bit edition.)
+ *  This is checked when they are executed, since a translation can be used in both
+ *  modes.
+ */
+#undef	CHECK_PRIVILEGE
+#define	CHECK_PRIVILEGE							\
+	do {								\
+		if (cpu->cd.ppc.msr & PPC_MSR_PR) {			\
+			instr(program_exception)(cpu, ic,		\
+			    PPC_SRR1_PRG_PRIV);				\
 			return;						\
 		}							\
 	} while (0)
@@ -1450,6 +1467,8 @@ X(mtsr)
 {
 	int sr_num = ic->arg[0];
 	uint32_t old = cpu->cd.ppc.sr[sr_num];
+
+	CHECK_PRIVILEGE;
 	cpu->cd.ppc.sr[sr_num] = reg(ic->arg[1]);
 
 	if (cpu->cd.ppc.sr[sr_num] != old)
@@ -1460,6 +1479,8 @@ X(mtsrin)
 {
 	int sr_num = reg(ic->arg[0]) >> 28;
 	uint32_t old = cpu->cd.ppc.sr[sr_num];
+
+	CHECK_PRIVILEGE;
 	cpu->cd.ppc.sr[sr_num] = reg(ic->arg[1]);
 
 	if (cpu->cd.ppc.sr[sr_num] != old)
@@ -1476,6 +1497,7 @@ X(mtsrin)
  */
 X(mfsr)
 {
+	CHECK_PRIVILEGE;
 	/*  TODO: This only works for 32-bit mode  */
 	reg(ic->arg[1]) = cpu->cd.ppc.sr[ic->arg[0]];
 }
@@ -1483,6 +1505,8 @@ X(mfsrin)
 {
 	/*  TODO: This only works for 32-bit mode  */
 	uint32_t sr_num = reg(ic->arg[0]) >> 28;
+
+	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) = cpu->cd.ppc.sr[sr_num];
 }
 
@@ -1785,10 +1809,14 @@ X(crxor) {
  *  arg[1] = pointer to source SPR
  */
 X(mfspr) {
-	/*  TODO: Check permission  */
+	reg(ic->arg[0]) = reg(ic->arg[1]);
+}
+X(mfspr_supervisor) {
+	CHECK_PRIVILEGE;
 	reg(ic->arg[0]) = reg(ic->arg[1]);
 }
 X(mfspr_pmc1) {
+	CHECK_PRIVILEGE;
 	/*
 	 *  TODO: This is a temporary hack to make NetBSD/ppc detect
 	 *  a CPU of the correct (emulated) speed.
@@ -1814,10 +1842,14 @@ X(mftbu) {
  *  arg[1] = pointer to the SPR
  */
 X(mtspr) {
-	/*  TODO: Check permission  */
+	reg(ic->arg[1]) = reg(ic->arg[0]);
+}
+X(mtspr_supervisor) {
+	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) = reg(ic->arg[0]);
 }
 X(mtspr_sprg2) {
+	CHECK_PRIVILEGE;
 	if (cpu->cd.ppc.bits == 32) {
 		// Ignore for now. FreeBSD/powerpc seems to write 0xffffffe0
 		// here, and read it back. If it is non-zero, it assumes a 64-bit
@@ -1871,6 +1903,8 @@ X(rfi)
 {
 	uint64_t mask = 0xffff;
 
+	CHECK_PRIVILEGE;
+
 	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
 		mask = 0xffffffff;
 	if (!cpu->is_32bit)
@@ -1879,6 +1913,7 @@ X(rfi)
 }
 X(rfid)
 {
+	CHECK_PRIVILEGE;
 	instr(return_from_interrupt)(cpu, 0x800000000000ff73ULL);
 }
 
@@ -1901,6 +1936,7 @@ X(mfcr)
  */
 X(mfmsr)
 {
+	CHECK_PRIVILEGE;
 	reg_access_msr(cpu, (uint64_t*)ic->arg[0], 0, 0);
 }
 
@@ -1917,7 +1953,7 @@ X(mtmsr)
 	MODE_uint_t old_pc;
 	uint64_t x = reg(ic->arg[0]), old_msr = cpu->cd.ppc.msr;
 
-	/*  TODO: check permission!  */
+	CHECK_PRIVILEGE;
 
 	/*  Synchronize the PC (pointing to _after_ this instruction)  */
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[1];
@@ -1949,9 +1985,10 @@ X(mtmsr)
  */
 X(wrteei)
 {
-	/*  TODO: check permission!  */
 	MODE_uint_t old_pc;
 	uint64_t x;
+
+	CHECK_PRIVILEGE;
 
 	/*  Synchronize the PC (pointing to _after_ this instruction)  */
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[1];
@@ -2725,8 +2762,18 @@ X(vxor)
  */
 X(tlbia)
 {
+	CHECK_PRIVILEGE;
 	debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbia ]\n");
 	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*
+ *  tlbsync, mtdcr:  Nothing is done, except for the check
+ */
+X(nop_supervisor)
+{
+	CHECK_PRIVILEGE;
 }
 
 
@@ -2735,6 +2782,7 @@ X(tlbia)
  */
 X(tlbie)
 {
+	CHECK_PRIVILEGE;
 	/*  debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbie ]\n");  */
 	if (cpu->cd.ppc.cpu_type.flags & PPC_603)
 		ppc603_tlb_invalidate(cpu, reg(ic->arg[0]));
@@ -2783,6 +2831,7 @@ X(openfirmware)
  */
 X(tlbsx_dot)
 {
+	CHECK_PRIVILEGE;
 	/*  TODO  */
 	cpu->cd.ppc.cr &= ~(0xf0000000);
 	cpu->cd.ppc.cr |= 0x20000000;
@@ -2798,10 +2847,12 @@ X(tlbsx_dot)
  */
 X(tlbli)
 {
+	CHECK_PRIVILEGE;
 	ppc603_tlb_load(cpu, reg(ic->arg[0]), 1);
 }
 X(tlbld)
 {
+	CHECK_PRIVILEGE;
 	ppc603_tlb_load(cpu, reg(ic->arg[0]), 0);
 }
 
@@ -2950,6 +3001,48 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 
 	return 0;
 }
+
+
+/*
+ *  ppc_unimplemented_supervisor_instr():
+ *
+ *  Returns 1 for supervisor instructions which the emulated CPU has, but which
+ *  aren't implemented (or not always), so that they can cause the exception in
+ *  user mode. (Same sources as above; 405 manual, table 2-9.)
+ */
+static int ppc_unimplemented_supervisor_instr(struct cpu *cpu, uint32_t iword)
+{
+	int is_405 = cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
+	int is_64bit = cpu->cd.ppc.cpu_type.bits == 64;
+
+	if (iword >> 26 == PPC_HI6_19)
+		return ((iword >> 1) & 1023) == 51 && is_405;	/*  rfci  */
+	if (iword >> 26 != PPC_HI6_31)
+		return 0;
+
+	switch ((iword >> 1) & 1023) {
+
+	case PPC_31_DCBI:
+	case PPC_31_MTMSR:	/*  with the L bit  */
+		return 1;
+
+	case PPC_31_MTMSRD:
+	case PPC_31_MFSR:
+	case PPC_31_MFSRIN:
+	case PPC_31_MTSR:
+	case PPC_31_MTSRIN:
+	/*  mtsrd, mtsrdin, tlbiel, slbmte, slbie, slbia, slbmfev, slbmfee  */
+	case 82: case 114: case 274: case 402: case 434: case 498: case 851:
+	case 915:
+		return is_64bit;
+
+	/*  wrtee, mfdcr, dccci, dcread, tlbre, iccci, icread  */
+	case 131: case 323: case 454: case 486: case 946: case 966: case 998:
+		return is_405;
+	}
+
+	return 0;
+}
 #endif
 
 
@@ -3029,6 +3122,12 @@ X(to_be_translated)
 	 */
 
 	main_opcode = iword >> 26;
+
+	if (cpu->cd.ppc.msr & PPC_MSR_PR && !cpu->translation_readahead &&
+	    ppc_unimplemented_supervisor_instr(cpu, iword)) {
+		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
+		return;
+	}
 
 	switch (main_opcode) {
 
@@ -3602,7 +3701,9 @@ X(to_be_translated)
 			case TBR_TBL: ic->f = instr(mftb); break;
 			case TBR_TBU: ic->f = instr(mftbu); break;
 			case SPR_PMC1:	ic->f = instr(mfspr_pmc1); break;
-			default:	ic->f = instr(mfspr);
+			default:	ic->f = spr & PPC_SPR_SUPERVISOR?
+					    instr(mfspr_supervisor) :
+					    instr(mfspr);
 			}
 			break;
 
@@ -3622,7 +3723,14 @@ X(to_be_translated)
 			case SPR_SPRG2:
 				ic->f = instr(mtspr_sprg2);
 				break;
-			default:ic->f = instr(mtspr);
+			case TBR_TBL:
+			case TBR_TBU:
+				/*  Only the supervisor may write these. (MPC750
+				    manual, table 2-48.)  */
+				ic->f = instr(mtspr_supervisor);
+				break;
+			default:ic->f = spr & PPC_SPR_SUPERVISOR?
+				    instr(mtspr_supervisor) : instr(mtspr);
 			}
 			break;
 
@@ -3759,7 +3867,7 @@ X(to_be_translated)
 			    tlbia instruction executed by one processor has
 			    completed on all other processors.", which in
 			    GXemul means a nop :-)  */
-			ic->f = instr(nop);
+			ic->f = instr(nop_supervisor);
 			break;
 
 		case PPC_31_TLBIE:
@@ -3860,7 +3968,7 @@ X(to_be_translated)
 
 		case 0x1c3:
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ mtdcr: TODO ]\n");
-			ic->f = instr(nop);
+			ic->f = instr(nop_supervisor);
 			break;
 
 		case PPC_31_LBZX:
