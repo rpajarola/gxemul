@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.20–X.22 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.21–X.23 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -574,6 +574,8 @@ leaves HI = 0x8000000000000000.*
   passes with the normal and the sanitizer build; the three MVME187 guests pass.
 
 ### X.20 — MIPS II immediate traps, directed FP converts, and reserved-opcode RI
+*Done (PR #52). CPUs without these conversions now give an Unimplemented Operation.
+What it found is in X.23.*
 - **Scope:** found by `opcode-gym` (`testmips -C R3000` and `-C R4400`):
   - `tgei`, `tgeiu`, `tlti`, `tltiu`, `teqi`, and `tnei`
     (`src/cpus/cpu_mips_instr.c:4749`) check `cpu->cd.mips.cpu_type.isa_level < 32`
@@ -644,6 +646,29 @@ leaves HI = 0x8000000000000000.*
   change and passes after it; at least 300 runs of `jensen-nt-3.1` under the same load
   pass; the two DEC 3000 guests pass; `make check` passes with the normal and the
   sanitizer build.
+
+### X.23 — MIPS: missing `cvt.l`, and more reserved instructions
+- **Scope:** found while doing X.20. Check each one in the manuals first:
+  - `cvt.l.fmt` (COP1 function `0x25`, MIPS III) isn't implemented and stops the
+    emulator.
+  - Reserved SPECIAL functions (`0x05`, `0x15`, `0x28`, `0x29`, `0x35`, `0x37`,
+    `0x39`, `0x3d`) stop in the debugger instead of causing a Reserved Instruction
+    exception. The same goes for undefined REGIMM and COP1 functions (only read in
+    the code). Some CPUs do have a few of them (the R5900 has `0x28` and `0x29`):
+    an instruction that the emulated CPU has, but gxemul doesn't implement, must
+    still stop with a message.
+  - MIPS I CPUs accept instructions that came later: `tge`, `teq` and the other
+    register traps, `sync`, `movz`, `movn` (only read in the code).
+  - With `FR=0`, `fpu_store_float_value()` and `mov` in `fpu_op()`
+    (`src/cpus/cpu_mips_coproc.c`) use `cp->reg[fd+1]` without `& 31`, so `fd = 31`
+    is outside the array. It hits the `tlbs` pointer, which COP1 doesn't use.
+- **Not in this job:** setup of the R6000 and Allegrex, and the empty disassembly of
+  coprocessor instructions.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
