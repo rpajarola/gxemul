@@ -37,6 +37,7 @@
 extern struct settings *global_settings;
 
 static struct cpu *cpu;
+static struct pic8259_data *pic2;
 static int irq_h1;		/*  the PICs' interrupt line to the CPU  */
 static struct interrupt isa_irq[16];
 
@@ -159,14 +160,39 @@ static void test_spurious_first(void)
 
 
 /*
- *  The first PIC still has a request from the second one, which has none left:
- *  IR7 of the second PIC. That isn't in service, but the first PIC's IR2 is.
+ *  The request goes away after the first PIC has seen it, but before the
+ *  second PIC is acknowledged: IR7 of the second PIC. That isn't in service,
+ *  but the first PIC's IR2 is.
  */
 static void test_spurious_second(void)
 {
+	/*  In the emulator, no time passes between the two PICs, so take the
+	    request away behind the first one's back:  */
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(irq_h1, 1);
+	pic2->irr = 0;
+	CHECK_EQ(inta(), BASE2 + 7);
+	CHECK_EQ(read_isr(PIC1), 0x04);
+	CHECK_EQ(read_isr(PIC2), 0);
+	INTERRUPT_DEASSERT(isa_irq[12]);
+
+	/*  So the handler sends an EOI only to the first PIC:  */
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+	CHECK_EQ(irq_h1, 0);
+}
+
+
+/*
+ *  An 8259 doesn't keep a request whose input goes low before it is
+ *  acknowledged. That includes the first PIC's IR2, from the second PIC.
+ */
+static void test_cascade_gone(void)
+{
 	/*  IRQ 11 waits while IRQ 10 is handled. The second PIC's EOI
-	    requests an interrupt for it, which the first PIC remembers until
-	    its own EOI, but then IRQ 11 is already gone:  */
+	    requests an interrupt for it, but it is gone again before the
+	    first PIC's EOI:  */
 	INTERRUPT_ASSERT(isa_irq[10]);
 	CHECK_EQ(inta(), BASE2 + 2);
 	INTERRUPT_ASSERT(isa_irq[11]);
@@ -174,19 +200,26 @@ static void test_spurious_second(void)
 	INTERRUPT_DEASSERT(isa_irq[10]);
 	INTERRUPT_DEASSERT(isa_irq[11]);
 	outb(PIC1, EOI);
-	CHECK_EQ(read_isr(PIC1), 0);
-	CHECK_EQ(read_isr(PIC2), 0);
-	CHECK_EQ(irq_h1, 1);
-
-	CHECK_EQ(inta(), BASE2 + 7);
-	CHECK_EQ(read_isr(PIC1), 0x04);
-	CHECK_EQ(read_isr(PIC2), 0);
-
-	/*  So the handler sends an EOI only to the first PIC:  */
-	outb(PIC1, EOI);
-	CHECK_EQ(read_isr(PIC1), 0);
-	CHECK_EQ(read_isr(PIC2), 0);
 	CHECK_EQ(irq_h1, 0);
+	CHECK_EQ(inta(), BASE1 + 7);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+
+	/*  If it isn't gone, it does come after the first PIC's EOI:  */
+	INTERRUPT_ASSERT(isa_irq[10]);
+	CHECK_EQ(inta(), BASE2 + 2);
+	INTERRUPT_ASSERT(isa_irq[11]);
+	INTERRUPT_DEASSERT(isa_irq[10]);
+	outb(PIC2, EOI);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h1, 1);
+	CHECK_EQ(inta(), BASE2 + 3);
+	INTERRUPT_DEASSERT(isa_irq[11]);
+	outb(PIC2, EOI);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h1, 0);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
 }
 
 
@@ -238,6 +271,7 @@ int main(void)
 	}
 	m->machine_type = MACHINE_JENSEN;	/*  for the clock chip  */
 	dev_jensen_init(m, m->memory, 64 << 20, cpu_irq);
+	pic2 = m->isa_pic_data.pic2;
 
 	for (i = 0; i < 16; i++) {
 		snprintf(name, sizeof(name), "%s.jensen.isa.%i", m->path, i);
@@ -250,6 +284,7 @@ int main(void)
 	test_normal();
 	test_spurious_first();
 	test_spurious_second();
+	test_cascade_gone();
 	test_normal();
 
 	return unit_result();

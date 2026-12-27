@@ -55,12 +55,16 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 
 	/*  Any interrupt assertions on PIC2 go to irq 2 on PIC1  */
 	/*  (TODO: don't hardcode this here)  */
+	/*  A request is gone when its input goes low before the acknowledge
+	    (Intel 8259A datasheet, 231468-003, figure 9 and page 18), so
+	    nothing is left of it in 'latched' either.  */
 	if (d->pic2->irr & ~d->pic2->ier) {
 		d->pic1->irr |= 0x04;
 		d->pic1->line |= 0x04;
 	} else {
 		d->pic1->irr &= ~0x04;
 		d->pic1->line &= ~0x04;
+		d->pic1->latched &= ~0x04;
 	}
 
 	/*  printf("ISA: irr=%02x%02x ier=%02x%02x\n",
