@@ -441,7 +441,11 @@ static int sfb_copy_index(int i, int shift)
  *  pixel i is buffer pixel i - shift.  The pixels that this moves in at
  *  one end come from the quadword that went through it last, so that a
  *  copy can go on from one 32 pixels to the next: from left to right with
- *  a positive shift, and from right to left with a negative one.
+ *  a positive shift, and from right to left with a negative one.  That
+ *  quadword is the last one of the copy buffer when a source write loads
+ *  it: the DEC 3000 console's HX copy test (0xf0) clears the copy buffer
+ *  registers before each of its copies, and expects zeros to be shifted
+ *  in at the left end.
  */
 static void sfb_copy(struct sfb_data *d, uint32_t ofs, uint32_t mask)
 {
@@ -456,6 +460,10 @@ static void sfb_copy(struct sfb_data *d, uint32_t ofs, uint32_t mask)
 	ofs = (ofs & ~7) - (shift < 0? 24 : 0);
 
 	if (!d->copy_to_vram) {
+		/*  The quadword that went through the shifter last is the
+		    copy buffer's last one, also if the CPU wrote it:  */
+		memcpy(d->residue, d->copybuf + 24, 8);
+
 		for (i = 0; i < 32; i++)
 			d->copybuf[sfb_copy_index(i, shift)] =
 			    d->vram[(ofs + i) & (SFB_VRAM_SIZE - 1)];
