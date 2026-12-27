@@ -51,6 +51,15 @@
  *		(and the window)
  *
  *  The window at C0000 is not decoded (the QVision's option ROM is there).
+ *
+ *  The LANCE reads its initialization block at once when INIT is written to
+ *  CSR0 (see dev_le.c), but the real chip needs some microseconds for that,
+ *  and only interrupts then. The Jensen firmware's power-up test depends on
+ *  it: it writes INIT, returns from a few functions, and waits 100 us. Its
+ *  interrupt handler does not preserve R28, where these functions keep their
+ *  return address as they return, so an interrupt that comes before the wait
+ *  makes the firmware return into the interrupt code ("Testing NI", then
+ *  "?05 HLT INSTR"). So the card's interrupt is held back after INIT.
  */
 
 #include <stdio.h>
@@ -65,6 +74,8 @@
 #include "memory.h"
 #include "misc.h"
 
+#include "thirdparty/if_lereg.h"
+
 
 #define	DE422_RAM_MASK		0xffff
 
@@ -72,11 +83,24 @@
 #define	NICSR_IEN		0x0002
 #define	NICSR_IM		0x0004
 
+/*
+ *  How long after INIT the card doesn't interrupt, in instructions.
+ *
+ *  XXX guess: the real chip needs 12 bus cycles of 600 ns or more for the
+ *  initialization block, over 1000 CPU cycles on the Jensen. This is shorter,
+ *  but long enough for the firmware to get to its wait (about 40
+ *  instructions, plus those of a clock interrupt). The wait is timed with the
+ *  host's clock, so if the host stops the emulator for a while before the
+ *  interrupt, the wait is over too early: the longer this is, the more likely.
+ */
+#define	DE422_INIT_INSTRS	400
+
 /*  "DEC4220", compressed:  */
 static const uint8_t de422_eisa_id[4] = { 0x10, 0xa3, 0x42, 0x20 };
 
 
 struct de422_data {
+	struct machine	*machine;
 	int		subsys;
 
 	struct le_data	*le;
@@ -92,6 +116,7 @@ struct de422_data {
 
 	/*  The LANCE's interrupt, and the card's EISA interrupt:  */
 	int		lance_irq;
+	int		initializing;		/*  no new interrupt yet  */
 	struct interrupt irq[4];		/*  IRQ 5, 9, 10, 11  */
 	int		irq_asserted;		/*  index, or -1  */
 };
@@ -100,12 +125,13 @@ static const int de422_irqs[4] = { 5, 9, 10, 11 };
 
 
 /*  The card's EISA interrupt follows the LANCE's, as NICSR and the
-    configuration register allow:  */
+    configuration register allow, but isn't asserted during INIT:  */
 static void de422_update_irq(struct de422_data *d)
 {
 	int sel = -1, i;
 
-	if (d->lance_irq && (d->nicsr & NICSR_IEN) && !(d->nicsr & NICSR_IM))
+	if (d->lance_irq && (d->nicsr & NICSR_IEN) && !(d->nicsr & NICSR_IM) &&
+	    !(d->initializing && d->irq_asserted < 0))
 		for (i = 0; i < 4; i++)
 			if (d->cnfg & (0x08 << i)) {
 				sel = i;
@@ -133,6 +159,32 @@ static void de422_lance_interrupt_deassert(struct interrupt *interrupt)
 	struct de422_data *d = (struct de422_data *) interrupt->extra;
 	d->lance_irq = 0;
 	de422_update_irq(d);
+}
+
+static void de422_init_done(struct cpu *cpu, void *extra)
+{
+	struct de422_data *d = (struct de422_data *) extra;
+	d->initializing = 0;
+	de422_update_irq(d);
+}
+
+
+/*  A write to the LANCE's RDP (rap = 0) or RAP (rap = 1):  */
+static void de422_lance_write(struct cpu *cpu, struct de422_data *d, int rap,
+	uint16_t v)
+{
+	/*  INIT (without STOP) in CSR0?  */
+	if (!rap && (v & (LE_INIT | LE_STOP)) == LE_INIT &&
+	    dev_le_reg_access(cpu, d->le, 1, MEM_READ, 0) == 0) {
+		struct cpu *cpu0 = d->machine->cpus[0];
+
+		d->initializing = 1;
+		machine_add_event(d->machine, cpu0->ninstrs +
+		    cpu0->n_translated_instrs + DE422_INIT_INSTRS,
+		    de422_init_done, d);
+	}
+
+	dev_le_reg_access(cpu, d->le, rap, MEM_WRITE, v);
 }
 
 
@@ -201,7 +253,7 @@ DEVICE_ACCESS(de422)
 			if (len >= 2 || (relative_addr & 1)) {
 				v = (len >= 2)? (data[0] | (data[1] << 8)) :
 				    ((*latch & 0xff) | (data[0] << 8));
-				dev_le_reg_access(cpu, d->le, rap, MEM_WRITE, v);
+				de422_lance_write(cpu, d, rap, v);
 			} else
 				*latch = data[0];
 		} else {
@@ -307,6 +359,7 @@ void dev_de422_init(struct machine *machine, struct memory *mem,
 
 	CHECK_ALLOCATION(d = (struct de422_data *) malloc(sizeof(*d)));
 	memset(d, 0, sizeof(*d));
+	d->machine = machine;
 	d->subsys = debugmsg_register_subsystem("de422");
 	d->irq_asserted = -1;
 
