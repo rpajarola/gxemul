@@ -15,6 +15,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "devices.h"
+
 #include "test_ppc.h"
 
 #define	XER_SO		0x80000000
@@ -979,6 +981,208 @@ static void test_segment_register(void)
 }
 
 
+/*
+ *  A 64-bit CPU in 32-bit mode ignores the high half of effective addresses,
+ *  except for the new rA of loads and stores with update. (64-bit edition,
+ *  4.1.4.2.)
+ */
+#define	HIGH		0x5a5a5a5a00000000ULL
+static void test_32bit_addresses(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		load;
+		int		update;
+		int		size;
+	} ops[] = {
+		{ "lwz",	0x80c40010, 1, 0, 4 },
+		{ "lwzu",	0x84c40010, 1, 1, 4 },
+		{ "lwzx",	0x7cc4282e, 1, 0, 4 },
+		{ "lwzux",	0x7cc4286e, 1, 1, 4 },
+		{ "ld",		0xe8c40010, 1, 0, 8 },
+		{ "ldu",	0xe8c40011, 1, 1, 8 },
+		{ "lwarx",	0x7cc42828, 1, 0, 4 },
+		{ "ldarx",	0x7cc428a8, 1, 0, 8 },
+		{ "stw",	0x90c40010, 0, 0, 4 },
+		{ "stwu",	0x94c40010, 0, 1, 4 },
+		{ "stwx",	0x7cc4292e, 0, 0, 4 },
+		{ "stwux",	0x7cc4296e, 0, 1, 4 },
+		{ "std",	0xf8c40010, 0, 0, 8 },
+		{ "stdux",	0x7cc4296a, 0, 1, 8 },
+		{ "stwcx.",	0x7cc4292d, 0, 0, 4 },
+		{ "stdcx.",	0x7cc429ad, 0, 0, 8 },
+	};
+	const uint64_t data = 0x89abcdef01234567ULL;
+	size_t i;
+	int failed;
+
+	for (i = 0; i < 2 * sizeof(ops) / sizeof(ops[0]); i++) {
+		size_t j = i / 2;
+		/*  With a wrap-around from the end to the start:  */
+		uint64_t ra = HIGH | (i & 1 ? 0xfffffff8 : DATA);
+		uint64_t ea = (uint32_t)(ra + 16);
+		uint64_t old = OLD_DATA;
+
+		failed = unit_n_failed;
+		put(ea, old >> 32);
+		put(ea + 4, (uint32_t) old);
+		put(CODE, ops[j].iword);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.gpr[RA] = ra;
+		cpu->cd.ppc.gpr[RB] = 16;
+		cpu->cd.ppc.gpr[RD] = data;
+		cpu->cd.ppc.ll_bit = 1;
+		cpu->cd.ppc.ll_addr = ea;
+		run(CODE, 0);
+
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.gpr[RA], ops[j].update ? ra + 16 : ra);
+		if (ops[j].load) {
+			CHECK_EQ(cpu->cd.ppc.gpr[RD], ops[j].size == 8 ? old :
+			    old >> 32);
+		} else
+			CHECK_EQ(get64(ea), ops[j].size == 8 ? data :
+			    (data << 32) | (uint32_t) old);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s, 0x%" PRIx64 "\n", cpu->name,
+			    ops[j].name, ra);
+	}
+
+	/*  Those which do more than one access: stmw r30, lmw r30, stswi r30,
+	    and lswi r30 with 8 bytes, all from DATA, or from 0xfffffffc to 3;
+	    and dcbz.  */
+	for (i = 0; i < 2; i++) {
+		uint64_t ra = HIGH | (i ? 0xfffffffc : DATA);
+
+		failed = unit_n_failed;
+		put(DATA, 0);
+		put(DATA + 4, 0);
+		put(CODE, 0xbfc40000);
+		put(CODE + 4, 0xbbc40000);
+		put(CODE + 8, 0x7fc445aa);
+		put(CODE + 12, 0x7fc444aa);
+		put(CODE + 16, B_SELF);
+		cpu->cd.ppc.gpr[RA] = ra;
+		cpu->cd.ppc.gpr[30] = HIGH | 0x89abcdef;
+		cpu->cd.ppc.gpr[31] = HIGH | 0x1234567;
+		run(CODE, 0);
+		CHECK_EQ(cpu->pc, CODE + 16);
+		CHECK_EQ(cpu->cd.ppc.gpr[30], 0x89abcdef);
+		CHECK_EQ(cpu->cd.ppc.gpr[31], 0x1234567);
+		if (i == 0)
+			CHECK_EQ(get64(DATA), 0x89abcdef01234567ULL);
+		else
+			CHECK_EQ(get64(0) >> 32, 0x1234567);
+
+		put(CODE, 0x7c0027ec);		/*  dcbz 0,r4  */
+		put(CODE + 4, B_SELF);
+		run(CODE, 0);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(get64(i ? 0xfffffff8 : DATA), 0);
+		if (unit_n_failed != failed)
+			printf("    ^ %s: lmw etc., 0x%" PRIx64 "\n",
+			    cpu->name, ra);
+	}
+}
+
+
+/*
+ *  Branches: the target, LR, and the next instruction wrap around at 32 bits
+ *  in 32-bit mode, and only the low half of CTR is tested, but all of it is
+ *  decremented. (64-bit edition, 4.1.4.2, and 4.2.4.2.)
+ */
+#define	TARGET		(CODE + 0x2000)
+static void test_branches(uint64_t msr)
+{
+	const int mode32 = cpu->is_32bit || !(msr & PPC_MSR_SF);
+	const uint64_t top = 0xfffffffc;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	int i, failed = unit_n_failed;
+	static const struct {
+		uint32_t	iword;
+		uint64_t	target;
+		int		link;
+	} dec[] = {
+		{ 0x42000010, CODE + 16, 0 },		/*  bdnz .+16  */
+		{ 0x42000011, CODE + 16, 1 },		/*  bdnzl .+16  */
+		{ 0x42002000, TARGET, 0 },		/*  bdnz .+0x2000  */
+		{ 0x42002001, TARGET, 1 },		/*  bdnzl .+0x2000  */
+		{ 0x4e000020, TARGET, 0 },		/*  bdnzlr  */
+		{ 0x4e000021, TARGET, 1 },		/*  bdnzlrl  */
+	};
+
+	put(TARGET, B_SELF);
+	for (i = 0; i < 12; i++) {
+		uint64_t ctr = i & 1 ? 0x200000001ULL : 0x200000002ULL;
+		int taken = !(i & 1) || !mode32;
+
+		put(CODE, dec[i / 2].iword);
+		put(CODE + 4, B_SELF);
+		put(CODE + 16, B_SELF);
+		if (cpu->is_32bit)
+			ctr = (uint32_t) ctr;
+		spr[SPR_CTR] = ctr;
+		spr[SPR_LR] = TARGET;
+		run(CODE, msr);
+		CHECK_EQ(cpu->pc, taken ? dec[i / 2].target : CODE + 4);
+		CHECK_EQ(spr[SPR_CTR], ctr - 1);
+		CHECK_EQ(spr[SPR_LR], dec[i / 2].link ? CODE + 4 : TARGET);
+	}
+
+	if (!mode32) {
+		if (unit_n_failed != failed)
+			printf("    ^ %s: branches\n", cpu->name);
+		return;
+	}
+
+	/*  blr, blrl, bctr, bctrl, bnslr, with other bits in the high half,
+	    and in the lowest two bits:  */
+	for (i = 0; i < 5; i++) {
+		static const uint32_t iwords[] = { 0x4e800020, 0x4e800021,
+		    0x4e800420, 0x4e800421, 0x4c830020 };
+
+		put(CODE, iwords[i]);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.cr = 0;
+		spr[SPR_LR] = spr[SPR_CTR] = (cpu->is_32bit ? 0 : HIGH) |
+		    TARGET | 3;
+		run(CODE, msr);
+		CHECK_EQ(cpu->pc, TARGET);
+		if (i & 1)
+			CHECK_EQ(spr[SPR_LR], CODE + 4);
+	}
+
+	/*  From the end of the address space to the start:  */
+	put(0, B_SELF);
+	put(8, B_SELF);
+	put(top, NOP);
+	run(top, msr);
+	CHECK_EQ(cpu->pc, 0);
+	put(top, 0x4800000d);				/*  bl .+12  */
+	run(top, msr);
+	CHECK_EQ(cpu->pc, 8);
+	CHECK_EQ(spr[SPR_LR], 0);
+
+	/*  To the end: b, bl, ba, bla, bc, and bcl  */
+	for (i = 0; i < 6; i++) {
+		static const uint32_t iwords[] = { 0x4bfffff0, 0x4bfffff1,
+		    0x4bfffff2, 0x4bfffff3, 0x4280fff0, 0x4280fff1 };
+
+		put(0, iwords[i]);
+		put(0xfffffff0, B_SELF);
+		spr[SPR_LR] = 0;
+		run(0, msr);
+		CHECK_EQ(cpu->pc, 0xfffffff0);
+		CHECK_EQ(spr[SPR_LR], i & 1 ? 4 : 0);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: branches in 32-bit mode\n", cpu->name);
+}
+
+
 /*  Checks that the disassembly of iword contains text:  */
 static void test_disassemble(uint32_t iword, const char *text)
 {
@@ -1056,6 +1260,15 @@ int main(void)
 		if (cpu->is_32bit)
 			test_segment_register();
 		test_all_disassemble();
+
+		/*  Memory at the end of the 32-bit address space:  */
+		dev_ram_init(cpu->machine, 0xffff0000, 0x10000, DEV_RAM_RAM, 0,
+		    NULL);
+		test_branches(0);
+		if (!cpu->is_32bit) {
+			test_branches(PPC_MSR_SF);
+			test_32bit_addresses();
+		}
 	}
 
 	return unit_result();

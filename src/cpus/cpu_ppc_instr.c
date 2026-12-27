@@ -64,6 +64,20 @@
 
 
 /*
+ *  Effective addresses. A 64-bit CPU in 32-bit mode uses only the low 32 bits to
+ *  access memory and to fetch instructions, and clears the high half of what
+ *  branches place in LR. The high half is kept in rA by load and store with
+ *  update. (PowerPC Programming Environments Manual, 64-bit edition, 4.1.4.2.)
+ */
+#undef	EA
+#ifdef MODE32
+#define	EA(x)	((uint32_t)(x))
+#else
+#define	EA(x)	(cpu->cd.ppc.msr & PPC_MSR_SF? (uint64_t)(x) : (uint32_t)(x))
+#endif
+
+
+/*
  *  nop:  Do nothing.
  */
 X(nop)
@@ -243,7 +257,7 @@ X(bclr)
 	if (!(bo & 4))
 		cpu->cd.ppc.spr[SPR_CTR] --;
 	ctr_ok = (bo >> 2) & 1;
-	tmp = cpu->cd.ppc.spr[SPR_CTR];
+	tmp = EA(cpu->cd.ppc.spr[SPR_CTR]);
 	ctr_ok |= ( (tmp == 0) == ((bo >> 1) & 1) );
 	cond_ok = (bo >> 4) & 1;
 	cond_ok |= ( ((bo >> 3) & 1) == ((cpu->cd.ppc.cr >> bi31m) & 1) );
@@ -251,7 +265,7 @@ X(bclr)
 		uint64_t mask_within_page =
 		    ((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT)
 		    | ((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
-		cpu->pc = addr & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
+		cpu->pc = EA(addr) & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 		/*  TODO: trace in separate (duplicate) function?  */
 		if (cpu->machine->show_trace_tree)
 			cpu_functioncall_trace_return(cpu);
@@ -269,7 +283,8 @@ X(bclr)
 }
 X(bclr_20)
 {
-	cpu->pc = cpu->cd.ppc.spr[SPR_LR];
+	cpu->pc = EA(cpu->cd.ppc.spr[SPR_LR]) &
+	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 	quick_pc_to_pointers(cpu);
 }
 X(bclr_l)
@@ -281,7 +296,7 @@ X(bclr_l)
 	if (!(bo & 4))
 		cpu->cd.ppc.spr[SPR_CTR] --;
 	ctr_ok = (bo >> 2) & 1;
-	tmp = cpu->cd.ppc.spr[SPR_CTR];
+	tmp = EA(cpu->cd.ppc.spr[SPR_CTR]);
 	ctr_ok |= ( (tmp == 0) == ((bo >> 1) & 1) );
 	cond_ok = (bo >> 4) & 1;
 	cond_ok |= ( ((bo >> 3) & 1) == ((cpu->cd.ppc.cr >> bi31m) & 1) );
@@ -292,12 +307,13 @@ X(bclr_l)
 	cpu->cd.ppc.spr[SPR_LR] = cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
 	    << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->cd.ppc.spr[SPR_LR] += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	cpu->cd.ppc.spr[SPR_LR] = EA(cpu->cd.ppc.spr[SPR_LR]);
 
 	if (ctr_ok && cond_ok) {
 		uint64_t mask_within_page =
 		    ((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT)
 		    | ((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
-		cpu->pc = addr & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
+		cpu->pc = EA(addr) & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 		/*  TODO: trace in separate (duplicate) function?  */
 		if (cpu->machine->show_trace_tree)
 			cpu_functioncall_trace_return(cpu);
@@ -335,7 +351,7 @@ X(bcctr)
 		uint64_t mask_within_page =
 		    ((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT)
 		    | ((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
-		cpu->pc = addr & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
+		cpu->pc = EA(addr) & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 		/*  TODO: trace in separate (duplicate) function?  */
 		if (cpu->machine->show_trace_tree)
 			cpu_functioncall_trace_return(cpu);
@@ -365,12 +381,13 @@ X(bcctr_l)
 	cpu->cd.ppc.spr[SPR_LR] = cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
 	    << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->cd.ppc.spr[SPR_LR] += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	cpu->cd.ppc.spr[SPR_LR] = EA(cpu->cd.ppc.spr[SPR_LR]);
 
 	if (cond_ok) {
 		uint64_t mask_within_page =
 		    ((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT)
 		    | ((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
-		cpu->pc = addr & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
+		cpu->pc = EA(addr) & ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 		/*  TODO: trace in separate (duplicate) function?  */
 		if (cpu->machine->show_trace_tree)
 			cpu_functioncall_trace(cpu, cpu->pc);
@@ -396,14 +413,14 @@ X(bcctr_l)
 X(b)
 {
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (int32_t)ic->arg[0];
+	cpu->pc = EA(cpu->pc + (int32_t)ic->arg[0]);
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers(cpu);
 }
 X(ba)
 {
-	cpu->pc = (int32_t)ic->arg[0];
+	cpu->pc = EA((int32_t)ic->arg[0]);
 	quick_pc_to_pointers(cpu);
 }
 
@@ -422,7 +439,7 @@ X(bc)
 	if (!(bo & 4))
 		cpu->cd.ppc.spr[SPR_CTR] --;
 	ctr_ok = (bo >> 2) & 1;
-	tmp = cpu->cd.ppc.spr[SPR_CTR];
+	tmp = EA(cpu->cd.ppc.spr[SPR_CTR]);
 	ctr_ok |= ( (tmp == 0) == ((bo >> 1) & 1) );
 	cond_ok = (bo >> 4) & 1;
 	cond_ok |= ( ((bo >> 3) & 1) ==
@@ -442,11 +459,12 @@ X(bcl)
 	cpu->cd.ppc.spr[SPR_LR] = cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
 	    << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->cd.ppc.spr[SPR_LR] += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	cpu->cd.ppc.spr[SPR_LR] = EA(cpu->cd.ppc.spr[SPR_LR]);
 
 	if (!(bo & 4))
 		cpu->cd.ppc.spr[SPR_CTR] --;
 	ctr_ok = (bo >> 2) & 1;
-	tmp = cpu->cd.ppc.spr[SPR_CTR];
+	tmp = EA(cpu->cd.ppc.spr[SPR_CTR]);
 	ctr_ok |= ( (tmp == 0) == ((bo >> 1) & 1) );
 	cond_ok = (bo >> 4) & 1;
 	cond_ok |= ( ((bo >> 3) & 1) ==
@@ -481,7 +499,7 @@ X(bc_samepage)
 	if (!(bo & 4))
 		cpu->cd.ppc.spr[SPR_CTR] --;
 	ctr_ok = (bo >> 2) & 1;
-	tmp = cpu->cd.ppc.spr[SPR_CTR];
+	tmp = EA(cpu->cd.ppc.spr[SPR_CTR]);
 	ctr_ok |= ( (tmp == 0) == ((bo >> 1) & 1) );
 	cond_ok = (bo >> 4) & 1;
 	cond_ok |= ( ((bo >> 3) & 1) ==
@@ -513,11 +531,12 @@ X(bcl_samepage)
 	cpu->cd.ppc.spr[SPR_LR] = cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
 	    << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->cd.ppc.spr[SPR_LR] += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	cpu->cd.ppc.spr[SPR_LR] = EA(cpu->cd.ppc.spr[SPR_LR]);
 
 	if (!(bo & 4))
 		cpu->cd.ppc.spr[SPR_CTR] --;
 	ctr_ok = (bo >> 2) & 1;
-	tmp = cpu->cd.ppc.spr[SPR_CTR];
+	tmp = EA(cpu->cd.ppc.spr[SPR_CTR]);
 	ctr_ok |= ( (tmp == 0) == ((bo >> 1) & 1) );
 	cond_ok = (bo >> 4) & 1;
 	cond_ok |= ( ((bo >> 3) & 1) ==
@@ -537,8 +556,8 @@ X(bl)
 {
 	/*  Calculate LR and new PC:  */
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->cd.ppc.spr[SPR_LR] = cpu->pc + ic->arg[1];
-	cpu->pc += (int32_t)ic->arg[0];
+	cpu->cd.ppc.spr[SPR_LR] = EA(cpu->pc + ic->arg[1]);
+	cpu->pc = EA(cpu->pc + (int32_t)ic->arg[0]);
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers(cpu);
@@ -546,10 +565,10 @@ X(bl)
 X(bla)
 {
 	/*  Calculate LR:  */
-	cpu->cd.ppc.spr[SPR_LR] = (cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1) 
-	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1];
+	cpu->cd.ppc.spr[SPR_LR] = EA((cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
+	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1]);
 
-	cpu->pc = (int32_t)ic->arg[0];
+	cpu->pc = EA((int32_t)ic->arg[0]);
 	quick_pc_to_pointers(cpu);
 }
 
@@ -563,12 +582,12 @@ X(bla)
 X(bl_trace)
 {
 	/*  Calculate LR:  */
-	cpu->cd.ppc.spr[SPR_LR] = (cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1) 
-	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1];
+	cpu->cd.ppc.spr[SPR_LR] = EA((cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
+	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1]);
 
 	/*  Calculate new PC from start of page + arg[0]  */
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (int32_t)ic->arg[0];
+	cpu->pc = EA(cpu->pc + (int32_t)ic->arg[0]);
 
 	cpu_functioncall_trace(cpu, cpu->pc);
 
@@ -578,10 +597,10 @@ X(bl_trace)
 X(bla_trace)
 {
 	/*  Calculate LR:  */
-	cpu->cd.ppc.spr[SPR_LR] = (cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1) 
-	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1];
+	cpu->cd.ppc.spr[SPR_LR] = EA((cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
+	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1]);
 
-	cpu->pc = (int32_t)ic->arg[0];
+	cpu->pc = EA((int32_t)ic->arg[0]);
 	cpu_functioncall_trace(cpu, cpu->pc);
 	quick_pc_to_pointers(cpu);
 }
@@ -596,8 +615,8 @@ X(bla_trace)
 X(bl_samepage)
 {
 	/*  Calculate LR:  */
-	cpu->cd.ppc.spr[SPR_LR] = (cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1) 
-	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1];
+	cpu->cd.ppc.spr[SPR_LR] = EA((cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
+	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1]);
 
 	cpu->cd.ppc.next_ic = (struct ppc_instr_call *) ic->arg[0];
 }
@@ -614,8 +633,8 @@ X(bl_samepage_trace)
 	uint32_t low_pc;
 
 	/*  Calculate LR:  */
-	cpu->cd.ppc.spr[SPR_LR] = (cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1) 
-	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1];
+	cpu->cd.ppc.spr[SPR_LR] = EA((cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1)
+	    << PPC_INSTR_ALIGNMENT_SHIFT)) + ic->arg[1]);
 
 	cpu->cd.ppc.next_ic = (struct ppc_instr_call *) ic->arg[0];
 
@@ -876,7 +895,7 @@ X(cmplwi)
  */
 X(dcbz)
 {
-	MODE_uint_t addr = reg(ic->arg[0]) + reg(ic->arg[1]);
+	MODE_uint_t addr = EA(reg(ic->arg[0]) + reg(ic->arg[1]));
 	unsigned char cacheline[128];
 	size_t cacheline_size = 1 << cpu->cd.ppc.cpu_type.dlinesize;
 	size_t cleared = 0;
@@ -1434,7 +1453,7 @@ X(llsc)
 
 	if (ra != 0)
 		addr = cpu->cd.ppc.gpr[ra];
-	addr += cpu->cd.ppc.gpr[rb];
+	addr = EA(addr + cpu->cd.ppc.gpr[rb]);
 
 	if (load) {
 		if (rc) {
@@ -2053,7 +2072,7 @@ X(lmw) {
 	cpu->pc |= (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
 
 	while (rs <= 31) {
-		if (cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d),
+		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), d, sizeof(d),
 		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
 			/*  exception  */
 			return;
@@ -2090,7 +2109,7 @@ X(stmw) {
 			d[0] = tmp; d[1] = tmp >> 8;
 			d[2] = tmp >> 16; d[3] = tmp >> 24;
 		}
-		if (cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d),
+		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), d, sizeof(d),
 		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
 			/*  exception  */
 			return;
@@ -2123,7 +2142,7 @@ X(lswi)
 
 	while (nb > 0) {
 		unsigned char d;
-		if (cpu->memory_rw(cpu, cpu->mem, addr, &d, 1,
+		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), &d, 1,
 		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
 			/*  exception  */
 			return;
@@ -2159,7 +2178,7 @@ X(stswi)
 
 	while (nb > 0) {
 		unsigned char d = cur >> 24;
-		if (cpu->memory_rw(cpu, cpu->mem, addr, &d, 1,
+		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), &d, 1,
 		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
 			/*  exception  */
 			return;
@@ -2688,7 +2707,7 @@ X(tlbia)
 X(tlbie)
 {
 	/*  debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbie ]\n");  */
-	cpu->invalidate_translation_caches(cpu, reg(ic->arg[0]),
+	cpu->invalidate_translation_caches(cpu, EA(reg(ic->arg[0])),
 	    INVALIDATE_VADDR);
 }
 
@@ -2715,7 +2734,7 @@ X(openfirmware)
 {
 	of_emul(cpu);
 
-	cpu->pc = cpu->cd.ppc.spr[SPR_LR];
+	cpu->pc = EA(cpu->cd.ppc.spr[SPR_LR]);
 	if (cpu->machine->show_trace_tree)
 		cpu_functioncall_trace_return(cpu);
 
@@ -2770,7 +2789,8 @@ X(end_of_page)
 {
 	/*  Update the PC:  (offset 0, but on the next page)  */
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (PPC_IC_ENTRIES_PER_PAGE << PPC_INSTR_ALIGNMENT_SHIFT);
+	cpu->pc = EA(cpu->pc +
+	    (PPC_IC_ENTRIES_PER_PAGE << PPC_INSTR_ALIGNMENT_SHIFT));
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers(cpu);
