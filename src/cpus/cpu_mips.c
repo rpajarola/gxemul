@@ -1816,6 +1816,86 @@ void mips_cpu_reset(struct cpu *cpu)
 
 
 /*
+ *  mips_has_instruction():
+ *
+ *  Tells whether the emulated CPU has an instruction of the SPECIAL or REGIMM
+ *  class.  If not, it causes a Reserved Instruction exception, as on a real
+ *  CPU.  If it does, but it isn't implemented, the emulation stops, which shows
+ *  it to the user.
+ *
+ *  64-bit instructions aren't checked here; see x64 in to_be_translated.
+ *
+ *  The sources are:
+ *
+ *	MIPS IV Instruction Set, rev 3.2: tables A-37 to A-41.
+ *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3
+ *	and A.4 (the same tables in vol. I, rev 0.95, for release 1).
+ *	VR4100 Series Architecture User's Manual, p. 383.
+ *	VR5432 User's Manual, vol. 2, p. 565.
+ *	TX39 Family Core Architecture User's Manual, p. 196.
+ *	TX79 Core Architecture User's Manual, p. A-141 and A-142.
+ *	EE Core Instruction Set Manual, p. 397 and 398 (R5900).
+ *
+ *  XXX guess: the CPUs without a manual here (R4650, RM5200, RM7000, SR7100,
+ *  ...) add nothing to these two classes.
+ */
+int mips_has_instruction(struct cpu *cpu, uint32_t iword)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+	int level = type->isa_level;
+	int release2 = level >= 32 && type->isa_revision >= 2;
+	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
+	int is_tx39 = type->rev == MIPS_TX3900 && level == 1;  /*  not R4650  */
+
+	switch (iword >> 26) {
+
+	case HI6_SPECIAL:
+		switch (iword & 0x3f) {
+		case 0x01:		/*  movf, movt  */
+			return level >= 4;
+		case 0x0e:		/*  sdbbp  */
+			return is_tx39;
+		case SPECIAL_MFSA:	/*  or madd16, macc  */
+		case SPECIAL_MTSA:	/*  or dmadd16, dmacc  */
+			return is_r5900 || type->rev == MIPS_R4100;
+		case 0x05: case 0x15: case 0x35: case 0x37:
+		case 0x39: case 0x3d:
+			return 0;
+		}
+		return 1;
+
+	case HI6_REGIMM:
+		/*
+		 *  XXX guess: On MIPS I, the undefined ones "may" cause the
+		 *  exception (MIPS IV Instruction Set, p. A-190), and they do
+		 *  not on a TX39.  What they do instead isn't documented.
+		 */
+		switch ((iword >> 16) & 0x1f) {
+		case REGIMM_BLTZ:	case REGIMM_BGEZ:
+		case REGIMM_BLTZL:	case REGIMM_BGEZL:
+		case REGIMM_BLTZAL:	case REGIMM_BGEZAL:
+		case REGIMM_BLTZALL:	case REGIMM_BGEZALL:
+			return 1;
+		case REGIMM_TGEI:	case REGIMM_TGEIU:
+		case REGIMM_TLTI:	case REGIMM_TLTIU:
+		case REGIMM_TEQI:	case REGIMM_TNEI:
+			return level >= 2;
+		case REGIMM_MTSAB:
+		case REGIMM_MTSAH:
+			return is_r5900;
+		case 0x1c:		/*  bposge32 (DSP ASE)  */
+			return type->rev == 0x100 + MIPS_24KE;
+		case REGIMM_SYNCI:
+			return release2;
+		}
+		return 0;
+	}
+
+	return 1;
+}
+
+
+/*
  *  mips_cpu_exception():
  *
  *  Cause an exception in a CPU.  This sets a couple of coprocessor 0

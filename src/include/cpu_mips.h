@@ -334,6 +334,7 @@ void mips_cpu_set_r3000_cache_sizes(struct cpu *cpu, int icache_size,
 void mips_cpu_exception(struct cpu *cpu, int exccode, int tlb, uint64_t vaddr,
         /*  uint64_t pagemask,  */  int coproc_nr, uint64_t vaddr_vpn2,
         int vaddr_asid, int x_64);
+int mips_has_instruction(struct cpu *cpu, uint32_t iword);
 int mips_cpu_run(struct emul *emul, struct machine *machine);
 void mips_cpu_dumpinfo(struct cpu *cpu, bool verbose);
 void mips_cpu_list_available_types(void);

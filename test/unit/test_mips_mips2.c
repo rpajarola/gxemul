@@ -3,7 +3,7 @@
  *  (src/cpus/cpu_mips_instr.c and cpu_mips_coproc.c):
  *
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
- *  o)  The reserved SPECIAL function 0x0e.
+ *  o)  Reserved and unimplemented SPECIAL and REGIMM instructions.
  *  o)  round, trunc, ceil, and floor, to .w and .l, and cvt.l.
  *  o)  64-bit values in the register pair 31 and 0.
  *
@@ -43,6 +43,8 @@
 #define	RS		4
 
 extern struct settings *global_settings;
+extern bool emul_executing;
+extern bool about_to_enter_single_step;
 
 static struct cpu *cpu;
 
@@ -90,7 +92,13 @@ static void run(uint64_t pc, uint32_t status)
 	cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
 	cpu->pc = pc;
 	cpu->delay_slot = 0;
+	cpu->running = true;
+
+	/*  Errors stop the CPU, instead of ending this program:  */
+	emul_executing = true;
 	cpu->run_instr(cpu);
+	emul_executing = false;
+	about_to_enter_single_step = false;
 }
 
 
@@ -112,6 +120,7 @@ static void test_exception(const char *name, uint32_t iword, uint64_t addr,
 	put_loop(addr + 16);
 	run(addr, status);
 
+	CHECK(cpu->running);
 	if (exccode >= 0) {
 		CHECK(in_loop(handler));
 		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK)
@@ -210,14 +219,94 @@ static void test_immediate_traps(void)
 
 
 /*
- *  SPECIAL function 0x0e is reserved in all of MIPS I to IV (ISA, tables A-37
- *  to A-40), and a Reserved Instruction exception (R4000, p. 139), whatever
- *  the other fields are.
+ *  Runs an instruction which the CPU has but the emulator doesn't implement, and
+ *  checks that the emulation stops at it, without an exception.
  */
-static void test_reserved_special(void)
+static void test_stop(const char *name, uint32_t iword, uint32_t status)
 {
-	test_exceptions("special 0x0e", 0x0000000e, EXCEPTION_RI);
-	test_exceptions("special 0x0e", 0x03ffffce, EXCEPTION_RI);
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int failed = unit_n_failed;
+
+	put(CODE, iword);
+	put_loop(CODE + 4);
+
+	run(CODE, status);
+
+	CHECK(!cpu->running);
+	CHECK_EQ(cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK, 0);
+	CHECK_EQ(cop0[COP0_EPC], 0);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s (0x%08" PRIx32 ") should stop\n",
+		    cpu->cd.mips.cpu_type.name, name, iword);
+}
+
+
+/*
+ *  Instructions of the SPECIAL and REGIMM classes that the emulator doesn't
+ *  implement: they are a Reserved Instruction exception (R4000, p. 139) except on
+ *  the CPUs that have them. SPECIAL is 0..0x3f here, and REGIMM is 0x40 + rt.
+ *
+ *  See the manuals listed at mips_has_instruction().
+ */
+#define	REGIMM(rt)	(0x40 + (rt))
+
+static const struct {
+	int		code;
+	const char	*cpus;		/*  CPUs that have it  */
+} unimplemented[] = {
+	/*  movf, movt:  */
+	{ 0x01, " R5000 R10000 VR5432 RM7000 4Kc 4KEc 24KEc 5KE SB1 " },
+	{ 0x0e, " TX3920 " },				/*  sdbbp  */
+	{ 0x28, " R5900 TX7901 VR4121 VR4181 " },	/*  mfsa, macc  */
+	{ 0x29, " R5900 TX7901 VR4121 VR4181 " },	/*  mtsa, dmacc  */
+	{ 0x05, "" }, { 0x15, "" }, { 0x35, "" }, { 0x37, "" },
+	{ 0x39, "" }, { 0x3d, "" },
+
+	{ REGIMM(0x18), " R5900 TX7901 " },		/*  mtsab  */
+	{ REGIMM(0x19), " R5900 TX7901 " },		/*  mtsah  */
+	{ REGIMM(0x1c), " 24KEc " },			/*  bposge32  */
+	{ REGIMM(0x1f), " 4KEc 24KEc 5KE " },		/*  synci  */
+	{ REGIMM(0x04), "" }, { REGIMM(0x05), "" }, { REGIMM(0x06), "" },
+	{ REGIMM(0x07), "" }, { REGIMM(0x0d), "" }, { REGIMM(0x0f), "" },
+	{ REGIMM(0x14), "" }, { REGIMM(0x15), "" }, { REGIMM(0x16), "" },
+	{ REGIMM(0x17), "" }, { REGIMM(0x1a), "" }, { REGIMM(0x1b), "" },
+	{ REGIMM(0x1d), "" }, { REGIMM(0x1e), "" },
+};
+
+
+/*  Returns true if the CPU is in the list, which has spaces around names.  */
+static int cpu_in(const char *cpus)
+{
+	char name[32];
+
+	snprintf(name, sizeof(name), " %s ", cpu->cd.mips.cpu_type.name);
+	return strstr(cpus, name) != NULL;
+}
+
+
+static void test_unimplemented(void)
+{
+	size_t i;
+	int j;
+
+	for (i = 0; i < sizeof(unimplemented) / sizeof(unimplemented[0]); i++) {
+		int code = unimplemented[i].code;
+		uint32_t mask = code < 0x40 ? 0x03ffffc0 : 0x03e0ffff;
+		uint32_t iword = code < 0x40 ? (uint32_t) code :
+		    (1U << 26) | ((code & 0x1f) << 16);
+		char name[20];
+
+		snprintf(name, sizeof(name), "%s 0x%02x",
+		    code < 0x40 ? "special" : "regimm", code & 0x3f);
+
+		/*  The other fields don't matter:  */
+		for (j = 0; j < 2; j++, iword |= mask)
+			if (cpu_in(unimplemented[i].cpus))
+				test_stop(name, iword, 0);
+			else
+				test_exceptions(name, iword, EXCEPTION_RI);
+	}
 }
 
 
@@ -525,8 +614,13 @@ static void test_cvt_l(void)
 }
 
 
-static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
+/*
+ *  The emulator has no machine setup for some of its CPU types. "as" says which
+ *  one it is, or NULL; it is tested as a cpu_name with the same instructions.
+ */
+static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
+	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
 	static char program[] = "test/FileLoader_ELF_MIPS";
 	char *files[1] = { program };
 	struct machine *m = emul_add_machine(emul, NULL);
@@ -545,14 +639,25 @@ static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 		return;
 	}
 	cpu = m->cpus[0];
-	if (isa_level != 0)
-		cpu->cd.mips.cpu_type.isa_level = isa_level;
+	if (as != NULL) {
+		const struct mips_cpu_type_def *t = types;
+
+		while (strcmp(t->name, as) != 0)
+			t++;
+		cpu->cd.mips.cpu_type.name = t->name;
+		cpu->cd.mips.cpu_type.rev = t->rev;
+		cpu->cd.mips.cpu_type.isa_level = t->isa_level;
+		cpu->cd.mips.cpu_type.isa_revision = t->isa_revision;
+	}
 
 	put_loop(KSEG0 + 0x80);
 	put_loop(KSEG0 + 0x180);
 
 	test_immediate_traps();
-	test_reserved_special();
+	test_unimplemented();
+	if (cpu->cd.mips.cpu_type.flags & NOFPU)
+		return;
+
 	test_directed_converts();
 	test_cvt_l();
 	test_last_register_pair();
@@ -573,16 +678,27 @@ int main(void)
 	timer_init();
 	emul = emul_new(NULL);
 
-	test_cpu(emul, "R3000", 0);	/*  MIPS I  */
-	test_cpu(emul, "R4400", 0);	/*  MIPS III  */
-	test_cpu(emul, "R5000", 0);	/*  MIPS IV  */
-	test_cpu(emul, "R10000", 0);
-	test_cpu(emul, "4Kc", 0);	/*  MIPS32  */
-	test_cpu(emul, "5KE", 0);	/*  MIPS64  */
+	test_cpu(emul, "R3000", NULL);	/*  MIPS I  */
+	test_cpu(emul, "R4400", NULL);	/*  MIPS III  */
+	test_cpu(emul, "R5000", NULL);	/*  MIPS IV  */
+	test_cpu(emul, "R10000", NULL);
+	test_cpu(emul, "4Kc", NULL);	/*  MIPS32  */
+	test_cpu(emul, "5KE", NULL);	/*  MIPS64  */
 
-	/*  The emulator has no machine setup for its MIPS II CPUs, so this
-	    is an R3000 with the instructions of MIPS II:  */
-	test_cpu(emul, "R3000", 2);
+	/*  CPUs with instructions of their own:  */
+	test_cpu(emul, "VR4121", NULL);
+	test_cpu(emul, "VR4181", NULL);
+	test_cpu(emul, "R5900", NULL);
+	test_cpu(emul, "R5900", "TX7901");
+	test_cpu(emul, "R4400", "R4650");
+	test_cpu(emul, "R5000", "VR5432");
+	test_cpu(emul, "R5000", "RM7000");
+	test_cpu(emul, "4KEc", NULL);
+	test_cpu(emul, "24KEc", NULL);
+	test_cpu(emul, "5KE", "SB1");
+
+	test_cpu(emul, "R3000", "TX3920");	/*  MIPS I, and more  */
+	test_cpu(emul, "R3000", "R6000");	/*  MIPS II  */
 
 	return unit_result();
 }
