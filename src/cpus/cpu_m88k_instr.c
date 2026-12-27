@@ -1194,6 +1194,27 @@ static int fpu_host_rounding(int rm)
 	return FE_TONEAREST;
 }
 
+/*
+ *  The source operand in register r, as in FPHS1:FPLS1 and FPHS2:FPLS2 of the
+ *  MC88100. A single precision operand has the fields of a double precision one:
+ *  the exponent is sign-extended to 11 bits, and the mantissa is followed by 29
+ *  zeros. (User's Manual, 2nd ed., 6.8.1.4 to 6.8.1.7.)
+ */
+static void fpu_exception_operand(struct cpu *cpu, int r, int t, uint32_t *high,
+	uint32_t *low)
+{
+	uint32_t w = cpu->cd.m88k.r[r];
+
+	if (t == 0) {
+		*high = (w & 0xc0000000) | (w & 0x40000000 ? 0x38000000 : 0) |
+		    ((w >> 3) & 0x07ffffff);
+		*low = w << 29;
+	} else {
+		*high = w;
+		*low = cpu->cd.m88k.r[(r + 1) & 31];
+	}
+}
+
 /*  A precise SFU1 exception for the instruction at the pc:  */
 static void fpu_precise(struct cpu *cpu, uint32_t iw, int cause)
 {
@@ -1201,10 +1222,13 @@ static void fpu_precise(struct cpu *cpu, uint32_t iw, int cause)
 	uint32_t *fcr = cpu->cd.m88k.fcr;
 
 	fcr[0] = cause;				/*  FPECR  */
-	fcr[1] = cpu->cd.m88k.r[s1];		/*  FPHS1  */
-	fcr[2] = cpu->cd.m88k.r[(s1 + 1) & 31];	/*  FPLS1  */
-	fcr[3] = cpu->cd.m88k.r[s2];		/*  FPHS2  */
-	fcr[4] = cpu->cd.m88k.r[(s2 + 1) & 31];	/*  FPLS2  */
+	fpu_exception_operand(cpu, s1, (iw >> 9) & 3, &fcr[1], &fcr[2]);
+	if (((iw >> 11) & 31) == 0x04) {
+		/*  flt: an integer, so FPHS2 is undefined.  */
+		fcr[3] = 0;			/*  FPHS2  */
+		fcr[4] = cpu->cd.m88k.r[s2];	/*  FPLS2  */
+	} else
+		fpu_exception_operand(cpu, s2, (iw >> 7) & 3, &fcr[3], &fcr[4]);
 	fcr[5] = iw & 0xffff;			/*  FPPT  */
 	fcr[5] = (fcr[5] & ~0x1f) | ((iw >> 21) & 31);
 	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
