@@ -680,6 +680,9 @@ X(sub_imm)
  *  mul:    	d = s1 * s2
  *  divu:   	d = s1 / s2		(unsigned)
  *  div:    	d = s1 / s2		(signed)
+ *  muls:   	d = s1 * s2		(signed) with trap on overflow
+ *  mulu_d: 	d:d+1 = s1 * s2		(unsigned)
+ *  divu_d: 	d:d+1 = s1:s1+1 / s2	(unsigned)
  *
  *  arg[0] = pointer to register d
  *  arg[1] = pointer to register s1
@@ -749,6 +752,54 @@ X(div)
 		reg(ic->arg[0]) = res;
 	}
 }
+
+/*
+ *  The following are MC88110 instructions. Unlike on the MC88100, integer
+ *  multiplication and division don't need SFU1 (the FPU) to be enabled there.
+ *  (MC88110 User's Manual, pages 10-16, 10-58, and 10-59.)
+ *
+ *  The first register of a pair has the high word. For the pair r0:r1, only r1
+ *  is written, since r0 always contains zero.
+ */
+X(muls)
+{
+	int64_t res = (int64_t) (int32_t) reg(ic->arg[1]) *
+	    (int32_t) reg(ic->arg[2]);
+
+	if (res != (int32_t) res) {
+		SYNCH_PC;
+		m88k_exception(cpu, M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+	} else
+		reg(ic->arg[0]) = res;
+}
+X(mulu_d)
+{
+	uint32_t *d = (uint32_t *) ic->arg[0];
+	uint64_t res = (uint64_t) reg(ic->arg[1]) * reg(ic->arg[2]);
+
+	d[0] = res >> 32;
+	d[1] = res;
+	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
+}
+X(divu_d)
+{
+	uint32_t *d = (uint32_t *) ic->arg[0];
+	uint32_t *s1 = (uint32_t *) ic->arg[1];
+	uint32_t divisor = reg(ic->arg[2]);
+	uint64_t res;
+
+	if (divisor == 0) {
+		SYNCH_PC;
+		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
+		return;
+	}
+
+	res = (((uint64_t) s1[0] << 32) | s1[1]) / divisor;
+	d[0] = res >> 32;
+	d[1] = res;
+	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
+}
+
 X(addu_co)
 {
 	uint64_t a = reg(ic->arg[1]), b = reg(ic->arg[2]);
@@ -2656,16 +2707,54 @@ X(to_be_translated)
 				    opc != 0x65 /* subu.co */ && opc != 0x67 /* subu.cio */ &&
 				    opc != 0x71 /*  add.co */ && opc != 0x73 /*  add.cio */ &&
 				    opc != 0x75 /*  sub.co */ && opc != 0x77 /*  sub.cio */ &&
-				    opc != 0x68 /*  divu   */ && opc != 0x69 /* divu.d   */ &&
-				    opc != 0x6c /*  mul    */ && opc != 0x6d /* mulu.d   */ &&
-				    opc != 0x6e /*  muls   */ && opc != 0x78 /*  div     */ &&
+				    opc != 0x68 /*  divu   */ && opc != 0x6c /*  mul     */ &&
 				    opc != 0x70 /*  add    */ && opc != 0x72 /*  add.ci  */ &&
-				    opc != 0x74 /*  sub    */ && opc != 0x76 /*  sub.ci  */)
+				    opc != 0x74 /*  sub    */ && opc != 0x76 /*  sub.ci  */ &&
+				    opc != 0x78 /*  div    */)
 					ic->f = instr(nop);
 				else
 					ic->arg[0] = (size_t)
 					    &cpu->cd.m88k.zero_scratch;
 			}
+			break;
+		case 0x69:	/*  divu.d  */
+		case 0x6d:	/*  mulu.d  */
+		case 0x6e:	/*  muls    */
+			ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
+			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
+			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
+
+			/*  The MC88100 doesn't decode bits 9 and 8 of divu and
+			    mul, so there, these are just divu and mul. (MC88100
+			    User's Manual, 2nd ed., table 3-9.)  */
+			if (cpu->cd.m88k.cpu_type.type == 88100) {
+				if (((iword >> 8) & 0xff) == 0x69)
+					ic->f = instr(divu);
+				else
+					ic->f = instr(mul);
+				if (d == M88K_ZERO_REG)
+					ic->arg[0] = (size_t)
+					    &cpu->cd.m88k.zero_scratch;
+				break;
+			}
+
+			switch ((iword >> 8) & 0xff) {
+			case 0x69: ic->f = instr(divu_d); break;
+			case 0x6d: ic->f = instr(mulu_d); break;
+			case 0x6e: ic->f = instr(muls); break;
+			}
+
+			/*  Odd-numbered register pairs cause an unimplemented
+			    opcode exception. (MC88110 User's Manual, 2.3.2.)  */
+			if ((ic->f != instr(muls) && (d & 1)) ||
+			    (ic->f == instr(divu_d) && (s1 & 1)))
+				goto bad;
+
+			/*  The overflow exception is also taken with r0 as
+			    the destination. (The others handle r0:r1.)  */
+			if (ic->f == instr(muls) && d == M88K_ZERO_REG)
+				ic->arg[0] = (size_t)
+				    &cpu->cd.m88k.zero_scratch;
 			break;
 		case 0xc0:	/*  jmp    */
 		case 0xc4:	/*  jmp.n  */

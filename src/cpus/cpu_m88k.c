@@ -1535,7 +1535,8 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 				printf("nop");
 
 			if (((iw >> 8) & 0xff) != 0x58 || d != M88K_ZERO_REG) {
-				if (d == M88K_ZERO_REG)
+				/*  (Not divu.d and mulu.d, which write r1.)  */
+				if (d == M88K_ZERO_REG && (iw & 0xf900) != 0x6900)
 					printf("\t\t; weird nop encoding: ");
 				printf("%s\tr%i,r%i,r%i", mnem, d, s1, s2);
 			}

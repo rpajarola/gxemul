@@ -1,0 +1,281 @@
+/*
+ *  Unit test of the M88K integer instructions mulu.d, muls, and divu.d
+ *  (src/cpus/cpu_m88k_instr.c), which the MC88110 has. The MC88100 executes them
+ *  as mul and divu.
+ *
+ *  The page and section numbers are those of the MC88110 Second Generation RISC
+ *  Microprocessor User's Manual (1991) and, where noted, of the MC88100 RISC
+ *  Microprocessor User's Manual (2nd edition, 1990).
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "console.h"
+#include "cpu.h"
+#include "device.h"
+#include "emul.h"
+#include "machine.h"
+#include "memory.h"
+#include "misc.h"
+#include "settings.h"
+#include "timer.h"
+
+#include "unit.h"
+
+#define	VBR		0x10000
+#define	CODE		0x20000
+
+#define	BR_SELF		0xc0000000
+#define	REG(d,s1,func,s2)	((0x3du << 26) | ((uint32_t)(d) << 21) | \
+				    ((s1) << 16) | (func) | (s2))
+#define	DIVU		0x6800
+#define	DIVU_D		0x6900
+#define	MUL		0x6c00
+#define	MULU_D		0x6d00
+#define	MULS		0x6e00
+
+#define	PSR		M88K_PSR_IND
+#define	SFD1		M88K_PSR_SFD1
+
+#define	OVERFLOW	M88K_EXCEPTION_INTEGER_OVERFLOW
+#define	DIVIDE		M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE
+#define	UNIMPL		M88K_EXCEPTION_UNIMPLEMENTED_OPCODE
+#define	SFU1		M88K_EXCEPTION_SFU1_PRECISE
+
+/*  The initial value of register n, if it isn't an operand:  */
+#define	OLD(n)		((n) == 0 ? 0 : 0x01010101 * (uint32_t) (n))
+
+extern struct settings *global_settings;
+
+static struct cpu *cpu;
+
+struct test {
+	const char	*name;
+	int		d, s1, func, s2;
+	uint32_t	a[2];		/*  s1, or s1:s1+1  */
+	uint32_t	b;		/*  s2  */
+	uint32_t	psr;
+	int		vector;		/*  or 0, and then:  */
+	int		n_results;	/*  registers written, from rd  */
+	uint32_t	result[2];
+};
+
+static const struct test tests_88110[] = {
+	/*  The high word is in the first register (2.3.2, 10-59):  */
+	{ "mulu.d", 6, 2, MULU_D, 4, { 0x10000001 }, 0x10, PSR, 0,
+	    2, { 1, 0x10 } },
+	{ "mulu.d max", 6, 2, MULU_D, 4, { 0xffffffff }, 0xffffffff, PSR, 0,
+	    2, { 0xfffffffe, 1 } },
+	{ "mulu.d unsigned", 6, 2, MULU_D, 4, { 0x80000000 }, 2, PSR, 0,
+	    2, { 1, 0 } },
+	{ "mulu.d by r0", 6, 2, MULU_D, 0, { 0xffffffff }, 0, PSR, 0,
+	    2, { 0, 0 } },
+	{ "mulu.d d=s1", 2, 2, MULU_D, 4, { 0x12345678 }, 0x9abcdef0, PSR, 0,
+	    2, { 0x0b00ea4e, 0x242d2080 } },
+	{ "mulu.d d=s2", 4, 2, MULU_D, 4, { 0x12345678 }, 0x9abcdef0, PSR, 0,
+	    2, { 0x0b00ea4e, 0x242d2080 } },
+	{ "mulu.d d+1=s2", 4, 2, MULU_D, 5, { 0x12345678 }, 0x9abcdef0, PSR, 0,
+	    2, { 0x0b00ea4e, 0x242d2080 } },
+	{ "mulu.d r30", 30, 2, MULU_D, 4, { 0x10000001 }, 0x10, PSR, 0,
+	    2, { 1, 0x10 } },
+
+	/*  r0 isn't modified (2.2.2), but r1 is an ordinary register:  */
+	{ "mulu.d r0", 0, 2, MULU_D, 4, { 0x10000001 }, 0x10, PSR, 0,
+	    2, { 0, 0x10 } },
+
+	/*  Pairs must be even-numbered (2.3.2):  */
+	{ "mulu.d odd", 7, 2, MULU_D, 4, { 3 }, 4, PSR, UNIMPL, 0, { 0 } },
+	{ "mulu.d r31", 31, 2, MULU_D, 4, { 3 }, 4, PSR, UNIMPL, 0, { 0 } },
+
+	/*  No exception when SFU1 is disabled (10-59):  */
+	{ "mulu.d SFD1", 6, 2, MULU_D, 4, { 0x10000001 }, 0x10, PSR | SFD1, 0,
+	    2, { 1, 0x10 } },
+
+	/*  Overflow if the product isn't a signed 32-bit number; the
+	    destination is unchanged then (7.5.2.5, 10-58):  */
+	{ "muls", 6, 2, MULS, 4, { -7u }, 6, PSR, 0, 1, { -42u } },
+	{ "muls odd", 7, 2, MULS, 4, { -7u }, -6u, PSR, 0, 1, { 42 } },
+	{ "muls max", 6, 2, MULS, 4, { 0x7fffffff }, 1, PSR, 0,
+	    1, { 0x7fffffff } },
+	{ "muls min", 6, 2, MULS, 4, { 0x40000000 }, -2u, PSR, 0,
+	    1, { 0x80000000 } },
+	{ "muls 2^31", 6, 2, MULS, 4, { 0x40000000 }, 2, PSR, OVERFLOW,
+	    0, { 0 } },
+	{ "muls -min", 6, 2, MULS, 4, { 0x80000000 }, -1u, PSR, OVERFLOW,
+	    0, { 0 } },
+	{ "muls min-1", 6, 2, MULS, 4, { 0x2aaaaaab }, -3u, PSR, OVERFLOW,
+	    0, { 0 } },
+	{ "muls 2^32", 6, 2, MULS, 4, { 0x10000 }, 0x10000, PSR, OVERFLOW,
+	    0, { 0 } },
+	{ "muls min^2", 6, 2, MULS, 4, { 0x80000000 }, 0x80000000, PSR,
+	    OVERFLOW, 0, { 0 } },
+	{ "muls r0", 0, 2, MULS, 4, { 3 }, 4, PSR, 0, 0, { 0 } },
+	{ "muls r0 overflow", 0, 2, MULS, 4, { 0x10000 }, 0x10000, PSR,
+	    OVERFLOW, 0, { 0 } },
+	{ "muls SFD1", 6, 2, MULS, 4, { -7u }, 6, PSR | SFD1, 0,
+	    1, { -42u } },
+
+	/*  Both the dividend and the quotient are pairs (10-16):  */
+	{ "divu.d", 6, 2, DIVU_D, 4, { 0xfffffffe, 1 }, 0xffffffff, PSR, 0,
+	    2, { 0, 0xffffffff } },
+	{ "divu.d 64-bit", 6, 2, DIVU_D, 4, { 0xffffffff, 0xffffffff }, 2, PSR,
+	    0, 2, { 0x7fffffff, 0xffffffff } },
+	{ "divu.d d=s1", 2, 2, DIVU_D, 4, { 7, 0 }, 0x10, PSR, 0,
+	    2, { 0, 0x70000000 } },
+	{ "divu.d d=s2", 4, 2, DIVU_D, 4, { 7, 0 }, 2, PSR, 0,
+	    2, { 3, 0x80000000 } },
+	{ "divu.d r0", 0, 2, DIVU_D, 4, { 7, 0 }, 2, PSR, 0,
+	    2, { 0, 0x80000000 } },
+	{ "divu.d by 0", 6, 2, DIVU_D, 4, { 7, 0 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "divu.d odd d", 7, 2, DIVU_D, 4, { 7, 0 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "divu.d odd s1", 6, 3, DIVU_D, 8, { 7, 0 }, 2, PSR, UNIMPL,
+	    0, { 0 } },
+	{ "divu.d SFD1", 6, 2, DIVU_D, 4, { 7, 0 }, 2, PSR | SFD1, 0,
+	    2, { 3, 0x80000000 } },
+};
+
+static const struct test tests_88100[] = {
+	{ "mul", 6, 2, MUL, 4, { 0x10000001 }, 0x11, PSR, 0,
+	    1, { 0x10000011 } },
+	{ "divu", 6, 2, DIVU, 4, { 7, 0 }, 2, PSR, 0, 1, { 3 } },
+
+	/*  Bits 9 and 8 of mul and divu aren't decoded (MC88100 manual, table
+	    3-9), so these are mul and divu, with a single register as the
+	    destination, which may be odd, and no overflow exception:  */
+	{ "mulu.d", 6, 2, MULU_D, 4, { 0x10000001 }, 0x11, PSR, 0,
+	    1, { 0x10000011 } },
+	{ "mulu.d odd", 7, 2, MULU_D, 4, { 3 }, 4, PSR, 0, 1, { 12 } },
+	{ "mulu.d r0", 0, 2, MULU_D, 4, { 3 }, 4, PSR, 0, 0, { 0 } },
+	{ "mulu.d SFD1", 6, 2, MULU_D, 4, { 3 }, 4, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "muls", 6, 2, MULS, 4, { -7u }, 6, PSR, 0, 1, { -42u } },
+	{ "muls 2^32", 6, 2, MULS, 4, { 0x10000 }, 0x10000, PSR, 0,
+	    1, { 0 } },
+	{ "muls SFD1", 6, 2, MULS, 4, { 3 }, 4, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "divu.d", 6, 2, DIVU_D, 4, { 7, 1 }, 2, PSR, 0, 1, { 3 } },
+	{ "divu.d by 0", 6, 2, DIVU_D, 4, { 7, 1 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "divu.d SFD1", 6, 2, DIVU_D, 4, { 7, 1 }, 2, PSR | SFD1, SFU1,
+	    0, { 0 } },
+};
+
+#define	N(tests)	(sizeof(tests) / sizeof(tests[0]))
+
+
+static void put(uint32_t addr, uint32_t iword)
+{
+	unsigned char buf[4];
+
+	memory_writemax64(cpu, buf, 4, iword);
+	cpu->memory_rw(cpu, cpu->mem, addr, buf, 4, MEM_WRITE,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+}
+
+
+static void run_test(const struct test *t)
+{
+	uint32_t *r = cpu->cd.m88k.r, *cr = cpu->cd.m88k.cr;
+	uint32_t expected[N_M88K_REGS];
+	int i, failed = unit_n_failed;
+
+	for (i = 0; i < N_M88K_REGS; i++)
+		r[i] = OLD(i);
+	r[t->s1] = t->a[0];
+	if (t->func == DIVU_D)
+		r[t->s1 + 1] = t->a[1];
+	if (t->s2 != 0)
+		r[t->s2] = t->b;
+
+	memcpy(expected, r, sizeof(expected));
+	for (i = 0; i < t->n_results; i++)
+		expected[t->d + i] = t->result[i];
+
+	cr[M88K_CR_PSR] = t->psr;
+	cr[M88K_CR_VBR] = VBR;
+	put(CODE, REG(t->d, t->s1, t->func, t->s2));
+	put(CODE + 4, BR_SELF);
+	cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
+	cpu->pc = CODE;
+	cpu->delay_slot = 0;
+	cpu->run_instr(cpu);
+
+	if (t->vector != 0) {
+		CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * t->vector);
+		CHECK_EQ(cr[M88K_CR_EPSR], t->psr);
+		CHECK_EQ(cr[M88K_CR_SXIP] & ~3, CODE);
+	} else {
+		CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+		CHECK_EQ(cr[M88K_CR_PSR], t->psr);
+	}
+
+	/*  Also those which should be unchanged, and the zero register after
+	    r31 (see cpu_m88k.h):  */
+	for (i = 0; i < N_M88K_REGS; i++)
+		CHECK_EQ(r[i], expected[i]);
+	CHECK_EQ(r[N_M88K_REGS], 0);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s on the %s\n", t->name, cpu->name);
+}
+
+
+static void test_cpu(const char *cpu_name, const struct test *tests, size_t n)
+{
+	static char program[] = "test/FileLoader_A.OUT_M88K";
+	static char type[] = "barem88k";
+	char *files[1] = { program };
+	struct machine *m = emul_add_machine(emul_new(NULL), NULL);
+	size_t i;
+
+	if (!machine_name_to_type(type, NULL, &m->machine_type,
+	    &m->machine_subtype)) {
+		CHECK(!"machine type not found");
+		return;
+	}
+	m->cpu_name = strdup(cpu_name);
+
+	/*  The loaded program isn't used, but there must be one.  */
+	if (!emul_machine_setup(m, 1, files, 0, NULL)) {
+		CHECK(!"machine setup failed");
+		return;
+	}
+	cpu = m->cpus[0];
+
+	for (i = 0; i < 512; i++)
+		put(VBR + 8 * i, BR_SELF);
+
+	for (i = 0; i < n; i++)
+		run_test(&tests[i]);
+}
+
+
+int main(void)
+{
+	pid_t pid;
+	int status = 0;
+
+	debugmsg_init();
+	global_settings = settings_new();
+	debugmsg_set_verbosity_level(SUBSYS_ALL, VERBOSITY_ERROR);
+	console_init();
+	cpu_init();
+	device_init();
+	machine_init();
+	timer_init();
+
+	/*  Only one machine can be set up in a process (without a
+	    configuration file), so test the first CPU in another one:  */
+	fflush(stdout);
+	pid = fork();
+	if (pid == 0) {
+		test_cpu("88110", tests_88110, N(tests_88110));
+		return unit_result();
+	}
+	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && status == 0);
+
+	test_cpu("88100", tests_88100, N(tests_88100));
+
+	return unit_result();
+}
