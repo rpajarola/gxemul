@@ -1,7 +1,8 @@
 /*
  *  Unit test of the SFU1 (floating point) precise exceptions of the M88K
  *  (src/cpus/cpu_m88k_instr.c): the exception registers, and r0 as the
- *  destination, which the MC88100 doesn't allow, but the MC88110 does.
+ *  destination, which the MC88100 doesn't allow, but the MC88110 does. And of
+ *  fcmp and fcmpu, and of the floating point control registers.
  *
  *  The page and section numbers are those of the MC88100 RISC Microprocessor
  *  User's Manual (2nd edition, 1990) and, where noted, of the MC88110 Second
@@ -395,6 +396,116 @@ static void test_register_pairs(void)
 }
 
 
+/*  Converts a normalized number, or a NaN, which stays signaling, or quiet.  */
+static void to_double(uint32_t w, uint32_t *pair)
+{
+	uint32_t exponent = (w >> 23) & 0xff;
+
+	exponent = exponent == 0xff ? 0x7ff : exponent - 127 + 1023;
+	pair[0] = (w & 0x80000000) | (exponent << 20) | ((w >> 3) & 0xfffff);
+	pair[1] = w << 29;
+}
+
+
+/*
+ *  The result of fcmp and fcmpu, and what a NaN does. In the emulator, an invalid
+ *  operation only causes an exception if that is enabled in FPCR.
+ *
+ *  The MC88110 has bits 17 to 12, which the MC88100 doesn't have (MC88110 manual,
+ *  pages 10-24 and 10-27; MC88100 manual, page 3-51). fcmpu is an instruction of the
+ *  MC88110 only. It is an fcmp for which a quiet NaN isn't an invalid operation (page
+ *  10-26).
+ */
+static void test_compare(void)
+{
+	/*  Bits of the result:  */
+	enum { UN = 1, LEG = 2, EQ = 4, NE = 8, GT = 0x10, LE = 0x20, LT = 0x40,
+	    GE = 0x80, OU = 0x100, IB = 0x200, IN = 0x400, OB = 0x800,
+	    UE = 0x1000, LG = 0x2000, UG = 0x4000, ULE = 0x8000, UL = 0x10000,
+	    UGE = 0x20000 };
+	static const uint32_t qnan = 0x7fc00000, snan = 0x7f800001;
+	static const struct {
+		uint32_t	a, b;
+		uint32_t	res, high;	/*  bits 11 to 0, and 17 to 12  */
+	} compares[] = {
+		/*  1.5 and 1.5, 1.5 and 3, 3 and 1.5, 1.5 and -1.5:  */
+		{ 0x3fc00000, 0x3fc00000, LEG | EQ | LE | GE | IB | OB,
+		    UE | ULE | UGE },
+		{ 0x3fc00000, 0x40400000, LEG | NE | LE | LT | IB | IN,
+		    LG | ULE | UL },
+		{ 0x40400000, 0x3fc00000, LEG | NE | GT | GE | OU | OB,
+		    LG | UG | UGE },
+		{ 0x3fc00000, 0xbfc00000, LEG | NE | GT | GE, LG | UG | UGE },
+		{ qnan, 0x3fc00000, UN | NE, 0 },
+		{ 0x3fc00000, qnan, UN | NE, 0 },
+		{ snan, 0x3fc00000, UN | NE, 0 },
+		{ 0x3fc00000, snan, UN | NE, 0 },
+		{ snan, qnan, UN | NE, 0 },
+		{ qnan, 0xbfc00000, UN | NE, 0 },
+	};
+	uint32_t *r = cpu->cd.m88k.r, *fcr = cpu->cd.m88k.fcr;
+	int is_88110 = cpu->cd.m88k.cpu_type.type == 88110;
+	int unordered, enabled;
+	uint32_t type;
+	size_t i;
+
+	for (i = 0; i < N(compares); i++)
+	    for (type = 0; type < 4; type++)
+		for (unordered = 0; unordered <= is_88110; unordered++)
+		    for (enabled = 0; enabled <= 0x10; enabled += 0x10) {
+			uint32_t a = compares[i].a, b = compares[i].b;
+			uint32_t res = compares[i].res | compares[i].high;
+			int nan = compares[i].res & UN;
+			int invalid = nan && (!unordered || a == snan || b == snan);
+			int failed = unit_n_failed;
+
+			if (!is_88110)
+				res = compares[i].res;
+			else if (nan)
+				res |= UE | UG | ULE | UL | UGE |
+				    (b & 0x80000000 ? 0 : OU | OB);
+
+			memset(r, 0, N_M88K_REGS * sizeof(r[0]));
+			r[RA] = a;
+			r[RB] = b;
+			r[6] = 0x12345678;
+
+			if (type & 1)
+				to_double(a, &r[RA]);
+			if (type & 2)
+				to_double(b, &r[RB]);
+
+			cpu->cd.m88k.cr[M88K_CR_PSR] = PSR;
+			cpu->cd.m88k.cr[M88K_CR_VBR] = VBR;
+			fcr[FPECR] = fcr[FPSR] = 0;
+			fcr[FPCR] = enabled;
+			put(CODE, (0x21u << 26) | (6u << 21) | (RA << 16) |
+			    OP(FCMP, type & 1, type >> 1, unordered) | RB);
+			put(CODE + 4, BR_SELF);
+			cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
+			cpu->pc = CODE;
+			cpu->delay_slot = 0;
+			cpu->run_instr(cpu);
+
+			CHECK_EQ(fcr[FPSR], invalid ? 0x10 : 0);
+			if (invalid && enabled) {
+				check_exception(PSR);
+				CHECK_EQ(fcr[FPECR], 0x10);
+				CHECK_EQ(r[6], 0x12345678);
+			} else {
+				CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+				CHECK_EQ(r[6], res);
+			}
+
+			if (unit_n_failed != failed)
+				printf("    ^ fcmp%s of 0x%08x and 0x%08x, types "
+				    "%i, FPCR 0x%x, on the %s\n", unordered ? "u" :
+				    "", (unsigned) a, (unsigned) b, (int) type,
+				    enabled, cpu->name);
+		    }
+}
+
+
 /*  fldcr, fstcr, and fxcr may have r0 as the destination (table 3-4):  */
 static void test_control_registers(void)
 {
@@ -455,6 +566,7 @@ static void test_cpu(const char *cpu_name)
 			run_test(&tests_88110[i]);
 
 	test_register_pairs();
+	test_compare();
 	test_control_registers();
 }
 

@@ -1188,8 +1188,8 @@ X(fstcr)
  *  unimplemented opcode exception. (User's Manual, 2nd ed., table 3-4.) The
  *  MC88110 has no such exception. (User's Manual, table 4-5 and 7.5.4.1.)
  *
- *  fcvt is an instruction of the MC88110 only (User's Manual, page 10-29); it
- *  isn't in tables 3-4 and 3-10 of the MC88100 User's Manual.
+ *  fcvt and fcmpu are instructions of the MC88110 only (User's Manual, pages 10-29
+ *  and 10-26); they aren't in tables 3-4 and 3-10 of the MC88100 User's Manual.
  */
 #define	FPECR_FIOV	0x80
 #define	FPECR_FUNIMP	0x40
@@ -1237,6 +1237,18 @@ static void fpu_set(struct cpu *cpu, int r, int t, double v)
 		if (((r + 1) & 31) != 0)
 			cpu->cd.m88k.r[(r + 1) & 31] = w;
 	}
+}
+
+/*  Is the operand a signaling NaN? (Reading it with fpu_get() may lose that.)  */
+static bool fpu_is_signaling(struct cpu *cpu, int r, int t)
+{
+	uint32_t w = cpu->cd.m88k.r[r];
+
+	if (t == 0)
+		return (w & 0x7fc00000) == 0x7f800000 && (w & 0x003fffff) != 0;
+
+	return (w & 0x7ff80000) == 0x7ff00000 &&
+	    ((w & 0x0007ffff) | cpu->cd.m88k.r[(r + 1) & 31]) != 0;
 }
 
 static int fpu_host_rounding(int rm)
@@ -1409,14 +1421,32 @@ X(fpu)
 		}
 		break;
 
-	case 0x07: {	/*  fcmp  */
+	case 0x07: {	/*  fcmp, fcmpu  */
+		bool is_88110 = cpu->cd.m88k.cpu_type.type == 88110;
+		bool fcmpu = is_88110 && td == 1;
 		uint32_t res = 0;
 		a = fpu_get(cpu, s1, t1);
 		b = fpu_get(cpu, s2, t2);
 		if (isnan(a) || isnan(b)) {
 			/*  Not comparable.  */
 			res = M88K_CMP_NE | 1;
-			flags |= FP_INV;
+
+			/*  On the MC88110, all of the bits for unordered are
+			    set: 17 (uge) to 14 (ug), and 12 (ue). Those are also
+			    11 (ob) and 8 (ou), unless S2 is negative. (User's
+			    Manual, 4.3.2.4, and pages 10-23 and 10-24.)
+			    XXX guess: a NaN is not negative.  */
+			if (is_88110)
+				res |= 0x3d000 | (b < 0 ? 0 : 0x900);
+
+			/*  The only difference between fcmp and fcmpu: a quiet
+			    NaN is an invalid operand of fcmp, but not of fcmpu.
+			    (MC88110 User's Manual, pages 10-23 and 10-26.
+			    4.3.2.4 has it the other way around, but that isn't
+			    what an unordered comparison is for.)  */
+			if (!fcmpu || fpu_is_signaling(cpu, s1, t1) ||
+			    fpu_is_signaling(cpu, s2, t2))
+				flags |= FP_INV;
 		} else {
 			res = 2;
 			res |= a == b ? M88K_CMP_EQ : M88K_CMP_NE;
@@ -1432,6 +1462,21 @@ X(fpu)
 					res |= 1 << 10;	/*  in  */
 				if (a <= 0 || a >= b)
 					res |= 1 << 11;	/*  ob  */
+			}
+			if (is_88110) {
+				/*  (User's Manual, page 10-24.)  */
+				if (a == b)
+					res |= 1 << 12;	/*  ue  */
+				if (a != b)
+					res |= 1 << 13;	/*  lg  */
+				if (a > b)
+					res |= 1 << 14;	/*  ug  */
+				if (a <= b)
+					res |= 1 << 15;	/*  ule  */
+				if (a < b)
+					res |= 1 << 16;	/*  ul  */
+				if (a >= b)
+					res |= 1 << 17;	/*  uge  */
 			}
 		}
 		feclearexcept(FE_ALL_EXCEPT);
