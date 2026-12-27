@@ -708,7 +708,8 @@ expect() {
 
 send() {
     text="$1"
-    hex=$(printf '%b' "$text" | od -An -tx1 | tr -d ' \n')
+    # (Without -v, od prints "*" for lines which are like the one before.)
+    hex=$(printf '%b' "$text" | od -An -v -tx1 | tr -d ' \n')
     ctl console_write "{\"data\": \"$hex\", \"encoding\": \"hex\"}" ||
         on_step_fail "could not send '$text'"
 }

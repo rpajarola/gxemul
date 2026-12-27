@@ -23,8 +23,7 @@
 # out. A return that comes earlier is lost, and nothing is printed later than the
 # elapsed time, the end of the logout message. The regular expression waits for
 # that whole time, and lets the machine run a little longer. In case that is still
-# too early, more than one return is sent; those left over do no harm. (Not 16 or
-# more: test/boot.sh can't send lines of 16 equal characters.)
+# too early, more than one return is sent; those left over do no harm.
 #
 # The passwords aren't known, so "Username:" is the last milestone.
 NAME="DEC 3000/400 - OpenVMS AXP 1.0"

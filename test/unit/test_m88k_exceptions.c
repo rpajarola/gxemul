@@ -324,10 +324,8 @@ static void test_all(const struct test *t)
 
 	test_one(t, CODE + 0x100, CODE + 0x100, CODE + 0x104);
 
-	/*  The last instruction on a page. (TODO: not for an unimplemented one,
-	    because of an undefined shift, 1 << 31, in cpu_dyntrans.c.)  */
-	if (t == NULL || t->vector != 5)
-		test_one(t, CODE + 0xffc, CODE + 0xffc, CODE + 0x1000);
+	/*  The last instruction on a page:  */
+	test_one(t, CODE + 0xffc, CODE + 0xffc, CODE + 0x1000);
 
 	/*  In a delay slot, which may be on the next page:  */
 	test_branches(t, CODE + 0x100);

@@ -1107,7 +1107,8 @@ static void DYNTRANS_INVALIDATE_TLB_ENTRY(struct cpu *cpu,
 	uint32_t index = DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
 
 #ifdef DYNTRANS_ARM
-	cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5] &= ~(1 << (index & 31));
+	cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
+	    &= ~((uint32_t)1 << (index & 31));
 #endif
 
 	if (flags & JUST_MARK_AS_NON_WRITABLE) {
@@ -1681,7 +1682,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 #ifdef DYNTRANS_ARM
 		if (useraccess)
 			cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-			    |= 1 << (index & 31);
+			    |= (uint32_t)1 << (index & 31);
 #endif
 #else	/* !MODE32  */
 		l2 = cpu->cd.DYNTRANS_ARCH.l1_64[x1];
@@ -1773,10 +1774,11 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 		index = DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
 		cpu->cd.DYNTRANS_ARCH.phys_page[index] = NULL;
 #ifdef DYNTRANS_ARM
-		cpu->cd.DYNTRANS_ARCH.is_userpage[index>>5] &= ~(1<<(index&31));
+		cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
+		    &= ~((uint32_t)1 << (index & 31));
 		if (useraccess)
 			cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-			    |= 1 << (index & 31);
+			    |= (uint32_t)1 << (index & 31);
 #endif
 		if (cpu->cd.DYNTRANS_ARCH.phys_addr[index] == paddr_page) {
 			if (writeflag & MEM_WRITE)
@@ -2047,7 +2049,7 @@ bad:	/*
 		if (pp->translations_bitmap == 0)
 			cpu->invalidate_translation_caches(cpu, pp->physaddr,
 			    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_PADDR);
-		pp->translations_bitmap |= (1 << x);
+		pp->translations_bitmap |= ((uint32_t)1 << x);
 	}
 
 	if (cpu->translation_readahead)

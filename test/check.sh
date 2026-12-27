@@ -457,6 +457,32 @@ halts "regex, but the emulator ends" 1 \
 halts "string, but it times out" 1 "timed out waiting for string 'login:'" \
     'expect "login:" 1'
 
+#  All characters arrive, also many equal ones. This program prints what is
+#  typed:
+#
+#	lui	t0,0xb000		(the console)
+# 1:	lb	t1,0(t0)
+#	beq	t1,zero,1b
+#	nop
+#	b	1b
+#	sb	t1,0(t0)
+#
+{
+	printf '\074\010\260\000\201\011\000\000\021\040\377\376\000\000\000\000'
+	printf '\020\000\377\374\241\011\000\000'
+} > $B/assets/d/echo.bin
+cksum $B/assets/d/* > $B/assets.cksum
+
+X=xxxxxxxxxxxxxxxx
+cat > $B/guests/check-send << EOF
+MACHINE="-E testmips"
+ARGS="0x80010000:0:0x80010000:d/echo.bin"
+send "<$X$X$X$X>"
+expect "<$X$X$X$X>" 20
+EOF
+boot $(pwd)/gxemul check-send
+check_boot "sends equal characters" 0 "PASS" no
+
 #  The output of the control client is in the log after a failed step:
 sh -c "GXEMUL_ASSETS=$B/assets TMPDIR=$B/tmp sh test/boot.sh \
     $B/guests/check-halt" > $OUT/log 2>&1
