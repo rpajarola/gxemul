@@ -1052,6 +1052,26 @@ X(bcnd_n_generic)
 
 
 /*
+ *  Floating point control registers other than FPSR and FPCR can't be accessed
+ *  in user mode. That is an SFU1 precise exception, with FPRV (bit 5) set in the
+ *  FPECR, and not the privilege violation exception of the integer unit.
+ *  (MC88100 User's Manual, 2nd ed., 6.8.1.1 and 6.8.4.4; MC88110 User's Manual,
+ *  figure 4-7 and 7.5.4.2.)
+ *
+ *  Returns true if there was an exception. The PC must be synchronized.
+ */
+static bool m88k_fcr_privilege_violation(struct cpu *cpu, int fcr)
+{
+	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || fcr >= 62)
+		return false;
+
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = 0x20;	/*  FPRV  */
+	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
+	return true;
+}
+
+
+/*
  *  ldcr:   Load value from a control register, store in register d.
  *  fldcr:  Load value from a floating point control register, store in reg d.
  *
@@ -1074,13 +1094,8 @@ X(fldcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || ic->arg[1] >= 62)
+	if (!m88k_fcr_privilege_violation(cpu, ic->arg[1]))
 		reg(ic->arg[0]) = cpu->cd.m88k.fcr[ic->arg[1]];
-	else {
-		/*  TODO: The manual says "floating point privilege
-		    violation", not just "privilege violation"!  */
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
-	}
 }
 
 
@@ -1107,15 +1122,11 @@ X(fstcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || ic->arg[1] >= 62) {
+	if (!m88k_fcr_privilege_violation(cpu, ic->arg[1])) {
 		m88k_fstcr(cpu, reg(ic->arg[0]), ic->arg[1]);
 
 		if (!cpu->running)
 			ABORT_EXECUTION;
-	} else {
-		/*  TODO: The manual says "floating point privilege
-		    violation", not just "privilege violation"!  */
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
 	}
 }
 
@@ -1471,13 +1482,10 @@ X(fxcr)
 
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || ic->arg[2] >= 62) {
+	if (!m88k_fcr_privilege_violation(cpu, ic->arg[2])) {
 		tmp = cpu->cd.m88k.fcr[ic->arg[2]];
 		m88k_fstcr(cpu, reg(ic->arg[1]), ic->arg[2]);
 		reg(ic->arg[0]) = tmp;
-	} else {
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = 0x20;	/*  FPRV  */
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
 	}
 }
 

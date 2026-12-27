@@ -127,6 +127,9 @@ static const struct test tests[] = {
 	{ "mul",      IMM(0x1b, RD, RMAX, 3), USER | M88K_PSR_SFD1, 114 },
 	{ "div",      IMM(0x1e, RD, RMAX, 3), USER | M88K_PSR_SFD1, 114 },
 	{ "fadd.sss", 0x84002800 | (RD << 21), USER | M88K_PSR_SFD1, 114 },
+	{ "fldcr",    CR(RD, 0, 0x4800, 0), USER, 114 },
+	{ "fldcr r0", CR(0, 0, 0x4800, 61), USER, 114 },
+	{ "fstcr",    CR(0, RD, 0x8800, 0), USER, 114 },
 	{ "fxcr",     CR(RD, RD, 0xc800, 0), USER, 114 },
 };
 
@@ -156,6 +159,7 @@ static void set_registers(uint32_t psr, uint32_t target)
 	cpu->cd.m88k.cr[M88K_CR_SXIP] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SNIP] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SFIP] = 0;
+	cpu->cd.m88k.fcr[0] = 0;
 }
 
 
@@ -208,6 +212,11 @@ static void run_test(const struct test *t, uint32_t pc, uint32_t addr,
 	check_exception(t->vector, t->psr, addr, next, next + 4);
 	CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD);
 	CHECK_EQ(cpu->cd.m88k.r[RD + 1], OLD_RD);
+	CHECK_EQ(cpu->cd.m88k.r[0], 0);
+
+	/*  fldcr, fstcr, and fxcr: FPRV is set in FPECR (6.8.1.1).  */
+	if (t->vector == 114 && t->iword >> 26 == 0x20)
+		CHECK_EQ(cpu->cd.m88k.fcr[0], 0x20);
 
 	/*  A handler which emulates or skips the instruction just returns:  */
 	run(RTE_CODE);
