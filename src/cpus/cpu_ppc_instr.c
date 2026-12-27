@@ -1493,12 +1493,16 @@ X(mfsrin)
 
 
 /*
- *  ROTL64 and MASK, as in the PowerPC Programming Environments Manual. Bit 0 is
- *  the highest bit. If mb > me, then the mask wraps around.
+ *  ROTL64, ROTL32 and MASK, as in the PowerPC Programming Environments Manual.
+ *  Bit 0 is the highest bit. If mb > me, then the mask wraps around.
  */
 static uint64_t instr(rotl64)(uint64_t x, int n)
 {
 	return n == 0 ? x : (x << n) | (x >> (64 - n));
+}
+static uint32_t instr(rotl32)(uint32_t x, int n)
+{
+	return n == 0 ? x : (x << n) | (x >> (32 - n));
 }
 static uint64_t instr(mask64)(int mb, int me)
 {
@@ -1585,8 +1589,7 @@ X(rlwnm)
 	int rs = (iword >> 21) & 31;
 	int rb = (iword >> 11) & 31;
 	int sh = cpu->cd.ppc.gpr[rb] & 0x1f;
-	tmp = (uint32_t)cpu->cd.ppc.gpr[rs];
-	tmp = (tmp << sh) | (tmp >> (32-sh));
+	tmp = instr(rotl32)(cpu->cd.ppc.gpr[rs], sh);
 	tmp &= (uint32_t)ic->arg[1];
 	reg(ic->arg[0]) = tmp;
 }
@@ -1605,8 +1608,7 @@ X(rlwinm)
 	uint32_t tmp, iword = ic->arg[2];
 	int rs = (iword >> 21) & 31;
 	int sh = (iword >> 11) & 31;
-	tmp = (uint32_t)cpu->cd.ppc.gpr[rs];
-	tmp = (tmp << sh) | (tmp >> (32-sh));
+	tmp = instr(rotl32)(cpu->cd.ppc.gpr[rs], sh);
 	tmp &= (uint32_t)ic->arg[1];
 	reg(ic->arg[0]) = tmp;
 }
@@ -1622,14 +1624,14 @@ DOT0(rlwinm)
  */
 X(rlwimi)
 {
-	MODE_uint_t tmp = reg(ic->arg[0]), ra = reg(ic->arg[1]);
-	uint32_t iword = ic->arg[2];
+	MODE_uint_t ra = reg(ic->arg[1]);
+	uint32_t tmp, iword = ic->arg[2];
 	int sh = (iword >> 11) & 31;
 	int mb = (iword >> 6) & 31;
 	int me = (iword >> 1) & 31;   
 	int rc = iword & 1;
 
-	tmp = (tmp << sh) | (tmp >> (32-sh));
+	tmp = instr(rotl32)(reg(ic->arg[0]), sh);
 
 	for (;;) {
 		uint64_t mask;
@@ -1946,7 +1948,8 @@ X(mtcrf)
  */
 X(mulli)
 {
-	reg(ic->arg[2]) = (uint32_t)(reg(ic->arg[0]) * (int32_t)ic->arg[1]);
+	reg(ic->arg[2]) = reg(ic->arg[0]) *
+	    (MODE_uint_t)(int64_t)(int32_t)ic->arg[1];
 }
 
 
@@ -2201,8 +2204,10 @@ DOT1(neg)
  */
 X(mullw)
 {
-	int32_t sum = (int32_t)reg(ic->arg[0]) * (int32_t)reg(ic->arg[1]);
-	reg(ic->arg[2]) = (int32_t)sum;
+	/*  On a 64-bit CPU, the result is the whole 64-bit product.  */
+	int64_t product = (int64_t)(int32_t)reg(ic->arg[0])
+	    * (int64_t)(int32_t)reg(ic->arg[1]);
+	reg(ic->arg[2]) = product;
 }
 DOT2(mullw)
 X(mulhw)

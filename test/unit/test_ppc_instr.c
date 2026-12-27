@@ -304,6 +304,48 @@ static uint64_t rotate_and_mask(uint64_t s, int n, int sh, int mb, int me,
 }
 
 
+/*
+ *  The word rotates, with all shift amounts, and many masks. On a 64-bit CPU,
+ *  the high half of the source is ignored.
+ *
+ *  A mask which wraps around isn't used there: the pseudocode in the manual
+ *  extends it to the high half of the result, but the text says otherwise.
+ */
+static void test_rotate_word(void)
+{
+	static const char *names[] = { "rlwimi", "rlwinm", "rlwnm" };
+	static const int opcodes[] = { 20, 21, 23 };
+	int op, sh, m, failed;
+
+	for (op = 0; op < 3; op++)
+	    for (sh = 0, failed = unit_n_failed; sh < 32; sh++)
+		for (m = sh; m < 1024; m += 13) {
+			int mb = m & 31, me = m >> 5;
+			uint64_t s = m & 1 ? 0x5a5aa5a581234567ULL :
+			    0xffffffff7edcba98ULL;
+			uint64_t old = op == 0 ? OLD_RD : 0;
+			uint32_t iword = (opcodes[op] << 26) | (RA << 21) |
+			    (RD << 16) | ((op == 2 ? RB : sh) << 11) |
+			    (mb << 6) | (me << 1);
+
+			if (mb > me && !cpu->is_32bit)
+				continue;
+
+			run_integer(iword | 1, s, sh | 0xffffffe0, 0,
+			    PPC_MSR_SF);
+			check_integer((old & 0xffffffff00000000ULL) |
+			    rotate_and_mask((uint32_t) s, 32, sh, mb, me,
+			    (uint32_t) old), 0, 1);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s. 0x%" PRIx64 ", %i, %i, "
+				    "%i\n", cpu->name, names[op], s, sh, mb, me);
+				sh = m = 1024;
+			}
+		}
+}
+
+
 static const uint64_t rotate_values[] = { 0x8123456789abcdefULL,
     0x7edcba9876543210ULL, 1, 0x80000000 };
 
@@ -462,6 +504,50 @@ static void test_all_carry(void)
 }
 
 
+static void test_multiply(void)
+{
+	static const uint64_t values[] = { 0, 1, 3, 0x7fff, 0x7fffffff,
+	    0x80000000, 0xffffffff, 0x123456789ULL, 0xffffffff80000000ULL,
+	    0xfffffffffffffff9ULL, 0x8000000000000001ULL,
+	    0x5a5a5a5a12345678ULL };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i;
+	int rc, failed;
+
+	/*  -7 * 5, and 0x12345678 * 0x10, whose result needs 33 bits:  */
+	run_integer(0x7c0001d6 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0xfffffff9, 5, 0, PPC_MSR_SF);
+	check_integer((uint64_t) -35, 0, 0);
+	run_integer(0x1c000010 | (RD << 21) | (RA << 16), 0x12345678, 0, 0,
+	    PPC_MSR_SF);
+	check_integer(0x123456780ULL, 0, 0);
+
+	for (i = 0, failed = unit_n_failed; i < n * n; i++) {
+		uint64_t a = values[i / n], b = values[i % n];
+
+		/*  mullw: only the low halves are used, but the product has
+		    64 bits  */
+		for (rc = 0; rc <= 1; rc++) {
+			run_integer(0x7c0001d6 | (RD << 21) | (RA << 16) |
+			    (RB << 11) | rc, a, b, XER_SO, PPC_MSR_SF);
+			check_integer((int64_t)(int32_t) a * (int32_t) b,
+			    XER_SO, rc);
+		}
+
+		/*  mulli: a full 64-bit factor on a 64-bit CPU  */
+		run_integer(0x1c000000 | (RD << 21) | (RA << 16) |
+		    (b & 0xffff), a, 0, XER_CA, PPC_MSR_SF);
+		check_integer(a * (uint64_t)(int64_t)(int16_t) b, XER_CA, 0);
+
+		if (unit_n_failed != failed) {
+			printf("    ^ %s: mullw or mulli, 0x%" PRIx64 ", 0x%"
+			    PRIx64 "\n", cpu->name, a, b);
+			return;
+		}
+	}
+}
+
+
 /*  divw and divwu use only the low halves. The high half of the result, and thus
     CR0 on a 64-bit CPU, is undefined.  */
 static void test_divide_word(void)
@@ -531,9 +617,11 @@ int main(void)
 		test_pvr(versions[i]);
 		test_all_fcmp();
 		test_all_shifts();
+		test_rotate_word();
 		if (!cpu->is_32bit)
 			test_rotate_doubleword();
 		test_all_carry();
+		test_multiply();
 		test_divide_word();
 		test_divide_undefined();
 	}
