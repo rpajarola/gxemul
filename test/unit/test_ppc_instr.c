@@ -1,0 +1,440 @@
+/*
+ *  Unit test of the results and flags of some PowerPC instructions
+ *  (src/cpus/cpu_ppc_instr.c): fcmpu and fcmpo, shifts, and those which add
+ *  or subtract with carry; and of the processor version register.
+ *
+ *  Small programs are run on emulated 32-bit and 64-bit CPUs. Each program, and
+ *  each exception vector, ends with a branch to itself.
+ *
+ *  The expected results are those of The Programming Environments Manual, both
+ *  the 32-bit edition (MPCFPE32B/AD, 1/97) and the 64-bit one (IBM, version
+ *  3.0, 2005), chapter 8.
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "test_ppc.h"
+
+#define	XER_SO		0x80000000
+#define	XER_CA		0x20000000
+
+#define	RA		4
+#define	RB		5
+#define	RD		6
+
+#define	OLD_RD		0x0123456789abcdefULL
+
+#define	CR_LT		8
+#define	CR_GT		4
+#define	CR_EQ		2
+#define	CR_SO		1
+#define	CR_UN		1
+
+/*  FPSCR bits:  */
+#define	FX		0x80000000
+#define	FEX		0x40000000
+#define	VX		0x20000000
+#define	OX		0x10000000
+#define	VXSNAN		0x01000000
+#define	VXVC		0x00080000
+#define	VE		0x00000080
+
+#define	ONE		0x3ff0000000000000ULL
+#define	TWO		0x4000000000000000ULL
+#define	MINUS_0		0x8000000000000000ULL
+#define	MINUS_INF	0xfff0000000000000ULL
+#define	INF		0x7ff0000000000000ULL
+#define	QNAN		0x7ff8000000000000ULL
+#define	QNAN2		0xffffffffffffffffULL
+#define	SNAN		0x7ff0000000000001ULL
+#define	SNAN2		0xfff7ffffffffffffULL
+
+
+/*  xo is 0 for fcmpu, and 32 for fcmpo.  */
+static uint32_t fcmp(int xo, int crf, int fra, int frb)
+{
+	return (63U << 26) | (crf << 23) | (fra << 16) | (frb << 11) | (xo << 1);
+}
+
+
+static void test_fcmp(uint64_t a, uint64_t b, uint32_t old_fpscr,
+	uint32_t c, uint32_t unordered_bits, uint32_t ordered_bits)
+{
+	int crf, ordered, failed = unit_n_failed;
+
+	for (ordered = 0; ordered <= 1; ordered++)
+		for (crf = 0; crf < 8; crf++) {
+			int shift = 28 - 4 * crf;
+			uint32_t old_cr = crf & 1 ? 0xffffffff : 0;
+
+			put(CODE, fcmp(ordered ? 32 : 0, crf, 1, 2));
+			put(CODE + 4, B_SELF);
+			cpu->cd.ppc.fpr[1] = a;
+			cpu->cd.ppc.fpr[2] = b;
+			cpu->cd.ppc.cr = old_cr;
+			cpu->cd.ppc.fpscr = old_fpscr;
+			run(CODE, PPC_MSR_FP);
+
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.cr, (old_cr & ~(0xfU << shift)) |
+			    (c << shift));
+			CHECK_EQ(cpu->cd.ppc.fpscr, (old_fpscr & ~0xf000U) |
+			    (c << 12) |
+			    (ordered ? ordered_bits : unordered_bits));
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s 0x%" PRIx64 ", 0x%" PRIx64
+				    " (cr%i, old fpscr 0x%x)\n",
+				    cpu->name, ordered ? "fcmpo" : "fcmpu",
+				    a, b, crf, (int) old_fpscr);
+				return;
+			}
+		}
+}
+
+
+static void test_all_fcmp(void)
+{
+	/*  Other bits, among them an old class descriptor, are kept:  */
+	test_fcmp(ONE, TWO, 0, CR_LT, 0, 0);
+	test_fcmp(TWO, ONE, 0xf000, CR_GT, 0, 0);
+	test_fcmp(ONE, ONE, 0x1f003, CR_EQ, 0, 0);
+	test_fcmp(0, MINUS_0, 0, CR_EQ, 0, 0);
+	test_fcmp(MINUS_INF, ONE, 0, CR_LT, 0, 0);
+	test_fcmp(INF, INF, 0, CR_EQ, 0, 0);
+
+	/*  The exception bits are sticky:  */
+	test_fcmp(ONE, TWO, FX | VX | VXSNAN | VXVC, CR_LT, 0, 0);
+
+	test_fcmp(QNAN, ONE, 0, CR_UN, 0, FX | VX | VXVC);
+	test_fcmp(ONE, QNAN2, 0, CR_UN, 0, FX | VX | VXVC);
+	test_fcmp(QNAN, QNAN, 0, CR_UN, 0, FX | VX | VXVC);
+	test_fcmp(QNAN, ONE, VE, CR_UN, 0, FX | FEX | VX | VXVC);
+
+	test_fcmp(SNAN, ONE, 0, CR_UN, FX | VX | VXSNAN,
+	    FX | VX | VXSNAN | VXVC);
+	test_fcmp(QNAN, SNAN2, 0, CR_UN, FX | VX | VXSNAN,
+	    FX | VX | VXSNAN | VXVC);
+	test_fcmp(SNAN, ONE, VE, CR_UN, FX | FEX | VX | VXSNAN,
+	    FX | FEX | VX | VXSNAN);
+
+	/*  FX is only set by a bit which wasn't set before:  */
+	test_fcmp(SNAN, ONE, VX | VXSNAN | VXVC, CR_UN, 0, 0);
+	test_fcmp(SNAN, ONE, VX | VXSNAN, CR_UN, 0, FX | VXVC);
+	test_fcmp(QNAN, ONE, FX | OX, CR_UN, 0, VX | VXVC);
+}
+
+
+/*  Shift instructions:  */
+#define	SLW		24
+#define	SRW		536
+#define	SRAW		792
+#define	SRAWI		824
+#define	SLD		27
+
+static const struct shift_test {
+	const char	*name;
+	int		xo;
+	uint32_t	rs;
+	int		count;
+	uint32_t	result;		/*  low 32 bits  */
+	int		negative;	/*  sign bits in the high 32 bits  */
+	int		ca;		/*  for sraw and srawi  */
+} shift_tests[] = {
+	{ "slw",   SLW,   0x81234567,  0, 0x81234567, 0, 0 },
+	{ "slw",   SLW,   0x81234567,  1, 0x02468ace, 0, 0 },
+	{ "slw",   SLW,   0x41234567,  1, 0x82468ace, 0, 0 },
+	{ "slw",   SLW,   0x81234567, 31, 0x80000000, 0, 0 },
+	{ "slw",   SLW,   0x81234567, 32, 0, 0, 0 },
+	{ "slw",   SLW,   0x71234567, 33, 0, 0, 0 },
+	{ "slw",   SLW,   0xffffffff, 63, 0, 0, 0 },
+
+	{ "srw",   SRW,   0x81234567,  0, 0x81234567, 0, 0 },
+	{ "srw",   SRW,   0x81234567,  1, 0x4091a2b3, 0, 0 },
+	{ "srw",   SRW,   0x81234567, 31, 1, 0, 0 },
+	{ "srw",   SRW,   0x81234567, 32, 0, 0, 0 },
+	{ "srw",   SRW,   0x71234567, 33, 0, 0, 0 },
+	{ "srw",   SRW,   0xffffffff, 63, 0, 0, 0 },
+
+	{ "sraw",  SRAW,  0x81234567,  0, 0x81234567, 1, 0 },
+	{ "sraw",  SRAW,  0x81234567,  1, 0xc091a2b3, 1, 1 },
+	{ "sraw",  SRAW,  0x81234566,  1, 0xc091a2b3, 1, 0 },
+	{ "sraw",  SRAW,  0x81234567, 31, 0xffffffff, 1, 1 },
+	{ "sraw",  SRAW,  0x80000000, 31, 0xffffffff, 1, 0 },
+	{ "sraw",  SRAW,  0x81234567, 32, 0xffffffff, 1, 1 },
+	{ "sraw",  SRAW,  0x80000000, 32, 0xffffffff, 1, 1 },
+	{ "sraw",  SRAW,  0x81234567, 33, 0xffffffff, 1, 1 },
+	{ "sraw",  SRAW,  0x80000000, 63, 0xffffffff, 1, 1 },
+	{ "sraw",  SRAW,  0x71234567,  0, 0x71234567, 0, 0 },
+	{ "sraw",  SRAW,  0x71234567,  1, 0x3891a2b3, 0, 0 },
+	{ "sraw",  SRAW,  0x71234567, 31, 0, 0, 0 },
+	{ "sraw",  SRAW,  0x71234567, 32, 0, 0, 0 },
+	{ "sraw",  SRAW,  0x71234567, 33, 0, 0, 0 },
+	{ "sraw",  SRAW,  0x7fffffff, 63, 0, 0, 0 },
+
+	{ "srawi", SRAWI, 0x81234567,  0, 0x81234567, 1, 0 },
+	{ "srawi", SRAWI, 0x81234567,  1, 0xc091a2b3, 1, 1 },
+	{ "srawi", SRAWI, 0x81234566,  1, 0xc091a2b3, 1, 0 },
+	{ "srawi", SRAWI, 0x81234567, 31, 0xffffffff, 1, 1 },
+	{ "srawi", SRAWI, 0x80000000, 31, 0xffffffff, 1, 0 },
+	{ "srawi", SRAWI, 0x71234567, 31, 0, 0, 0 },
+};
+
+
+/*  Runs "op rD, rA, rB", which for shifts is "op rA, rS, rB".  */
+static void run_integer(uint32_t iword, uint64_t a, uint64_t b, uint32_t xer,
+	uint64_t msr)
+{
+	put(CODE, iword);
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.gpr[RA] = a;
+	cpu->cd.ppc.gpr[RB] = b;
+	cpu->cd.ppc.gpr[RD] = OLD_RD;
+	cpu->cd.ppc.cr = 0x05555555;
+	cpu->cd.ppc.spr[SPR_XER] = xer;
+	run(CODE, msr);
+}
+
+
+/*  Checks the state afterwards. For a 32-bit CPU, only the low half of result
+    is valid. If rc is set, CR0 is compared with the result.  */
+static void check_integer(uint64_t result, uint32_t xer, int rc)
+{
+	int64_t r = cpu->is_32bit ? (int32_t) result : (int64_t) result;
+	uint32_t cr0 = 0;
+
+	if (rc)
+		cr0 = (r < 0 ? CR_LT : r > 0 ? CR_GT : CR_EQ) |
+		    (xer & XER_SO ? CR_SO : 0);
+
+	CHECK_EQ(cpu->pc, CODE + 4);
+	if (cpu->is_32bit)
+		CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], (uint32_t) result);
+	else
+		CHECK_EQ(cpu->cd.ppc.gpr[RD], result);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], xer);
+	CHECK_EQ(cpu->cd.ppc.cr, 0x05555555 | (cr0 << 28));
+}
+
+
+static void test_shift(const struct shift_test *t)
+{
+	/*  Only the low six bits of rB are the count, and the high half of the
+	    source is ignored by a 64-bit CPU:  */
+	static const uint64_t high[] = { 0, 0xffffffff00000000ULL,
+	    0x5a5a5a5a00000000ULL };
+	int i, rc, xer, n = cpu->is_32bit ? 1 : 3, failed = unit_n_failed;
+	int alg = t->xo == SRAW || t->xo == SRAWI;
+
+	for (i = 0; i < n; i++)
+	    for (rc = 0; rc <= 1; rc++)
+		for (xer = 0; xer < 4; xer++) {
+			uint32_t old_xer = (xer & 1 ? XER_SO : 0) |
+			    (xer & 2 ? XER_CA : 0);
+			uint32_t new_xer = old_xer;
+			uint64_t result = t->result;
+
+			if (alg)
+				new_xer = (old_xer & XER_SO) |
+				    (t->ca ? XER_CA : 0);
+			if (t->negative)
+				result |= 0xffffffff00000000ULL;
+
+			run_integer((31U << 26) | (RA << 21) | (RD << 16) |
+			    ((t->xo == SRAWI ? t->count : RB) << 11) |
+			    (t->xo << 1) | rc, high[i] | t->rs,
+			    high[i] | (xer & 1 ? 0xffffffc0 : 0) | t->count,
+			    old_xer, PPC_MSR_SF);
+			check_integer(result, new_xer, rc);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s%s 0x%" PRIx64 ", %i "
+				    "(xer 0x%x)\n", cpu->name, t->name,
+				    rc ? "." : "", high[i] | t->rs, t->count,
+				    (int) old_xer);
+				return;
+			}
+		}
+}
+
+
+static void test_all_shifts(void)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(shift_tests) / sizeof(shift_tests[0]); i++)
+		test_shift(&shift_tests[i]);
+
+	/*  sld has a seven bit count:  */
+	if (!cpu->is_32bit)
+		for (i = 0; i < 256; i++) {
+			uint64_t s = 0x8123456789abcdefULL;
+
+			run_integer((31U << 26) | (RA << 21) | (RD << 16) |
+			    (RB << 11) | (SLD << 1) | 1, s, i, 0, PPC_MSR_SF);
+			check_integer((i & 127) >= 64 ? 0 : s << (i & 127),
+			    0, 1);
+		}
+}
+
+
+/*
+ *  Instructions which set the carry: each is the sum of two values, and of the
+ *  old carry or a constant (64-bit edition, 4.2.1.1).
+ */
+#define	IMM		-1	/*  xo of those with an immediate value  */
+
+enum { REG_B, MINUS_1, ZERO };
+
+static const struct carry_test {
+	const char	*name;
+	int		opcode;
+	int		xo;
+	int		rc;
+	int		complement;	/*  of rA  */
+	int		b;
+	int		carry_in;	/*  0, 1, or -1 for the old carry  */
+} carry_tests[] = {
+	{ "addic",   12, IMM, 0, 0, REG_B, 0 },
+	{ "addic.",  13, IMM, 1, 0, REG_B, 0 },
+	{ "subfic",   8, IMM, 0, 1, REG_B, 1 },
+	{ "addc",    31,  10, 0, 0, REG_B, 0 },
+	{ "addc.",   31,  10, 1, 0, REG_B, 0 },
+	{ "adde",    31, 138, 0, 0, REG_B, -1 },
+	{ "adde.",   31, 138, 1, 0, REG_B, -1 },
+	{ "addme",   31, 234, 0, 0, MINUS_1, -1 },
+	{ "addme.",  31, 234, 1, 0, MINUS_1, -1 },
+	{ "addze",   31, 202, 0, 0, ZERO, -1 },
+	{ "addze.",  31, 202, 1, 0, ZERO, -1 },
+	{ "subfc",   31,   8, 0, 1, REG_B, 1 },
+	{ "subfc.",  31,   8, 1, 1, REG_B, 1 },
+	{ "subfe",   31, 136, 0, 1, REG_B, -1 },
+	{ "subfe.",  31, 136, 1, 1, REG_B, -1 },
+	{ "subfme",  31, 232, 0, 1, MINUS_1, -1 },
+	{ "subfme.", 31, 232, 1, 1, MINUS_1, -1 },
+	{ "subfze",  31, 200, 0, 1, ZERO, -1 },
+	{ "subfze.", 31, 200, 1, 1, ZERO, -1 },
+};
+
+
+static void test_carry(const struct carry_test *t, uint64_t a, uint64_t b,
+	uint32_t old_xer, uint64_t msr)
+{
+	uint32_t iword = ((uint32_t) t->opcode << 26) | (RD << 21) | (RA << 16);
+	uint64_t x = t->complement ? ~a : a, y, lo, hi;
+	int c = t->carry_in, carry, failed = unit_n_failed;
+
+	if (t->xo == IMM) {
+		iword |= b & 0xffff;
+		b = (int64_t)(int16_t) b;
+	} else
+		iword |= (t->b == REG_B ? RB << 11 : 0) | (t->xo << 1) | t->rc;
+
+	y = t->b == REG_B ? b : t->b == ZERO ? 0 : ~(uint64_t) 0;
+	if (c < 0)
+		c = (old_xer & XER_CA) != 0;
+
+	/*  Add the halves, to get the carry out of both:  */
+	lo = (uint64_t)(uint32_t) x + (uint32_t) y + c;
+	hi = (x >> 32) + (y >> 32) + (lo >> 32);
+	carry = !cpu->is_32bit && msr & PPC_MSR_SF ? hi >> 32 : lo >> 32;
+
+	run_integer(iword, a, b, old_xer, msr);
+	check_integer(hi << 32 | (uint32_t) lo,
+	    (old_xer & XER_SO) | (carry ? XER_CA : 0), t->rc);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s 0x%" PRIx64 ", 0x%" PRIx64 " (xer 0x%x, "
+		    "msr 0x%" PRIx64 ")\n", cpu->name, t->name, a, b,
+		    (int) old_xer, msr);
+}
+
+
+static void test_all_carry(void)
+{
+	static const uint64_t values[] = {
+		0, 1, 2, 0x7fff, 0x8000, 0x7fffffff, 0x80000000, 0xfffffffe,
+		0xffffffff, 0x100000000ULL, 0x100000001ULL, 0x1ffffffffULL,
+		0x7fffffffffffffffULL, 0x8000000000000000ULL,
+		0xffffffff00000000ULL, 0xffffffff80000000ULL,
+		0xfffffffffffffffeULL, 0xffffffffffffffffULL };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i, j;
+	int k;
+
+	for (i = 0; i < sizeof(carry_tests) / sizeof(carry_tests[0]); i++) {
+		const struct carry_test *t = &carry_tests[i];
+		int failed = unit_n_failed;
+
+		/*  All pairs of values, with each combination of k's bits:  */
+		for (j = 0; j < n * n && unit_n_failed == failed; j++)
+			for (k = 0; k < 8 && unit_n_failed == failed; k++) {
+				uint32_t xer = (k & 1 ? XER_SO : 0) |
+				    (k & 2 ? XER_CA : 0);
+				uint64_t msr = k & 4 ? PPC_MSR_SF : 0;
+
+				if (cpu->is_32bit && msr != 0)
+					continue;
+
+				/*  TODO: In 32-bit mode, a 64-bit CPU should
+				    compare only the low half of the result with
+				    zero, but update_cr0() doesn't, so CR0 isn't
+				    tested there.  */
+				if (!cpu->is_32bit && msr == 0 && t->rc)
+					continue;
+
+				test_carry(t, values[j / n], values[j % n],
+				    xer, msr);
+			}
+	}
+}
+
+
+/*  divw and divwu use only the low halves. The high half of the result, and thus
+    CR0 on a 64-bit CPU, is undefined.  */
+static void test_divide_word(void)
+{
+	run_integer(0x7c0003d6 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0x12345678ffffff9cULL, 0xffffffff00000007ULL, XER_CA, PPC_MSR_SF);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], (uint32_t) -14);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], XER_CA);
+
+	run_integer(0x7c000396 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0x12345678ffffff9cULL, 0xffffffff00000007ULL, 0, PPC_MSR_SF);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], 0xffffff9cU / 7);
+}
+
+
+/*  The version is what software uses to detect the CPU type.  */
+static void test_pvr(uint32_t version)
+{
+	run_integer(0x7c1f42a6 | (RD << 21), 0, 0, 0, 0);	/*  mfpvr  */
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD] >> 16, version);
+}
+
+
+int main(void)
+{
+	static const char *cpus[] = { "PPC601", "PPC750", "PPC970" };
+	static const uint32_t versions[] = { 0x0001, 0x0008, 0x0039 };
+	size_t i;
+
+	ppc_init();
+
+	for (i = 0; i < sizeof(cpus) / sizeof(cpus[0]); i++) {
+		if (!ppc_new_cpu(cpus[i]))
+			break;
+
+		test_pvr(versions[i]);
+		test_all_fcmp();
+		test_all_shifts();
+		test_all_carry();
+		test_divide_word();
+	}
+
+	return unit_result();
+}

@@ -36,6 +36,10 @@
 
 #include "float_emul.h"
 
+/*  Opcodes which aren't in opcodes_ppc.h:  */
+#define	PPC_HI6_TWI		0x03
+#define	PPC_63_FCMPO		32
+
 
 #define DOT0(n) X(n ## _dot) { instr(n)(cpu,ic); \
 	update_cr0(cpu, reg(ic->arg[0])); }
@@ -77,6 +81,70 @@ X(invalid)
 
 
 /*
+ *  Program exception. cause is the SRR1 bit which tells the handler why.
+ *
+ *  SRR0 is the address of the instruction itself. (PowerPC Programming
+ *  Environments Manual, 6.4.7 in the 32-bit and 6.4.9 in the 64-bit edition.)
+ */
+static void instr(program_exception)(struct cpu *cpu,
+	struct ppc_instr_call *ic, uint32_t cause)
+{
+	uint64_t low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
+	    / sizeof(struct ppc_instr_call);
+	uint64_t sf = cpu->cd.ppc.msr & PPC_MSR_SF;
+
+	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
+	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	ppc_exception(cpu, PPC_EXCEPTION_PRG);
+
+	/*  ppc_exception() clears the cause bits, but also the copy of SF.  */
+	cpu->cd.ppc.spr[SPR_SRR1] |= sf | cause;
+}
+
+
+/*
+ *  illegal:  An instruction which the emulated CPU doesn't have.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(illegal)
+{
+	instr(program_exception)(cpu, ic, PPC_SRR1_PRG_ILLEGAL);
+	debugmsg_cpu(cpu, SUBSYS_CPU, "", VERBOSITY_ERROR,
+	    "illegal instruction 0x%08x at 0x%" PRIx64, (int) ic->arg[0],
+	    cpu->cd.ppc.spr[SPR_SRR0]);
+}
+
+
+/*
+ *  tw, twi:  Trap Word [Immediate]
+ *
+ *  arg[0] = pointer to ra
+ *  arg[1] = pointer to rb, or int32_t immediate
+ *  arg[2] = the TO field: the conditions which cause a trap
+ */
+static void instr(trap_word)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int32_t a, int32_t b)
+{
+	int to = ic->arg[2];
+
+	if ((to & 0x10 && a < b) || (to & 0x08 && a > b) ||
+	    (to & 0x04 && a == b) ||
+	    (to & 0x02 && (uint32_t)a < (uint32_t)b) ||
+	    (to & 0x01 && (uint32_t)a > (uint32_t)b))
+		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_TRAP);
+}
+X(tw)
+{
+	instr(trap_word)(cpu, ic, reg(ic->arg[0]), reg(ic->arg[1]));
+}
+X(twi)
+{
+	instr(trap_word)(cpu, ic, reg(ic->arg[0]), ic->arg[1]);
+}
+
+
+/*
  *  addi:  Add immediate.
  *
  *  arg[0] = pointer to source uint64_t
@@ -113,7 +181,39 @@ X(andi_dot)
 
 
 /*
+ *  Add two values and a carry bit, and set XER[CA] to the carry out.
+ *
+ *  All the instructions that set the carry, except shifts, are such a sum: to
+ *  subtract is to add the complement, plus 1. A 64-bit CPU in 32-bit mode has a
+ *  64-bit result too, but the carry is that out of the low 32 bits. (PowerPC
+ *  Programming Environments Manual, 64-bit edition, 4.2.1.1.)
+ *
+ *  arg[2] = pointer to destination register
+ */
+static void instr(add_carrying)(struct cpu *cpu, struct ppc_instr_call *ic,
+	MODE_uint_t a, MODE_uint_t b, int carry_in)
+{
+	MODE_uint_t sum = a + b + carry_in;
+
+	reg(ic->arg[2]) = sum;
+
+#ifndef MODE32
+	if (!(cpu->cd.ppc.msr & PPC_MSR_SF)) {
+		a = (uint32_t)a;
+		sum = (uint32_t)sum;
+	}
+#endif
+	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
+	if (sum < a || (carry_in && sum == a))
+		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
+}
+
+#define	PPC_CARRY_IN ((cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA) != 0)
+
+
+/*
  *  addic:  Add immediate, Carry.
+ *  subfic:  Subtract from immediate, Carry.
  *
  *  arg[0] = pointer to source register
  *  arg[1] = immediate value (int32_t or larger)
@@ -121,52 +221,12 @@ X(andi_dot)
  */
 X(addic)
 {
-	/*  TODO/NOTE: Only for 32-bit mode, so far!  */
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp2 += (uint32_t)ic->arg[1];
-	if ((tmp2 >> 32) != (tmp >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp2;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), (int32_t)ic->arg[1], 0);
 }
-
-
-/*
- *  subfic:  Subtract from immediate, Carry.
- *
- *  arg[0] = pointer to source uint64_t
- *  arg[1] = immediate value (int32_t or larger)
- *  arg[2] = pointer to destination uint64_t
- */
+DOT2(addic)
 X(subfic)
 {
-	MODE_uint_t tmp = (int64_t)(int32_t)ic->arg[1];
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (tmp >= reg(ic->arg[0]))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = tmp - reg(ic->arg[0]);
-}
-
-
-/*
- *  addic_dot:  Add immediate, Carry.
- *
- *  arg[0] = pointer to source uint64_t
- *  arg[1] = immediate value (int32_t or larger)
- *  arg[2] = pointer to destination uint64_t
- */
-X(addic_dot)
-{
-	/*  TODO/NOTE: Only for 32-bit mode, so far!  */
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp2 += (uint32_t)ic->arg[1];
-	if ((tmp2 >> 32) != (tmp >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp2;
-	update_cr0(cpu, (uint32_t)tmp2);
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), (int32_t)ic->arg[1], 1);
 }
 
 
@@ -923,36 +983,67 @@ X(fneg)
 
 
 /*
- *  fcmpu:  Floating-point Compare Unordered
+ *  fcmpu, fcmpo:  Floating-point Compare Unordered/Ordered
  *
  *  arg[0] = 28 - 4*bf  (bitfield shift)
  *  arg[1] = ptr to fra
  *  arg[2] = ptr to frb
+ *
+ *  The two differ only in which FPSCR exception bits a NaN sets. Those are
+ *  sticky, so nothing is cleared here. (PowerPC Programming Environments
+ *  Manual, chapter 8, and 2.1.4 about the FPSCR.)
+ *
+ *  TODO: The exception which an enabled invalid operation should cause.
  */
+static void instr(fcmp)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int ordered)
+{
+	const uint64_t quiet_bit = 1ULL << 51;
+	uint64_t a = *(uint64_t *)ic->arg[1], b = *(uint64_t *)ic->arg[2];
+	struct ieee_float_value fra, frb;
+	int bf_shift = ic->arg[0];
+	uint32_t c, vx = 0;
+
+	ieee_interpret_float_value(a, &fra, IEEE_FMT_D);
+	ieee_interpret_float_value(b, &frb, IEEE_FMT_D);
+	if (fra.nan || frb.nan) {
+		c = 1;
+		if ((fra.nan && !(a & quiet_bit)) ||
+		    (frb.nan && !(b & quiet_bit))) {
+			vx = PPC_FPSCR_VXNAN;
+			if (ordered && !(cpu->cd.ppc.fpscr & PPC_FPSCR_VE))
+				vx |= PPC_FPSCR_VXVC;
+		} else if (ordered)
+			vx = PPC_FPSCR_VXVC;
+	} else if (fra.f < frb.f)
+		c = 8;
+	else if (fra.f > frb.f)
+		c = 4;
+	else
+		c = 2;
+
+	cpu->cd.ppc.cr &= ~((uint32_t)0xf << bf_shift);
+	cpu->cd.ppc.cr |= (c << bf_shift);
+
+	/*  FX is set only when an exception bit goes from 0 to 1:  */
+	if (vx & ~cpu->cd.ppc.fpscr)
+		vx |= PPC_FPSCR_FX;
+	if (vx != 0)
+		vx |= PPC_FPSCR_VX;
+	if (vx != 0 && cpu->cd.ppc.fpscr & PPC_FPSCR_VE)
+		vx |= PPC_FPSCR_FEX;
+	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
+	cpu->cd.ppc.fpscr |= vx | (c << PPC_FPSCR_FPCC_SHIFT);
+}
 X(fcmpu)
 {
-	struct ieee_float_value fra, frb;
-	int bf_shift = ic->arg[0], c = 0;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[2], &frb, IEEE_FMT_D);
-	if (fra.nan | frb.nan) {
-		c = 1;
-	} else {
-		if (fra.f < frb.f)
-			c = 8;
-		else if (fra.f > frb.f)
-			c = 4;
-		else
-			c = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= ((c&0xe) << bf_shift);
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
+	instr(fcmp)(cpu, ic, 0);
+}
+X(fcmpo)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	instr(fcmp)(cpu, ic, 1);
 }
 
 
@@ -2031,14 +2122,25 @@ X(extsh) {
 DOT2(extsh)
 X(extsw) {
 #ifdef MODE32
-	debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: extsw: invalid instruction\n");
+	/*  Never translated: a 32-bit CPU doesn't have this instruction.  */
 #else
 	reg(ic->arg[2]) = (int64_t)(int32_t)reg(ic->arg[0]);
 #endif
 }
 DOT2(extsw)
-X(slw) {	reg(ic->arg[2]) = (uint64_t)reg(ic->arg[0])
-		    << (reg(ic->arg[1]) & 31); }
+
+/*
+ *  The word shifts use the low 6 bits of rB as the shift count, so that all bits
+ *  can be shifted out. On 64-bit CPUs, slw and srw clear the high 32 bits of ra,
+ *  and sraw fills them with the sign bit. (PowerPC Programming Environments
+ *  Manual, chapter 8.)
+ */
+X(slw)
+{
+	uint32_t tmp = reg(ic->arg[0]);
+	int sh = reg(ic->arg[1]) & 63;
+	reg(ic->arg[2]) = sh >= 32 ? 0 : (uint32_t)(tmp << sh);
+}
 DOT2(slw)
 X(sld) {int sa = reg(ic->arg[1]) & 127;
 	if (sa >= 64)	reg(ic->arg[2]) = 0;
@@ -2046,26 +2148,26 @@ X(sld) {int sa = reg(ic->arg[1]) & 127;
 DOT2(sld)
 X(sraw)
 {
-	uint32_t tmp = reg(ic->arg[0]);
-	int i = 0, j = 0, sh = reg(ic->arg[1]) & 31;
+	int32_t tmp = reg(ic->arg[0]);
+	int sh = reg(ic->arg[1]) & 63;
+
+	/*  Shifting by 31 leaves only sign bits; with a larger count, the sign
+	    bit is shifted out too.  */
+	int ca = tmp < 0 && (sh >= 32 ||
+	    ((uint32_t)tmp & (((uint32_t)1 << sh) - 1)) != 0);
 
 	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (tmp & 0x80000000)
-		i = 1;
-	while (sh-- > 0) {
-		if (tmp & 1)
-			j ++;
-		tmp >>= 1;
-		if (tmp & 0x40000000)
-			tmp |= 0x80000000;
-	}
-	if (i && j>0)
+	if (ca)
 		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (int64_t)(int32_t)tmp;
+	reg(ic->arg[2]) = (int64_t)(tmp >> (sh >= 32 ? 31 : sh));
 }
 DOT2(sraw)
-X(srw) {	reg(ic->arg[2]) = (uint64_t)reg(ic->arg[0])
-		    >> (reg(ic->arg[1]) & 31); }
+X(srw)
+{
+	uint32_t tmp = reg(ic->arg[0]);
+	int sh = reg(ic->arg[1]) & 63;
+	reg(ic->arg[2]) = sh >= 32 ? 0 : tmp >> sh;
+}
 DOT2(srw)
 X(and) {	reg(ic->arg[2]) = reg(ic->arg[0]) & reg(ic->arg[1]); }
 DOT2(and)
@@ -2161,74 +2263,31 @@ DOT2(add)
 
 
 /*
- *  addc:  Add carrying.
+ *  addc, adde, addme, addze:  Add carrying, extended, to -1, and to zero.
  *
  *  arg[0] = pointer to source register ra
- *  arg[1] = pointer to source register rb
+ *  arg[1] = pointer to source register rb (addc and adde)
  *  arg[2] = pointer to destination register rt
  */
 X(addc)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp += (uint32_t)reg(ic->arg[1]);
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), reg(ic->arg[1]), 0);
 }
-
-
-/*
- *  adde:  Add extended, etc.
- *
- *  arg[0] = pointer to source register ra
- *  arg[1] = pointer to source register rb
- *  arg[2] = pointer to destination register rt
- */
+DOT2(addc)
 X(adde)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	tmp += (uint32_t)reg(ic->arg[1]);
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), reg(ic->arg[1]),
+	    PPC_CARRY_IN);
 }
 DOT2(adde)
 X(addme)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	tmp += 0xffffffffULL;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), -1, PPC_CARRY_IN);
 }
 DOT2(addme)
 X(addze)
 {
-	/*  TODO: this only works in 32-bit mode  */
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)reg(ic->arg[0]);
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, reg(ic->arg[0]), 0, PPC_CARRY_IN);
 }
 DOT2(addze)
 
@@ -2247,54 +2306,23 @@ X(subf)
 DOT2(subf)
 X(subfc)
 {
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (reg(ic->arg[1]) >= reg(ic->arg[0]))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = reg(ic->arg[1]) - reg(ic->arg[0]);
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), reg(ic->arg[1]), 1);
 }
 DOT2(subfc)
 X(subfe)
 {
-	int old_ca = (cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA)? 1 : 0;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (reg(ic->arg[1]) == reg(ic->arg[0])) {
-		if (old_ca)
-			cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	} else if (reg(ic->arg[1]) >= reg(ic->arg[0]))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-
-	/*
-	 *  TODO: The register value calculation should be correct,
-	 *  but the CA bit calculation above is probably not.
-	 */
-
-	reg(ic->arg[2]) = reg(ic->arg[1]) - reg(ic->arg[0]) - (old_ca? 0 : 1);
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), reg(ic->arg[1]),
+	    PPC_CARRY_IN);
 }
 DOT2(subfe)
 X(subfme)
 {
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)(~reg(ic->arg[0]));
-	tmp += 0xffffffffULL;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != 0)
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), -1, PPC_CARRY_IN);
 }
 DOT2(subfme)
 X(subfze)
 {
-	int old_ca = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_CA;
-	uint64_t tmp = (uint32_t)(~reg(ic->arg[0]));
-	uint64_t tmp2 = tmp;
-	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
-	if (old_ca)
-		tmp ++;
-	if ((tmp >> 32) != (tmp2 >> 32))
-		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
-	reg(ic->arg[2]) = (uint32_t)tmp;
+	instr(add_carrying)(cpu, ic, ~reg(ic->arg[0]), 0, PPC_CARRY_IN);
 }
 DOT2(subfze)
 
@@ -2667,6 +2695,189 @@ X(end_of_page)
 /*****************************************************************************/
 
 
+#ifndef MODE32
+/*
+ *  ppc_has_instruction():
+ *
+ *  Tells whether an instruction which to_be_translated doesn't know exists on
+ *  the emulated CPU. If so, then it is something that should be implemented, and
+ *  the emulation stops, which shows it to the user. Otherwise, it causes a
+ *  Program exception, as on a real CPU.
+ *
+ *  Only instructions which can get here are listed. The sources are:
+ *
+ *	The Programming Environments Manuals: 4.1.3 (illegal and reserved
+ *	instructions), and appendix A (all opcodes), of the 32-bit and the 64-bit
+ *	edition; appendix A of the one for AltiVec.
+ *	PowerPC 601 RISC Microprocessor User's Manual, chapter 10, and tables
+ *	10-6 and 10-8 (instructions which it doesn't have).
+ *	PowerPC 405 Embedded Processor Core User's Manual, table A-2.
+ *	MPC750 RISC Microprocessor Family User's Manual, 2.3 (no fsqrt[s]).
+ *
+ *  XXX guess: the 603, 604, 7400 and G4e are like the 750 here, and the 620 and
+ *  970 have everything in the 64-bit manual. In doubt, this returns 1.
+ */
+static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
+{
+	struct ppc_cpu_type_def *type = &cpu->cd.ppc.cpu_type;
+	int is_601 = type->flags & PPC_601;
+	int is_405 = type->flags & PPC_NOFP;
+	int has_fp = !(type->flags & PPC_NOFP);
+	int is_64bit = type->bits == 64;
+	int xo = (iword >> 1) & 1023;
+
+	switch (iword >> 26) {
+
+	case 2:			/*  tdi  */
+		return is_64bit;
+
+	case 4:			/*  AltiVec, or the 405's multiply-add  */
+		return type->altivec || is_405;
+
+	case 9:			/*  dozi  */
+	case 22:		/*  rlmi  */
+		return is_601;
+
+	case 19:
+		switch (xo) {
+		case 51:	/*  rfci  */
+			return is_405;
+		case PPC_19_CRNAND:
+			return 1;
+		}
+		return 0;
+
+	case 30:
+		switch ((iword >> 2) & 7) {
+		case 2:		/*  rldic  */
+		case 4:		/*  rldcl, rldcr  */
+			return is_64bit;
+		}
+		return 0;
+
+	case 31:
+		switch (xo) {
+
+		/*  dcbi, mcrxr, lswx, stswx  */
+		case 470: case 512: case 533: case 661:
+		/*  Those with the OE bit set: subfco, addco, subfo, nego,
+		    subfeo, addeo, subfzeo, addzeo, subfmeo, addmeo, mullwo,
+		    addo, divwuo, divwo  */
+		case 520: case 522: case 552: case 616:
+		case 648: case 650: case 712: case 714: case 744: case 746:
+		case 747: case 778: case 971: case 1003:
+			return 1;
+
+		case 758:	/*  dcba  */
+			return !is_601;
+		case 310:	/*  eciwx  */
+		case 438:	/*  ecowx  */
+			return !is_405;
+
+		/*  lfsux, lfdux, stfsux, stfdux:  */
+		case 567: case 631: case 695: case 759:
+			return has_fp;
+		case 983:	/*  stfiwx  */
+			return has_fp && !is_601;
+
+		/*  mulhdu, ldx, ldux, cntlzd, td, mulhd, mulld[o], tlbiel, lwax,
+		    lwaux, slbmte, slbie, divdu[o], divd[o], slbia, srd, srad,
+		    sradi, slbmfev, slbmfee, and (optional) mtsrd, mtsrdin  */
+		case 9: case 21: case 53: case 58: case 68: case 73:
+		case 82: case 114:
+		case 233: case 745: case 274: case 341: case 373:
+		case 402: case 434: case 457: case 969: case 489: case 1001:
+		case 498: case 539: case 794: case 826: case 827:
+		case 851: case 915:
+			return is_64bit;
+
+		/*  lvsl, lvebx, lvsr, lvehx, lvewx, stvebx, stvehx, stvewx,
+		    dst, dstst  */
+		case 6: case 7: case 38: case 39: case 71:
+		case 135: case 167: case 199: case 342: case 374:
+			return type->altivec;
+
+		/*  wrtee, icbt, mfdcr, dccci, dcread, tlbre, iccci, icread  */
+		case 131: case 262: case 323: case 454: case 486:
+		case 946: case 966: case 998:
+			return is_405;
+
+		/*  maskg, mul[o], slq, sle, sliq, sllq, sleq, slliq, doz[o],
+		    lscbx, div[o], abs[o], divs[o], nabs[o], clcs, rrib, maskir,
+		    srq, sre, sriq, srlq, sreq, srliq, sraq, srea, sraiq  */
+		case 29: case 107: case 619: case 152: case 153: case 184:
+		case 216: case 217: case 248: case 264: case 776: case 277:
+		case 331: case 843: case 360: case 872: case 363: case 875:
+		case 488: case 1000: case 531: case 537: case 541:
+		case 664: case 665: case 696: case 728: case 729: case 760:
+		case 920: case 921: case 952:
+			return is_601;
+		}
+		return 0;
+
+	case 49:		/*  lfsu  */
+	case 51:		/*  lfdu  */
+	case 53:		/*  stfsu  */
+	case 55:		/*  stfdu  */
+		return has_fp;
+
+	case PPC_HI6_59:
+		switch (xo & 31) {
+		case 22:	/*  fsqrts  */
+			return is_64bit;
+		case 24:	/*  fres  */
+			return has_fp && !is_601;
+		case PPC_59_FDIVS:
+		case PPC_59_FSUBS:
+		case PPC_59_FADDS:
+		case PPC_59_FMULS:
+		case 28: case 29: case 30: case 31:	/*  f[n]m{add,sub}s  */
+			return has_fp;
+		}
+		return 0;
+
+	case PPC_HI6_63:
+		switch (xo & 31) {
+		case 22:	/*  fsqrt  */
+			return is_64bit;
+		case 23:	/*  fsel  */
+		case 26:	/*  frsqrte  */
+			return has_fp && !is_601;
+		case PPC_63_FDIV:
+		case PPC_63_FSUB:
+		case PPC_63_FADD:
+		case PPC_63_FMUL:
+		case 28: case 29: case 30: case 31:	/*  f[n]m{add,sub}  */
+			return has_fp;
+		}
+		switch (xo) {
+		case 814:	/*  fctid  */
+		case 815:	/*  fctidz  */
+		case 846:	/*  fcfid  */
+			return is_64bit;
+		case PPC_63_FRSP:
+		case 14:	/*  fctiw  */
+		case PPC_63_FCTIWZ:
+		case 38:	/*  mtfsb1  */
+		case PPC_63_FNEG:
+		case 64:	/*  mcrfs  */
+		case 70:	/*  mtfsb0  */
+		case PPC_63_FMR:
+		case 134:	/*  mtfsfi  */
+		case PPC_63_FNABS:
+		case PPC_63_FABS:
+		case PPC_63_MFFS:
+		case PPC_63_MTFSF:
+			return has_fp;
+		}
+		return 0;
+	}
+
+	return 0;
+}
+#endif
+
+
 /*
  *  ppc_instr_to_be_translated():
  *
@@ -2682,7 +2893,7 @@ X(to_be_translated)
 	unsigned char *page;
 	unsigned char ib[4];
 	int main_opcode, rt, rs, ra, rb, rc, aa_bit, l_bit, lk_bit, spr, sh,
-	    xo, imm, load, size, update, zero, bf, bo, bi, bh, oe_bit, n64=0,
+	    xo, imm, load, size, update, zero, bf, bo, bi, bh, oe_bit,
 	    bfa, fp, byterev, nb, mb, me;
 	void (*samepage_function)(struct cpu *, struct ppc_instr_call *);
 	void (*rc_f)(struct cpu *, struct ppc_instr_call *);
@@ -2757,8 +2968,16 @@ X(to_be_translated)
 			if (!cpu->translation_readahead)
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ TODO: Unimplemented ALTIVEC, iword"
 				    " = 0x%08" PRIx32"x ]", iword);
-			goto bad;
+			goto unknown;
 		}
+		break;
+
+	case PPC_HI6_TWI:
+		ra = (iword >> 16) & 31;
+		ic->f = instr(twi);
+		ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+		ic->arg[1] = (int16_t)(iword & 0xffff);
+		ic->arg[2] = (iword >> 21) & 31;
 		break;
 
 	case PPC_HI6_MULLI:
@@ -2810,11 +3029,6 @@ X(to_be_translated)
 
 	case PPC_HI6_ADDIC:
 	case PPC_HI6_ADDIC_DOT:
-		if (cpu->cd.ppc.bits == 64) {
-			if (!cpu->translation_readahead)
-				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "addic for 64-bit: TODO\n");
-			goto bad;
-		}
 		rt = (iword >> 21) & 31;
 		ra = (iword >> 16) & 31;
 		imm = (int16_t)(iword & 0xffff);
@@ -3122,7 +3336,7 @@ X(to_be_translated)
 			ic->arg[0] = iword;
 			break;
 
-		default:goto bad;
+		default:goto unknown;
 		}
 		break;
 
@@ -3193,14 +3407,11 @@ X(to_be_translated)
 			case PPC_30_RLDIMI: ic->f = instr(rldimi); break;
 			}
 			ic->arg[0] = iword;
-			if (cpu->cd.ppc.bits == 32) {
-				if (!cpu->translation_readahead)
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: rld* in 32-bit mode?\n");
-				goto bad;
-			}
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
 			break;
 
-		default:goto bad;
+		default:goto unknown;
 		}
 		break;
 
@@ -3232,6 +3443,15 @@ X(to_be_translated)
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
 			ic->arg[2] = 28 - 4*bf;
+			break;
+
+		case PPC_31_TW:
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			ic->f = instr(tw);
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->arg[2] = (iword >> 21) & 31;
 			break;
 
 		case PPC_31_CNTLZW:
@@ -3606,7 +3826,10 @@ X(to_be_translated)
 					  rc_f  = instr(extsb_dot); break;
 			case PPC_31_EXTSH:ic->f = instr(extsh);
 					  rc_f  = instr(extsh_dot); break;
-			case PPC_31_EXTSW:ic->f = instr(extsw);
+			case PPC_31_EXTSW:
+					  if (cpu->cd.ppc.bits == 32)
+						goto unknown;
+					  ic->f = instr(extsw);
 					  rc_f  = instr(extsw_dot); break;
 			case PPC_31_SLW:  ic->f = instr(slw);
 					  rc_f  = instr(slw_dot); break;
@@ -3670,23 +3893,25 @@ X(to_be_translated)
 			case PPC_31_MULLW:  ic->f = instr(mullw); break;
 			case PPC_31_MULHW:  ic->f = instr(mulhw); break;
 			case PPC_31_MULHWU: ic->f = instr(mulhwu); break;
-			case PPC_31_DIVW:   ic->f = instr(divw); n64=1; break;
-			case PPC_31_DIVWU:  ic->f = instr(divwu); n64=1; break;
+			case PPC_31_DIVW:   ic->f = instr(divw); break;
+			case PPC_31_DIVWU:  ic->f = instr(divwu); break;
 			case PPC_31_ADD:    ic->f = instr(add); break;
-			case PPC_31_ADDC:   ic->f = instr(addc); n64=1; break;
-			case PPC_31_ADDE:   ic->f = instr(adde); n64=1; break;
-			case PPC_31_ADDME:  ic->f = instr(addme); n64=1; break;
-			case PPC_31_ADDZE:  ic->f = instr(addze); n64=1; break;
+			case PPC_31_ADDC:   ic->f = instr(addc); break;
+			case PPC_31_ADDE:   ic->f = instr(adde); break;
+			case PPC_31_ADDME:  ic->f = instr(addme); break;
+			case PPC_31_ADDZE:  ic->f = instr(addze); break;
 			case PPC_31_SUBF:   ic->f = instr(subf); break;
 			case PPC_31_SUBFC:  ic->f = instr(subfc); break;
-			case PPC_31_SUBFE:  ic->f = instr(subfe); n64=1; break;
-			case PPC_31_SUBFME: ic->f = instr(subfme); n64=1; break;
-			case PPC_31_SUBFZE: ic->f = instr(subfze); n64=1;break;
+			case PPC_31_SUBFE:  ic->f = instr(subfe); break;
+			case PPC_31_SUBFME: ic->f = instr(subfme); break;
+			case PPC_31_SUBFZE: ic->f = instr(subfze); break;
 			}
 			if (rc) {
 				switch (xo) {
 				case PPC_31_ADD:
 					ic->f = instr(add_dot); break;
+				case PPC_31_ADDC:
+					ic->f = instr(addc_dot); break;
 				case PPC_31_ADDE:
 					ic->f = instr(adde_dot); break;
 				case PPC_31_ADDME:
@@ -3722,11 +3947,6 @@ X(to_be_translated)
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
-			if (cpu->cd.ppc.bits == 64 && n64) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Not yet for 64-bit mode\n");
-				goto bad;
-			}
 			break;
 
 		case PPC_31_LVX:
@@ -3751,7 +3971,7 @@ X(to_be_translated)
 			ic->f = load? instr(lvx) : instr(stvx);
 			break;
 
-		default:goto bad;
+		default:goto unknown;
 		}
 		break;
 
@@ -3764,6 +3984,8 @@ X(to_be_translated)
 		rc = iword & 1;
 
 		if (rc) {
+			if (!ppc_has_instruction(cpu, iword))
+				goto unknown;
 			if (!cpu->translation_readahead)
 				fatal_error(SUBSYS_CPU, "cpu", "Floating point (59) "
 				    "with rc bit! TODO\n");
@@ -3793,7 +4015,7 @@ X(to_be_translated)
 			break;
 		default:/*  Use all 10 bits of xo:  */
 			switch (xo) {
-			default:goto bad;
+			default:goto unknown;
 			}
 		}
 		break;
@@ -3807,6 +4029,8 @@ X(to_be_translated)
 		rc = iword & 1;
 
 		if (rc) {
+			if (!ppc_has_instruction(cpu, iword))
+				goto unknown;
 			if (!cpu->translation_readahead)
 				fatal_error(SUBSYS_CPU, "cpu", "Floating point (63) "
 				    "with rc bit! TODO\n");
@@ -3847,7 +4071,9 @@ X(to_be_translated)
 		default:/*  Use all 10 bits of xo:  */
 			switch (xo) {
 			case PPC_63_FCMPU:
-				ic->f = instr(fcmpu);
+			case PPC_63_FCMPO:
+				ic->f = xo == PPC_63_FCMPU?
+				    instr(fcmpu) : instr(fcmpo);
 				ic->arg[0] = 28 - 4*(rt >> 2);
 				ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 				ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rb]);
@@ -3881,12 +4107,22 @@ X(to_be_translated)
 						ic->arg[1] |= 0xf;
 				}
 				break;
-			default:goto bad;
+			default:goto unknown;
 			}
 		}
 		break;
 
-	default:goto bad;
+	default:goto unknown;
+	}
+
+	if (0) {
+unknown:
+		/*  Stop, if this should have been implemented:  */
+		if (ppc_has_instruction(cpu, iword))
+			goto bad;
+
+		ic->f = instr(illegal);
+		ic->arg[0] = iword;
 	}
 
 

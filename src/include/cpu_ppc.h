@@ -67,12 +67,16 @@ struct ppc_cpu_type_def {
 
 /*
  *  TODO: Most of these just bogus
+ *
+ *  The version (the high half of the PVR) of the 601 is 1, according to 2.3.3.11
+ *  in the PowerPC 601 RISC Microprocessor User's Manual.
+ *  XXX guess: its revision. The manual doesn't give any.
  */
 
 #define PPC_CPU_TYPE_DEFS	{					\
 	{ "PPC405GP",	0x40110000, 32, PPC_NOFP|PPC_NO_DEC,		\
 					13,5,2, 13,5,2, 0,5,1, 0 },	\
-	{ "PPC601",	0,          32, PPC_601, 14,5,4, 14,5,4, 0,0,0, 0 },\
+	{ "PPC601",	0x00010001, 32, PPC_601, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC603",	0x00030302, 32, PPC_603, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC603e",	0x00060104, 32, PPC_603, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC604",	0x00040304, 32, 0, 15,5,4, 15,5,4, 0,0,0, 0 },	\
@@ -172,26 +176,33 @@ struct ppc_cpu {
 #define	PPC_MSR_LE	(1)		/*  Little-Endian Mode  */
 
 /*  Floating-point Status:  */
-#define	PPC_FPSCR_FX	(1 << 31)	/*  Exception summary  */
+#define	PPC_FPSCR_FX	(1U << 31)	/*  Exception summary  */
 #define	PPC_FPSCR_FEX	(1 << 30)	/*  Enabled Exception summary  */
 #define	PPC_FPSCR_VX	(1 << 29)	/*  Invalid Operation summary  */
 /*  .. TODO  */
-#define	PPC_FPSCR_VXNAN	(1 << 24)
+#define	PPC_FPSCR_VXNAN	(1 << 24)	/*  Invalid op.: signaling NaN  */
 /*  .. TODO  */
+#define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
 #define	PPC_FPSCR_FPCC	0x0000f000
 #define	PPC_FPSCR_FPCC_SHIFT	12
 #define	PPC_FPSCR_FL	(1 << 15)	/*  Less than  */
 #define	PPC_FPSCR_FG	(1 << 14)	/*  Greater than  */
 #define	PPC_FPSCR_FE	(1 << 13)	/*  Equal or Zero  */
 #define	PPC_FPSCR_FU	(1 << 12)	/*  Unordered or NaN  */
+#define	PPC_FPSCR_VE	(1 << 7)	/*  Invalid Operation enable  */
 
 /*  Exceptions:  */
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */
 #define	PPC_EXCEPTION_ISI	0x4	/*  Instruction Storage Interrupt  */
 #define	PPC_EXCEPTION_EI	0x5	/*  External interrupt  */
+#define	PPC_EXCEPTION_PRG	0x7	/*  Program  */
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
+
+/*  SRR1 bits which tell the cause of a Program exception:  */
+#define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */
+#define	PPC_SRR1_PRG_TRAP	(1 << 17)	/*  Trap instruction  */
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
