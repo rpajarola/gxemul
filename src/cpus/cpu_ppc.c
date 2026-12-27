@@ -264,11 +264,14 @@ void ppc_cpu_dumpinfo(struct cpu *cpu, bool verbose)
  *
  *  The translation caches don't know whether an entry was made with address
  *  translation turned on or off, so they can't be used after a change of MSR[IR]
- *  or MSR[DR].
+ *  or MSR[DR]. With translation, the access rights also depend on MSR[PR].
  */
 static void invalidate_if_relocation_changed(struct cpu *cpu, uint64_t old_msr)
 {
-	if ((old_msr ^ cpu->cd.ppc.msr) & (PPC_MSR_IR | PPC_MSR_DR))
+	uint64_t changed = old_msr ^ cpu->cd.ppc.msr;
+
+	if (changed & (PPC_MSR_IR | PPC_MSR_DR) || (changed & PPC_MSR_PR &&
+	    old_msr & (PPC_MSR_IR | PPC_MSR_DR)))
 		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 }
 
@@ -349,7 +352,7 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
  *  mode for exceptions.
  *
  *  TODO: LE should be set to ILE, but the emulated CPU can't change its byte
- *  order. The cause bits of an ISI. VEC, which nothing uses yet.
+ *  order. VEC, which nothing uses yet.
  */
 void ppc_exception(struct cpu *cpu, int exception_nr)
 {

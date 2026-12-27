@@ -1405,8 +1405,15 @@ X(llsc)
 {
 	int iw = ic->arg[0], len = 4, load = 0, xo = (iw >> 1) & 1023;
 	int i, rc = iw & 1, rt, ra, rb;
-	uint64_t addr = 0, value;
+	MODE_uint_t addr = 0;
+	uint64_t value;
 	unsigned char d[8];
+
+	/*  Synchronize the PC:  */
+	uint64_t low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
+	    / sizeof(struct ppc_instr_call);
+	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
+	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
 
 	switch (xo) {
 	case PPC_31_LDARX:
@@ -1435,7 +1442,10 @@ X(llsc)
 		}
 		if (cpu->memory_rw(cpu, cpu->mem, addr, d, len,
 		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
-			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "ll: error: TODO\n");
+			/*  Exception. There is no new reservation.  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
 		}
 
 		value = 0;
@@ -1479,7 +1489,11 @@ X(llsc)
 
 		if (cpu->memory_rw(cpu, cpu->mem, addr, d, len,
 		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
-			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "sc: error: TODO\n");
+			/*  Exception. The reservation is kept, so that the
+			    instruction can be restarted.  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
 		}
 
 		cpu->cd.ppc.cr &= 0x0fffffff;

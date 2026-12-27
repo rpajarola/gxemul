@@ -128,10 +128,11 @@ static int get_pte_low(struct cpu *cpu, uint64_t pteg_select,
  *  Returns 1 if a translation was found, 0 if none was found. However, finding
  *  a translation does not mean that it should be returned; there can be
  *  a permission violation. *resp is set to 0 for no access, 1 for read-only
- *  access, or 2 for read/write access.
+ *  access, or 2 for read/write access. *isi_cause is set if an instruction may
+ *  not be fetched for another reason than the access rights.
  */
 static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
-	int *resp, uint64_t msr, int writeflag, int instr)
+	int *resp, uint64_t msr, int writeflag, int instr, uint32_t *isi_cause)
 {
 	int srn = (vaddr >> 28) & 15, api = (vaddr >> 22) & PTE_API;
 	int access, key, match;
@@ -167,14 +168,21 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 
 	*resp = 0;
 
+	/*  Instructions can't be fetched from a no-execute or direct-store
+	    segment, whether or not there is a page.  */
+	if (instr && cpu->cd.ppc.sr[srn] & (SR_NOEXEC | SR_TYPE)) {
+		*isi_cause = PPC_SRR1_ISI_NOEXEC;
+		return 1;
+	}
+
 	if (!match)
 		return 0;
 
-	/*  Non-executable, or Guarded page?  */
-	if (instr && cpu->cd.ppc.sr[srn] & SR_NOEXEC)
+	/*  Guarded page?  */
+	if (instr && lower_pte & PTE_G) {
+		*isi_cause = PPC_SRR1_ISI_NOEXEC;
 		return 1;
-	if (instr && lower_pte & PTE_G)
-		return 1;
+	}
 
 	access = lower_pte & PTE_PP;
 	*return_paddr = (lower_pte & PTE_RPGN) | (vaddr & ~PTE_RPGN);
@@ -215,6 +223,7 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 {
 	int instr = flags & FLAG_INSTR, res = 0, match = 0, user;
 	int writeflag = flags & FLAG_WRITEFLAG? 1 : 0;
+	uint32_t isi_cause = 0;
 	uint64_t msr;
 
 	reg_access_msr(cpu, &msr, 0, 0);
@@ -237,15 +246,18 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 		res = ppc_bat(cpu, vaddr, return_paddr, flags, user);
 		if (res > 0)
 			return res;
-		if (res == 0) {
-			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ TODO: BAT exception ]\n");
-		}
 	}
 
-	/*  Virtual to physical translation:  */
-	if (cpu->cd.ppc.bits == 32) {
+	/*
+	 *  Virtual to physical translation. The page table isn't used for an
+	 *  address which is in a BAT area, even if that denies the access.
+	 *  (PowerPC Programming Environments Manual, 32-bit edition, 7.4.2.)
+	 */
+	if (cpu->cd.ppc.bits == 32 && res == 0)
+		match = 1;
+	else if (cpu->cd.ppc.bits == 32) {
 		match = ppc_vtp32(cpu, vaddr, return_paddr, &res, msr,
-		    writeflag, instr);
+		    writeflag, instr, &isi_cause);
 		if (match && res > 0)
 			return res;
 	} else {
@@ -257,7 +269,8 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	/*
 	 *  No match? Then cause an exception.
 	 *
-	 *  PPC603: cause a software TLB reload exception.
+	 *  PPC603: cause a software TLB reload exception, unless there is a
+	 *  translation which doesn't permit the access.
 	 *  All others: cause a DSI or ISI.
 	 */
 
@@ -268,7 +281,7 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 		    " instr=%i user=%i wf=%i ]", (uint64_t) vaddr,
 		    (uint64_t) cpu->pc, instr, user, writeflag);
 
-	if (cpu->cd.ppc.cpu_type.flags & PPC_603) {
+	if (cpu->cd.ppc.cpu_type.flags & PPC_603 && !match) {
 		cpu->cd.ppc.spr[instr? SPR_IMISS : SPR_DMISS] = vaddr;
 
 		msr |= PPC_MSR_TGPR;
@@ -285,6 +298,15 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 		}
 		ppc_exception(cpu, instr?
 		    PPC_EXCEPTION_ISI : PPC_EXCEPTION_DSI);
+
+		/*  Exactly one of the cause bits is set. (PowerPC Programming
+		    Environments Manual, 32-bit edition, table 6-10.)  */
+		if (instr) {
+			if (isi_cause == 0)
+				isi_cause = match ? PPC_SRR1_ISI_PROTECT :
+				    PPC_SRR1_ISI_NOTFOUND;
+			cpu->cd.ppc.spr[SPR_SRR1] |= isi_cause;
+		}
 	}
 
 	return 0;

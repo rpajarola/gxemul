@@ -218,6 +218,11 @@ struct ppc_cpu {
 #define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */
 #define	PPC_SRR1_PRG_TRAP	(1 << 17)	/*  Trap instruction  */
 
+/*  SRR1 bits which tell the cause of an ISI:  */
+#define	PPC_SRR1_ISI_NOTFOUND	(1 << 30)	/*  Translation not found  */
+#define	PPC_SRR1_ISI_NOEXEC	(1 << 28)	/*  No-execute, or guarded  */
+#define	PPC_SRR1_ISI_PROTECT	(1 << 27)	/*  Protection violation  */
+
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
 #define	PPC_XER_OV	(1 << 30)	/*  Overflow  */
