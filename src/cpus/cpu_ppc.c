@@ -1805,12 +1805,16 @@ static void debug_spr_usage(uint64_t pc, int spr)
  *  update_cr0():
  *
  *  Sets the top 4 bits of the CR register.
+ *
+ *  A 64-bit CPU in 32-bit mode compares only the low 32 bits of the value with
+ *  zero. (PowerPC Programming Environments Manual, 64-bit edition, 4.1.2 and
+ *  4.2.1.1.)
  */
 void update_cr0(struct cpu *cpu, uint64_t value)
 {
 	int c;
 
-	if (cpu->cd.ppc.bits == 64) {
+	if (cpu->cd.ppc.bits == 64 && cpu->cd.ppc.msr & PPC_MSR_SF) {
 		if ((int64_t)value < 0)
 			c = 8;
 		else if ((int64_t)value > 0)

@@ -355,10 +355,12 @@ static void run_integer(uint32_t iword, uint64_t a, uint64_t b, uint32_t xer,
 
 
 /*  Checks the state afterwards. For a 32-bit CPU, only the low half of result
-    is valid. If rc is set, CR0 is compared with the result.  */
+    is valid. If rc is set, CR0 is compared with the result, or with its low half
+    if the CPU is in 32-bit mode.  */
 static void check_integer(uint64_t result, uint32_t xer, int rc)
 {
-	int64_t r = cpu->is_32bit ? (int32_t) result : (int64_t) result;
+	int mode32 = cpu->is_32bit || !(cpu->cd.ppc.msr & PPC_MSR_SF);
+	int64_t r = mode32 ? (int32_t) result : (int64_t) result;
 	uint32_t cr0 = 0;
 
 	if (rc)
@@ -645,13 +647,6 @@ static void test_all_carry(void)
 				uint64_t msr = k & 4 ? PPC_MSR_SF : 0;
 
 				if (cpu->is_32bit && msr != 0)
-					continue;
-
-				/*  TODO: In 32-bit mode, a 64-bit CPU should
-				    compare only the low half of the result with
-				    zero, but update_cr0() doesn't, so CR0 isn't
-				    tested there.  */
-				if (!cpu->is_32bit && msr == 0 && t->rc)
 					continue;
 
 				test_carry(t, values[j / n], values[j % n],
