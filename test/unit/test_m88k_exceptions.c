@@ -1,7 +1,7 @@
 /*
- *  Unit test of the shadow instruction pointers SXIP, SNIP, and SFIP after M88K
- *  exceptions (src/cpus/cpu_m88k.c), in and outside of delay slots, and of
- *  returning with rte.
+ *  Unit test of the shadow instruction pointers SXIP, SNIP, and SFIP after
+ *  MC88100 exceptions (src/cpus/cpu_m88k.c), in and outside of delay slots, and
+ *  of returning with rte.
  *
  *  Small programs are run on an emulated CPU. Each program, and each exception
  *  vector, ends with a branch to itself, so where the CPU is afterwards tells
@@ -24,12 +24,17 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/m8820x.h"
+#include "thirdparty/m8820x_pte.h"
+
 #include "unit.h"
 
 #define	VBR		0x10000
 #define	CODE		0x20000
 #define	DATA		0x30000
 #define	RTE_CODE	0x40000
+#define	SEGMENT_TABLE	0x50000
+#define	PAGE_TABLE	0x51000
 
 #define	SUPER		(M88K_PSR_MODE | M88K_PSR_IND)
 #define	USER		M88K_PSR_IND
@@ -102,6 +107,8 @@ static const struct test tests[] = {
 	{ "tb0",      TRAP(0, 0, TB0, 450), USER, 450 },
 	{ "tb1",      TRAP(0, RONE, TB1, 511), SUPER, 511 },
 	{ "tcnd",     TRAP(2, 0, TCND, 128), USER, 128 },
+	{ "tb0 vector 1", TRAP(0, 0, TB0, 1), SUPER, 1 },
+	{ "tb0 vector 2", TRAP(0, 0, TB0, 2), SUPER, 2 },
 
 	/*  6.5.6:  */
 	{ "tbnd",     IMM(0x3e, 0, RMAX, 1), USER, 7 },
@@ -244,8 +251,8 @@ static void run_test(const struct test *t, uint32_t pc, uint32_t addr,
  *  may be in a delay slot. The instruction at addr (a trap) hasn't been
  *  executed then, so rte should return to it, and go on at next after it.
  *
- *  SXIP isn't checked: it should be the last executed instruction (6.4.3.1.4),
- *  but the emulator sets it to the next one.
+ *  SXIP is the last instruction which was executed (6.4.3.1.4): the one before
+ *  addr, also if that is a branch with addr in its delay slot.
  */
 static void run_interrupt(uint32_t pc, uint32_t addr, uint32_t next)
 {
@@ -264,6 +271,7 @@ static void run_interrupt(uint32_t pc, uint32_t addr, uint32_t next)
 
 	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INTERRUPT);
 	CHECK_EQ(cr[M88K_CR_EPSR], M88K_PSR_MODE);
+	CHECK_EQ(cr[M88K_CR_SXIP], (addr - 4) | V);
 	CHECK_EQ(cr[M88K_CR_SNIP], addr | V);
 	CHECK_EQ(cr[M88K_CR_SFIP], next | V);
 
@@ -369,8 +377,8 @@ static void test_memory_access(void)
 		m88k_exception(cpu, M88K_EXCEPTION_DATA_ACCESS, 0);
 		check_exception(3, USER, pc, next, next + 4);
 
-		/*  SNIP and SFIP aren't checked: they should be the following
-		    two instructions (6.7.1), but not all of them are set.  */
+		/*  SNIP and SFIP are the following two instructions (6.7.1),
+		    and the E bit is only set in SXIP (6.4.3.1.4):  */
 		set_registers(USER, 0);
 		cpu->pc = pc;
 		cpu->cd.m88k.delay_target = next;
@@ -378,7 +386,95 @@ static void test_memory_access(void)
 		m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
 		CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * 2);
 		CHECK_EQ(cr[M88K_CR_SXIP], pc | V | E);
+		CHECK_EQ(cr[M88K_CR_SNIP], next | V);
+		CHECK_EQ(cr[M88K_CR_SFIP], (next + 4) | V);
 	}
+}
+
+
+/*
+ *  Run a program in user mode, at pc, with the CMMUs. The page of the
+ *  instruction at addr isn't valid, so fetching that causes an instruction
+ *  access exception. The handler makes the page valid, and does what 6.7.1
+ *  says. Then the program should go on, first at addr, and then at next.
+ */
+static void run_fetch(uint32_t pc, uint32_t addr, uint32_t next, int use_rte)
+{
+	static struct m8820x_cmmu cmmu[2];	/*  instruction, data  */
+	uint32_t *cr = cpu->cd.m88k.cr;
+	uint32_t page_descriptor = PAGE_TABLE + (addr >> 12) * 4;
+	int failed = unit_n_failed, i;
+
+	put(SEGMENT_TABLE, PAGE_TABLE | SG_V);
+	for (i = 0; i < 0x100; i++)
+		put(PAGE_TABLE + i * 4, (uint32_t) i << 12 | PG_V);
+	put(page_descriptor, 0);
+
+	/*  An addu to a register, to see that it is executed once:  */
+	put(addr, IMM(0x18, RD, RD, 1));
+	put(next, BR_SELF);
+
+	memset(cmmu, 0, sizeof(cmmu));
+	cmmu[0].reg[CMMU_UAPR] = cmmu[1].reg[CMMU_UAPR] = SEGMENT_TABLE | APR_V;
+	cpu->cd.m88k.cmmu[0] = &cmmu[0];
+	cpu->cd.m88k.cmmu[1] = &cmmu[1];
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+
+	set_registers(USER, next);
+	if (use_rte) {
+		cr[M88K_CR_PSR] = SUPER;
+		cr[M88K_CR_EPSR] = USER;
+		cr[M88K_CR_SNIP] = addr | V;
+		cr[M88K_CR_SFIP] = next | V;
+		run(RTE_CODE);
+	} else
+		run(pc);
+
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INSTRUCTION_ACCESS);
+	CHECK_EQ(cr[M88K_CR_EPSR], USER);
+	CHECK_EQ(cr[M88K_CR_SXIP], addr | V | E);
+	CHECK_EQ(cr[M88K_CR_SNIP], next | V);
+	CHECK_EQ(cr[M88K_CR_SFIP], (next + 4) | V);
+	CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD);
+
+	put(page_descriptor, (addr & ~0xfffu) | PG_V);
+	cr[M88K_CR_SFIP] = cr[M88K_CR_SNIP];
+	cr[M88K_CR_SNIP] = cr[M88K_CR_SXIP] & ~E;
+	run(RTE_CODE);
+	CHECK_EQ((uint32_t) cpu->pc, next);
+	CHECK_EQ(cr[M88K_CR_PSR], USER);
+	CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD + 1);
+
+	if (unit_n_failed != failed)
+		printf("    ^ instruction access (pc 0x%x, instruction at 0x%x, "
+		    "next 0x%x, rte %i)\n", (int) pc, (int) addr, (int) next,
+		    use_rte);
+
+	cpu->cd.m88k.cmmu[0] = cpu->cd.m88k.cmmu[1] = NULL;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+static void test_instruction_access(void)
+{
+	/*  The next instruction is on the next page:  */
+	put(CODE + 0xffc, IMM(0x18, RJ, RJ, 0));
+	run_fetch(CODE + 0xffc, CODE + 0x1000, CODE + 0x1004, 0);
+
+	/*  The target of a branch:  */
+	put(CODE + 0x100, 0xc0000000 | (0x1800 / 4));		/*  br  */
+	run_fetch(CODE + 0x100, CODE + 0x1900, CODE + 0x1904, 0);
+
+	/*  The delay slot of a branch:  */
+	put(CODE + 0xffc, 0xc4000000 | (0x2000 / 4));		/*  br.n  */
+	run_fetch(CODE + 0xffc, CODE + 0x1000, CODE + 0x2ffc, 0);
+	put(CODE + 0xffc, REG(0, 0, 0xc400, RJ));		/*  jmp.n  */
+	run_fetch(CODE + 0xffc, CODE + 0x1000, CODE + 0x2ffc, 0);
+
+	/*  The first instruction after rte, also in a delay slot:  */
+	run_fetch(0, CODE + 0x1000, CODE + 0x1004, 1);
+	run_fetch(0, CODE + 0x1000, CODE + 0x2ffc, 1);
+	run_fetch(0, CODE + 0x1100, CODE + 0x100, 1);
 }
 
 
@@ -400,6 +496,27 @@ static void test_xcr_r0(void)
 	/*  Don't let the other tests fail, too:  */
 	cpu->cd.m88k.r[0] = 0;
 	cpu->running = true;
+}
+
+
+/*  A trap doesn't modify the shadow registers if they are frozen (6.5.5).  */
+static void test_frozen_trap(void)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+	int vector;
+
+	for (vector = 1; vector <= 2; vector++) {
+		put(CODE, TRAP(0, 0, TB0, (uint32_t) vector));
+		set_registers(SUPER | M88K_PSR_SFRZ, 0);
+		cr[M88K_CR_SXIP] = 0x1002;
+		cr[M88K_CR_SNIP] = 0x2002;
+		cr[M88K_CR_SFIP] = 0x3002;
+		run(CODE);
+		CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * vector);
+		CHECK_EQ(cr[M88K_CR_SXIP], 0x1002);
+		CHECK_EQ(cr[M88K_CR_SNIP], 0x2002);
+		CHECK_EQ(cr[M88K_CR_SFIP], 0x3002);
+	}
 }
 
 
@@ -444,6 +561,8 @@ int main(void)
 		test_all(&tests[i]);
 	test_all(NULL);
 	test_memory_access();
+	test_instruction_access();
+	test_frozen_trap();
 
 	return unit_result();
 }

@@ -1584,10 +1584,16 @@ X(rte)
 		cpu->delay_slot = NOT_DELAYED;
 
 		if (nv && fv && fip != nip + 4) {
+			/*  (Fetching the instruction may cause an
+			    exception.)  */
 			cpu->pc = nip;
-			quick_pc_to_pointers(cpu);
 			cpu->cd.m88k.delay_target = fip;
 			cpu->delay_slot = TO_BE_DELAYED;
+			quick_pc_to_pointers(cpu);
+			if (cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT) {
+				cpu->delay_slot = NOT_DELAYED;
+				return;
+			}
 			nic = cpu->cd.m88k.next_ic;
 			nic->f(cpu, nic);
 			cpu->n_translated_instrs ++;

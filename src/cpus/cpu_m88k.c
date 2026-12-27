@@ -736,8 +736,6 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 	if (update_shadow_regs) {
 		cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
 
-		cpu->cd.m88k.cr[M88K_CR_SXIP] = cpu->pc | M88K_XIP_V;
-
 		/*
 		 *  SNIP and SFIP are the next two instructions, which rte
 		 *  returns to. For a precise exception, SXIP is the instruction
@@ -745,28 +743,39 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 		 *  branch target and the instruction after it. (MC88100 User's
 		 *  Manual, 2nd ed., 6.4.3.1.2 to 6.4.3.1.4.) A handler which
 		 *  wants to run the instruction again backs up from SXIP.
+		 *
+		 *  The same goes for instruction access exceptions, where SXIP
+		 *  is the instruction which couldn't be fetched. (6.7.1.)
 		 */
-		if (cpu->delay_slot) {
-			if (vector == M88K_EXCEPTION_INTERRUPT) {
-				/*  The instruction in the delay slot, at
-				    cpu->pc, has not been executed yet:  */
-				cpu->cd.m88k.cr[M88K_CR_SNIP] = cpu->pc | M88K_NIP_V;
-				cpu->cd.m88k.cr[M88K_CR_SFIP] = cpu->cd.m88k.delay_target | M88K_FIP_V;
-			} else if (vector == M88K_EXCEPTION_INSTRUCTION_ACCESS) {
-				/*  If we are in a delay slot, then pc is
-				    something like 0xc6000 here (not 0xc5ffc).  */
-				cpu->cd.m88k.cr[M88K_CR_SNIP] = cpu->cd.m88k.delay_target | M88K_NIP_V;
-				cpu->cd.m88k.cr[M88K_CR_SFIP] = 0;
-			} else {
-				cpu->cd.m88k.cr[M88K_CR_SNIP] = cpu->cd.m88k.delay_target | M88K_NIP_V;
-				cpu->cd.m88k.cr[M88K_CR_SFIP] = cpu->cd.m88k.cr[M88K_CR_SNIP]+4;
-			}
-		} else {
-			cpu->cd.m88k.cr[M88K_CR_SNIP] = (cpu->pc + 4) | M88K_NIP_V;
-			cpu->cd.m88k.cr[M88K_CR_SFIP] = cpu->cd.m88k.cr[M88K_CR_SNIP]+4;
+		uint32_t xip = cpu->pc, nip = cpu->pc + 4, fip;
+
+		if (cpu->delay_slot)
+			nip = cpu->cd.m88k.delay_target;
+		fip = nip + 4;
+
+		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap) {
+			/*  The instruction at cpu->pc has not been executed
+			    yet, so it is the next one:  */
+			fip = nip;
+			nip = xip;
+
+			/*  SXIP is the last instruction which was executed, on
+			    the MC88100. (6.4.3.1.4.) That is also the previous
+			    one if it is a branch with a delay slot. On the
+			    MC88110, EXIP is the instruction to return to. (MC88110
+			    User's Manual, 7.3.1.2 and 7.3.4.)
+			    XXX guess: if cpu->pc is the target of a branch, the
+			    address of the last instruction isn't known here, and
+			    this is the one before the target.  */
+			if (cpu->cd.m88k.cpu_type.type == 88100)
+				xip -= 4;
 		}
 
-		if (vector == M88K_EXCEPTION_INSTRUCTION_ACCESS)
+		cpu->cd.m88k.cr[M88K_CR_SXIP] = xip | M88K_XIP_V;
+		cpu->cd.m88k.cr[M88K_CR_SNIP] = nip | M88K_NIP_V;
+		cpu->cd.m88k.cr[M88K_CR_SFIP] = fip | M88K_FIP_V;
+
+		if (vector == M88K_EXCEPTION_INSTRUCTION_ACCESS && !is_trap)
 			cpu->cd.m88k.cr[M88K_CR_SXIP] |= M88K_XIP_E;
 	}
 
@@ -796,25 +805,6 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ m88k_exception: reset ]\n");
 			for (int j = 0; j < cpu->machine->ncpus; ++j)
 				cpu->machine->cpus[j]->running = false;
-			break;
-
-		case M88K_EXCEPTION_INTERRUPT:
-			/*  When returning with rte from a non-delay-slot instruction,
-			    we want to re-execute the interrupted instruction:  */
-			if (cpu->delay_slot != EXCEPTION_IN_DELAY_SLOT) {
-				cpu->cd.m88k.cr[M88K_CR_SNIP] -= 4;
-				cpu->cd.m88k.cr[M88K_CR_SFIP] -= 4;
-			}
-			break;
-
-		case M88K_EXCEPTION_INSTRUCTION_ACCESS:
-			/*  When returning with rte, we want to re-  */
-			/*  execute the instruction in SXIP, not SNIP/SFIP,  */
-			/*  (unless the exception was in a delay-slot):  */
-			if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
-				cpu->cd.m88k.cr[M88K_CR_SNIP] = 0;
-				cpu->cd.m88k.cr[M88K_CR_SFIP] = 0;
-			}
 			break;
 
 		case M88K_EXCEPTION_DATA_ACCESS:
