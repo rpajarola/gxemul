@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.16–X.18 and X.20 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.20–X.22 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -496,6 +496,7 @@ and `div` with a negative operand don't raise the right exception.*
   normal and the sanitizer build.
 
 ### X.16 — PowerPC `fcmpu` NaN flag and `slw`/`srw`/`sraw` shift-count masking
+*Done (PR #49).*
 - **Scope:** found by `opcode-gym` (`testppc -C PPC750`, `macppc -e g4`):
   - `fcmpu` (`src/cpus/cpu_ppc_instr.c:932–956`) sets `c = 1` when
     `fra.nan | frb.nan`, then line 953 masks `((c & 0xe) << bf_shift)`, clearing
@@ -515,6 +516,9 @@ and `div` with a negative operand don't raise the right exception.*
   `testppc` and `macppc`; `test/boot.sh --all` passes.
 
 ### X.17 — PowerPC `tw`/Program exception, 64-bit `addc`, and `PPC601` PVR
+*Done (PR #49). `opcode-gym` on the PPC601 still stops at `abs`, a POWER instruction
+that isn't implemented. No PowerPC guest was booted, since there is none in the
+assets. The other bugs found are in X.21.*
 - **Scope:** found by `opcode-gym` (`testppc` with `-C PPC750`, `-C PPC970`,
   `-C PPC601`):
   - `tw` (e.g. `tw 31, r0, r0`, opcode `0x7fe00008`, `trap.prog.tw.0`) and
@@ -534,6 +538,7 @@ and `div` with a negative operand don't raise the right exception.*
   sanitizers) and `test/boot.sh --all` pass.
 
 ### X.18 — MC88110 `mulu.d` and `muls` instructions not decoded
+*Done (PR #50), with `divu.d`, which was missing too.*
 - **Scope:** found by `opcode-gym` (`testm88k -C 88110`: `int.88110.mulu_d`,
   `int.88110.muls`). In `src/cpus/cpu_m88k_instr.c:2590–2665`, opcodes `0x6d`
   (`mulu.d`) and `0x6e` (`muls`) are listed in the `r0` side-effect check at
@@ -546,6 +551,11 @@ and `div` with a negative operand don't raise the right exception.*
   all checks; `make check` (normal + sanitizers) and `test/boot.sh --all` pass.
 
 ### X.19 — M88K: integer divide and multiply exceptions (after X.18)
+*Done (PR #51). `div_imm` could not crash: its immediate is never negative. OpenBSD
+doesn't emulate the division, but sends SIGFPE. Found on the way, not fixed: M88K
+immediate instructions with r0 as destination never trap (`div r0,rS,0`);
+`PSR[SGN]` of the MC88110 isn't implemented; MIPS `ddiv` of the lowest number by -1
+leaves HI = 0x8000000000000000.*
 - **Why:** a guest can crash the emulator: `div` of `0x80000000` by -1 ends gxemul
   with SIGFPE. `div_imm` has the same division.
 - **Scope:** found while doing X.18, in `src/cpus/cpu_m88k_instr.c`. Check each one in
@@ -589,6 +599,51 @@ and `div` with a negative operand don't raise the right exception.*
   `FCSR.RM`, and `SPECIAL 0x0e` raising `EXCEPTION_RI`; `opcode-gym` passes 100%
   on `testmips -C R3000` and `-C R4400`; `make check` (normal + sanitizers) and
   `test/boot.sh --all` pass.
+
+### X.21 — PowerPC: `divw` crash, and wrong results of other instructions
+- **Why:** a guest can crash the emulator: `divw` of `0x80000000` by -1 ends gxemul
+  with SIGFPE.
+- **Scope:** found while doing X.16 and X.17, in `src/cpus/cpu_ppc_instr.c` unless
+  noted. Do `divw` first. Check each one in the Programming Environments Manuals
+  (32-bit and 64-bit) before changing it. Seen in a test:
+  - `divw` `0x80000000 / -1` (also look at the division by zero)
+  - `rldicl` always gives 0, and `rldimi` is wrong
+  - `mullw` and `mulli` truncate the result on 64-bit CPUs
+  - `mtfsf` uses the wrong mask
+  - `crandc` computes nand
+  - an undefined shift in `src/cpus/cpu_ppc.c` (line 626 before PR #49)
+
+  Only read in the code, so confirm them first:
+  - `crorc` computes nor
+  - `ldu`, `lwa` and `stdu` are decoded wrong
+  - `frsp` turns a NaN into 0
+  - `update_cr0()` ignores `MSR[SF]`
+  - `ppc_exception()` drops SF from SRR1, and doesn't clear IR, DR and FP
+  - `wrteei` uses the wrong argument; `rlwinm` with a shift of 0
+- **Not in this job:** new instructions (POWER ones of the 601, and missing 64-bit
+  ones such as `srd`, `ldx`, `mulld` and `divd`), and privileged instruction
+  exceptions. Report what else you find.
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check`
+  passes with the normal and the sanitizer build; `opcode-gym` still passes on
+  `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`.
+
+### X.22 — Jensen: the network card's power-up test sometimes fails
+- **Why:** `test/boot.sh jensen-nt-3.1` fails now and then (1 of 112 runs under load,
+  and once in a full run) with "timed out waiting for string 'System power up OK.'".
+  It isn't slow: the firmware prints `Testing NI ....` and then `?05 HLT INSTR`
+  (PC 0x186fc) instead of `passed`, and goes on to its menu without that line.
+- **Scope:** find out why, and prove it: make it happen reliably first (for example by
+  changing when interrupts or timers come), then fix the cause in the emulator. Don't
+  change the test so that it accepts the failure, or tries again.
+- **May touch:** `src/devices/dev_de422.c`, the Jensen's machine and devices,
+  `test/unit/`, `test/check.sh`. Ask first if the cause is in the Alpha CPU, the timers
+  or the network code, which other guests share.
+- **Done when:** the cause is explained, with a way to trigger it that fails before the
+  change and passes after it; at least 300 runs of `jensen-nt-3.1` under the same load
+  pass; the two DEC 3000 guests pass; `make check` passes with the normal and the
+  sanitizer build.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
