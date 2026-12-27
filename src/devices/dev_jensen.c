@@ -402,6 +402,13 @@ DEVICE_ACCESS(jensen_spare)
 }
 
 
+/*  The requests that this 8259 interrupts for, as in dev_8259.c:  */
+static int jensen_pic_pending(const struct pic8259_data *pic)
+{
+	return pic->irr & ~pic->ier & ((pic->isr & -pic->isr) - 1);
+}
+
+
 /*
  *  jensen_inta_access():
  *
@@ -430,7 +437,7 @@ DEVICE_ACCESS(jensen_inta)
 		if (d->machine->isa_pic_data.pic1 != NULL) {
 			struct pic8259_data *pic1 = d->machine->isa_pic_data.pic1;
 			struct pic8259_data *pic2 = d->machine->isa_pic_data.pic2;
-			int active1 = pic1->irr & ~pic1->ier;
+			int active1 = jensen_pic_pending(pic1);
 
 			vector = pic1->irq_base + 7;
 			if (active1) {
@@ -439,7 +446,7 @@ DEVICE_ACCESS(jensen_inta)
 						break;
 				}
 				if (irq == 2 && pic2 != NULL) {
-					int active2 = pic2->irr & ~pic2->ier;
+					int active2 = jensen_pic_pending(pic2);
 					int irq2 = 7;
 					if (active2) {
 						for (irq2 = 0; irq2 < 8; irq2++) {
@@ -454,6 +461,14 @@ DEVICE_ACCESS(jensen_inta)
 					pic1->isr |= (1 << irq);
 					vector = pic1->irq_base + irq;
 				}
+
+				/*  What is left has a lower priority than the
+				    ones that are in service now, so it has to
+				    wait (page 15):  */
+				if (pic2 != NULL &&
+				    jensen_pic_pending(pic2) == 0)
+					INTERRUPT_DEASSERT(pic2->irq);
+				INTERRUPT_DEASSERT(pic1->irq);
 			}
 		}
 		d->inta_vector = vector;

@@ -49,6 +49,38 @@
 /*  #define DEV_8259_DEBUG  */
 
 
+/*
+ *  pic8259_pending():
+ *
+ *  The unmasked requests that the 8259 interrupts for. One in service holds
+ *  back the ones of the same or a lower priority until its EOI (Intel 8259A
+ *  datasheet, 231468-003, "Fully Nested Mode", page 15). The bus code
+ *  (bus_isa.c) and the acknowledge code (dev_apecs.c, dev_jensen.c) do the
+ *  same. Without acknowledge code that sets isr, nothing is held back.
+ *
+ *  TODO: Special mask mode, special fully nested mode, and rotation.
+ */
+static int pic8259_pending(const struct pic8259_data *d)
+{
+	return d->irr & ~d->ier & ((d->isr & -d->isr) - 1);
+}
+
+
+/*  Recalculate interrupt assertions, if necessary:  */
+static void pic8259_update(struct pic8259_data *d, int old_pending)
+{
+	int pending = pic8259_pending(d);
+
+	if (pending == old_pending)
+		return;
+
+	if (pending)
+		INTERRUPT_ASSERT(d->irq);
+	else
+		INTERRUPT_DEASSERT(d->irq);
+}
+
+
 DEVICE_ACCESS(8259)
 {
 	struct pic8259_data *d = (struct pic8259_data *) extra;
@@ -70,6 +102,8 @@ DEVICE_ACCESS(8259)
 	case 0x00:
 		if (writeflag == MEM_WRITE) {
 			if ((idata & 0x10) == 0x10) {
+				int old_pending = pic8259_pending(d);
+
 				/*  Bit 3: 0=edge, 1=level  */
 				if (idata & 0x08)
 					debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_DEBUG, "[ 8259: TODO: Level "
@@ -83,6 +117,14 @@ DEVICE_ACCESS(8259)
 					debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING, "[ 8259: WARNING: Bit 0 NOT set!"
 					    "!! ]\n");  */
 				d->init_state = 1;
+
+				/*  XXX guess: the datasheet doesn't say that
+				    ICW1 clears the in-service bits (pages 9
+				    and 17). But if it didn't, an interrupt
+				    that the firmware left in service would
+				    block the operating system's.  */
+				d->isr = 0;
+				pic8259_update(d, old_pending);
 				break;
 			}
 
@@ -106,38 +148,25 @@ DEVICE_ACCESS(8259)
 				    datasheet, 231468-003, page 15). On most
 				    machines, nothing ever sets isr, and this
 				    does nothing.  */
-				int old_irr = d->irr;
+				int old_pending = pic8259_pending(d);
 				int highest = d->isr & -d->isr;
 				d->irr &= ~highest;
 				d->irr |= highest & ((d->elcr & d->line) |
 				    d->latched);
 				d->latched &= ~highest;
 				d->isr &= ~highest;
-				/*  Recalculate interrupt assertions,
-				    if necessary:  */
-				if ((old_irr & ~d->ier) != (d->irr & ~d->ier)) {
-					if (d->irr & ~d->ier)
-						INTERRUPT_ASSERT(d->irq);
-					else
-						INTERRUPT_DEASSERT(d->irq);
-				}
+				pic8259_update(d, old_pending);
 			} else if ((idata >= 0x21 && idata <= 0x27) ||
 			    (idata >= 0x60 && idata <= 0x67) ||
 			    (idata >= 0xe0 && idata <= 0xe7)) {
 				/*  Specific EOI  */
-				int old_irr = d->irr;
+				int old_pending = pic8259_pending(d);
 				d->irr &= ~(1 << (idata & 7));
 				d->irr |= (1 << (idata & 7)) &
 				    ((d->elcr & d->line) | d->latched);
 				d->latched &= ~(1 << (idata & 7));
 				d->isr &= ~(1 << (idata & 7));
-				/*  Recalc. int assertions, if necessary:  */
-				if ((old_irr & ~d->ier) != (d->irr & ~d->ier)) {
-					if (d->irr & ~d->ier)
-						INTERRUPT_ASSERT(d->irq);
-					else
-						INTERRUPT_DEASSERT(d->irq);
-				}
+				pic8259_update(d, old_pending);
 			} else if (idata == 0x68) {
 				/*  Set Special Mask Mode  */
 				/*  TODO  */
@@ -220,17 +249,9 @@ DEVICE_ACCESS(8259)
 		}
 
 		if (writeflag == MEM_WRITE) {
-			int old_ier = d->ier;
+			int old_pending = pic8259_pending(d);
 			d->ier = idata;
-
-			/*  Recalculate interrupt assertions,
-			    if necessary:  */
-			if ((d->irr & ~old_ier) != (d->irr & ~d->ier)) {
-				if (d->irr & ~d->ier)
-					INTERRUPT_ASSERT(d->irq);
-				else
-					INTERRUPT_DEASSERT(d->irq);
-			}
+			pic8259_update(d, old_pending);
 		} else {
 			odata = d->ier;
 		}

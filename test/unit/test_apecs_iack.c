@@ -163,6 +163,129 @@ static void test_spurious_second(void)
 }
 
 
+/*  An interrupt in service holds back the ones of the same or a lower
+    priority, until its EOI:  */
+static void test_priority(void)
+{
+	/*  No second interrupt before the EOI, and the first one isn't
+	    acknowledged again:  */
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE1 + 5);
+	CHECK_EQ(irq_h2, 0);
+	CHECK_EQ(iack(), BASE1 + 7);
+	CHECK_EQ(read_isr(PIC1), 0x20);
+
+	/*  A lower one has to wait, also if the mask is written:  */
+	INTERRUPT_ASSERT(isa_irq[6]);
+	CHECK_EQ(irq_h2, 0);
+	outb(PIC1 + 1, 0x40);
+	outb(PIC1 + 1, 0x00);
+	CHECK_EQ(irq_h2, 0);
+	CHECK_EQ(iack(), BASE1 + 7);
+	CHECK_EQ(read_isr(PIC1), 0x20);
+
+	/*  Not a higher one:  */
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE1 + 3);
+	CHECK_EQ(read_isr(PIC1), 0x28);
+	CHECK_EQ(irq_h2, 0);
+	INTERRUPT_DEASSERT(isa_irq[3]);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h2, 0);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	outb(PIC1, EOI);
+
+	/*  Now the lower one comes:  */
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE1 + 6);
+	INTERRUPT_DEASSERT(isa_irq[6]);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h2, 0);
+	CHECK_EQ(read_isr(PIC1), 0);
+}
+
+
+/*  The same with the second PIC, whose interrupts are the first one's IR2:  */
+static void test_priority_second(void)
+{
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(iack(), BASE2 + 4);
+	CHECK_EQ(irq_h2, 0);
+	CHECK_EQ(iack(), BASE1 + 7);
+
+	/*  Even a higher one of the second PIC waits for the first PIC's EOI
+	    (there is no special fully nested mode):  */
+	INTERRUPT_ASSERT(isa_irq[14]);
+	INTERRUPT_ASSERT(isa_irq[9]);
+	CHECK_EQ(irq_h2, 0);
+
+	/*  IRQ 3 is lower, IRQ 1 is higher than the first PIC's IR2:  */
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(irq_h2, 0);
+	INTERRUPT_ASSERT(isa_irq[1]);
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE1 + 1);
+	INTERRUPT_DEASSERT(isa_irq[1]);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0x04);
+	CHECK_EQ(irq_h2, 0);
+
+	/*  After the first PIC's EOI, IRQ 9 interrupts IRQ 12:  */
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE2 + 1);
+	CHECK_EQ(read_isr(PIC2), 0x12);
+	INTERRUPT_DEASSERT(isa_irq[9]);
+	outb(PIC2, EOI);
+	CHECK_EQ(read_isr(PIC2), 0x10);
+	outb(PIC1, EOI);
+
+	/*  IRQ 14 still waits for IRQ 12, but IRQ 3 doesn't:  */
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE1 + 3);
+	INTERRUPT_DEASSERT(isa_irq[3]);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h2, 0);
+	INTERRUPT_DEASSERT(isa_irq[12]);
+	outb(PIC2, EOI);
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE2 + 6);
+	INTERRUPT_DEASSERT(isa_irq[14]);
+	outb(PIC2, EOI);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h2, 0);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+}
+
+
+/*  An interrupt that the firmware left in service doesn't block the ones of
+    an operating system that initializes the PICs again:  */
+static void test_init(void)
+{
+	INTERRUPT_ASSERT(isa_irq[9]);
+	CHECK_EQ(iack(), BASE2 + 1);
+	INTERRUPT_ASSERT(isa_irq[1]);
+	CHECK_EQ(iack(), BASE1 + 1);
+	INTERRUPT_DEASSERT(isa_irq[9]);
+	INTERRUPT_DEASSERT(isa_irq[1]);
+	pic_init(PIC1, BASE1, 0x04);
+	pic_init(PIC2, BASE2, 0x02);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+
+	INTERRUPT_ASSERT(isa_irq[15]);
+	CHECK_EQ(irq_h2, 1);
+	CHECK_EQ(iack(), BASE2 + 7);
+	INTERRUPT_DEASSERT(isa_irq[15]);
+	outb(PIC2, EOI);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h2, 0);
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -225,6 +348,9 @@ int main(void)
 	test_normal();
 	test_spurious_first();
 	test_spurious_second();
+	test_priority();
+	test_priority_second();
+	test_init();
 	test_normal();
 
 	return unit_result();

@@ -46,6 +46,13 @@
 #include "misc.h"
 
 
+/*  The requests that this 8259 interrupts for, as in dev_8259.c:  */
+static int isa_pic_pending(const struct pic8259_data *pic)
+{
+	return pic->irr & ~pic->ier & ((pic->isr & -pic->isr) - 1);
+}
+
+
 /*
  *  isa_interrupt_common():
  */
@@ -58,7 +65,7 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 	/*  A request is gone when its input goes low before the acknowledge
 	    (Intel 8259A datasheet, 231468-003, figure 9 and page 18), so
 	    nothing is left of it in 'latched' either.  */
-	if (d->pic2->irr & ~d->pic2->ier) {
+	if (isa_pic_pending(d->pic2)) {
 		d->pic1->irr |= 0x04;
 		d->pic1->line |= 0x04;
 	} else {
@@ -70,7 +77,7 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 	/*  printf("ISA: irr=%02x%02x ier=%02x%02x\n",
 	    d->pic2->irr, d->pic1->irr, d->pic2->ier, d->pic1->ier);  */
 
-	new_isa_assert = d->pic1->irr & ~d->pic1->ier;
+	new_isa_assert = isa_pic_pending(d->pic1);
 
 	if (old_isa_assert == new_isa_assert)
 		return;
@@ -84,10 +91,10 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 		if (x == 2)
 			continue;
 
-		if (x < 8 && (d->pic1->irr & ~d->pic1->ier & (1 << x)))
+		if (x < 8 && (new_isa_assert & (1 << x)))
 			break;
 
-		if (x >= 8 && (d->pic2->irr & ~d->pic2->ier & (1 << (x&7))))
+		if (x >= 8 && (isa_pic_pending(d->pic2) & (1 << (x&7))))
 			break;
 	}
 
@@ -108,7 +115,7 @@ void isa_interrupt_assert(struct interrupt *interrupt)
 	int old_isa_assert, line = interrupt->line;
 	int mask = 1 << (line & 7);
 
-	old_isa_assert = d->pic1->irr & ~d->pic1->ier;
+	old_isa_assert = isa_pic_pending(d->pic1);
 
 	if (line < 8) {
 		if (d->pic1->latch_in_service && (d->pic1->isr & mask))
@@ -137,7 +144,7 @@ void isa_interrupt_deassert(struct interrupt *interrupt)
 	int line = interrupt->line, mask = 1 << (line & 7);
 	int old_irr1 = d->pic1->irr, old_isa_assert;
 
-	old_isa_assert = old_irr1 & ~d->pic1->ier;
+	old_isa_assert = isa_pic_pending(d->pic1);
 
 	if (line < 8) {
 		d->pic1->irr &= ~mask;
