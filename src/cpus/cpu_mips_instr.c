@@ -64,7 +64,9 @@
  *  we are currently running in usermode, and the coprocessor available bit
  *  for coprocessor 0 is not set.
  *
- *  Returns 1 if ok (i.e. if the coprocessor was usable), 0 on exceptions.
+ *  Returns 1 if ok (i.e. if the coprocessor was usable), 0 on exceptions, with
+ *  the PC synchronized.  (R4000 Microprocessor User's Manual, 2nd ed., p. 140;
+ *  IDT R30xx Family Software Reference Manual, p. 3-5 and 3-6.)
  */
 int cop0_availability_check(struct cpu *cpu, struct mips_instr_call *ic)
 {
@@ -74,13 +76,13 @@ int cop0_availability_check(struct cpu *cpu, struct mips_instr_call *ic)
 	switch (cpu->cd.mips.cpu_type.exc_model) {
 	case EXC3K:
 		/*
-		 *  NOTE: If the KU bit is checked, Linux crashes.
-		 *  It is the PC that counts.
+		 *  NOTE: If only the KU bit is checked, Linux crashes.
+		 *  The PC counts, too.
 		 *
 		 *  TODO: Check whether this is true or not for R4000 as well.
 		 */
-		/*  TODO: if (cp0->reg[COP0_STATUS] & MIPS1_SR_KU_CUR)  */
-		if (cpu->pc <= 0x7fffffff)
+		if (cp0->reg[COP0_STATUS] & MIPS1_SR_KU_CUR &&
+		    cpu->pc <= 0x7fffffff)
 			in_usermode = 1;
 		break;
 	default:
@@ -2096,31 +2098,34 @@ X(set)
 X(cfc0)
 {
 	int fs = ic->arg[1] & 31;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	reg(ic->arg[0]) = (int32_t)cpu->cd.mips.coproc[0]->fcr[fs];
 }
 X(mfc0)
 {
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
 	uint64_t tmp;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	coproc_register_read(cpu, cpu->cd.mips.coproc[0], rd, &tmp, select);
 	reg(ic->arg[0]) = (int32_t)tmp;
+}
+X(cop0_nop)
+{
+	/*  Only checks whether coprocessor 0 is usable.  */
+	cop0_availability_check(cpu, ic);
 }
 X(mfc0_select0)
 {
 	/*  Fast int32_t read, with no side effects:  */
 	int rd = ic->arg[1] & 31;
-#if 0
-	uint64_t tmp;
-	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
-#endif
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	reg(ic->arg[0]) = (int32_t)cpu->cd.mips.coproc[0]->reg[rd];
 }
 X(mtc0)
@@ -2160,9 +2165,10 @@ X(mtc0)
 X(dmfc0)
 {
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	coproc_register_read(cpu, cpu->cd.mips.coproc[0], rd,
 	    (uint64_t *)ic->arg[0], select);
 }
@@ -2170,12 +2176,8 @@ X(dmfc0_select0)
 {
 	/*  Fast int64_t read, with no side effects:  */
 	int rd = ic->arg[1] & 31;
-#if 0
-	uint64_t tmp;
-	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
-#endif
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	reg(ic->arg[0]) = cpu->cd.mips.coproc[0]->reg[rd];
 }
 X(dmtc0)
@@ -4622,7 +4624,7 @@ X(to_be_translated)
 			ic->arg[2] = addr & 0xffc;
 			ic->f = instr(cfc0);
 			if (rt == MIPS_GPR_ZERO)
-				ic->f = instr(nop);
+				ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
 			break;
 		case COPz_MFCz:
 		case COPz_DMFCz:
@@ -4639,8 +4641,13 @@ X(to_be_translated)
 			if (rs == COPz_DMFCz && (iword & 7) == 0 &&
 			    rd != COP0_COUNT)
 				ic->f = instr(dmfc0_select0);
-			if (rt == MIPS_GPR_ZERO)
-				ic->f = instr(nop);
+			if (rt == MIPS_GPR_ZERO) {
+				ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
+				/*  Don't stop because of an unimplemented
+				    register, when the value isn't used:  */
+				if ((iword & 7) != 0)
+					ic->f = instr(cop0_nop);
+			}
 			break;
 		case COPz_MTCz:
 		case COPz_DMTCz:

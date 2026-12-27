@@ -19,6 +19,7 @@
  *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
  *  o)  64-bit instructions on 32-bit CPUs, and others that a CPU doesn't have.
  *  o)  pref, dins, dinsm, and dinsu.
+ *  o)  mfc0, dmfc0, and cfc0 in user mode, and to $0.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -56,7 +57,8 @@
 
 #define	RS		4
 
-#define	CU1		0x20000000	/*  in the Status register  */
+#define	CU0		0x10000000	/*  in the Status register  */
+#define	CU1		0x20000000
 
 extern struct settings *global_settings;
 extern bool emul_executing;
@@ -126,10 +128,11 @@ static void run(uint64_t pc, uint32_t status)
 
 /*
  *  Runs an instruction at addr, or in the delay slot of a branch there, and
- *  checks that it causes an exception, or none if exccode is -1.
+ *  checks that it causes an exception, or none if exccode is -1. pc is another
+ *  virtual address for addr, or addr itself.
  */
-static void test_exception(const char *name, uint32_t iword, uint64_t addr,
-	int bd, uint32_t status, int exccode)
+static void test_exception_at(const char *name, uint32_t iword, uint64_t addr,
+	uint64_t pc, int bd, uint32_t status, int exccode)
 {
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
 	uint64_t handler = KSEG0 +
@@ -140,7 +143,7 @@ static void test_exception(const char *name, uint32_t iword, uint64_t addr,
 	put(addr + 4, bd ? iword : NOP);
 	put_loop(addr + 8);
 	put_loop(addr + 16);
-	run(addr, status);
+	run(pc, status);
 
 	CHECK(cpu->running);
 	if (exccode >= 0) {
@@ -148,9 +151,9 @@ static void test_exception(const char *name, uint32_t iword, uint64_t addr,
 		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK)
 		    >> CAUSE_EXCCODE_SHIFT, exccode);
 		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_BD) != 0, bd);
-		CHECK_EQ(regval(cop0[COP0_EPC]), regval(addr));
+		CHECK_EQ(regval(cop0[COP0_EPC]), regval(pc));
 	} else {
-		CHECK(in_loop(addr + (bd ? 16 : 8)));
+		CHECK(in_loop(pc + (bd ? 16 : 8)));
 		CHECK_EQ(cop0[COP0_CAUSE] & (CAUSE_EXCCODE_MASK | CAUSE_BD), 0);
 		CHECK_EQ(cop0[COP0_EPC], 0);
 	}
@@ -159,6 +162,13 @@ static void test_exception(const char *name, uint32_t iword, uint64_t addr,
 		printf("    ^ %s: %s (0x%08" PRIx32 "), rs = 0x%" PRIx64
 		    ", delay slot: %i\n", cpu->cd.mips.cpu_type.name, name,
 		    iword, cpu->cd.mips.gpr[RS], bd);
+}
+
+
+static void test_exception(const char *name, uint32_t iword, uint64_t addr,
+	int bd, uint32_t status, int exccode)
+{
+	test_exception_at(name, iword, addr, addr, bd, status, exccode);
 }
 
 
@@ -1917,6 +1927,126 @@ static void test_dins(void)
 }
 
 
+/*  Maps the page of CODE at USER_CODE.  */
+#define	USER_CODE	0x400000
+
+static void map_user_code(void)
+{
+	struct mips_coproc *cp0 = cpu->cd.mips.coproc[0];
+	uint64_t paddr = CODE - KSEG0;
+
+	/*  (An invalid entry; run() removes the old translations.)  */
+	memset(cp0->tlbs, 0, cp0->nr_of_tlbs * sizeof(cp0->tlbs[0]));
+
+	cp0->tlbs[1].hi = USER_CODE;
+	if (cpu->cd.mips.cpu_type.mmu_model == MMU3K)
+		cp0->tlbs[1].lo0 = paddr | R2K3K_ENTRYLO_V | R2K3K_ENTRYLO_G;
+	else if (cpu->cd.mips.cpu_type.rev == MIPS_R4100) {
+		/*  4 KB pages; the PFN is for 1 KB:  */
+		cp0->tlbs[1].mask = 0x1800;
+		cp0->tlbs[1].lo0 = (paddr >> 10) << 6 | ENTRYLO_V | ENTRYLO_G;
+		cp0->tlbs[1].lo1 = cp0->tlbs[1].lo0;
+	} else {
+		cp0->tlbs[1].hi |= TLB_G;
+		cp0->tlbs[1].lo0 = (paddr >> 12) << 6 | ENTRYLO_V;
+		cp0->tlbs[1].lo1 = cp0->tlbs[1].lo0;
+	}
+}
+
+
+/*
+ *  Coprocessor 0 is usable in kernel mode, or if CU0 is set in Status (R4000, p.
+ *  140, A-61, and A-109; IDT R30xx Family Software Reference Manual, p. 3-5 and
+ *  3-6). A read to $0 does everything but the write to the register.
+ */
+static void test_cop0_usable(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		is_64bit;
+	} tests[] = {
+		{ "mfc0 $5,status",	0x40056000, 0 },
+		{ "mfc0 $5,count",	0x40054800, 0 },
+		{ "mfc0 $5,random",	0x40050800, 0 },
+		{ "mfc0 $5,config,1",	0x40058001, 0 },
+		{ "dmfc0 $5,status",	0x40256000, 1 },
+		{ "dmfc0 $5,count",	0x40254800, 1 },
+		{ "dmfc0 $5,config,1",	0x40258001, 1 },
+		{ "cfc0 $5,$12",	0x40456000, 0 },
+	};
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int is_r3k = cpu->cd.mips.cpu_type.exc_model == EXC3K;
+	uint32_t user = is_r3k ? MIPS1_SR_KU_CUR :
+	    KSU_USER << STATUS_KSU_SHIFT;
+	int no_dmfc0 = cpu->is_32bit || cpu_in(" R5900 TX7901 ");
+	uint64_t old;
+	size_t i;
+	int bd, to_zero;
+
+	map_user_code();
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (to_zero = 0; to_zero <= 1; to_zero++)
+	for (bd = 0; bd <= 1; bd++) {
+		const char *name = tests[i].name;
+		uint32_t iword = tests[i].iword;
+		int ok = tests[i].is_64bit && no_dmfc0 ? EXCEPTION_RI : -1;
+
+		if (to_zero)
+			iword &= ~0x1f0000;
+
+		/*  User mode:  */
+		gpr[5] = OLD_WORD;
+		cpu->cd.mips.count_register_read_count = 0;
+		test_exception_at(name, iword, CODE, USER_CODE, bd, user | CU1,
+		    EXCEPTION_CPU);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
+		    0);
+		CHECK_EQ(gpr[5], OLD_WORD);
+		CHECK_EQ(cpu->cd.mips.count_register_read_count, 0);
+
+		/*  User mode with CU0:  */
+		test_exception_at(name, iword, CODE, USER_CODE, bd, user | CU0,
+		    ok);
+
+		/*  Kernel mode, also with a program in kuseg:  */
+		test_exception(name, iword, CODE, bd, 0, ok);
+		test_exception_at(name, iword, CODE, USER_CODE, bd, 0, ok);
+
+		/*  KSU is user, but it is kernel mode because of EXL:  */
+		if (!is_r3k && ok == -1) {
+			put(CODE, iword);
+			put_loop(CODE + 4);
+			run(CODE, user | STATUS_EXL);
+			CHECK(cpu->running);
+			CHECK(in_loop(CODE + 4));
+		}
+
+		CHECK_EQ(gpr[0], 0);
+		gpr[0] = 0;
+	}
+
+	/*  Reads with a side effect in the emulator:  (On the others, run_instr()
+	    sets Count itself.)  */
+	if (is_r3k) {
+		cpu->cd.mips.count_register_read_count = 0;
+		test_exception("mfc0 $0,count", 0x40004800, CODE, 0, 0, -1);
+		CHECK_EQ(cpu->cd.mips.count_register_read_count, 1);
+
+		old = cop0[COP0_RANDOM];
+		test_exception("mfc0 $0,random", 0x40000800, CODE, 0, 0, -1);
+		CHECK(cop0[COP0_RANDOM] != old);
+	}
+
+	/*  Registers that the emulator doesn't have, to $0:  */
+	test_exception("mfc0 $0,$7", 0x40003800, CODE, 0, 0, -1);
+	test_exception("mfc0 $0,$31,7", 0x4000f807, CODE, 0, 0, -1);
+	test_exception("mfc0 $0,config,5", 0x40008005, CODE, 0, 0, -1);
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1966,6 +2096,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_dmfc0();
 	test_pref();
 	test_dins();
+	test_cop0_usable();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
