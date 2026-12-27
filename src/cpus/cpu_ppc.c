@@ -264,12 +264,37 @@ void ppc_cpu_dumpinfo(struct cpu *cpu, bool verbose)
  *
  *  The translation caches don't know whether an entry was made with address
  *  translation turned on or off, so they can't be used after a change of MSR[IR]
- *  or MSR[DR].
+ *  or MSR[DR]. With translation, the access rights also depend on MSR[PR].
  */
 static void invalidate_if_relocation_changed(struct cpu *cpu, uint64_t old_msr)
 {
-	if ((old_msr ^ cpu->cd.ppc.msr) & (PPC_MSR_IR | PPC_MSR_DR))
+	uint64_t changed = old_msr ^ cpu->cd.ppc.msr;
+
+	if (changed & (PPC_MSR_IR | PPC_MSR_DR) || (changed & PPC_MSR_PR &&
+	    old_msr & (PPC_MSR_IR | PPC_MSR_DR)))
 		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*
+ *  switch_tgpr():
+ *
+ *  603: gpr 0..3 are replaced by the temporary ones while MSR[TGPR] is set. (Other
+ *  CPUs don't have them. The same bit is CE on the 405.)
+ */
+static void switch_tgpr(struct cpu *cpu, uint64_t old_msr)
+{
+	int i;
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_603) ||
+	    !((old_msr ^ cpu->cd.ppc.msr) & PPC_MSR_TGPR))
+		return;
+
+	for (i=0; i<PPC_N_TGPRS; i++) {
+		uint64_t t = cpu->cd.ppc.gpr[i];
+		cpu->cd.ppc.gpr[i] = cpu->cd.ppc.tgpr[i];
+		cpu->cd.ppc.tgpr[i] = t;
+	}
 }
 
 
@@ -290,15 +315,7 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 		cpu->cd.ppc.msr = *valuep;
 		invalidate_if_relocation_changed(cpu, old);
 
-		/*  Switching between temporary and real gpr 0..3?  */
-		if ((old & PPC_MSR_TGPR) != (cpu->cd.ppc.msr & PPC_MSR_TGPR)) {
-			int i;
-			for (i=0; i<PPC_N_TGPRS; i++) {
-				uint64_t t = cpu->cd.ppc.gpr[i];
-				cpu->cd.ppc.gpr[i] = cpu->cd.ppc.tgpr[i];
-				cpu->cd.ppc.tgpr[i] = t;
-			}
-		}
+		switch_tgpr(cpu, old);
 
 		if (cpu->cd.ppc.msr & PPC_MSR_IP) {
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "\n[ Reboot hack for NetBSD/prep. TODO: "
@@ -342,22 +359,31 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
  *  both the 32-bit and the 64-bit edition. MPC750 RISC Microprocessor Family
  *  User's Manual, table 4-7, about the bits which the former leave open.)
  *
- *  The 405 has other MSR bits, SRR1 is a copy of all of them, and DE isn't
- *  changed. (PPC405 Core User's Manual, 5.5.1, and tables 5-7 to 5-15.)
+ *  The 405 has other MSR bits, SRR1 is a copy of all of them, and CE and DE
+ *  aren't changed. Its vectors are at EVPR[0:15]. (PPC405 Core User's Manual,
+ *  5.5.1, 5.5.4, and tables 5-7 to 5-15.)
+ *
+ *  A TLB miss of the 603 sets TGPR, and has CR0 and other information in SRR1.
+ *  All other exceptions clear TGPR. (MPC603e & EC603e RISC Microprocessors
+ *  User's Manual, tables 4-4 and 4-7, and 5.5.2.1.)
+ *
+ *  AltiVec: VEC is cleared. (PowerPC Microprocessor Family: AltiVec Technology
+ *  Programming Environments Manual, table 5-1.)
  *
  *  XXX guess: no 64-bit CPU has the optional MSR[ISF] bit, which selects the
  *  mode for exceptions.
  *
  *  TODO: LE should be set to ILE, but the emulated CPU can't change its byte
- *  order. The cause bits of an ISI. VEC, which nothing uses yet.
+ *  order.
  */
 void ppc_exception(struct cpu *cpu, int exception_nr)
 {
 	uint64_t old_msr = cpu->cd.ppc.msr;
-	uint64_t srr1_clear = 0x783f0000;
+	uint64_t srr1_clear = 0x783f0000, srr1_set = 0;
 	uint64_t msr_clear = PPC_MSR_POW | PPC_MSR_EE | PPC_MSR_PR | PPC_MSR_FP |
 	    PPC_MSR_FE0 | PPC_MSR_SE | PPC_MSR_BE | PPC_MSR_FE1 | PPC_MSR_IR |
 	    PPC_MSR_DR | PPC_MSR_PMM | PPC_MSR_RI;
+	uint64_t msr_set = cpu->is_32bit ? 0 : PPC_MSR_SF;
 
 	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
 		/*  405:  */
@@ -365,26 +391,37 @@ void ppc_exception(struct cpu *cpu, int exception_nr)
 		msr_clear |= PPC405_MSR_AP | PPC405_MSR_APE;
 		msr_clear &= ~(uint64_t)PPC405_MSR_DE;
 	}
+	if (cpu->cd.ppc.cpu_type.altivec)
+		msr_clear |= PPC_MSR_VEC;
+	if (cpu->cd.ppc.cpu_type.flags & PPC_603) {
+		msr_clear |= PPC_MSR_TGPR;
+		if (exception_nr >= PPC_EXCEPTION_ITLBMISS &&
+		    exception_nr <= PPC_EXCEPTION_DTLBMISS_S) {
+			srr1_clear |= 0xf0000000;
+			srr1_set = cpu->cd.ppc.cr & 0xf0000000;
+			msr_set = PPC_MSR_TGPR;
+		}
+	}
 
 	/*  Save PC and MSR:  */
 	cpu->cd.ppc.spr[SPR_SRR0] = cpu->pc;
 
-	if (exception_nr >= 0x10 && exception_nr <= 0x13)
-		cpu->cd.ppc.spr[SPR_SRR1] = (cpu->cd.ppc.msr & 0xffff)
-		    | (cpu->cd.ppc.cr & 0xf0000000);
-	else
-		cpu->cd.ppc.spr[SPR_SRR1] = old_msr & ~srr1_clear;
+	cpu->cd.ppc.spr[SPR_SRR1] = (old_msr & ~srr1_clear) | srr1_set;
 
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ PPC Exception 0x%x; pc=0x%" PRIx64" ]",
 		    exception_nr, cpu->pc);
 
 	cpu->cd.ppc.msr &= ~msr_clear;
-	if (!cpu->is_32bit)
-		cpu->cd.ppc.msr |= PPC_MSR_SF;
+	cpu->cd.ppc.msr |= msr_set;
+	switch_tgpr(cpu, old_msr);
 	invalidate_if_relocation_changed(cpu, old_msr);
 
-	cpu->pc = exception_nr * 0x100;
-	if (cpu->cd.ppc.msr & PPC_MSR_IP)
+	cpu->pc = exception_nr;
+	if (exception_nr != PPC_EXCEPTION_VEC)
+		cpu->pc *= 0x100;
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		cpu->pc += cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000;
+	else if (cpu->cd.ppc.msr & PPC_MSR_IP)
 		cpu->pc += 0xfff00000ULL;
 
 	if (cpu->is_32bit)
@@ -1889,6 +1926,7 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 
 
 #include "memory_ppc.c"
+#include "cpu_ppc_fp.c"
 
 
 #include "tmp_ppc_tail.c"
