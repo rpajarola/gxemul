@@ -4589,6 +4589,12 @@ X(to_be_translated)
 			break;
 		}
 
+		if (!mips_has_instruction(cpu, iword) || (cpu->is_32bit &&
+		    (rs == COPz_DMFCz || rs == COPz_DMTCz))) {
+			ic->f = instr(cop0_reserved);
+			break;
+		}
+
 		/*  rs contains the coprocessor opcode!  */
 		switch (rs) {
 		case COPz_CFCz:
@@ -4898,8 +4904,8 @@ X(to_be_translated)
 			switch (s6) {
 			case SPECIAL2_CLZ:  ic->f = instr(clz); break;
 			case SPECIAL2_CLO:  ic->f = instr(clo); break;
-			case SPECIAL2_DCLZ: ic->f = instr(dclz); break;
-			case SPECIAL2_DCLO: ic->f = instr(dclo); break;
+			case SPECIAL2_DCLZ: ic->f = instr(dclz); x64=1; break;
+			case SPECIAL2_DCLO: ic->f = instr(dclo); x64=1; break;
 			}
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
@@ -5213,6 +5219,7 @@ X(to_be_translated)
 				ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
 				ic->arg[2] = (msbd << 6) + lsb;
 				ic->f = instr(dext);
+				x64 = 1;
 				if (rt == MIPS_GPR_ZERO)
 					ic->f = instr(nop);
 			}
@@ -5268,6 +5275,9 @@ X(to_be_translated)
 				break;
 			default:goto bad;
 			}
+			x64 = 1;
+			if (rd == MIPS_GPR_ZERO)
+				ic->f = instr(nop);
 			break;
 
 		case SPECIAL3_RDHWR:

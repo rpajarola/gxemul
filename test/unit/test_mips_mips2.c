@@ -17,6 +17,7 @@
  *  o)  Rotates, and the Allegrex's own instructions.
  *  o)  ll, sc, lld, and scd.
  *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
+ *  o)  64-bit instructions on 32-bit CPUs, and others that a CPU doesn't have.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -1122,10 +1123,22 @@ static void test_cop1_unimplemented(void)
 		for (i = 0; i < sizeof(needs_fr) / sizeof(needs_fr[0]); i++)
 			test_cop1_reserved("without FR", needs_fr[i], 1);
 
-	/*  bc1f and bc1t with condition code 1 are MIPS IV:  */
+	/*  bc1f, bc1t, and c.cond with condition code 1 are MIPS IV (ISA, p.
+	    B-40):  */
 	if (level < 4) {
+		test_cop1_reserved("c.eq.s 1", 0x46082132, 0);
+		test_cop1_reserved("c.lt.s 7", 0x4608273c, 0);
+		if (!cpu_in(" R5900 "))
+			test_cop1_reserved("c.eq.d 1", 0x46282132, 0);
 		test_cop1_reserved("bc1f 1", 0x45040003, 1);
 		test_cop1_reserved("bc1t 7", 0x451d0003, 1);
+	} else {
+		uint64_t *fcr = cpu->cd.mips.coproc[1]->fcr;
+
+		/*  c.eq.s with equal registers:  */
+		fcr[MIPS_FPU_FCSR] = 0;
+		test_exception("c.eq.s 1", 0x46042132, CODE, 0, CU1, -1);
+		CHECK_EQ(fcr[MIPS_FPU_FCSR], 1 << MIPS_FCSR_FCC1_SHIFT);
 	}
 }
 
@@ -1260,6 +1273,7 @@ static uint64_t result_of(const char *name, uint32_t iword, uint64_t r4,
 	gpr[6] = OLD_WORD;
 	test_exception(name, iword, CODE, 0, 0, -1);
 	CHECK_EQ(gpr[0], 0);
+	gpr[0] = 0;
 	return regval(gpr[6]);
 }
 
@@ -1470,7 +1484,8 @@ static void test_moves_to_zero(void)
 		int failed = unit_n_failed;
 		uint32_t iword = tests[i].iword;
 
-		if (tests[i].is_64bit && (cpu->is_32bit || cpu_in(" R5900 ")))
+		if (tests[i].is_64bit && (cpu->is_32bit ||
+		    cpu_in(" R5900 TX7901 ")))
 			continue;
 
 		if (tests[i].cop == 1) {
@@ -1540,9 +1555,24 @@ static void test_ll_sc(void)
 	uint64_t addr = KSEG0 + 0x30010;
 	int is_64bit, bd, ofs, linked;
 
+	/*  The VR4100 series doesn't have them (VR4100 Series Architecture User's
+	    Manual, p. 33 and 383), like the R5900 and TX79:  */
 	if (cpu->cd.mips.cpu_type.isa_level < 2 ||
-	    cpu_in(" R5900 TX7901 VR4121 VR4181 "))
+	    cpu_in(" R5900 TX7901 VR4121 VR4181 ")) {
+		static const uint32_t iwords[] = {
+			0xc0850000, 0xd0850000, 0xe0850000, 0xf0850000 };
+		size_t i;
+
+		gpr[RS] = addr;
+		gpr[5] = OLD_WORD;
+		put_mem(addr, 8, v);
+		for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
+			test_exceptions("ll, lld, sc, scd", iwords[i],
+			    EXCEPTION_RI);
+		CHECK_EQ(gpr[5], OLD_WORD);
+		CHECK_EQ(get_mem(addr, 8), v);
 		return;
+	}
 
 	for (is_64bit = 0; is_64bit <= !cpu->is_32bit; is_64bit++) {
 		const char *ll_name = is_64bit ? "lld" : "ll";
@@ -1712,6 +1742,107 @@ static void test_mult_rd(void)
 }
 
 
+/*
+ *  Instructions which are only for 64-bit registers: in release 2 of MIPS64, but
+ *  not of MIPS32, dext, dextm, dextu, dsbh, and dshd (MIPS32, vol. II-A, rev
+ *  3.02, table A.6), and in MIPS64, dclz and dclo (table A.5).
+ */
+static void test_64bit_only(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;	/*  to $6; $4 and $5 are the same  */
+		int		release2;
+		uint64_t	value;
+		uint64_t	expected;
+	} tests[] = {
+		/*  $6,$4,pos,size:  4,8;  4,40;  36,8:  */
+		{ "dext",	0x7c863903, 1, 0x0123456789abcdefULL, 0xde },
+		{ "dextm",	0x7c863901, 1, 0x0123456789abcdefULL,
+		    0x56789abcdeULL },
+		{ "dextu",	0x7c863902, 1, 0x0123456789abcdefULL, 0x56 },
+		{ "dsbh",	0x7c0530a4, 1, 0x0123456789abcdefULL,
+		    0x23016745ab89efcdULL },
+		{ "dshd",	0x7c053164, 1, 0x0123456789abcdefULL,
+		    0xcdef89ab45670123ULL },
+		{ "dclz",	0x70863024, 0, 0x0000000100000000ULL, 31 },
+		{ "dclo",	0x70863025, 0, 0xfffffffe00000000ULL, 31 },
+	};
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	size_t i;
+
+	if (level < 32)
+		return;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		int failed = unit_n_failed;
+		/*  (The register is rt for dext, etc.)  */
+		int is_ext = (tests[i].iword >> 26) == 0x1f &&
+		    (tests[i].iword & 0x3f) < 0x20;
+		uint32_t to_zero = tests[i].iword &
+		    ~(is_ext ? 0x1f0000 : 0xf800);
+
+		if (level == 32 || (tests[i].release2 && !is_release2())) {
+			cpu->cd.mips.gpr[6] = OLD_WORD;
+			test_exceptions(tests[i].name, tests[i].iword,
+			    EXCEPTION_RI);
+			test_exceptions(tests[i].name, to_zero, EXCEPTION_RI);
+			CHECK_EQ(cpu->cd.mips.gpr[6], OLD_WORD);
+		} else {
+			CHECK_EQ(result_of(tests[i].name, tests[i].iword,
+			    tests[i].value, tests[i].value),
+			    tests[i].expected);
+			result_of(tests[i].name, to_zero, tests[i].value,
+			    tests[i].value);
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->cd.mips.cpu_type.name,
+			    tests[i].name);
+	}
+}
+
+
+/*
+ *  dmfc0 and dmtc0 aren't on the R5900 and TX79 (EE Core Instruction Set Manual,
+ *  p. 404; TX79 Core Architecture User's Manual, p. C-41), nor on 32-bit CPUs
+ *  (MIPS32, vol. II-A, rev 3.02, table A.11).
+ */
+static void test_dmfc0(void)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int reserved = cpu->is_32bit || cpu_in(" R5900 TX7901 ");
+	int i, failed = unit_n_failed;
+
+	for (i = 0; i <= 1; i++) {
+		/*  dmtc0 $5,context and dmfc0 $5,context, and also to $0:  */
+		uint32_t dmfc0 = 0x40202000 | (i ? 0 : 5 << 16);
+
+		gpr[5] = 0;
+		cop0[COP0_CONTEXT] = 0;
+		test_exceptions("dmtc0", 0x40a52000, reserved ?
+		    EXCEPTION_RI : -1);
+		gpr[5] = 0xffffffffff800000ULL;
+		test_exceptions("dmtc0", 0x40a52000, reserved ?
+		    EXCEPTION_RI : -1);
+		CHECK_EQ(cop0[COP0_CONTEXT] != 0, !reserved);
+
+		gpr[5] = OLD_WORD;
+		cop0[COP0_CONTEXT] = 0xffffffffff800000ULL;
+		test_exceptions("dmfc0", dmfc0, reserved ? EXCEPTION_RI : -1);
+		CHECK_EQ(gpr[5], reserved || i ? OLD_WORD :
+		    0xffffffffff800000ULL);
+		CHECK_EQ(gpr[0], 0);
+		cop0[COP0_CONTEXT] = 0;
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: dmfc0 and dmtc0\n",
+		    cpu->cd.mips.cpu_type.name);
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1757,6 +1888,8 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_moves_to_zero();
 	test_ll_sc();
 	test_mult_rd();
+	test_64bit_only();
+	test_dmfc0();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)

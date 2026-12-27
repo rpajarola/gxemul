@@ -1954,6 +1954,13 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 	int is_r5900 = type->rev == MIPS_R5900;
 	int fmt = (iword >> 21) & 0x1f, function = iword & 0x3f;
 
+	/*
+	 *  The condition code of c.cond.  It must be 0 before MIPS IV (MIPS IV
+	 *  Instruction Set, rev 3.2, p. B-40).  XXX guess: another one is
+	 *  reserved, as for a branch.
+	 */
+	int cc = (iword >> 8) & 7;
+
 	/*  64-bit fixed-point, and paired-single:  */
 	int has_l = level == 3 || level == 4 || level == 64 || release2;
 	int has_ps = level == 64 || release2;
@@ -2005,9 +2012,10 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 			case 0x1e: case 0x1f:		/*  madda, msuba  */
 			case 0x24:			/*  cvt.w  */
 			case 0x28: case 0x29:		/*  max, min  */
+				return 1;
 			case 0x30: case 0x32:		/*  c.f, c.eq  */
 			case 0x34: case 0x36:		/*  c.lt, c.le  */
-				return 1;
+				return cc == 0;
 			}
 			return 0;
 		}
@@ -2036,7 +2044,8 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 		case 0x26:				/*  cvt.ps  */
 			return fmt == COP1_FMT_S && has_ps;
 		}
-		return function >= 0x30;		/*  c.cond  */
+		return function >= 0x30 &&		/*  c.cond  */
+		    (level >= 4 || cc == 0);
 
 	case COP1_FMT_W:
 	case COP1_FMT_L:
@@ -2074,9 +2083,10 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
  *  SPECIAL3, REGIMM, COP1, or COP1X class, a branch likely, ll, sc, lld, scd,
- *  ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3: whether it has the class, except
- *  on the Allegrex.)  If not, it causes an exception, as on a real CPU (Reserved
- *  Instruction, or for COP1, see coproc_cop1_reserved()).  If it does, but it
+ *  ldc1, sdc1, dmfc0, or dmtc0.  (For SPECIAL2 and SPECIAL3: whether it has the
+ *  class, except on the Allegrex.)  If not, it causes an exception, as on a real
+ *  CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved(), and for
+ *  COP0, cop0_reserved in cpu_mips_instr.c).  If it does, but it
  *  isn't implemented, the emulation stops, which shows it to the user.
  *
  *  64-bit instructions aren't checked here; see x64 in to_be_translated.
@@ -2087,12 +2097,16 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *	B-23 to B-27.
  *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3,
  *	A.4, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
- *	VR4100 Series Architecture User's Manual, p. 383.
+ *	VR4100 Series Architecture User's Manual, p. 33 and 383; VR4100 User's
+ *	Manual, 3rd ed., p. 433 and 442; VR4102 User's Manual, 2nd ed., p. 115
+ *	and 674.
  *	VR5432 User's Manual, vol. 2: p. 565, and table 16-7, p. 332 (MIPS IV
  *	instructions which are not in the figure on p. 565).
  *	TX39 Family Core Architecture User's Manual, p. 196.
- *	TX79 Core Architecture User's Manual, p. A-141, A-142, D-40, D-41.
- *	EE Core Instruction Set Manual, p. 396 to 398, and 406 to 408 (R5900).
+ *	TX79 Core Architecture User's Manual, p. A-141, A-142, C-41, D-40,
+ *	D-41.
+ *	EE Core Instruction Set Manual, p. 396 to 398, 404, and 406 to 408
+ *	(R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
  *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
  *	VR5432 User's Manual, vol. 2, p. 337, 406 to 408, 502, 503 (rotates).
@@ -2239,7 +2253,14 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	case HI6_LLD:
 	case HI6_SC:
 	case HI6_SCD:
-		return level >= 2 && !is_r5900;
+		return level >= 2 && !is_r5900 && type->rev != MIPS_R4100;
+
+	case HI6_COP0:
+		switch ((iword >> 21) & 0x1f) {
+		case COPz_DMFCz:	case COPz_DMTCz:
+			return !is_r5900;
+		}
+		return 1;		/*  (The others aren't checked.)  */
 
 	case HI6_LDC1:
 	case HI6_SDC1:			/*  (the TX79 has them)  */
