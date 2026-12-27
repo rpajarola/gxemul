@@ -121,6 +121,8 @@ struct sfb_data {
 	struct interrupt irq;
 	int		irq_asserted;
 	int		retrace_ticks, retrace_ticks_left;
+
+	struct bt459_data *bt459;
 };
 
 
@@ -530,8 +532,12 @@ DEVICE_TICK(sfb)
 	d->retrace_ticks_left = d->retrace_ticks;
 
 	/*  A vertical retrace, while the video runs:  */
-	if (d->reg[R(SFB_VVALID)] & 1 &&
-	    d->reg[R(SFB_INTERRUPT_ENABLE)] & 1 && !d->irq_asserted) {
+	if (!(d->reg[R(SFB_VVALID)] & 1))
+		return;
+
+	dev_bt459_vretrace(d->bt459);
+
+	if (d->reg[R(SFB_INTERRUPT_ENABLE)] & 1 && !d->irq_asserted) {
 		INTERRUPT_ASSERT(d->irq);
 		d->irq_asserted = 1;
 	}
@@ -751,8 +757,8 @@ void dev_sfb_init(struct machine *machine, struct memory *mem,
 	    SFB_GP_LENGTH, dev_sfb_gp_access, d, DM_DEFAULT, NULL);
 
 	/*  The ASIC owns the interrupt, not the Bt459:  */
-	dev_bt459_init(machine, mem, baseaddr + SFB_OFFSET_BT459, 0,
-	    d->vfb_data, 8, NULL, BT459_BBA);
+	d->bt459 = dev_bt459_init(machine, mem, baseaddr + SFB_OFFSET_BT459,
+	    0, d->vfb_data, 8, NULL, BT459_BBA);
 
 	/*  Reads of the VRAM may go straight to it, but writes go through
 	    the ASIC:  */
