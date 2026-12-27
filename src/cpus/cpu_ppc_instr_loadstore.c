@@ -52,7 +52,12 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #else
 	    (int32_t)ic->arg[2];
 #endif
+#ifdef LS_UPDATE
+	MODE_uint_t new_addr = addr;	/*  including the high half  */
+#endif
 	unsigned char data[LS_SIZE];
+
+	addr = EA(addr);
 
 	/*  Synchronize the PC:  */
 	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
@@ -167,7 +172,7 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #endif
 
 #ifdef LS_UPDATE
-	reg(ic->arg[1]) = addr;
+	reg(ic->arg[1]) = new_addr;
 #endif
 }
 #endif
