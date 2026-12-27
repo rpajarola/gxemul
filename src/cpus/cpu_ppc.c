@@ -260,6 +260,20 @@ void ppc_cpu_dumpinfo(struct cpu *cpu, bool verbose)
 
 
 /*
+ *  invalidate_if_relocation_changed():
+ *
+ *  The translation caches don't know whether an entry was made with address
+ *  translation turned on or off, so they can't be used after a change of MSR[IR]
+ *  or MSR[DR].
+ */
+static void invalidate_if_relocation_changed(struct cpu *cpu, uint64_t old_msr)
+{
+	if ((old_msr ^ cpu->cd.ppc.msr) & (PPC_MSR_IR | PPC_MSR_DR))
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*
  *  reg_access_msr():
  */
 void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
@@ -274,6 +288,7 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 
 	if (writeflag) {
 		cpu->cd.ppc.msr = *valuep;
+		invalidate_if_relocation_changed(cpu, old);
 
 		/*  Switching between temporary and real gpr 0..3?  */
 		if ((old & PPC_MSR_TGPR) != (cpu->cd.ppc.msr & PPC_MSR_TGPR)) {
@@ -314,9 +329,43 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 
 /*
  *  ppc_exception():
+ *
+ *  SRR1 is a copy of the MSR, except for bits 1-4 and 10-15 (33-36 and 42-47 of
+ *  a 64-bit CPU), which tell the cause of some exceptions. They are cleared
+ *  here; the caller can set them afterwards.
+ *
+ *  All exceptions change the MSR in the same way: address translation, the FPU,
+ *  and everything else is turned off, except for ILE, ME, and IP, which aren't
+ *  changed. A 64-bit CPU switches to 64-bit mode.
+ *
+ *  (PowerPC Programming Environments Manual, 6.2.2, and 6.4 with table 6-6, in
+ *  both the 32-bit and the 64-bit edition. MPC750 RISC Microprocessor Family
+ *  User's Manual, table 4-7, about the bits which the former leave open.)
+ *
+ *  The 405 has other MSR bits, SRR1 is a copy of all of them, and DE isn't
+ *  changed. (PPC405 Core User's Manual, 5.5.1, and tables 5-7 to 5-15.)
+ *
+ *  XXX guess: no 64-bit CPU has the optional MSR[ISF] bit, which selects the
+ *  mode for exceptions.
+ *
+ *  TODO: LE should be set to ILE, but the emulated CPU can't change its byte
+ *  order. The cause bits of an ISI. VEC, which nothing uses yet.
  */
 void ppc_exception(struct cpu *cpu, int exception_nr)
 {
+	uint64_t old_msr = cpu->cd.ppc.msr;
+	uint64_t srr1_clear = 0x783f0000;
+	uint64_t msr_clear = PPC_MSR_POW | PPC_MSR_EE | PPC_MSR_PR | PPC_MSR_FP |
+	    PPC_MSR_FE0 | PPC_MSR_SE | PPC_MSR_BE | PPC_MSR_FE1 | PPC_MSR_IR |
+	    PPC_MSR_DR | PPC_MSR_PMM | PPC_MSR_RI;
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		/*  405:  */
+		srr1_clear = 0;
+		msr_clear |= PPC405_MSR_AP | PPC405_MSR_APE;
+		msr_clear &= ~(uint64_t)PPC405_MSR_DE;
+	}
+
 	/*  Save PC and MSR:  */
 	cpu->cd.ppc.spr[SPR_SRR0] = cpu->pc;
 
@@ -324,14 +373,15 @@ void ppc_exception(struct cpu *cpu, int exception_nr)
 		cpu->cd.ppc.spr[SPR_SRR1] = (cpu->cd.ppc.msr & 0xffff)
 		    | (cpu->cd.ppc.cr & 0xf0000000);
 	else
-		cpu->cd.ppc.spr[SPR_SRR1] = (cpu->cd.ppc.msr & 0x87c0ffff);
+		cpu->cd.ppc.spr[SPR_SRR1] = old_msr & ~srr1_clear;
 
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ PPC Exception 0x%x; pc=0x%" PRIx64" ]",
 		    exception_nr, cpu->pc);
 
-	/*  Disable External Interrupts, Recoverable Interrupt Mode,
-	    and go to Supervisor mode  */
-	cpu->cd.ppc.msr &= ~(PPC_MSR_EE | PPC_MSR_RI | PPC_MSR_PR);
+	cpu->cd.ppc.msr &= ~msr_clear;
+	if (!cpu->is_32bit)
+		cpu->cd.ppc.msr |= PPC_MSR_SF;
+	invalidate_if_relocation_changed(cpu, old_msr);
 
 	cpu->pc = exception_nr * 0x100;
 	if (cpu->cd.ppc.msr & PPC_MSR_IP)

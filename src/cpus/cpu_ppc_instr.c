@@ -91,14 +91,11 @@ static void instr(program_exception)(struct cpu *cpu,
 {
 	uint64_t low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
 	    / sizeof(struct ppc_instr_call);
-	uint64_t sf = cpu->cd.ppc.msr & PPC_MSR_SF;
 
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
 	ppc_exception(cpu, PPC_EXCEPTION_PRG);
-
-	/*  ppc_exception() clears the cause bits, but also the copy of SF.  */
-	cpu->cd.ppc.spr[SPR_SRR1] |= sf | cause;
+	cpu->cd.ppc.spr[SPR_SRR1] |= cause;
 }
 
 
@@ -1872,17 +1869,28 @@ X(mtctr) {
 
 /*
  *  rfi[d]:  Return from Interrupt
+ *
+ *  rfi is optional on a 64-bit CPU, where it is a part of the "64-bit bridge"
+ *  for 32-bit operating systems. "Depending on the implementation, additional
+ *  bits from SRR1 may be restored to the MSR." (PowerPC Programming Environments
+ *  Manual, version 2.0, 7.9.2.)  XXX guess: SF is one of them. Exceptions always
+ *  set it, so without this, 32-bit code would continue in 64-bit mode.
  */
 X(rfi)
 {
-	uint64_t tmp;
+	uint64_t tmp, mask = 0xffff;
+
+	if (!cpu->is_32bit)
+		mask |= PPC_MSR_SF;
 
 	reg_access_msr(cpu, &tmp, 0, 0);
-	tmp &= ~0xffff;
-	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & 0xffff);
+	tmp &= ~mask;
+	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
 	reg_access_msr(cpu, &tmp, 1, 0);
 
 	cpu->pc = cpu->cd.ppc.spr[SPR_SRR0];
+	if (!(tmp & PPC_MSR_SF))
+		cpu->pc = (uint32_t)cpu->pc;
 	quick_pc_to_pointers(cpu);
 }
 X(rfid)

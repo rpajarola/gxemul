@@ -158,6 +158,7 @@ struct ppc_cpu {
 #define	PPC_MSR_HV	(1ULL << 60)	/*  Hypervisor  */
 /*  bits 59..17  are reserved  */
 #define	PPC_MSR_VEC	(1 << 25)	/*  Altivec Enable  */
+#define	PPC_MSR_POW	(1 << 18)	/*  Power Management Enable  */
 #define	PPC_MSR_TGPR	(1 << 17)	/*  Temporary gpr0..3  */
 #define	PPC_MSR_ILE	(1 << 16)	/*  Interrupt Little-Endian Mode  */
 #define	PPC_MSR_EE	(1 << 15)	/*  External Interrupt Enable  */
@@ -174,6 +175,11 @@ struct ppc_cpu {
 #define	PPC_MSR_PMM	(1 << 2)	/*  Performance Monitor Mark  */
 #define	PPC_MSR_RI	(1 << 1)	/*  Recoverable Interrupt  */
 #define	PPC_MSR_LE	(1)		/*  Little-Endian Mode  */
+
+/*  Bits which are different on the 405:  */
+#define	PPC405_MSR_AP	(1 << 25)	/*  Aux. Processor Available  */
+#define	PPC405_MSR_APE	(1 << 19)	/*  Aux. Processor Exc. Enable  */
+#define	PPC405_MSR_DE	(1 << 9)	/*  Debug Interrupts Enable  */
 
 /*  Floating-point Status:  */
 #define	PPC_FPSCR_FX	(1U << 31)	/*  Exception summary  */

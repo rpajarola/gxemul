@@ -1,7 +1,9 @@
 /*
- *  Unit test of the PowerPC Program exception (src/cpus/cpu_ppc_instr.c), caused
- *  by tw, twi, and illegal instructions, and of the instructions which aren't
- *  illegal but aren't implemented either.
+ *  Unit test of PowerPC exceptions: of the Program exception
+ *  (src/cpus/cpu_ppc_instr.c), caused by tw, twi, and illegal instructions, and
+ *  of the instructions which aren't illegal but aren't implemented either; and
+ *  of what each type of exception does to SRR0, SRR1, and the MSR
+ *  (ppc_exception() in src/cpus/cpu_ppc.c).
  *
  *  Small programs are run on emulated CPUs. Each program, and each exception
  *  vector, ends with a branch to itself, so where the CPU is afterwards tells
@@ -9,6 +11,10 @@
  *
  *  The sections are those of The Programming Environments Manual, 32-bit edition
  *  (MPCFPE32B/AD, 1/97) and 64-bit edition (IBM, version 3.0, 2005).
+ *
+ *  TODO: MSR[IP] isn't tested, because setting it stops the emulator (see the
+ *  "reboot hack" in reg_access_msr()), and neither is MSR[LE], since the byte
+ *  order can't be changed.
  */
 
 #include <stdio.h>
@@ -63,7 +69,7 @@ static void test_one(const char *name, uint32_t iword, uint64_t addr,
 		spr[SPR_SRR0] += 4;
 		run(0x700, cpu->cd.ppc.msr);
 		CHECK_EQ(cpu->pc, addr + 4);
-		CHECK_EQ(cpu->cd.ppc.msr & 0xffff, msr & 0xffff);
+		CHECK_EQ(cpu->cd.ppc.msr, msr);
 	} else {
 		CHECK_EQ(cpu->pc, addr + 4);
 		CHECK_EQ(spr[SPR_SRR0], 0x5555);
@@ -141,6 +147,336 @@ static void test_unimplemented(const char *name, uint32_t iword)
 
 	if (unit_n_failed != failed)
 		printf("    ^ %s: %s, 0x%08x\n", cpu->name, name, (int) iword);
+}
+
+
+/*  Where exceptions which need address translation are tested. The area isn't
+    mapped by the default BATs, nor by the (empty) page tables.  */
+#define	UNMAPPED	0x50000000
+
+#define	SC		0x44000002
+#define	FADD		0xfc22182a	/*  fadd f1,f2,f3  */
+#define	LFS		0xc0240000	/*  lfs f1,0(r4)  */
+#define	LFSX		0x7c242c2e	/*  lfsx f1,r4,r5  */
+#define	LWZ		0x80c40000	/*  lwz r6,0(r4)  */
+#define	STW		0x90c40000	/*  stw r6,0(r4)  */
+#define	TRAP		0x7fe00008
+
+
+/*  The bits of the MSR which the CPU has, except for IP and LE:  */
+static uint64_t all_msr_bits(void)
+{
+	uint64_t bits = PPC_MSR_EE | PPC_MSR_PR | PPC_MSR_FP | PPC_MSR_ME |
+	    PPC_MSR_FE0 | PPC_MSR_SE | PPC_MSR_FE1 | PPC_MSR_IR | PPC_MSR_DR;
+
+	if (strcmp(cpu->name, "PPC601") == 0)
+		return bits;
+
+	bits |= PPC_MSR_BE;	/*  DE on the 405  */
+
+	/*  405 (5.5.1 in its manual): AP, APE, WE, CE  */
+	if (strcmp(cpu->name, "PPC405GP") == 0)
+		return bits | 0x020e0000;
+
+	bits |= 0x40000 /*  POW  */ | PPC_MSR_ILE | PPC_MSR_RI;
+	return cpu->is_32bit ? bits : bits | PPC_MSR_SF;
+}
+
+
+/*
+ *  Runs iword at CODE, in state msr, which should cause exception nr. cause are
+ *  the bits which it sets in SRR1, and offset is what is added to the address of
+ *  the instruction in SRR0.
+ *
+ *  The MSR (table 6-6 in both editions): ILE and ME aren't changed. On a 64-bit
+ *  CPU, SF is set. Everything else is cleared.
+ *
+ *  SRR1 (6.4.x): bits 1-4 and 10-15 (33-36 and 42-47 of a 64-bit CPU) are the
+ *  cause, and the rest is copied from the MSR.
+ */
+static void test_exception(const char *name, int nr, uint32_t iword,
+	uint64_t msr, uint32_t cause, int offset)
+{
+	const uint64_t cause_bits = 0x783f0000;
+	uint64_t srr1 = (msr & ~cause_bits) | cause, srr0 = CODE + offset;
+	uint64_t new_msr = msr & (PPC_MSR_ILE | PPC_MSR_ME);
+	uint64_t *spr = cpu->cd.ppc.spr;
+	uint64_t gpr6 = cpu->cd.ppc.gpr[6];
+	int i, failed = unit_n_failed;
+
+	if (!cpu->is_32bit)
+		new_msr |= PPC_MSR_SF;
+
+	/*  405 (tables 5-7 to 5-15 in its manual): SRR1 is a copy of the MSR,
+	    and CE, ME, and DE aren't changed.  */
+	if (strcmp(cpu->name, "PPC405GP") == 0) {
+		srr1 = msr | cause;
+		new_msr = msr & (0x20000 | PPC_MSR_ME | 0x200);
+	}
+
+	/*  603 TLB misses. (Its manual isn't at hand, so this is only what the
+	    emulator has always done: CR0 is in SRR1, and TGPR is set.)  */
+	if (nr >= 0x10 && nr <= 0x12) {
+		srr1 = (msr & 0xffff) | 0xa0000000;
+		new_msr |= PPC_MSR_TGPR;
+	}
+
+	put(CODE, iword);
+	put(CODE + 4, B_SELF);
+	put(nr * 0x100, B_SELF);
+	cpu->cd.ppc.cr = 0xa5a5a5a5;
+	spr[SPR_SRR0] = spr[SPR_SRR1] = 0x5555;
+	run(CODE, msr);
+
+	CHECK(cpu->running);
+	CHECK_EQ(cpu->pc, nr * 0x100);
+	CHECK_EQ(spr[SPR_SRR0], srr0);
+	CHECK_EQ(spr[SPR_SRR1], srr1);
+	CHECK_EQ(cpu->cd.ppc.msr, new_msr);
+	CHECK_EQ(cpu->cd.ppc.gpr[6], gpr6);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s, msr 0x%" PRIx64 "\n", cpu->name, name,
+		    msr);
+
+	/*  Swap back the temporary registers of the 603:  */
+	if (nr >= 0x10 && nr <= 0x12)
+		for (i = 0; i < 4; i++) {
+			uint64_t tmp = cpu->cd.ppc.gpr[i];
+			cpu->cd.ppc.gpr[i] = cpu->cd.ppc.tgpr[i];
+			cpu->cd.ppc.tgpr[i] = tmp;
+		}
+}
+
+
+/*  Each type of exception that the emulator has, each time with one MSR bit
+    which is different from the others, and with all of them.  */
+static void test_exception_types(void)
+{
+	const uint64_t all = all_msr_bits();
+	const uint64_t ee = PPC_MSR_EE, fp = PPC_MSR_FP;
+	const uint64_t ir = PPC_MSR_IR, dr = PPC_MSR_DR;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	int bit, inv, is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
+
+	/*  Translation is on in user mode too. 64-bit CPUs have no BATs, and the
+	    emulator can't translate anything there, so an instruction can only
+	    run with IR = 0.  */
+	uint64_t runnable = cpu->is_32bit ? all : all & ~ir;
+
+	spr[SPR_IBAT0U] |= 1;
+	spr[SPR_DBAT0U] |= 1;
+
+	for (bit = -1; bit < 64; bit++)
+	    for (inv = 0; inv <= 1; inv++) {
+		uint64_t one = bit < 0 ? 0 : 1ULL << bit;
+		uint64_t msr = inv ? all & ~one : all & one;
+		uint64_t m = msr & runnable;
+
+		if (bit >= 0 && !(all & one))
+			continue;
+
+		cpu->cd.ppc.gpr[4] = UNMAPPED;
+		cpu->cd.ppc.gpr[5] = 0;
+		cpu->cd.ppc.gpr[6] = 0x1234;
+
+		test_exception("sc", PPC_EXCEPTION_SC, SC, m, 0, 4);
+		test_exception("trap", PPC_EXCEPTION_PRG, TRAP, m, SRR1_TRAP,
+		    0);
+		test_exception("illegal", PPC_EXCEPTION_PRG, 0, m, SRR1_ILLEGAL,
+		    0);
+
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP)) {
+			test_exception("fadd", PPC_EXCEPTION_FPU, FADD, m & ~fp,
+			    0, 0);
+			test_exception("lfs", PPC_EXCEPTION_FPU, LFS, m & ~fp,
+			    0, 0);
+			test_exception("lfsx", PPC_EXCEPTION_FPU, LFSX, m & ~fp,
+			    0, 0);
+		}
+
+		/*  Interrupts are taken before the first instruction:  */
+		cpu->cd.ppc.irq_asserted = 1;
+		test_exception("external", PPC_EXCEPTION_EI, NOP, m | ee, 0, 0);
+		cpu->cd.ppc.irq_asserted = 0;
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC)) {
+			cpu->cd.ppc.dec_intr_pending = 1;
+			test_exception("decrementer", PPC_EXCEPTION_DEC, NOP,
+			    m | ee, 0, 0);
+			CHECK_EQ(cpu->cd.ppc.dec_intr_pending, 0);
+		}
+
+		test_exception("load", is_603 ? 0x11 : PPC_EXCEPTION_DSI, LWZ,
+		    m | dr, 0, 0);
+		if (!is_603) {
+			CHECK_EQ(spr[SPR_DAR], UNMAPPED);
+			CHECK_EQ(spr[SPR_DSISR], 0x40000000);
+		}
+		test_exception("store", is_603 ? 0x12 : PPC_EXCEPTION_DSI, STW,
+		    m | dr, 0, 0);
+		if (!is_603)
+			CHECK_EQ(spr[SPR_DSISR], 0x42000000);
+
+		/*  A jump to an unmapped address. (blr)
+		    TODO: SRR1 should tell the cause (6.4.4, 6.4.5).  */
+		spr[SPR_LR] = UNMAPPED;
+		if (cpu->is_32bit)
+			test_exception("fetch", is_603 ? 0x10 :
+			    PPC_EXCEPTION_ISI, 0x4e800020, m | ir, 0,
+			    UNMAPPED - CODE);
+		else
+			test_exception("fetch", PPC_EXCEPTION_ISI, NOP,
+			    msr | ir, 0, 0);
+	    }
+}
+
+
+/*  mtmsr sets MSR[EE], and a pending interrupt is then taken
+    after the instruction.  */
+static void test_enable_interrupts(const char *name, uint32_t enable,
+	uint32_t disable)
+{
+	const uint64_t other = PPC_MSR_ME;
+	int i, failed = unit_n_failed;
+
+	/*  In the middle, and at the end of a page:  */
+	for (i = 0; i < 2; i++) {
+		uint64_t addr = CODE + (i ? 0xffc : 0x100);
+
+		put(addr, enable);
+		put(addr + 4, B_SELF);
+		put(CODE, B_SELF);
+		cpu->cd.ppc.gpr[4] = other | PPC_MSR_EE;
+		cpu->cd.ppc.gpr[5] = other;
+
+		/*  Nothing is pending:  */
+		run(addr, other);
+		CHECK_EQ(cpu->pc, addr + 4);
+		CHECK_EQ(cpu->cd.ppc.msr, other | PPC_MSR_EE);
+
+		cpu->cd.ppc.irq_asserted = 1;
+		run(addr, other);
+		cpu->cd.ppc.irq_asserted = 0;
+		CHECK_EQ(cpu->pc, 0x500);
+		CHECK_EQ(cpu->cd.ppc.spr[SPR_SRR0], addr + 4);
+		CHECK_EQ(cpu->cd.ppc.spr[SPR_SRR1], other | PPC_MSR_EE);
+		CHECK_EQ(cpu->cd.ppc.msr & ~PPC_MSR_SF, other);
+
+		put(addr, disable);
+		run(addr, other | PPC_MSR_EE);
+		CHECK_EQ(cpu->pc, addr + 4);
+		CHECK_EQ(cpu->cd.ppc.msr, other);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s\n", cpu->name, name);
+}
+
+
+/*
+ *  The handler of an exception runs without address translation, and what it
+ *  does must not be confused with the program, which has another page at the same
+ *  virtual address as the exception vectors and data.
+ */
+static void test_relocation(int with_mtmsr)
+{
+	const uint32_t phys = 0x40000;
+	const uint64_t msr = PPC_MSR_IR | PPC_MSR_DR | PPC_MSR_ME;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	uint64_t old_ibat0l = spr[SPR_IBAT0L], old_dbat0l = spr[SPR_DBAT0L];
+	uint32_t pa;
+	int failed = unit_n_failed;
+
+	/*  Virtual 0 to 0x1ffff is at phys:  */
+	spr[SPR_IBAT0U] = spr[SPR_DBAT0U] = 0x00000003;
+	spr[SPR_IBAT0L] = spr[SPR_DBAT0L] = phys | 2;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+
+	put(0, 0x11111111);
+	put(phys, 0x22222222);
+	put(phys + 0xc00, B_SELF);
+
+	/*  lwz r7,0(r4); sc; lwz r10,0(r4); b .  */
+	pa = phys + 0xe00;
+	put(pa, 0x80e40000);
+	put(pa + 4, SC);
+	put(pa + 8, 0x81440000);
+	put(pa + 12, B_SELF);
+
+	pa = 0xc00;
+	put(pa, 0x81040000);			/*  lwz r8,0(r4)  */
+	if (with_mtmsr) {
+		/*  Read the data of the program:  */
+		put(pa += 4, 0x7d600124);	/*  mtmsr r11  */
+		put(pa += 4, 0x81240000);	/*  lwz r9,0(r4)  */
+		put(pa += 4, 0x7d800124);	/*  mtmsr r12  */
+	}
+	put(pa += 4, 0x81a40000);		/*  lwz r13,0(r4)  */
+	put(pa + 4, RFI);
+
+	memset(&cpu->cd.ppc.gpr[4], 0, 10 * sizeof(uint64_t));
+	cpu->cd.ppc.gpr[11] = PPC_MSR_DR | PPC_MSR_ME;
+	cpu->cd.ppc.gpr[12] = PPC_MSR_ME;
+	run(0xe00, msr);
+
+	CHECK_EQ(cpu->pc, 0xe0c);
+	CHECK_EQ(cpu->cd.ppc.msr, msr);
+	CHECK_EQ(cpu->cd.ppc.gpr[7], 0x22222222);
+	CHECK_EQ(cpu->cd.ppc.gpr[8], 0x11111111);
+	if (with_mtmsr)
+		CHECK_EQ(cpu->cd.ppc.gpr[9], 0x22222222);
+	CHECK_EQ(cpu->cd.ppc.gpr[13], 0x11111111);
+	CHECK_EQ(cpu->cd.ppc.gpr[10], 0x22222222);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: address translation, %i\n", cpu->name,
+		    with_mtmsr);
+
+	spr[SPR_IBAT0U] = spr[SPR_DBAT0U] = 0x00001fff;
+	spr[SPR_IBAT0L] = old_ibat0l;
+	spr[SPR_DBAT0L] = old_dbat0l;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*  rfi[d] returns to the mode which the CPU was in, even though the handler of a
+    64-bit CPU always runs in 64-bit mode.  */
+static void test_return_mode(const char *name, uint32_t iword)
+{
+	int i, failed = unit_n_failed;
+
+	for (i = 0; i < 2; i++) {
+		uint64_t msr = PPC_MSR_ME | (i ? PPC_MSR_SF : 0);
+
+		put(CODE, SC);
+		put(CODE + 4, B_SELF);
+		put(0xc00, iword);
+		run(CODE, msr);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.msr, msr);
+	}
+	put(0xc00, B_SELF);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s\n", cpu->name, name);
+}
+
+
+static void test_cpu_exceptions(const char *cpu_name)
+{
+	if (!ppc_new_cpu(cpu_name))
+		return;
+
+	test_exception_types();
+	test_enable_interrupts("mtmsr", 0x7c800124, 0x7ca00124);
+
+	if (cpu->is_32bit) {
+		test_relocation(0);
+		test_relocation(1);
+	} else {
+		test_return_mode("rfi", RFI);
+		test_return_mode("rfid", 0x4c000024);
+	}
 }
 
 
@@ -242,6 +578,14 @@ int main(void)
 	test_cpu("PPC750");
 	test_cpu("MPC7400");
 	test_cpu("PPC970");
+
+	test_cpu_exceptions("PPC405GP");
+	test_cpu_exceptions("PPC601");
+	test_cpu_exceptions("PPC603");
+	test_cpu_exceptions("PPC750");
+	test_cpu_exceptions("MPC7400");
+	test_cpu_exceptions("PPC620");
+	test_cpu_exceptions("PPC970");
 
 	return unit_result();
 }
