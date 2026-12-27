@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.25–X.30 can run at any time
-(X.26 after X.25, and X.30 after X.26, which changes the same file).
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.26–X.30 can run at any time
+(X.30 after X.26, which changes the same file).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -696,6 +696,9 @@ X.28.*
   with normal and sanitizer builds; the MVME187 guests pass.
 
 ### X.25 — PowerPC: remaining CPU bugs
+*Done (PR #58). 64-bit CPUs still start with SF=0, because the loaders and the firmware
+emulation run 32-bit code on them. No PowerPC guest was booted, since there is none in
+the assets.*
 - **Scope:** found while doing X.21; most of them only read in the code, so confirm
   each one in the manuals and with a test first. In this order, and it can be split
   after any group:
