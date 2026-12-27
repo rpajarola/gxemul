@@ -16,6 +16,7 @@
  *  o)  Moves from a coprocessor to $0.
  *  o)  Rotates, and the Allegrex's own instructions.
  *  o)  ll, sc, lld, and scd.
+ *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -1627,6 +1628,90 @@ static void test_ll_sc(void)
 }
 
 
+/*
+ *  mult and multu with a nonzero rd also write lo to it on the R5900 and TX79
+ *  (TX79 Core Architecture User's Manual, p. B-23, B-25) and the TX39 (TX39
+ *  Family Core Architecture User's Manual, p. 166, 167). The VR5432 has other
+ *  instructions in the same place (User's Manual, vol. 2, p. 459 to 462, 473 to
+ *  476, 484 to 490, and 497). All are op $6,$4,$5 here.
+ */
+static void test_mult_rd(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		vr5432;
+		int		hi;		/*  rd is hi, not lo  */
+		uint64_t	expected;	/*  hi and lo  */
+	} tests[] = {
+		/*  -2 * 3, or 0xfffffffe * 3; hi and lo are 1:00000005  */
+		{ "mult",	0x00853018, 0, 0, 0xfffffffffffffffaULL },
+		{ "multu",	0x00853019, 0, 0, 0x00000002fffffffaULL },
+		{ "mul",	0x00853058, 1, 0, 0xfffffffffffffffaULL },
+		{ "mulu",	0x00853059, 1, 0, 0x00000002fffffffaULL },
+		{ "mulhi",	0x00853258, 1, 1, 0xfffffffffffffffaULL },
+		{ "mulhiu",	0x00853259, 1, 1, 0x00000002fffffffaULL },
+		{ "muls",	0x008530d8, 1, 0, 0x0000000000000006ULL },
+		{ "mulsu",	0x008530d9, 1, 0, 0xfffffffd00000006ULL },
+		{ "mulshi",	0x008532d8, 1, 1, 0x0000000000000006ULL },
+		{ "mulshiu",	0x008532d9, 1, 1, 0xfffffffd00000006ULL },
+		{ "macc",	0x00853158, 1, 0, 0x00000000ffffffffULL },
+		{ "maccu",	0x00853159, 1, 0, 0x00000003ffffffffULL },
+		{ "macchi",	0x00853358, 1, 1, 0x00000000ffffffffULL },
+		{ "macchiu",	0x00853359, 1, 1, 0x00000003ffffffffULL },
+		{ "msac",	0x008531d8, 1, 0, 0x000000010000000bULL },
+		{ "msacu",	0x008531d9, 1, 0, 0xfffffffe0000000bULL },
+		{ "msachi",	0x008533d8, 1, 1, 0x000000010000000bULL },
+		{ "msachiu",	0x008533d9, 1, 1, 0xfffffffe0000000bULL },
+	};
+	uint64_t *lo = &cpu->cd.mips.lo, *hi = &cpu->cd.mips.hi;
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		uint64_t e_lo = sign_extend(tests[i].expected);
+		uint64_t e_hi = sign_extend(tests[i].expected >> 32);
+		int failed = unit_n_failed;
+		uint64_t rd;
+
+		if (!cpu_in(tests[i].vr5432 ? " VR5432 " :
+		    " R5900 TX7901 TX3920 "))
+			continue;
+
+		*hi = 1;
+		*lo = 5;
+		rd = result_of(tests[i].name, tests[i].iword, -2, 3);
+		CHECK_EQ(rd, regval(tests[i].hi ? e_hi : e_lo));
+		CHECK_EQ(regval(*hi), regval(e_hi));
+		CHECK_EQ(regval(*lo), regval(e_lo));
+
+		/*  To $0:  */
+		*hi = 1;
+		*lo = 5;
+		result_of(tests[i].name, tests[i].iword & ~0xf800, -2, 3);
+		CHECK_EQ(regval(*hi), regval(e_hi));
+		CHECK_EQ(regval(*lo), regval(e_lo));
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->cd.mips.cpu_type.name,
+			    tests[i].name);
+	}
+
+	/*  The accumulator is only the low halves of hi and lo:  */
+	if (cpu_in(" VR5432 ")) {
+		*hi = 0x1234567800000001ULL;
+		*lo = 0x9abcdef0ffffffffULL;
+		CHECK_EQ(result_of("macchi", 0x00853358, 1, 1), 2);
+		CHECK_EQ(*hi, 2);
+		CHECK_EQ(*lo, 0);
+	}
+
+	/*  Without rd:  */
+	result_of("mult", 0x00850018, -2, 3);
+	CHECK_EQ(regval(*lo), regval(-6));
+	CHECK_EQ(regval(*hi), regval(-1));
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1671,6 +1756,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_divide_overflow();
 	test_moves_to_zero();
 	test_ll_sc();
+	test_mult_rd();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)

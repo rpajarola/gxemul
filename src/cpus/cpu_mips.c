@@ -703,6 +703,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	uint64_t addr, offset;
 	uint32_t instrword;
 	unsigned char instr[4];
+	const char *name;
 	char *symbol;
 
 	if (running)
@@ -943,9 +944,18 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 			rs = ((instr[3] & 3) << 3) + ((instr[2] >> 5) & 7);
 			rt = instr[2] & 31;
 			rd = (instr[1] >> 3) & 31;
+			instrword = ((uint32_t) instr[3] << 24) +
+			    (instr[2] << 16) + (instr[1] << 8) + instr[0];
+			name = mips_vr5432_mult_name(&cpu->cd.mips.cpu_type,
+			    instrword);
+			if (name != NULL) {
+				printf("%s\t%s,%s,%s", name, regnames[rd],
+				    regnames[rs], regnames[rt]);
+				break;
+			}
 			printf("%s\t", special_names[special6]);
 			if (rd != 0) {
-				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+				if (mips_has_mult_rd(&cpu->cd.mips.cpu_type)) {
 					if (special6 == SPECIAL_MULT ||
 					    special6 == SPECIAL_MULTU)
 						printf("%s,", regnames[rd]);
@@ -1875,6 +1885,63 @@ int mips_has_cop1x(const struct mips_cpu_type_def *type)
 
 
 /*
+ *  mips_is_tx39():
+ *
+ *  Returns 1 for a CPU of Toshiba's TX39 family.  (The R4650 has the same
+ *  implementation number.)
+ */
+static int mips_is_tx39(const struct mips_cpu_type_def *type)
+{
+	return type->rev == MIPS_TX3900 && type->isa_level == 1;
+}
+
+
+/*
+ *  mips_has_mult_rd():
+ *
+ *  Returns 1 if mult and multu also write the low half of the product to rd:
+ *  on the R5900 and TX79 (TX79 Core Architecture User's Manual, p. B-23 and
+ *  B-25), and the TX39 (TX39 Family Core Architecture User's Manual, p. 166 and
+ *  167).
+ */
+int mips_has_mult_rd(const struct mips_cpu_type_def *type)
+{
+	return type->rev == MIPS_R5900 || type->rev == MIPS_TX7900 ||
+	    mips_is_tx39(type);
+}
+
+
+/*
+ *  mips_vr5432_mult_name():
+ *
+ *  The VR5432 has other multiplications in the place of mult and multu, with a
+ *  nonzero value in bits 10..6 (User's Manual, vol. 2, p. 459 to 462, 473 to
+ *  476, 484 to 490, and 497).  Returns the name if iword is one of them, or
+ *  NULL.
+ */
+const char *mips_vr5432_mult_name(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	static const char *names[8][2] = {
+		{ "mul", "mulu" }, { "muls", "mulsu" },
+		{ "macc", "maccu" }, { "msac", "msacu" },
+		{ "mulhi", "mulhiu" }, { "mulshi", "mulshiu" },
+		{ "macchi", "macchiu" }, { "msachi", "msachiu" } };
+	int function = iword & 0x3f, sa = (iword >> 6) & 0x1f;
+
+	if (type->rev != MIPS_R5400 || (iword >> 26) != HI6_SPECIAL ||
+	    (function != SPECIAL_MULT && function != SPECIAL_MULTU))
+		return NULL;
+
+	/*  XXX guess: the other values are a plain mult or multu.  */
+	if (!(sa & 1) || sa >= 16)
+		return NULL;
+
+	return names[sa >> 1][function == SPECIAL_MULTU];
+}
+
+
+/*
  *  mips_has_cop1_instruction():
  *
  *  Helper for mips_has_instruction(), which see.
@@ -2043,7 +2110,7 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	int level = type->isa_level;
 	int release2 = level >= 32 && type->isa_revision >= 2;
 	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
-	int is_tx39 = type->rev == MIPS_TX3900 && level == 1;  /*  not R4650  */
+	int is_tx39 = mips_is_tx39(type);
 	int is_allegrex = mips_is_allegrex(type);
 	int has_rotate = release2 || type->rev == MIPS_R5400 || is_allegrex;
 

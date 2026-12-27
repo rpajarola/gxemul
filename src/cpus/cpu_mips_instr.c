@@ -1483,9 +1483,9 @@ X(mult)
 	cpu->cd.mips.lo = (int32_t)res;
 	cpu->cd.mips.hi = (int32_t)(res >> 32);
 }
-X(mult_r5900)
+X(mult_rd)
 {
-	/*  C790/TX79/R5900 multiplication, stores result in
+	/*  R5900, TX79/C790, and TX39 multiplication, stores result in
 	    hi, lo, and a third register  */
 	int32_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	int64_t res = (int64_t)a * (int64_t)b;
@@ -1500,9 +1500,9 @@ X(multu)
 	cpu->cd.mips.lo = (int32_t)res;
 	cpu->cd.mips.hi = (int32_t)(res >> 32);
 }
-X(multu_r5900)
+X(multu_rd)
 {
-	/*  C790/TX79/R5900 multiplication, stores result in
+	/*  R5900, TX79/C790, and TX39 multiplication, stores result in
 	    hi, lo, and a third register  */
 	uint32_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	uint64_t res = (uint64_t)a * (uint64_t)b;
@@ -1510,6 +1510,58 @@ X(multu_r5900)
 	cpu->cd.mips.hi = (int32_t)(res >> 32);
 	reg(ic->arg[2]) = (int32_t)res;
 }
+
+/*
+ *  The VR5432's multiplications (User's Manual, vol. 2, p. 459 to 490, 497):
+ *  the product is copied to hi and lo, or is added to or subtracted from them,
+ *  and the new hi or lo is also written to a third register.
+ *
+ *  arg[0] = ptr to rs
+ *  arg[1] = ptr to rt
+ *  arg[2] = ptr to rd
+ */
+#define	VR5432_MULT(name,type,op,old_hilo,to_rd)			\
+X(name)									\
+{									\
+	uint64_t product = (int64_t)(type)reg(ic->arg[0]) *		\
+	    (int64_t)(type)reg(ic->arg[1]);				\
+	uint64_t hilo = (old_hilo) op product;				\
+	cpu->cd.mips.lo = (int32_t)hilo;				\
+	cpu->cd.mips.hi = (int32_t)(hilo >> 32);			\
+	reg(ic->arg[2]) = cpu->cd.mips.to_rd;				\
+}
+#define	HILO	((cpu->cd.mips.hi << 32) | (uint32_t)cpu->cd.mips.lo)
+VR5432_MULT(vr5432_mul,     int32_t,  +, 0,    lo)
+VR5432_MULT(vr5432_mulu,    uint32_t, +, 0,    lo)
+VR5432_MULT(vr5432_muls,    int32_t,  -, 0,    lo)
+VR5432_MULT(vr5432_mulsu,   uint32_t, -, 0,    lo)
+VR5432_MULT(vr5432_macc,    int32_t,  +, HILO, lo)
+VR5432_MULT(vr5432_maccu,   uint32_t, +, HILO, lo)
+VR5432_MULT(vr5432_msac,    int32_t,  -, HILO, lo)
+VR5432_MULT(vr5432_msacu,   uint32_t, -, HILO, lo)
+VR5432_MULT(vr5432_mulhi,   int32_t,  +, 0,    hi)
+VR5432_MULT(vr5432_mulhiu,  uint32_t, +, 0,    hi)
+VR5432_MULT(vr5432_mulshi,  int32_t,  -, 0,    hi)
+VR5432_MULT(vr5432_mulshiu, uint32_t, -, 0,    hi)
+VR5432_MULT(vr5432_macchi,  int32_t,  +, HILO, hi)
+VR5432_MULT(vr5432_macchiu, uint32_t, +, HILO, hi)
+VR5432_MULT(vr5432_msachi,  int32_t,  -, HILO, hi)
+VR5432_MULT(vr5432_msachiu, uint32_t, -, HILO, hi)
+#undef	HILO
+#undef	VR5432_MULT
+
+/*  In bits 10..6 there is 2 * the index + 1.  The second one is for multu.  */
+static void (*instr(vr5432_mults)[8][2])(struct cpu *,
+	struct mips_instr_call *) = {
+	{ instr(vr5432_mul),	instr(vr5432_mulu) },
+	{ instr(vr5432_muls),	instr(vr5432_mulsu) },
+	{ instr(vr5432_macc),	instr(vr5432_maccu) },
+	{ instr(vr5432_msac),	instr(vr5432_msacu) },
+	{ instr(vr5432_mulhi),	instr(vr5432_mulhiu) },
+	{ instr(vr5432_mulshi),	instr(vr5432_mulshiu) },
+	{ instr(vr5432_macchi),	instr(vr5432_macchiu) },
+	{ instr(vr5432_msachi),	instr(vr5432_msachiu) } };
+
 X(dmult)
 {
 	uint64_t a = reg(ic->arg[0]), b = reg(ic->arg[1]), c = 0;
@@ -4164,21 +4216,28 @@ X(to_be_translated)
 			case SPECIAL_MULTU:
 			case SPECIAL_DMULT:
 			case SPECIAL_DMULTU:
-				if (s6 == SPECIAL_MULT && rd != MIPS_GPR_ZERO) {
-					if (cpu->cd.mips.cpu_type.rev ==
-					    MIPS_R5900) {
-						ic->f = instr(mult_r5900);
-						break;
-					}
+				if ((s6 == SPECIAL_MULT ||
+				    s6 == SPECIAL_MULTU) &&
+				    mips_vr5432_mult_name(
+				    &cpu->cd.mips.cpu_type, iword) != NULL) {
+					ic->f = instr(vr5432_mults)[sa >> 1]
+					    [s6 == SPECIAL_MULTU];
+					if (rd == MIPS_GPR_ZERO)
+						ic->arg[2] = (size_t)
+						    &cpu->cd.mips.scratch;
 					break;
 				}
-				if (s6 == SPECIAL_MULTU && rd!=MIPS_GPR_ZERO) {
-					if (cpu->cd.mips.cpu_type.rev ==
-					    MIPS_R5900) {
-						ic->f = instr(multu_r5900);
-						break;
-					}
+				if ((s6 == SPECIAL_MULT ||
+				    s6 == SPECIAL_MULTU) &&
+				    rd != MIPS_GPR_ZERO &&
+				    mips_has_mult_rd(&cpu->cd.mips.cpu_type)) {
+					ic->f = s6 == SPECIAL_MULT ?
+					    instr(mult_rd) : instr(multu_rd);
+					break;
 				}
+				/*  XXX guess: mult ignores rd elsewhere.  */
+				if (s6 == SPECIAL_MULT)
+					break;
 				if (rd != MIPS_GPR_ZERO) {
 					if (!cpu->translation_readahead)
 						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: rd NON-zero\n");
