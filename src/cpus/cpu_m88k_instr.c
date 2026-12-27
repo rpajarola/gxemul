@@ -1135,6 +1135,10 @@ X(fstcr)
  *  Only an exception enabled in the FPCR traps: invalid operation, divide
  *  by zero and integer conversion overflow precisely (the destination is
  *  not written), overflow, underflow and inexact are only flagged.
+ *
+ *  On the MC88100, r0 is not allowed as the destination: it causes an
+ *  unimplemented opcode exception. (User's Manual, 2nd ed., table 3-4.) The
+ *  MC88110 has no such exception. (User's Manual, table 4-5 and 7.5.4.1.)
  */
 #define	FPECR_FIOV	0x80
 #define	FPECR_FUNIMP	0x40
@@ -1254,6 +1258,11 @@ X(fpu)
 
 	/*  Reserved (extended precision) types are unimplemented.  */
 	if (t1 == 2 || t1 == 3 || t2 == 2 || t2 == 3 || td == 2 || td == 3) {
+		fpu_precise(cpu, iw, FPECR_FUNIMP);
+		return;
+	}
+
+	if (d == M88K_ZERO_REG && cpu->cd.m88k.cpu_type.type == 88100) {
 		fpu_precise(cpu, iw, FPECR_FUNIMP);
 		return;
 	}

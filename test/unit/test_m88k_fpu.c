@@ -1,9 +1,11 @@
 /*
  *  Unit test of the SFU1 (floating point) precise exceptions of the M88K
- *  (src/cpus/cpu_m88k_instr.c): the exception registers.
+ *  (src/cpus/cpu_m88k_instr.c): the exception registers, and r0 as the
+ *  destination, which the MC88100 doesn't allow, but the MC88110 does.
  *
  *  The page and section numbers are those of the MC88100 RISC Microprocessor
- *  User's Manual (2nd edition, 1990).
+ *  User's Manual (2nd edition, 1990) and, where noted, of the MC88110 Second
+ *  Generation RISC Microprocessor User's Manual (1991).
  */
 
 #include <stdio.h>
@@ -72,9 +74,59 @@ struct test {
 	uint32_t	cause;
 };
 
+/*  1.5, 3.0, 0.1, and -2.5:  */
 #define	S_1_5		{ 0x3fc00000, 0x11111111 }
 #define	S_3		{ 0x40400000, 0x22222222 }
+#define	S_0_1		{ 0x3dcccccd, 0x11111111 }
+#define	S_M2_5		{ 0xc0200000, 0x22222222 }
 #define	D_1_5		{ 0x3ff80000, 0 }
+#define	D_0_1		{ 0x3fb99999, 0x9999999a }
+
+static const struct test tests[] = {
+	{ "fadd.sss", OP(FADD,0,0,0), S_1_5, S_3, 0,
+	    { 0x07f80000, 0, 0x78080000, 0 }, 0 },
+	{ "fadd.ddd", OP(FADD,1,1,1), D_1_5, D_0_1, 0,
+	    { 0x3ff80000, 0, 0x3fb99999, 0x9999999a }, 0 },
+	{ "fadd.dsd", OP(FADD,0,1,1), S_0_1, D_0_1, 0,
+	    { 0x07b99999, 0xa0000000, 0x3fb99999, 0x9999999a }, 0 },
+	{ "fsub.sss", OP(FSUB,0,0,0), S_0_1, S_M2_5, 0,
+	    { 0x07b99999, 0xa0000000, 0xf8040000, 0 }, 0 },
+	{ "fsub.sds", OP(FSUB,1,0,0), D_0_1, S_M2_5, 0,
+	    { 0x3fb99999, 0x9999999a, 0xf8040000, 0 }, 0 },
+	{ "fmul.sss", OP(FMUL,0,0,0), S_1_5, S_3, 0,
+	    { 0x07f80000, 0, 0x78080000, 0 }, 0 },
+	{ "fmul.dss", OP(FMUL,0,0,1), S_1_5, S_3, 0,
+	    { 0x07f80000, 0, 0x78080000, 0 }, 0 },
+	{ "fmul.ddd", OP(FMUL,1,1,1), D_1_5, D_0_1, 0,
+	    { 0x3ff80000, 0, 0x3fb99999, 0x9999999a }, 0 },
+	{ "fdiv.sss", OP(FDIV,0,0,0), S_1_5, S_3, 0,
+	    { 0x07f80000, 0, 0x78080000, 0 }, 0 },
+	{ "fdiv.ddd", OP(FDIV,1,1,1), D_1_5, D_0_1, 0,
+	    { 0x3ff80000, 0, 0x3fb99999, 0x9999999a }, 0 },
+	{ "fcmp.sss", OP(FCMP,0,0,0), S_1_5, S_3, 0,
+	    { 0x07f80000, 0, 0x78080000, 0 }, 0 },
+	{ "fcmp.sdd", OP(FCMP,1,1,0), D_1_5, D_0_1, 0,
+	    { 0x3ff80000, 0, 0x3fb99999, 0x9999999a }, 0 },
+
+	/*  The source of flt is an integer, which is in FPLS2:  */
+	{ "flt.ss", OP(FLT,0,0,0), { 0, 0 }, { -5u, 0x22222222 }, 0,
+	    { 0, 0, 0, -5u }, 0 },
+	{ "flt.ds", OP(FLT,0,0,1), { 0, 0 }, { 0x12345678, 0x22222222 }, 0,
+	    { 0, 0, 0, 0x12345678 }, 0 },
+
+	{ "int.ss", OP(INT,0,0,0), { 0, 0 }, S_M2_5, 0,
+	    { 0, 0, 0xf8040000, 0 }, 0 },
+	{ "int.sd", OP(INT,0,1,0), { 0, 0 }, D_1_5, 0,
+	    { 0, 0, 0x3ff80000, 0 }, 0 },
+	{ "nint.ss", OP(NINT,0,0,0), { 0, 0 }, S_0_1, 0,
+	    { 0, 0, 0x07b99999, 0xa0000000 }, 0 },
+	{ "nint.sd", OP(NINT,0,1,0), { 0, 0 }, D_0_1, 0,
+	    { 0, 0, 0x3fb99999, 0x9999999a }, 0 },
+	{ "trnc.ss", OP(TRNC,0,0,0), { 0, 0 }, S_M2_5, 0,
+	    { 0, 0, 0xf8040000, 0 }, 0 },
+	{ "trnc.sd", OP(TRNC,0,1,0), { 0, 0 }, D_0_1, 0,
+	    { 0, 0, 0x3fb99999, 0x9999999a }, 0 },
+};
 
 /*  Exceptions which are enabled in FPCR:  */
 static const struct test tests_88100[] = {
@@ -187,15 +239,80 @@ static void check_fp_registers(const struct test *t, int d, uint32_t cause)
 
 static void run_test(const struct test *t)
 {
+	uint32_t *r = cpu->cd.m88k.r, *fcr = cpu->cd.m88k.fcr;
+	uint32_t result;
+	int is_88100 = cpu->cd.m88k.cpu_type.type == 88100;
 	int failed = unit_n_failed;
+	int n = ((t->op >> 5) & 3) + 1;		/*  registers written  */
 
+	run(t, 0, PSR);
+	if (is_88100) {
+		/*  Table 3-4 and 6.8.4.3. No result, and no flags:  */
+		check_exception(PSR);
+		check_registers(t, 0, 0);
+		CHECK_EQ(fcr[FPSR], 0);
+
+		/*  If FUNIMP is set, the other bits of FPECR are undefined
+		    (6.8.1.1); the emulator doesn't set them.  */
+		check_fp_registers(t, 0, M88K_FPECR_FUNIMP);
+	} else {
+		/*  No such exception (MC88110 manual, table 4-5, 7.5.4.1). r0
+		    isn't modified, but r1 is by a double precision result.  */
+		CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.m88k.cr[M88K_CR_PSR], PSR);
+		check_registers(t, 0, n);
+		CHECK_EQ(fcr[FPECR], 0);
+		if (n == 2) {
+			result = r[1];
+			run(t, 6, PSR);
+			CHECK_EQ(r[7], result);
+		}
+	}
+
+	/*  Any other destination is allowed:  */
 	run(t, 6, PSR);
-	check_exception(PSR);
-	check_registers(t, 6, 0);
-	check_fp_registers(t, 6, t->cause);
+	if (t->cause != 0) {
+		check_exception(PSR);
+		check_registers(t, 6, 0);
+		check_fp_registers(t, 6, t->cause);
+	} else {
+		CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+		check_registers(t, 6, n);
+		CHECK(r[6] != 0x06060606);
+	}
+
+	/*  If SFU1 is disabled, r0 makes no difference (6.8.4.1):  */
+	run(t, 0, PSR | SFD1);
+	check_exception(PSR | SFD1);
+	check_registers(t, 0, 0);
 
 	if (unit_n_failed != failed)
 		printf("    ^ %s on the %s\n", t->name, cpu->name);
+}
+
+
+/*  fldcr, fstcr, and fxcr may have r0 as the destination (table 3-4):  */
+static void test_control_registers(void)
+{
+	static const uint32_t iwords[] = {
+		0x80004800 | (FPCR << 5),			/*  fldcr  */
+		0x80008800 | (RA << 16) | (FPCR << 5) | RA,	/*  fstcr  */
+		0x8000c800 | (RA << 16) | (FPCR << 5) | RA,	/*  fxcr   */
+	};
+	size_t i;
+
+	for (i = 0; i < N(iwords); i++) {
+		cpu->cd.m88k.cr[M88K_CR_PSR] = PSR;
+		cpu->cd.m88k.r[RA] = 0;
+		put(CODE, iwords[i]);
+		put(CODE + 4, BR_SELF);
+		cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
+		cpu->pc = CODE;
+		cpu->delay_slot = 0;
+		cpu->run_instr(cpu);
+		CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.m88k.r[0], 0);
+	}
 }
 
 
@@ -224,8 +341,13 @@ static void test_cpu(const char *cpu_name)
 	for (i = 0; i < 512; i++)
 		put(VBR + 8 * i, BR_SELF);
 
-	for (i = 0; i < N(tests_88100); i++)
-		run_test(&tests_88100[i]);
+	for (i = 0; i < N(tests); i++)
+		run_test(&tests[i]);
+	if (cpu->cd.m88k.cpu_type.type == 88100)
+		for (i = 0; i < N(tests_88100); i++)
+			run_test(&tests_88100[i]);
+
+	test_control_registers();
 }
 
 
@@ -263,6 +385,7 @@ int main(void)
 	timer_init();
 
 	test_cpu_in_child("88100");
+	test_cpu_in_child("88110");
 
 	return unit_result();
 }
