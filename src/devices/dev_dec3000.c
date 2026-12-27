@@ -177,6 +177,7 @@ struct dec3000_data {
 	uint8_t			isdn_cr;		/*  indirect address  */
 	int			isdn_idx;
 	uint8_t			isdn_ind[256][16];
+	uint8_t			isdn_brx[2];		/*  BBRB, BCRB  */
 
 };
 
@@ -580,6 +581,34 @@ static uint8_t *isdn_byte(struct dec3000_data *d, int cmd, int idx,
 
 
 /*
+ *  Whether a byte written to the Bb (chan 4) or Bc (5) transmit buffer
+ *  comes back in its receive buffer through the MAP's analog loopback:
+ *  the chip is active (INIT), MMR3<2> is set, and one of MCR1-3 connects
+ *  the channel with the MAP's channel Ba (3). This is what the console's
+ *  ANALOG_LOOP test sets up (MMR3 = 04, sidetone off, GX/GR/GER/X/R
+ *  bypassed (0 dB, flat), high pass filter and ADC auto-zero off, MCR1 =
+ *  43); it then writes the u-law codes 10, 20 and 30 and accepts a code
+ *  from 2 below to 10 above. With all gains at 0 dB, the code comes back
+ *  as it was. Without the loopback, nothing is received (the receive
+ *  buffer keeps its value).
+ */
+static int isdn_map_loop(struct dec3000_data *d, int chan)
+{
+	int i;
+
+	if (!(d->isdn_ind[0x21][0] & 3) || !(d->isdn_ind[0x6c][0] & 0x04))
+		return 0;
+
+	for (i = 0x41; i <= 0x43; i++) {
+		int p1 = d->isdn_ind[i][0] >> 4, p2 = d->isdn_ind[i][0] & 15;
+		if ((p1 == 3 && p2 == chan) || (p1 == chan && p2 == 3))
+			return 1;
+	}
+	return 0;
+}
+
+
+/*
  *  The AMD 79C30A's registers, so that they can be written and read back:
  *  direct registers 0..7 at 4-byte steps; CR (0) selects an indirect
  *  register, whose bytes are then read and written through DR (1). The
@@ -612,8 +641,16 @@ static void isdn_access(struct dec3000_data *d, uint32_t off, uint32_t *val,
 			b = *p;
 		d->isdn_idx = (d->isdn_idx + 1) % total;
 		break;
+	case 5:	/*  W: BBTB, R: BBRB  */
+	case 6:	/*  W: BCTB, R: BCRB  */
+		if (writeflag) {
+			if (isdn_map_loop(d, reg - 1))
+				d->isdn_brx[reg - 5] = b;
+		} else
+			b = d->isdn_brx[reg - 5];
+		break;
 	default:
-		/*  Status and buffer registers: nothing pending.  */
+		/*  Status and D channel registers: nothing pending.  */
 		b = 0;
 	}
 
