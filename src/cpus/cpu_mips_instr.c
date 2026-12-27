@@ -2719,12 +2719,18 @@ X(ldc1)
 {
 	int use_fp_pairs =
 	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR);
-	uint64_t fpr, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
+	uint64_t fpr, old, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
 
 	COPROC_AVAILABILITY_CHECK(1);
 
 	backup_ptr = (uint64_t *) ic->arg[0];
 	ic->arg[0] = (size_t) &fpr;
+
+	old = *backup_ptr;
+	if (use_fp_pairs)
+		old = (uint32_t) old |
+		    (regs[(backup_ptr - regs + 1) & 31] << 32);
+	fpr = old;
 
 #ifdef MODE32
 	mips32_loadstore
@@ -2734,7 +2740,11 @@ X(ldc1)
 	    [ (cpu->byte_order == EMUL_LITTLE_ENDIAN? 0 : 16) + 3 * 2 + 1]
 	    (cpu, ic);
 
-	if (use_fp_pairs) {
+	/*  If the load caused an exception, then fpr still has the old value,
+	    and the register isn't changed.  */
+	if (fpr == old) {
+		/*  Nothing to do.  */
+	} else if (use_fp_pairs) {
 		backup_ptr[0] = (int64_t)(int32_t) fpr;
 		regs[(backup_ptr - regs + 1) & 31] = (int64_t)(int32_t) (fpr >> 32);
 	} else {

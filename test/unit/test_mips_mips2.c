@@ -9,6 +9,7 @@
  *  o)  round, trunc, ceil, and floor, to .w and .l, and cvt.l.
  *  o)  Reserved and unimplemented COP1 instructions.
  *  o)  64-bit values in the register pair 31 and 0.
+ *  o)  ldc1 and sdc1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
  *  handler, ends with a branch to itself, so where the CPU is afterwards tells
@@ -722,14 +723,11 @@ static void test_last_register_pair(void)
 		if (cpu->cd.mips.cpu_type.isa_level < 2)
 			continue;
 
-		/*  sdc1 $f31,0(rs), and ldc1 $f31,0(rs). (TODO: The first
-		    access to a page loses the high half on a 32-bit CPU, so
-		    start with a sw.)  */
+		/*  sdc1 $f31,0(rs), and ldc1 $f31,0(rs):  */
 		cpu->cd.mips.gpr[RS] = KSEG0 + 0x30000;
 		fpu->reg[31] = sign_extend(v);
 		fpu->reg[0] = sign_extend(v >> 32);
 		fpu->tlbs = (struct mips_tlb *) (size_t) 0x80000000;
-		test_exception("sw", 0xac000000 | (RS << 21), CODE, 0, 0, -1);
 		test_exception("sdc1 $f31", ((uint32_t) HI6_SDC1 << 26) |
 		    (RS << 21) | (31 << 16), CODE, 0, CU1, -1);
 		fpu->reg[31] = fpu->reg[0] = OLD_WORD;
@@ -740,6 +738,78 @@ static void test_last_register_pair(void)
 		CHECK((size_t) fpu->tlbs == 0x80000000);
 	}
 	fpu->tlbs = after;
+}
+
+
+/*
+ *  ldc1 and sdc1 (MIPS II), both the first access to a page, which is slow, and
+ *  later ones. An ldc1 that causes an exception doesn't change the register.
+ */
+static void test_double_loadstore(void)
+{
+	static const uint64_t v = 0x89abcdef01234567ULL;
+	static const uint64_t old = 0xdeadbeefcafef00dULL;
+	struct mips_coproc *fpu = cpu->cd.mips.coproc[1];
+	uint32_t ldc1 = ((uint32_t) HI6_LDC1 << 26) | (RS << 21) | (FD << 16);
+	uint32_t sdc1 = ((uint32_t) HI6_SDC1 << 26) | (RS << 21) | (FS << 16);
+	int fr, i, bd;
+
+	for (fr = 0; fr <= 1; fr++) {
+		uint32_t status = CU1 | (fr ? STATUS_FR : 0);
+		uint64_t old_lo = fr ? old : sign_extend(old);
+		uint64_t old_hi = sign_extend(old >> 32);
+		int failed = unit_n_failed;
+
+		for (i = 0; i < 4; i++) {
+			uint64_t addr = KSEG0 + 0x30000 + i * 8;
+			unsigned char buf[8];
+
+			memset(buf, 0x55, sizeof(buf));
+			cpu->memory_rw(cpu, cpu->mem, addr - KSEG0, buf, 8,
+			    MEM_WRITE, CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+
+			fpu->reg[FS] = fr ? v : sign_extend(v);
+			fpu->reg[FS + 1] = sign_extend(v >> 32);
+			cpu->cd.mips.gpr[RS] = addr;
+
+			/*  Slow accesses are the first and the third:  */
+			if (!(i & 1))
+				cpu->invalidate_translation_caches(cpu, 0,
+				    INVALIDATE_ALL);
+			test_exception("sdc1", sdc1, CODE, 0, status, -1);
+			cpu->memory_rw(cpu, cpu->mem, addr - KSEG0, buf, 8,
+			    MEM_READ, CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+			CHECK_EQ(memory_readmax64(cpu, buf, 8), v);
+
+			fpu->reg[FD] = fpu->reg[FD + 1] = OLD_WORD;
+			if (!(i & 1))
+				cpu->invalidate_translation_caches(cpu, 0,
+				    INVALIDATE_ALL);
+			test_exception("ldc1", ldc1, CODE, 0, status, -1);
+			CHECK_EQ(fpu->reg[FD], fr ? v : sign_extend(v));
+			CHECK_EQ(fpu->reg[FD + 1], fr ? OLD_WORD :
+			    sign_extend(v >> 32));
+		}
+
+		/*  An unaligned address, and coprocessor 1 not usable:  */
+		cpu->cd.mips.gpr[RS] = KSEG0 + 0x30004;
+		fpu->reg[FD] = old_lo;
+		fpu->reg[FD + 1] = old_hi;
+		for (bd = 0; bd <= 1; bd++) {
+			test_exception("unaligned ldc1", ldc1, CODE, bd,
+			    status, EXCEPTION_ADEL);
+			test_exception("ldc1 without CU1", ldc1, CODE, bd,
+			    status & ~CU1, EXCEPTION_CPU);
+			test_exception("unaligned sdc1", sdc1, CODE, bd,
+			    status, EXCEPTION_ADES);
+		}
+		CHECK_EQ(fpu->reg[FD], old_lo);
+		CHECK_EQ(fpu->reg[FD + 1], old_hi);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: ldc1 and sdc1, fr = %i\n",
+			    cpu->cd.mips.cpu_type.name, fr);
+	}
 }
 
 
@@ -933,6 +1003,8 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 
 	test_cop1_unimplemented();
 	test_last_register_pair();
+	if (cpu->cd.mips.cpu_type.isa_level >= 2)
+		test_double_loadstore();
 
 	/*  Many values, so only once for each ISA level and release:  */
 	level = cpu->cd.mips.cpu_type.isa_level * 16 +
