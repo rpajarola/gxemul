@@ -1493,6 +1493,21 @@ X(mfsrin)
 
 
 /*
+ *  ROTL64 and MASK, as in the PowerPC Programming Environments Manual. Bit 0 is
+ *  the highest bit. If mb > me, then the mask wraps around.
+ */
+static uint64_t instr(rotl64)(uint64_t x, int n)
+{
+	return n == 0 ? x : (x << n) | (x >> (64 - n));
+}
+static uint64_t instr(mask64)(int mb, int me)
+{
+	uint64_t from_mb = ~(uint64_t)0 >> mb, to_me = ~(uint64_t)0 << (63-me);
+	return mb <= me ? from_mb & to_me : from_mb | to_me;
+}
+
+
+/*
  *  rldicl:
  *
  *  arg[0] = copy of the instruction word
@@ -1504,18 +1519,8 @@ X(rldicl)
 	int sh = ((ic->arg[0] >> 11) & 31) | ((ic->arg[0] & 2) << 4);
 	int mb = ((ic->arg[0] >> 6) & 31) | (ic->arg[0] & 0x20);
 	int rc = ic->arg[0] & 1;
-	uint64_t tmp = cpu->cd.ppc.gpr[rs], tmp2;
-	/*  TODO: Fix this, its performance is awful:  */
-	while (sh-- != 0) {
-		int b = (tmp >> 63) & 1;
-		tmp = (tmp << 1) | b;
-	}
-	tmp2 = 0;
-	while (mb <= 63) {
-		tmp |= ((uint64_t)1 << (63-mb));
-		mb ++;
-	}
-	cpu->cd.ppc.gpr[ra] = tmp & tmp2;
+	uint64_t tmp = instr(rotl64)(cpu->cd.ppc.gpr[rs], sh);
+	cpu->cd.ppc.gpr[ra] = tmp & instr(mask64)(mb, 63);
 	if (rc)
 		update_cr0(cpu, cpu->cd.ppc.gpr[ra]);
 }
@@ -1559,20 +1564,9 @@ X(rldimi)
 	int sh = ((iw >> 11) & 31) | ((iw & 2) << 4);
 	int mb = ((iw >> 6) & 31) | (iw & 0x20);
 	int rc = ic->arg[0] & 1;
-	int m;
-	uint64_t tmp, s = cpu->cd.ppc.gpr[rs];
-	/*  TODO: Fix this, its performance is awful:  */
-	while (sh-- != 0) {
-		int b = (s >> 63) & 1;
-		s = (s << 1) | b;
-	}
-	m = mb; tmp = 0;
-	do {
-		tmp |= ((uint64_t)1 << (63-m));
-		m ++;
-	} while (m != 63 - sh);
-	cpu->cd.ppc.gpr[ra] &= ~tmp;
-	cpu->cd.ppc.gpr[ra] |= (tmp & s);
+	uint64_t mask = instr(mask64)(mb, 63 - sh);
+	uint64_t tmp = instr(rotl64)(cpu->cd.ppc.gpr[rs], sh);
+	cpu->cd.ppc.gpr[ra] = (cpu->cd.ppc.gpr[ra] & ~mask) | (tmp & mask);
 	if (rc)
 		update_cr0(cpu, cpu->cd.ppc.gpr[ra]);
 }

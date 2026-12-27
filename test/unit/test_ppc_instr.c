@@ -280,6 +280,77 @@ static void test_all_shifts(void)
 
 
 /*
+ *  Rotate and mask, done one bit at a time as a reference. Bit 0 is the highest
+ *  of n bits. The bits outside of the mask are those of old.
+ */
+static uint64_t rotate_and_mask(uint64_t s, int n, int sh, int mb, int me,
+	uint64_t old)
+{
+	uint64_t result = old;
+	int i = mb;
+
+	for (;;) {
+		uint64_t bit = 1ULL << (n - 1 - i);
+
+		result &= ~bit;
+		if (s >> (n - 1 - (i + sh) % n) & 1)
+			result |= bit;
+		if (i == me)
+			break;
+		i = (i + 1) % n;
+	}
+
+	return result;
+}
+
+
+static const uint64_t rotate_values[] = { 0x8123456789abcdefULL,
+    0x7edcba9876543210ULL, 1, 0x80000000 };
+
+
+/*  The 64-bit rotate instructions, with all shift amounts and masks:  */
+static void test_rotate_doubleword(void)
+{
+	static const char *names[] = { "rldicl", "rldicr", "rldimi" };
+	static const int xos[] = { 0, 1, 3 };
+	int op, sh, m, failed;
+
+	/*  Examples, so that not everything depends on the reference:
+	    srdi rD,rA,4; sldi rD,rA,8; insrdi rD,rA,16,32  */
+	run_integer(0x78000000 | (RA << 21) | (RD << 16) | (28 << 11) | 2 |
+	    (4 << 6), 0x8123456789abcdefULL, 0, 0, PPC_MSR_SF);
+	check_integer(0x08123456789abcdeULL, 0, 0);
+	run_integer(0x78000004 | (RA << 21) | (RD << 16) | (8 << 11) |
+	    (23 << 6) | 0x20, 0x8123456789abcdefULL, 0, 0, PPC_MSR_SF);
+	check_integer(0x23456789abcdef00ULL, 0, 0);
+	run_integer(0x7800000c | (RA << 21) | (RD << 16) | (16 << 11) |
+	    0x20, 0x5555aaaa1234fedcULL, 0, 0, PPC_MSR_SF);
+	check_integer((OLD_RD & 0xffffffff0000ffffULL) | 0xfedc0000, 0, 0);
+
+	for (op = 0; op < 3; op++)
+	    for (sh = 0, failed = unit_n_failed; sh < 64; sh++)
+		for (m = 0; m < 64; m++) {
+			uint64_t s = rotate_values[(sh ^ m) & 3];
+			uint32_t iword = (30U << 26) | (RA << 21) | (RD << 16) |
+			    ((sh & 31) << 11) | ((m & 31) << 6) | (m & 32) |
+			    (xos[op] << 2) | (sh >> 5 << 1) | 1;
+
+			run_integer(iword, s, 0, XER_SO, PPC_MSR_SF);
+			check_integer(rotate_and_mask(s, 64, sh,
+			    op == 1 ? 0 : m,
+			    op == 0 ? 63 : op == 1 ? m : 63 - sh,
+			    op == 2 ? OLD_RD : 0), XER_SO, 1);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s. 0x%" PRIx64 ", %i, %i\n",
+				    cpu->name, names[op], s, sh, m);
+				sh = m = 64;
+			}
+		}
+}
+
+
+/*
  *  Instructions which set the carry: each is the sum of two values, and of the
  *  old carry or a constant (64-bit edition, 4.2.1.1).
  */
@@ -460,6 +531,8 @@ int main(void)
 		test_pvr(versions[i]);
 		test_all_fcmp();
 		test_all_shifts();
+		if (!cpu->is_32bit)
+			test_rotate_doubleword();
 		test_all_carry();
 		test_divide_word();
 		test_divide_undefined();
