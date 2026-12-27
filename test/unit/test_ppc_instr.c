@@ -126,6 +126,115 @@ static void test_all_fcmp(void)
 }
 
 
+/*
+ *  mtfsf: each bit of the mask selects a field of four bits. FEX and VX are set
+ *  from the other bits.
+ */
+static void test_mtfsf(uint32_t old_fpscr, uint64_t b, int fm,
+	uint32_t new_fpscr)
+{
+	int failed = unit_n_failed;
+
+	put(CODE, 0xfc00058e | (fm << 17) | (2 << 11));
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.fpr[2] = b;
+	cpu->cd.ppc.fpscr = old_fpscr;
+	run(CODE, PPC_MSR_FP);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.fpscr, new_fpscr);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: mtfsf 0x%x, 0x%" PRIx64 " (old fpscr 0x%x)\n",
+		    cpu->name, fm, b, (int) old_fpscr);
+}
+
+
+static void test_all_mtfsf(void)
+{
+	const uint64_t high = 0xfff8000000000000ULL;
+	int i;
+
+	/*  Each field, set and cleared (except for the exception bits):  */
+	for (i = 3; i < 8; i++) {
+		uint32_t field = 0xf0000000U >> (4 * i);
+
+		/*  Without VXVC, VXSOFT, VXSQRT, and VXCVI:  */
+		field &= ~0x80700U;
+		test_mtfsf(0, high | 0xfff7f8ff, 0x80 >> i, field);
+		test_mtfsf(0x7f8ff, high, 0x80 >> i, 0x7f8ff & ~field);
+	}
+
+	test_mtfsf(0, high | 0x3, 0xff, 0x3);
+	test_mtfsf(0x3, high, 0xff, 0);
+	test_mtfsf(0x3, high | 0xffffffff, 0, 0x3);
+
+	/*  FX and OX are copied, but FEX and VX aren't:  */
+	test_mtfsf(0, high | 0xf0000000, 0x80, FX | OX);
+	test_mtfsf(0, high | FEX | VX | OX, 0x80, OX);
+	test_mtfsf(FX | VX | VXSNAN, high, 0x80, VX | VXSNAN);
+
+	/*  VX and FEX follow the bits which they are a summary of, whichever
+	    field is written. FX doesn't.  */
+	test_mtfsf(0, high | VXSNAN, 0x40, VX | VXSNAN);
+	test_mtfsf(0, high | VXVC, 0x10, VX | VXVC);
+	test_mtfsf(0, high | 0x100, 0x04, VX | 0x100);
+	test_mtfsf(FX | VX | VXVC, high, 0x10, FX);
+	test_mtfsf(FX | VX | VXVC, high | VE, 0x02, FX | FEX | VX | VXVC | VE);
+	test_mtfsf(FX | FEX | VX | VXVC | VE, high, 0x02, FX | VX | VXVC);
+	test_mtfsf(0, high | OX | 0x40, 0xff, FEX | OX | 0x40);
+	test_mtfsf(0, high | 0x08000020, 0xff, FEX | 0x08000020);
+	test_mtfsf(0, high | 0x04000010, 0xff, FEX | 0x04000010);
+	test_mtfsf(0, high | 0x02000008, 0xff, FEX | 0x02000008);
+	test_mtfsf(0, high | OX | 0xb8, 0xff, OX | 0xb8);
+}
+
+
+static void test_frsp(uint64_t b, uint32_t old_fpscr, uint64_t result,
+	uint32_t new_fpscr)
+{
+	int failed = unit_n_failed;
+
+	put(CODE, 0xfc000018 | (1 << 21) | (2 << 11));
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.fpr[1] = OLD_RD;
+	cpu->cd.ppc.fpr[2] = b;
+	cpu->cd.ppc.fpscr = old_fpscr;
+	run(CODE, PPC_MSR_FP);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.fpr[1], result);
+	CHECK_EQ(cpu->cd.ppc.fpscr, new_fpscr);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: frsp 0x%" PRIx64 " (old fpscr 0x%x)\n",
+		    cpu->name, b, (int) old_fpscr);
+}
+
+
+static void test_all_frsp(void)
+{
+	test_frsp(ONE, 0, ONE, CR_GT << 12);
+	test_frsp(MINUS_0, 0, MINUS_0, CR_EQ << 12);
+	test_frsp(MINUS_INF, 0, MINUS_INF, CR_LT << 12);
+	test_frsp(0x3ff0000010000001ULL, 0, 0x3ff0000020000000ULL, CR_GT << 12);
+
+	/*  A NaN keeps its sign and the bits which fit:  */
+	test_frsp(QNAN, 0, QNAN, CR_UN << 12);
+	test_frsp(QNAN2, CR_EQ << 12, 0xffffffffe0000000ULL, CR_UN << 12);
+	test_frsp(QNAN, VE, QNAN, VE | (CR_UN << 12));
+	test_frsp(SNAN, 0, QNAN, FX | VX | VXSNAN | (CR_UN << 12));
+	test_frsp(SNAN2, 0, 0xffffffffe0000000ULL,
+	    FX | VX | VXSNAN | (CR_UN << 12));
+
+	/*  An enabled exception leaves the register and FPRF alone:  */
+	test_frsp(SNAN, VE | (CR_EQ << 12), OLD_RD,
+	    FX | FEX | VX | VXSNAN | VE | (CR_EQ << 12));
+
+	/*  The exception bits are sticky:  */
+	test_frsp(ONE, FX | VX | VXSNAN, ONE, FX | VX | VXSNAN | (CR_GT << 12));
+	test_frsp(SNAN, VX | VXSNAN, QNAN, VX | VXSNAN | (CR_UN << 12));
+}
+
+
 /*  Shift instructions:  */
 #define	SLW		24
 #define	SRW		536
@@ -616,6 +725,8 @@ int main(void)
 
 		test_pvr(versions[i]);
 		test_all_fcmp();
+		test_all_mtfsf();
+		test_all_frsp();
 		test_all_shifts();
 		test_rotate_word();
 		if (!cpu->is_32bit)

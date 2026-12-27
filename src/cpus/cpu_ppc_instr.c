@@ -909,16 +909,43 @@ X(dcbz)
 
 
 /*
+ *  Set VX and FEX in the FPSCR, which are summaries of the other exception bits,
+ *  and of those which are enabled. (PowerPC Programming Environments Manual,
+ *  2.1.4.)
+ *
+ *  TODO: The exception which FEX should cause, if MSR[FE0] or MSR[FE1] is set.
+ */
+static void instr(fpscr_summary)(struct cpu *cpu)
+{
+	uint32_t f = cpu->cd.ppc.fpscr & ~(PPC_FPSCR_VX | PPC_FPSCR_FEX);
+
+	if (f & PPC_FPSCR_VXALL)
+		f |= PPC_FPSCR_VX;
+	if ((f & PPC_FPSCR_VX && f & PPC_FPSCR_VE) ||
+	    (f & PPC_FPSCR_OX && f & PPC_FPSCR_OE) ||
+	    (f & PPC_FPSCR_UX && f & PPC_FPSCR_UE) ||
+	    (f & PPC_FPSCR_ZX && f & PPC_FPSCR_ZE) ||
+	    (f & PPC_FPSCR_XX && f & PPC_FPSCR_XE))
+		f |= PPC_FPSCR_FEX;
+
+	cpu->cd.ppc.fpscr = f;
+}
+
+
+/*
  *  mtfsf:  Copy FPR into the FPSCR.
  *
  *  arg[0] = ptr to frb
  *  arg[1] = mask
+ *
+ *  FEX and VX can't be set directly.
  */
 X(mtfsf)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	cpu->cd.ppc.fpscr &= ~ic->arg[1];
 	cpu->cd.ppc.fpscr |= (ic->arg[1] & (*(uint64_t *)ic->arg[0]));
+	instr(fpscr_summary)(cpu);
 }
 
 
@@ -983,6 +1010,19 @@ X(fneg)
 
 
 /*
+ *  Set exception bits in the FPSCR, which are sticky. FX is set only when one of
+ *  them goes from 0 to 1.
+ */
+static void instr(fpscr_set_exceptions)(struct cpu *cpu, uint32_t bits)
+{
+	if (bits & ~cpu->cd.ppc.fpscr)
+		bits |= PPC_FPSCR_FX;
+	cpu->cd.ppc.fpscr |= bits;
+	instr(fpscr_summary)(cpu);
+}
+
+
+/*
  *  fcmpu, fcmpo:  Floating-point Compare Unordered/Ordered
  *
  *  arg[0] = 28 - 4*bf  (bitfield shift)
@@ -1025,15 +1065,10 @@ static void instr(fcmp)(struct cpu *cpu, struct ppc_instr_call *ic,
 	cpu->cd.ppc.cr &= ~((uint32_t)0xf << bf_shift);
 	cpu->cd.ppc.cr |= (c << bf_shift);
 
-	/*  FX is set only when an exception bit goes from 0 to 1:  */
-	if (vx & ~cpu->cd.ppc.fpscr)
-		vx |= PPC_FPSCR_FX;
-	if (vx != 0)
-		vx |= PPC_FPSCR_VX;
-	if (vx != 0 && cpu->cd.ppc.fpscr & PPC_FPSCR_VE)
-		vx |= PPC_FPSCR_FEX;
 	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
-	cpu->cd.ppc.fpscr |= vx | (c << PPC_FPSCR_FPCC_SHIFT);
+	cpu->cd.ppc.fpscr |= c << PPC_FPSCR_FPCC_SHIFT;
+	if (vx != 0)
+		instr(fpscr_set_exceptions)(cpu, vx);
 }
 X(fcmpu)
 {
@@ -1052,18 +1087,34 @@ X(fcmpo)
  *
  *  arg[0] = ptr to frb
  *  arg[1] = ptr to frt
+ *
+ *  A NaN stays the same NaN, except that it becomes quiet, and that the bits
+ *  which single precision doesn't have are cleared. (PowerPC Programming
+ *  Environments Manual, 64-bit edition, C.4.1.)
+ *
+ *  TODO: The rounding mode, FR, FI, OX, UX, XX, and the class bit of FPRF.
  */
 X(frsp)
 {
+	const uint64_t quiet_bit = 1ULL << 51;
+	uint64_t b;
 	struct ieee_float_value frb;
-	float fl = 0.0;
-	int c = 0;
+	float fl;
+	int c;
 
 	CHECK_FOR_FPU_EXCEPTION;
 
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[0], &frb, IEEE_FMT_D);
+	b = *(uint64_t *)ic->arg[0];
+	ieee_interpret_float_value(b, &frb, IEEE_FMT_D);
 	if (frb.nan) {
 		c = 1;
+		if (!(b & quiet_bit)) {
+			instr(fpscr_set_exceptions)(cpu, PPC_FPSCR_VXNAN);
+			/*  If enabled, frt and FPRF aren't changed:  */
+			if (cpu->cd.ppc.fpscr & PPC_FPSCR_VE)
+				return;
+		}
+		b = (b | quiet_bit) & ~0x1fffffffULL;
 	} else {
 		fl = frb.f;
 		if (fl < 0.0)
@@ -1072,11 +1123,11 @@ X(frsp)
 			c = 4;
 		else
 			c = 2;
+		b = ieee_store_float_value(fl, IEEE_FMT_D);
 	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
+	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
 	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
-	(*(uint64_t *)ic->arg[1]) = ieee_store_float_value(fl, IEEE_FMT_D);
+	(*(uint64_t *)ic->arg[1]) = b;
 }
 
 
@@ -4107,7 +4158,7 @@ X(to_be_translated)
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				ic->arg[1] = 0;
 				for (bi=7; bi>=0; bi--) {
-					ic->arg[1] <<= 8;
+					ic->arg[1] <<= 4;
 					if (iword & (1 << (17+bi)))
 						ic->arg[1] |= 0xf;
 				}
