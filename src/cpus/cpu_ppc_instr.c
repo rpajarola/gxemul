@@ -1754,63 +1754,63 @@ X(crand) {
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (ba & bb)
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crandc) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
-	if (!(ba & bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
+	if (ba & !bb)
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(creqv) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (!(ba ^ bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(cror) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (ba | bb)
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crorc) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
-	if (!(ba | bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
+	if (ba | !bb)
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crnor) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (!(ba | bb))
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 X(crxor) {
 	uint32_t iword = ic->arg[0]; int bt = (iword >> 21) & 31;
 	int ba = (iword >> 16) & 31, bb = (iword >> 11) & 31;
 	ba = (cpu->cd.ppc.cr >> (31-ba)) & 1;
 	bb = (cpu->cd.ppc.cr >> (31-bb)) & 1;
-	cpu->cd.ppc.cr &= ~(1 << (31-bt));
+	cpu->cd.ppc.cr &= ~((uint32_t)1 << (31-bt));
 	if (ba ^ bb)
-		cpu->cd.ppc.cr |= (1 << (31-bt));
+		cpu->cd.ppc.cr |= ((uint32_t)1 << (31-bt));
 }
 
 

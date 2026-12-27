@@ -235,6 +235,53 @@ static void test_all_frsp(void)
 }
 
 
+/*  The condition register instructions, on all bits of the CR:  */
+static void test_condition_register(void)
+{
+	static const struct {
+		const char	*name;
+		int		xo;
+		int		result;	/*  bit 2*a+b is the result  */
+	} ops[] = {
+		{ "crand", 257, 0x8 }, { "crandc", 129, 0x4 },
+		{ "creqv", 289, 0x9 }, { "cror", 449, 0xe },
+		{ "crorc", 417, 0xd }, { "crnor", 33, 0x1 },
+		{ "crxor", 193, 0x6 },
+	};
+	size_t i;
+	int j, bt, ba, bb, failed;
+
+	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
+		for (j = 0, failed = unit_n_failed; j < 256; j++) {
+			uint32_t cr = j & 1 ? 0x369cf05a : 0xc9630fa5, d;
+			int a, b;
+
+			bt = j >> 3;
+			ba = (bt + j) & 31;	/*  sometimes the same bit  */
+			bb = (3 * bt + (j & 7) * 5) & 31;
+			a = cr >> (31 - ba) & 1;
+			b = cr >> (31 - bb) & 1;
+			d = 1U << (31 - bt);
+
+			put(CODE, (19U << 26) | (bt << 21) | (ba << 16) |
+			    (bb << 11) | (ops[i].xo << 1));
+			put(CODE + 4, B_SELF);
+			cpu->cd.ppc.cr = cr;
+			run(CODE, 0);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.cr, (cr & ~d) |
+			    (ops[i].result >> (2 * a + b) & 1 ? d : 0));
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s %i,%i,%i (cr 0x%x)\n",
+				    cpu->name, ops[i].name, bt, ba, bb,
+				    (int) cr);
+				break;
+			}
+		}
+}
+
+
 /*  Shift instructions:  */
 #define	SLW		24
 #define	SRW		536
@@ -727,6 +774,7 @@ int main(void)
 		test_all_fcmp();
 		test_all_mtfsf();
 		test_all_frsp();
+		test_condition_register();
 		test_all_shifts();
 		test_rotate_word();
 		if (!cpu->is_32bit)
