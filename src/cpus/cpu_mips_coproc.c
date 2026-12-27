@@ -1060,7 +1060,12 @@ static const char *ccname[16] = {
 #define	FPU_OP_C	8
 #define	FPU_OP_ABS	9
 #define	FPU_OP_NEG	10
-/*  TODO: CEIL.L, CEIL.W, FLOOR.L, FLOOR.W, RECIP, ROUND.L, ROUND.W, RSQRT  */
+/*  Conversions with their own rounding, in the order of the FCSR's modes:  */
+#define	FPU_OP_ROUND	11	/*  to nearest, or even if halfway  */
+#define	FPU_OP_TRUNC	12	/*  toward zero  */
+#define	FPU_OP_CEIL	13	/*  up  */
+#define	FPU_OP_FLOOR	14	/*  down  */
+/*  TODO: RECIP, RSQRT  */
 
 
 /*
@@ -1164,16 +1169,16 @@ static void fpu_interpret_float_value(uint64_t v,
  *  fpu_begin(), fpu_end():
  *
  *  Around an arithmetic operation done by the host: the host rounds as
- *  the FCSR says, and fpu_end() returns the IEEE exceptions that the
- *  operation raised, as FPE_* bits.
+ *  rm says (a rounding mode, as in the FCSR), and fpu_end() returns the
+ *  IEEE exceptions that the operation raised, as FPE_* bits.
  */
-static int fpu_begin(struct mips_coproc *cp)
+static int fpu_begin(int rm)
 {
 	static const int modes[4] = { FE_TONEAREST, FE_TOWARDZERO,
 	    FE_UPWARD, FE_DOWNWARD };
 	int old = fegetround();
 
-	fesetround(modes[cp->fcr[MIPS_FPU_FCSR] & FCSR_RM_MASK]);
+	fesetround(modes[rm]);
 	feclearexcept(FE_ALL_EXCEPT);
 	return old;
 }
@@ -1276,8 +1281,8 @@ static int fpu_tiny(double v, int fmt)
  *  fpu_arith():
  *
  *  Does an arithmetic operation on the host (op is one of FPU_OP_ADD..
- *  FPU_OP_SQRT, or FPU_OP_CVT), rounded to the output format, and stores
- *  the result unless that causes an exception.
+ *  FPU_OP_SQRT, FPU_OP_CVT, or FPU_OP_ROUND..FPU_OP_FLOOR), rounded to the
+ *  output format, and stores the result unless that causes an exception.
  *
  *  Like the R2010/R3010, denormals are not implemented: a denormal
  *  operand, or a result too small to be normal (unless Underflow
@@ -1291,14 +1296,21 @@ static void fpu_arith(struct cpu *cpu, struct mips_coproc *cp, int fr,
 {
 	volatile double nf = 0.0;
 	int old, e, unimplemented = 0;
-	int binary = op != FPU_OP_SQRT && op != FPU_OP_CVT;
+	int rm = cp->fcr[MIPS_FPU_FCSR] & FCSR_RM_MASK;
+	int binary;
+
+	if (op >= FPU_OP_ROUND && op <= FPU_OP_FLOOR) {
+		rm = op - FPU_OP_ROUND;
+		op = FPU_OP_CVT;
+	}
+	binary = op != FPU_OP_SQRT && op != FPU_OP_CVT;
 
 	if (fpu_tiny(a, fmt) || (binary && fpu_tiny(b, fmt))) {
 		fpu_exceptions(cpu, cp, FPE_E);
 		return;
 	}
 
-	old = fpu_begin(cp);
+	old = fpu_begin(rm);
 
 	switch (op) {
 	case FPU_OP_ADD:	nf = a + b; break;
@@ -1420,6 +1432,10 @@ static int fpu_op(struct cpu *cpu, struct mips_coproc *cp, int op, int fmt,
 		    float_value[0].nan);
 		break;
 	case FPU_OP_CVT:
+	case FPU_OP_ROUND:
+	case FPU_OP_TRUNC:
+	case FPU_OP_CEIL:
+	case FPU_OP_FLOOR:
 		fpu_arith(cpu, cp, fr, op, fmt, float_value[0].f, 0.0, fd,
 		    output_fmt);
 		break;
@@ -1615,29 +1631,35 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 		return 1;
 	}
 
-	/*  trunc.l.fmt: Truncate  */
-	if ((function & 0x001f003f) == 0x00000009) {
+	/*
+	 *  round, trunc, ceil, floor to .l (function 0x08..0x0b) and to .w
+	 *  (0x0c..0x0f):  Convert to fixed-point, regardless of the FCSR's
+	 *  rounding mode.
+	 *
+	 *  The .w forms were added in MIPS II, the .l forms in MIPS III, and the
+	 *  source must be single or double (MIPS IV Instruction Set, rev 3.2,
+	 *  table B-27).  Otherwise, they are Unimplemented Operations, like any
+	 *  reserved function or format (R4000 User's Manual, 2nd ed., p. 196).
+	 */
+	if ((function & 0x001f0038) == 0x00000008) {
+		static const char *names[4] = {
+		    "round", "trunc", "ceil", "floor" };
+		int to_w = function & 4;
+
 		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "trunc.l.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
+			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%s.%s.%s\tr%i,r%i\n", names[function & 3],
+			    to_w? "w" : "l", fmtname[fmt], fd, fs);
 		if (unassemble_only)
 			return 1;
 
-		/*  TODO: not CVT?  */
-
-		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_L);
-		return 1;
-	}
-
-	/*  trunc.w.fmt: Truncate  */
-	if ((function & 0x001f003f) == 0x0000000d) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "trunc.w.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
+		if (cpu->cd.mips.cpu_type.isa_level < (to_w? 2 : 3) ||
+		    (fmt != COP1_FMT_S && fmt != COP1_FMT_D)) {
+			fpu_exceptions(cpu, cp, FPE_E);
 			return 1;
+		}
 
-		/*  TODO: not CVT?  */
-
-		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_W);
+		fpu_op(cpu, cp, FPU_OP_ROUND + (function & 3), fmt, -1, fs, fd,
+		    -1, to_w? COP1_FMT_W : COP1_FMT_L);
 		return 1;
 	}
 
