@@ -1135,6 +1135,10 @@ X(fstcr)
  *  Only an exception enabled in the FPCR traps: invalid operation, divide
  *  by zero and integer conversion overflow precisely (the destination is
  *  not written), overflow, underflow and inexact are only flagged.
+ *
+ *  On the MC88100, r0 is not allowed as the destination: it causes an
+ *  unimplemented opcode exception. (User's Manual, 2nd ed., table 3-4.) The
+ *  MC88110 has no such exception. (User's Manual, table 4-5 and 7.5.4.1.)
  */
 #define	FPECR_FIOV	0x80
 #define	FPECR_FUNIMP	0x40
@@ -1194,6 +1198,27 @@ static int fpu_host_rounding(int rm)
 	return FE_TONEAREST;
 }
 
+/*
+ *  The source operand in register r, as in FPHS1:FPLS1 and FPHS2:FPLS2 of the
+ *  MC88100. A single precision operand has the fields of a double precision one:
+ *  the exponent is sign-extended to 11 bits, and the mantissa is followed by 29
+ *  zeros. (User's Manual, 2nd ed., 6.8.1.4 to 6.8.1.7.)
+ */
+static void fpu_exception_operand(struct cpu *cpu, int r, int t, uint32_t *high,
+	uint32_t *low)
+{
+	uint32_t w = cpu->cd.m88k.r[r];
+
+	if (t == 0) {
+		*high = (w & 0xc0000000) | (w & 0x40000000 ? 0x38000000 : 0) |
+		    ((w >> 3) & 0x07ffffff);
+		*low = w << 29;
+	} else {
+		*high = w;
+		*low = cpu->cd.m88k.r[(r + 1) & 31];
+	}
+}
+
 /*  A precise SFU1 exception for the instruction at the pc:  */
 static void fpu_precise(struct cpu *cpu, uint32_t iw, int cause)
 {
@@ -1201,10 +1226,13 @@ static void fpu_precise(struct cpu *cpu, uint32_t iw, int cause)
 	uint32_t *fcr = cpu->cd.m88k.fcr;
 
 	fcr[0] = cause;				/*  FPECR  */
-	fcr[1] = cpu->cd.m88k.r[s1];		/*  FPHS1  */
-	fcr[2] = cpu->cd.m88k.r[(s1 + 1) & 31];	/*  FPLS1  */
-	fcr[3] = cpu->cd.m88k.r[s2];		/*  FPHS2  */
-	fcr[4] = cpu->cd.m88k.r[(s2 + 1) & 31];	/*  FPLS2  */
+	fpu_exception_operand(cpu, s1, (iw >> 9) & 3, &fcr[1], &fcr[2]);
+	if (((iw >> 11) & 31) == 0x04) {
+		/*  flt: an integer, so FPHS2 is undefined.  */
+		fcr[3] = 0;			/*  FPHS2  */
+		fcr[4] = cpu->cd.m88k.r[s2];	/*  FPLS2  */
+	} else
+		fpu_exception_operand(cpu, s2, (iw >> 7) & 3, &fcr[3], &fcr[4]);
 	fcr[5] = iw & 0xffff;			/*  FPPT  */
 	fcr[5] = (fcr[5] & ~0x1f) | ((iw >> 21) & 31);
 	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
@@ -1230,6 +1258,11 @@ X(fpu)
 
 	/*  Reserved (extended precision) types are unimplemented.  */
 	if (t1 == 2 || t1 == 3 || t2 == 2 || t2 == 3 || td == 2 || td == 3) {
+		fpu_precise(cpu, iw, FPECR_FUNIMP);
+		return;
+	}
+
+	if (d == M88K_ZERO_REG && cpu->cd.m88k.cpu_type.type == 88100) {
 		fpu_precise(cpu, iw, FPECR_FUNIMP);
 		return;
 	}
@@ -2312,8 +2345,15 @@ X(to_be_translated)
 				ic->f = instr(dec_reg);
 		}
 
-		if (d == M88K_ZERO_REG)
-			ic->f = instr(nop);
+		/*  With r0 as the destination, divu and div still have to run,
+		    since they can cause an integer divide exception.  */
+		if (d == M88K_ZERO_REG) {
+			if (op26 == 0x1a || op26 == 0x1e)
+				ic->arg[0] = (size_t)
+				    &cpu->cd.m88k.zero_scratch;
+			else
+				ic->f = instr(nop);
+		}
 		break;
 
 	case 0x20:

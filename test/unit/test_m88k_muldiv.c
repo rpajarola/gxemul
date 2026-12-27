@@ -165,6 +165,13 @@ static const struct test tests_88110[] = {
 	{ "div imm min", 6, 2, DIV_IMM, 0, { 0x80000000 }, 0xffff, PSR, 0,
 	    1, { -32768u } },
 	{ "div imm by 0", 6, 2, DIV_IMM, 0, { 7 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "div imm r0", 0, 2, DIV_IMM, 0, { -43u }, 6, PSR, 0, 0, { 0 } },
+	{ "div imm r0 by 0", 0, 2, DIV_IMM, 0, { 7 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "divu imm r0 by 0", 0, 2, DIVU_IMM, 0, { 7 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "divu imm r0 SFD1", 0, 2, DIVU_IMM, 0, { 7 }, 2, PSR | SFD1, 0,
+	    0, { 0 } },
 
 	/*  Unlike on the MC88100, SFU1 isn't needed (10-15, 10-16, 10-59):  */
 	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, 0, 1, { 12 } },
@@ -253,6 +260,16 @@ static const struct test tests_88100[] = {
 	{ "divu imm by 0", 6, 2, DIVU_IMM, 0, { 42 }, 0, PSR, DIVIDE,
 	    0, { 0 } },
 
+	/*  These exceptions don't depend on the destination:  */
+	{ "div imm r0", 0, 2, DIV_IMM, 0, { 42 }, 6, PSR, 0, 0, { 0 } },
+	{ "div imm r0 neg.", 0, 2, DIV_IMM, 0, { -42u }, 6, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "div imm r0 by 0", 0, 2, DIV_IMM, 0, { 42 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "divu imm r0", 0, 2, DIVU_IMM, 0, { -1u }, 6, PSR, 0, 0, { 0 } },
+	{ "divu imm r0 by 0", 0, 2, DIVU_IMM, 0, { 42 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+
 	/*  If SFU1 is disabled, that exception comes first (6.8.4.1):  */
 	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, SFU1, 0, { 0 } },
 	{ "mul imm SFD1", 6, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, SFU1,
@@ -262,6 +279,10 @@ static const struct test tests_88100[] = {
 	    0, { 0 } },
 	{ "div SFD1", 6, 2, DIV, 4, { -7u }, 0, PSR | SFD1, SFU1, 0, { 0 } },
 	{ "div imm SFD1", 6, 2, DIV_IMM, 0, { -7u }, 0, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "divu imm r0 SFD1", 0, 2, DIVU_IMM, 0, { 7 }, 2, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "div imm r0 SFD1", 0, 2, DIV_IMM, 0, { 7 }, 2, PSR | SFD1, SFU1,
 	    0, { 0 } },
 };
 
