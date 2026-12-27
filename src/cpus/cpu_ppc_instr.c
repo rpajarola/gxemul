@@ -93,23 +93,55 @@ X(invalid)
 }
 
 
-/*
- *  Program exception. cause is the SRR1 bit which tells the handler why.
- *
- *  SRR0 is the address of the instruction itself. (PowerPC Programming
- *  Environments Manual, 6.4.7 in the 32-bit and 6.4.9 in the 64-bit edition.)
- */
-static void instr(program_exception)(struct cpu *cpu,
-	struct ppc_instr_call *ic, uint32_t cause)
+/*  Synchronizes the PC, so that it is the address of this instruction:  */
+static void instr(sync_pc)(struct cpu *cpu, struct ppc_instr_call *ic)
 {
 	uint64_t low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
 	    / sizeof(struct ppc_instr_call);
 
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
-	ppc_exception(cpu, PPC_EXCEPTION_PRG);
-	cpu->cd.ppc.spr[SPR_SRR1] |= cause;
 }
+
+
+/*
+ *  Program exception. cause is the SRR1 bit which tells the handler why.
+ *
+ *  SRR0 is the address of the instruction itself. (PowerPC Programming
+ *  Environments Manual, 6.4.7 in the 32-bit and 6.4.9 in the 64-bit edition.)
+ *
+ *  The 405 has the cause in ESR instead. ESR[MCI] isn't changed, and the other
+ *  bits are cleared. (PPC405 Core User's Manual, 5.5.5 and tables 5-12 and 5-13.)
+ */
+static void instr(program_exception)(struct cpu *cpu,
+	struct ppc_instr_call *ic, uint32_t cause)
+{
+	instr(sync_pc)(cpu, ic);
+	ppc_exception(cpu, PPC_EXCEPTION_PRG);
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		cpu->cd.ppc.spr[SPR_ESR] &= ESR_MCI;
+		cpu->cd.ppc.spr[SPR_ESR] |= cause == PPC_SRR1_PRG_TRAP ?
+		    ESR_PTR : ESR_PIL;
+	} else
+		cpu->cd.ppc.spr[SPR_SRR1] |= cause;
+}
+
+
+/*
+ *  AltiVec instructions cause an exception if MSR[VEC] is 0. (PowerPC
+ *  Microprocessor Family: AltiVec Technology Programming Environments Manual,
+ *  5.4.)
+ */
+#undef	CHECK_FOR_VEC_EXCEPTION
+#define	CHECK_FOR_VEC_EXCEPTION						\
+	do {								\
+		if (!(cpu->cd.ppc.msr & PPC_MSR_VEC)) {			\
+			instr(sync_pc)(cpu, ic);			\
+			ppc_exception(cpu, PPC_EXCEPTION_VEC);		\
+			return;						\
+		}							\
+	} while (0)
 
 
 /*  At the end of a floating-point instruction: e tells whether it should cause a
@@ -1172,11 +1204,7 @@ X(llsc)
 	uint64_t value;
 	unsigned char d[8];
 
-	/*  Synchronize the PC:  */
-	uint64_t low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
-	    / sizeof(struct ppc_instr_call);
-	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	instr(sync_pc)(cpu, ic);
 
 	switch (xo) {
 	case PPC_31_LDARX:
@@ -1653,17 +1681,24 @@ X(mtctr) {
  *  bits from SRR1 may be restored to the MSR." (PowerPC Programming Environments
  *  Manual, version 2.0, 7.9.2.)  XXX guess: SF is one of them. Exceptions always
  *  set it, so without this, 32-bit code would continue in 64-bit mode.
+ *
+ *  VEC is restored too, if there is AltiVec, since exceptions clear it. The 405
+ *  restores the whole MSR. (PPC405 Core User's Manual, 5.5.) On the 603, TGPR is
+ *  cleared; the same bit in SRR1 is something else. (MPC603e & EC603e RISC
+ *  Microprocessors User's Manual, tables 2-1 and 4-4.)
  */
-X(rfi)
+static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask)
 {
-	uint64_t tmp, old_msr = cpu->cd.ppc.msr, mask = 0xffff;
+	uint64_t tmp, old_msr = cpu->cd.ppc.msr;
 
-	if (!cpu->is_32bit)
-		mask |= PPC_MSR_SF;
+	if (cpu->cd.ppc.cpu_type.altivec)
+		mask |= PPC_MSR_VEC;
 
 	reg_access_msr(cpu, &tmp, 0, 0);
 	tmp &= ~mask;
 	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
+	if (cpu->cd.ppc.cpu_type.flags & PPC_603)
+		tmp &= ~(uint64_t)PPC_MSR_TGPR;
 	reg_access_msr(cpu, &tmp, 1, 0);
 
 	cpu->pc = EA(cpu->cd.ppc.spr[SPR_SRR0]) &
@@ -1671,19 +1706,19 @@ X(rfi)
 	if (!ppc_fp_msr_changed(cpu, old_msr))
 		quick_pc_to_pointers(cpu);
 }
+X(rfi)
+{
+	uint64_t mask = 0xffff;
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		mask = 0xffffffff;
+	if (!cpu->is_32bit)
+		mask |= PPC_MSR_SF;
+	instr(return_from_interrupt)(cpu, mask);
+}
 X(rfid)
 {
-	uint64_t tmp, old_msr = cpu->cd.ppc.msr, mask = 0x800000000000ff73ULL;
-
-	reg_access_msr(cpu, &tmp, 0, 0);
-	tmp &= ~mask;
-	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
-	reg_access_msr(cpu, &tmp, 1, 0);
-
-	cpu->pc = EA(cpu->cd.ppc.spr[SPR_SRR0]) &
-	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
-	if (!ppc_fp_msr_changed(cpu, old_msr))
-		quick_pc_to_pointers(cpu);
+	instr(return_from_interrupt)(cpu, 0x800000000000ff73ULL);
 }
 
 
@@ -2342,20 +2377,28 @@ X(stfdx)
 /*
  *  lvx, stvx:  Vector (16-byte) load/store  (slow implementation)
  *
+ *  The low 4 bits of the address are ignored.
+ *
  *  arg[0] = v-register nr of rs
  *  arg[1] = pointer to ra
  *  arg[2] = pointer to rb
  */
 X(lvx)
 {
-	MODE_uint_t addr = reg(ic->arg[1]) + reg(ic->arg[2]);
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + reg(ic->arg[2]));
 	uint8_t data[16];
 	uint64_t hi, lo;
 	int rs = ic->arg[0];
 
+	CHECK_FOR_VEC_EXCEPTION;
+
+	addr &= ~(MODE_uint_t)15;
+	instr(sync_pc)(cpu, ic);
 	if (cpu->memory_rw(cpu, cpu->mem, addr, data, sizeof(data),
 	    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
 		/*  exception  */
+		if (!cpu->running)
+			cpu->cd.ppc.next_ic = &nothing_call;
 		return;
 	}
 
@@ -2381,9 +2424,11 @@ X(lvx)
 X(stvx)
 {
 	uint8_t data[16];
-	MODE_uint_t addr = reg(ic->arg[1]) + reg(ic->arg[2]);
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + reg(ic->arg[2]));
 	int rs = ic->arg[0];
 	uint64_t hi = cpu->cd.ppc.vr_hi[rs], lo = cpu->cd.ppc.vr_lo[rs];
+
+	CHECK_FOR_VEC_EXCEPTION;
 
 	data[0] = hi >> 56;
 	data[1] = hi >> 48;
@@ -2402,8 +2447,11 @@ X(stvx)
 	data[14] = lo >> 8;
 	data[15] = lo;
 
-	cpu->memory_rw(cpu, cpu->mem, addr, data,
-	    sizeof(data), MEM_WRITE, CACHE_DATA);
+	addr &= ~(MODE_uint_t)15;
+	instr(sync_pc)(cpu, ic);
+	if (cpu->memory_rw(cpu, cpu->mem, addr, data, sizeof(data),
+	    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK && !cpu->running)
+		cpu->cd.ppc.next_ic = &nothing_call;
 }
 
 
@@ -2416,6 +2464,8 @@ X(stvx)
  */
 X(vxor)
 {
+	CHECK_FOR_VEC_EXCEPTION;
+
 	cpu->cd.ppc.vr_hi[ic->arg[2]] =
 	    cpu->cd.ppc.vr_hi[ic->arg[0]] ^ cpu->cd.ppc.vr_hi[ic->arg[1]];
 	cpu->cd.ppc.vr_lo[ic->arg[2]] =
@@ -2439,6 +2489,8 @@ X(tlbia)
 X(tlbie)
 {
 	/*  debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbie ]\n");  */
+	if (cpu->cd.ppc.cpu_type.flags & PPC_603)
+		ppc603_tlb_invalidate(cpu, reg(ic->arg[0]));
 	cpu->invalidate_translation_caches(cpu, EA(reg(ic->arg[0])),
 	    INVALIDATE_VADDR);
 }
@@ -2492,25 +2544,18 @@ X(tlbsx_dot)
 
 
 /*
- *  tlbli:
+ *  tlbli:  Load Instruction TLB Entry  (603 only)
+ *  tlbld:  Load Data TLB Entry  (603 only)
+ *
+ *  arg[0] = ptr to rb
  */
 X(tlbli)
 {
-	fatal_error(SUBSYS_CPU, "cpu", "tlbli\n");
-	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	ppc603_tlb_load(cpu, reg(ic->arg[0]), 1);
 }
-
-
-/*
- *  tlbld:
- */
 X(tlbld)
 {
-	/*  MODE_uint_t vaddr = reg(ic->arg[0]);
-	    MODE_uint_t paddr = cpu->cd.ppc.spr[SPR_RPA];  */
-
-	fatal_error(SUBSYS_CPU, "cpu", "tlbld\n");
-	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	ppc603_tlb_load(cpu, reg(ic->arg[0]), 0);
 }
 
 
@@ -2798,7 +2843,7 @@ X(to_be_translated)
 	switch (main_opcode) {
 
 	case 0x04:
-		if (iword == 0x12739cc4) {
+		if (iword == 0x12739cc4 && cpu->cd.ppc.cpu_type.altivec) {
 			/*  vxor v19,v19,v19  */
 			ic->f = instr(vxor);
 			ic->arg[0] = 19;
@@ -3510,12 +3555,16 @@ X(to_be_translated)
 			break;
 
 		case PPC_31_TLBLD:	/*  takes an arg  */
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_603))
+				goto unknown;
 			rb = (iword >> 11) & 31;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
 			ic->f = instr(tlbld);
 			break;
 
 		case PPC_31_TLBLI:	/*  takes an arg  */
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_603))
+				goto unknown;
 			rb = (iword >> 11) & 31;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
 			ic->f = instr(tlbli);
@@ -3839,6 +3888,8 @@ X(to_be_translated)
 		case PPC_31_LVXL:
 		case PPC_31_STVX:
 		case PPC_31_STVXL:
+			if (!cpu->cd.ppc.cpu_type.altivec)
+				goto unknown;
 			load = 0;
 			switch (xo) {
 			case PPC_31_LVX:

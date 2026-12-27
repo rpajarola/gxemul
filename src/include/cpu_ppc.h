@@ -110,6 +110,17 @@ DYNTRANS_MISC64_DECLARATIONS(ppc,PPC,uint8_t)
 
 #define	PPC_MAX_VPH_TLB_ENTRIES		128
 
+/*  The TLBs of the 603, which are loaded by software:  */
+#define	PPC603_TLB_SETS		32
+#define	PPC603_TLB_WAYS		2
+
+struct ppc603_tlb_entry {
+	uint32_t	vsid;
+	uint32_t	vpage;		/*  Bits 4-19 of the address  */
+	uint32_t	pte_low;	/*  Second word of the PTE  */
+	int		valid;
+};
+
 
 struct ppc_cpu {
 	struct ppc_cpu_type_def cpu_type;
@@ -136,6 +147,11 @@ struct ppc_cpu {
 
 	uint32_t	sr[16];		/*  Segment registers.  */
 	uint64_t	spr[1024];
+
+	/*  603 only: [0] for data and [1] for instructions; lru is the way which
+	    is replaced next.  */
+	struct ppc603_tlb_entry	tlb603[2][PPC603_TLB_SETS][PPC603_TLB_WAYS];
+	uint8_t		tlb603_lru[2][PPC603_TLB_SETS];
 
 	uint64_t	ll_addr;	/*  Load-linked / store-conditional  */
 	int		ll_bit;
@@ -221,6 +237,11 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
+#define	PPC_EXCEPTION_ITLBMISS	0x10	/*  603: Instruction TLB miss  */
+#define	PPC_EXCEPTION_DTLBMISS_L 0x11	/*  603: Data TLB miss, load  */
+#define	PPC_EXCEPTION_DTLBMISS_S 0x12	/*  603: Data TLB miss, store  */
+#define	PPC_EXCEPTION_VEC	0xf20	/*  AltiVec unavailable. (This is the
+					    offset of the vector itself.)  */
 
 /*  SRR1 bits which tell the cause of a Program exception:  */
 #define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
@@ -232,6 +253,12 @@ struct ppc_cpu {
 #define	PPC_SRR1_ISI_NOTFOUND	(1 << 30)	/*  Translation not found  */
 #define	PPC_SRR1_ISI_NOEXEC	(1 << 28)	/*  No-execute, or guarded  */
 #define	PPC_SRR1_ISI_PROTECT	(1 << 27)	/*  Protection violation  */
+
+/*  SRR1 bits of the TLB misses of the 603:  */
+#define	PPC_SRR1_TLB_KEY	(1 << 19)	/*  Key of the segment  */
+#define	PPC_SRR1_TLB_INSTR	(1 << 18)	/*  Instruction TLB  */
+#define	PPC_SRR1_TLB_WAY	(1 << 17)	/*  Way to replace  */
+#define	PPC_SRR1_TLB_STORE	(1 << 16)	/*  Data TLB: a store  */
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
@@ -257,6 +284,8 @@ int ppc_memory_rw(struct cpu *cpu, struct memory *mem, uint64_t vaddr,
 void ppc_cpu_family_init(struct cpu_family *);
 
 /*  memory_ppc.c:  */
+void ppc603_tlb_load(struct cpu *cpu, uint32_t vaddr, int instr);
+void ppc603_tlb_invalidate(struct cpu *cpu, uint32_t vaddr);
 int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
 
