@@ -4,6 +4,7 @@
  *
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
  *  o)  Register traps, sync, movz, and movn, which not all CPUs have.
+ *  o)  Branches likely.
  *  o)  Reserved and unimplemented SPECIAL and REGIMM instructions.
  *  o)  round, trunc, ceil, and floor, to .w and .l, and cvt.l.
  *  o)  Reserved and unimplemented COP1 instructions.
@@ -44,11 +45,19 @@
 
 #define	RS		4
 
+#define	CU1		0x20000000	/*  in the Status register  */
+
 extern struct settings *global_settings;
 extern bool emul_executing;
 extern bool about_to_enter_single_step;
 
 static struct cpu *cpu;
+
+
+static uint64_t sign_extend(uint64_t x)
+{
+	return (int64_t) (int32_t) x;
+}
 
 
 /*  Registers of a 32-bit CPU have only 32 valid bits.  */
@@ -296,6 +305,61 @@ static void test_added_instructions(void)
 
 
 /*
+ *  The branches likely are MIPS II (ISA, tables A-41 and B-27), and on a TX39.
+ *  Those here jump over the loop after the delay slot, to addr + 16.
+ */
+static void test_branch_likely(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+	} branches[] = {
+		{ "beql",	0x50000003 },
+		{ "bnel",	0x54000003 | (RS << 21) },
+		{ "blezl",	0x58000003 },
+		{ "bgtzl",	0x5c000003 | (RS << 21) },
+		{ "bltzl",	0x04020003 | (5 << 21) },
+		{ "bgezl",	0x04030003 },
+		{ "bltzall",	0x04120003 | (5 << 21) },
+		{ "bgezall",	0x04130003 },
+		{ "bc1fl",	0x45020003 },
+	};
+	int has_likely = cpu->cd.mips.cpu_type.isa_level >= 2 ||
+	    cpu_in(" TX3920 ");
+	size_t i;
+
+	for (i = 0; i < sizeof(branches) / sizeof(branches[0]); i++) {
+		int failed = unit_n_failed;
+		int is_cop1 = branches[i].iword >> 26 == 0x11;
+
+		if (is_cop1 && cpu->cd.mips.cpu_type.flags & NOFPU)
+			continue;
+
+		cpu->cd.mips.gpr[RS] = 1;
+		cpu->cd.mips.gpr[5] = sign_extend(0x80000000);
+		if (is_cop1)
+			cpu->cd.mips.coproc[1]->fcr[MIPS_FPU_FCSR] = 0;
+
+		if (!has_likely) {
+			test_exception(branches[i].name, branches[i].iword,
+			    CODE, 0, CU1, EXCEPTION_RI);
+			continue;
+		}
+
+		put(CODE, branches[i].iword);
+		put(CODE + 4, NOP);
+		put_loop(CODE + 8);
+		put_loop(CODE + 16);
+		run(CODE, CU1);
+		CHECK(in_loop(CODE + 16));
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->cd.mips.cpu_type.name,
+			    branches[i].name);
+	}
+}
+
+
+/*
  *  Instructions of the SPECIAL and REGIMM classes that the emulator doesn't
  *  implement: they are a Reserved Instruction exception (R4000, p. 139) except
  *  on the CPUs that have them. SPECIAL is 0..0x3f here, and REGIMM 0x40 + rt.
@@ -354,7 +418,6 @@ static void test_unimplemented(void)
 }
 
 
-#define	CU1		0x20000000
 #define	FS		4
 #define	FD		6
 #define	OLD_WORD	0x12345678
@@ -438,12 +501,6 @@ static const struct {
 	{ -INFINITY,		{ NO, NO, NO, NO } },
 	{ NAN,			{ NO, NO, NO, NO } },
 };
-
-
-static uint64_t sign_extend(uint64_t x)
-{
-	return (int64_t) (int32_t) x;
-}
 
 
 /*
@@ -865,6 +922,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 
 	test_immediate_traps();
 	test_added_instructions();
+	test_branch_likely();
 	test_unimplemented();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
 		return;

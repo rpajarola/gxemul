@@ -4126,6 +4126,11 @@ X(to_be_translated)
 	case HI6_BLEZL:
 	case HI6_BGTZ:
 	case HI6_BGTZL:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		samepage_function = NULL;  /*  get rid of a compiler warning  */
 		switch (main_opcode) {
 		case HI6_BEQ:

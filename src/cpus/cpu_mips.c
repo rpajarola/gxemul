@@ -1845,7 +1845,13 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 	case 0x07:		/*  mthc1  */
 		return release2;
 
-	case COPz_BCzc:		/*  Only MIPS IV has condition codes 1..7:  */
+	case COPz_BCzc:
+		/*  bc1fl and bc1tl:  (XXX guess: a TX39 with an FPU has them,
+		    like its other branches of this kind)  */
+		if (iword & 0x20000 && level < 2 && type->rev != MIPS_TX3900)
+			return 0;
+
+		/*  Only MIPS IV has condition codes 1..7:  */
 		return level >= 4 || ((iword >> 18) & 7) == 0;
 
 	case 0x09:		/*  bc1any2  */
@@ -1932,9 +1938,10 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *  mips_has_instruction():
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, REGIMM, or
- *  COP1 class.  If not, it causes an exception, as on a real CPU (Reserved
- *  Instruction, or for COP1, see coproc_cop1_reserved()).  If it does, but it
- *  isn't implemented, the emulation stops, which shows it to the user.
+ *  COP1 class, or a branch likely.  If not, it causes an exception, as on a
+ *  real CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved()).
+ *  If it does, but it isn't implemented, the emulation stops, which shows it to
+ *  the user.
  *
  *  64-bit instructions aren't checked here; see x64 in to_be_translated.
  *
@@ -2000,10 +2007,11 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 		 */
 		switch ((iword >> 16) & 0x1f) {
 		case REGIMM_BLTZ:	case REGIMM_BGEZ:
-		case REGIMM_BLTZL:	case REGIMM_BGEZL:
 		case REGIMM_BLTZAL:	case REGIMM_BGEZAL:
-		case REGIMM_BLTZALL:	case REGIMM_BGEZALL:
 			return 1;
+		case REGIMM_BLTZL:	case REGIMM_BGEZL:
+		case REGIMM_BLTZALL:	case REGIMM_BGEZALL:
+			return level >= 2 || is_tx39;
 		case REGIMM_TGEI:	case REGIMM_TGEIU:
 		case REGIMM_TLTI:	case REGIMM_TLTIU:
 		case REGIMM_TEQI:	case REGIMM_TNEI:
@@ -2017,6 +2025,12 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			return release2;
 		}
 		return 0;
+
+	case HI6_BEQL:
+	case HI6_BNEL:
+	case HI6_BLEZL:
+	case HI6_BGTZL:
+		return level >= 2 || is_tx39;
 
 	case HI6_COP1:
 		return mips_has_cop1_instruction(type, iword);
