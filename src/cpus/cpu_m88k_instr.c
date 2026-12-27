@@ -1613,14 +1613,16 @@ X(rte)
 
 
 /*
- *  ld_d_r0:  ld.d with the register pair r0/r1 as destination
+ *  ld_d_r0:  ld.d with the register pair r0:r1 or r31:r0 as destination
  *
- *  The 88100 discards the word for r0 and loads the second word into r1.
- *  The load writes the pair at arg[0] and arg[0]+4, so it is run with
- *  arg[0] = &r[0] (which also gives the memory transaction registers the
- *  right register numbers, 0 and 1), and r0 is cleared afterwards.
+ *  The word for r0 is loaded, but discarded. (MC88100 User's Manual, 2nd ed.,
+ *  page 3-65.) The load writes the pair at arg[0] and arg[0]+4, so it is run with
+ *  arg[0] = &r[0] or &r[31] (which also gives the memory transaction registers
+ *  the right register numbers), and the zero registers r[0] and r[32] are cleared
+ *  afterwards.
  *
- *  arg[0] = index into m88k_loadstore[] (a NO_PC_SYNC variant)
+ *  arg[0] = index into m88k_loadstore[] (a NO_PC_SYNC variant), and the number of
+ *           register d in bits 16 and up
  *  arg[1] = pointer to register s1
  *  arg[2] = pointer to register s2, or the immediate offset
  */
@@ -1630,13 +1632,14 @@ X(ld_d_r0)
 
 	SYNCH_PC;
 
-	call.f = m88k_loadstore[ic->arg[0]];
-	call.arg[0] = (size_t) &cpu->cd.m88k.r[M88K_ZERO_REG];
+	call.f = m88k_loadstore[ic->arg[0] & 0xffff];
+	call.arg[0] = (size_t) &cpu->cd.m88k.r[ic->arg[0] >> 16];
 	call.arg[1] = ic->arg[1];
 	call.arg[2] = ic->arg[2];
 	call.f(cpu, &call);
 
 	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
+	cpu->cd.m88k.r[N_M88K_REGS] = 0;
 }
 
 
@@ -2402,11 +2405,12 @@ X(to_be_translated)
 			case 0x0b: store = 1; opsize = 0; break;
 			}
 
-			if (opsize == 3 && d == 31) {
-				fatal_error(SUBSYS_CPU, "cpu", "m88k load/store of register pair r31/r0"
-				    " is not yet implemented\n");
+			/*  MC88110: an odd-numbered register pair causes an
+			    unimplemented opcode exception. (User's Manual,
+			    2.3.2.)  */
+			if (opsize == 3 && d & 1 &&
+			    cpu->cd.m88k.cpu_type.type == 88110)
 				goto bad;
-			}
 
 			ls = opsize
 			    + (store? M88K_LOADSTORE_STORE : 0)
@@ -2415,12 +2419,12 @@ X(to_be_translated)
 			       M88K_LOADSTORE_ENDIANNESS : 0);
 			ic->f = m88k_loadstore[ls];
 
-			if (!store && d == 0) {
+			if (!store && d == 0)
 				ic->arg[0] = (size_t) &cpu->cd.m88k.zero_scratch;
-				if (opsize == 3) {
-					ic->f = instr(ld_d_r0);
-					ic->arg[0] = ls + M88K_LOADSTORE_NO_PC_SYNC;
-				}
+			if (!store && opsize == 3 && (d == 0 || d == 31)) {
+				ic->f = instr(ld_d_r0);
+				ic->arg[0] = (ls + M88K_LOADSTORE_NO_PC_SYNC) |
+				    (d << 16);
 			}
 
 			if (cpu->cd.m88k.cpu_type.type == 88110 &&
@@ -2833,19 +2837,19 @@ X(to_be_translated)
 				    + M88K_LOADSTORE_REGISTEROFFSET;
 				ic->f = m88k_loadstore[ls];
 
-				if (d == M88K_ZERO_REG && op == 0) {
-					ic->arg[0] = (size_t)&cpu->cd.m88k.zero_scratch;
-					if (opsize == 3) {
-						ic->f = instr(ld_d_r0);
-						ic->arg[0] = ls +
-						    M88K_LOADSTORE_NO_PC_SYNC;
-					}
-				}
-
-				if (opsize == 3 && d == 31) {
-					fatal_error(SUBSYS_CPU, "cpu", "m88k load/store of register "
-					    "pair r31/r0: TODO\n");
+				/*  (As with the immediate index.)  */
+				if (opsize == 3 && d & 1 &&
+				    cpu->cd.m88k.cpu_type.type == 88110)
 					goto bad;
+
+				if (d == M88K_ZERO_REG && op == 0)
+					ic->arg[0] = (size_t)&cpu->cd.m88k.zero_scratch;
+				if (op == 0 && opsize == 3 &&
+				    (d == 0 || d == 31)) {
+					ic->f = instr(ld_d_r0);
+					ic->arg[0] = (ls +
+					    M88K_LOADSTORE_NO_PC_SYNC) |
+					    (d << 16);
 				}
 			} else if (op == 2) {
 				/*  lda:  */

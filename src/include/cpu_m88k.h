@@ -238,8 +238,8 @@ struct m88k_cpu {
 	 *  General-Purpose Registers:
 	 *
 	 *  32 (N_M88K_REGS) registers, plus one which is always zero. (This
-	 *  is to support st.d with d = r31. ld.d with d=r31 is converted to
-	 *  just ld. TODO)
+	 *  is to support st.d with d = r31, where the second register is r0.
+	 *  For ld.d with d = r31, see ld_d_r0 in cpu_m88k_instr.c.)
 	 */
 	uint32_t		r[N_M88K_REGS+1];
 
