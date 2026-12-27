@@ -186,6 +186,28 @@ static void test_double(int d, uint32_t psr)
 }
 
 
+/*
+ *  xmem with an immediate index is an instruction of the MC88100 only (page 3-92).
+ *  On the MC88110 (page 10-90), the same opcodes are ld.d and ld into the extended
+ *  registers (page 10-48), which aren't implemented.
+ */
+static void test_xmem(uint32_t psr)
+{
+	int vector = cpu->cd.m88k.cpu_type.type == 88110 ? UNIMPLEMENTED : 0;
+	uint32_t w = WORD(2), byte = w >> 24;
+	uint32_t w_bu = (w & 0xffffff) | (OLD(6) << 24);
+
+	run("xmem", IMM(0x01, 6, RA, 8), psr, vector, w, OLD(7), OLD(6), WORD(3));
+	run("xmem.bu", IMM(0x00, 6, RA, 8), psr, vector, byte, OLD(7), w_bu,
+	    WORD(3));
+	run("xmem r0", IMM(0x01, 0, RA, 8), psr, vector, 0, OLD(1), 0, WORD(3));
+
+	run("xmem reg", REG(6, RA, XMEM, R8), psr, 0, w, OLD(7), OLD(6), WORD(3));
+	run("xmem.bu reg", REG(6, RA, XMEM_BU, R8), psr, 0, byte, OLD(7), w_bu,
+	    WORD(3));
+}
+
+
 static void test_cpu(const char *cpu_name)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -216,6 +238,8 @@ static void test_cpu(const char *cpu_name)
 		test_double(d[i], SUPER);
 		test_double(d[i], USER);
 	}
+	test_xmem(SUPER);
+	test_xmem(USER);
 }
 
 

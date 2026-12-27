@@ -1095,14 +1095,27 @@ X(bcnd_n_generic)
  *  (MC88100 User's Manual, 2nd ed., 6.8.1.1 and 6.8.4.4; MC88110 User's Manual,
  *  figure 4-7 and 7.5.4.2.)
  *
+ *  On the MC88110, fcr1 to fcr61 are unimplemented, and accessing them in supervisor
+ *  mode is a floating point unimplemented exception. (User's Manual, 7.5.4.1.)
+ *
  *  Returns true if there was an exception. The PC must be synchronized.
  */
-static bool m88k_fcr_privilege_violation(struct cpu *cpu, int fcr)
+static bool m88k_fcr_exception(struct cpu *cpu, int fcr)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || fcr >= 62)
+	uint32_t cause;
+
+	if (fcr >= 62)
 		return false;
 
-	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = 0x20;	/*  FPRV  */
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE))
+		cause = 0x20;	/*  FPRV  */
+	else if (cpu->cd.m88k.cpu_type.type == 88110 &&
+	    fcr != M88K_FPCR_FPECR)
+		cause = M88K_FPECR_FUNIMP;
+	else
+		return false;
+
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = cause;
 	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
 	return true;
 }
@@ -1131,7 +1144,7 @@ X(fldcr)
 {
 	SYNCH_PC;
 
-	if (!m88k_fcr_privilege_violation(cpu, ic->arg[1]))
+	if (!m88k_fcr_exception(cpu, ic->arg[1]))
 		reg(ic->arg[0]) = cpu->cd.m88k.fcr[ic->arg[1]];
 }
 
@@ -1159,7 +1172,7 @@ X(fstcr)
 {
 	SYNCH_PC;
 
-	if (!m88k_fcr_privilege_violation(cpu, ic->arg[1])) {
+	if (!m88k_fcr_exception(cpu, ic->arg[1])) {
 		m88k_fstcr(cpu, reg(ic->arg[0]), ic->arg[1]);
 
 		if (!cpu->running)
@@ -1564,7 +1577,7 @@ X(fxcr)
 
 	SYNCH_PC;
 
-	if (!m88k_fcr_privilege_violation(cpu, ic->arg[2])) {
+	if (!m88k_fcr_exception(cpu, ic->arg[2])) {
 		tmp = cpu->cd.m88k.fcr[ic->arg[2]];
 		m88k_fstcr(cpu, reg(ic->arg[1]), ic->arg[2]);
 		reg(ic->arg[0]) = tmp;
@@ -2412,8 +2425,15 @@ X(to_be_translated)
 
 	switch (op26) {
 
-	case 0x00:
-	case 0x01:
+	case 0x00:	/*  xmem.bu  */
+	case 0x01:	/*  xmem     */
+		/*  The MC88110 has no xmem with an immediate index. (User's
+		    Manual, page 10-90.) There, these are ld.d and ld into the
+		    extended registers (page 10-48).
+		    TODO: The extended registers are not implemented.  */
+		if (cpu->cd.m88k.cpu_type.type == 88110)
+			goto bad;
+
 		/*  (Also with r0, and also the all-zero word: these still
 		    access memory.)  */
 		ic->f = instr(xmem_slow);

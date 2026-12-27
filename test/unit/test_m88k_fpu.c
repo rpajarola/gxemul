@@ -512,6 +512,10 @@ static void test_compare(void)
  *  MC88100: fcr1 to fcr8 are read-only, and writing the unimplemented fcr9 to fcr61
  *  does nothing; they are read as zero (pages 3-59 and 3-61).
  *
+ *  MC88110: fcr1 to fcr61 are unimplemented. Using them is a floating point
+ *  unimplemented exception in supervisor mode (MC88110 manual, 7.5.4.1, and pages
+ *  10-34, 10-39, and 10-42).
+ *
  *  In user mode, there is a privilege violation for all but FPSR and FPCR.
  */
 static void test_control_register(int fcr, uint32_t psr, int d)
@@ -530,7 +534,7 @@ static void test_control_register(int fcr, uint32_t psr, int d)
 	if (fcr < 62 && !(psr & M88K_PSR_MODE))
 		cause = 0x20;					/*  FPRV  */
 	else if (fcr >= 1 && fcr < 62 && cpu->cd.m88k.cpu_type.type == 88110)
-		return;
+		cause = M88K_FPECR_FUNIMP;
 
 	for (i = 0; i < N(iwords); i++) {
 		uint32_t expected_fcr = old_fcr;
