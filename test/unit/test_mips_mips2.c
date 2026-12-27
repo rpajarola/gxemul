@@ -5,6 +5,7 @@
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
  *  o)  The reserved SPECIAL function 0x0e.
  *  o)  round, trunc, ceil, and floor, to .w and .l.
+ *  o)  64-bit values in the register pair 31 and 0.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
  *  handler, ends with a branch to itself, so where the CPU is afterwards tells
@@ -430,6 +431,69 @@ static void test_directed_converts(void)
 }
 
 
+/*
+ *  Without FR, a 64-bit value is in two registers. An odd fd isn't valid then
+ *  (R4000, p. 156), but it must not write outside of the registers.
+ */
+#define	F_ADD		0x00
+#define	F_MOV		0x06
+#define	HI6_LDC1	0x35
+#define	HI6_SDC1	0x3d
+
+static void test_last_register_pair(void)
+{
+	static const uint64_t values[] = { 0xc000000000000000ULL,
+	    0x3ff0000080000000ULL, 0xbff0000080000000ULL };
+	struct mips_coproc *fpu = cpu->cd.mips.coproc[1];
+	struct mips_tlb *after = fpu->tlbs;
+	size_t i;
+
+	for (i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+		uint64_t v = values[i];
+		int func;
+
+		for (func = F_ADD; func <= F_MOV; func += F_MOV - F_ADD) {
+			fpu->reg[FS] = sign_extend(v);
+			fpu->reg[FS + 1] = sign_extend(v >> 32);
+			fpu->reg[8] = fpu->reg[9] = 0;
+			fpu->reg[31] = fpu->reg[0] = OLD_WORD;
+			fpu->fcr[MIPS_FPU_FCSR] = 0;
+
+			/*  What comes after the last register:  */
+			fpu->tlbs = (struct mips_tlb *) (size_t) 0x80000000;
+
+			test_exception("fd = 31", (0x11U << 26) |
+			    (FMT_D << 21) | ((func == F_ADD ? 8 : 0) << 16) |
+			    (FS << 11) | (31 << 6) | func, CODE, 0, CU1, -1);
+			CHECK_EQ(fpu->reg[31], sign_extend(v));
+			CHECK_EQ(fpu->reg[0], sign_extend(v >> 32));
+			CHECK((size_t) fpu->tlbs == 0x80000000);
+		}
+
+		if (cpu->cd.mips.cpu_type.isa_level < 2)
+			continue;
+
+		/*  sdc1 $f31,0(rs), and ldc1 $f31,0(rs). (TODO: The first
+		    access to a page loses the high half on a 32-bit CPU, so
+		    start with a sw.)  */
+		cpu->cd.mips.gpr[RS] = KSEG0 + 0x30000;
+		fpu->reg[31] = sign_extend(v);
+		fpu->reg[0] = sign_extend(v >> 32);
+		fpu->tlbs = (struct mips_tlb *) (size_t) 0x80000000;
+		test_exception("sw", 0xac000000 | (RS << 21), CODE, 0, 0, -1);
+		test_exception("sdc1 $f31", ((uint32_t) HI6_SDC1 << 26) |
+		    (RS << 21) | (31 << 16), CODE, 0, CU1, -1);
+		fpu->reg[31] = fpu->reg[0] = OLD_WORD;
+		test_exception("ldc1 $f31", ((uint32_t) HI6_LDC1 << 26) |
+		    (RS << 21) | (31 << 16), CODE, 0, CU1, -1);
+		CHECK_EQ(fpu->reg[31], sign_extend(v));
+		CHECK_EQ(fpu->reg[0], sign_extend(v >> 32));
+		CHECK((size_t) fpu->tlbs == 0x80000000);
+	}
+	fpu->tlbs = after;
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 {
 	static char program[] = "test/FileLoader_ELF_MIPS";
@@ -459,6 +523,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 	test_immediate_traps();
 	test_reserved_special();
 	test_directed_converts();
+	test_last_register_pair();
 }
 
 

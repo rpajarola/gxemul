@@ -1102,13 +1102,15 @@ static void fpu_store_float_value(int fr_flag, struct mips_coproc *cp, int fd,
 		if (fr_flag)
 			cp->reg[fd] = r;
 		else {
+			int fd_hi = (fd+1) & 31;
+
 			cp->reg[fd] = r & 0xffffffffULL;
-			cp->reg[(fd+1) & 31] = (r >> 32) & 0xffffffffULL;
+			cp->reg[fd_hi] = (r >> 32) & 0xffffffffULL;
 
 			if (cp->reg[fd] & 0x80000000ULL)
 				cp->reg[fd] |= 0xffffffff00000000ULL;
-			if (cp->reg[fd+1] & 0x80000000ULL)
-				cp->reg[fd+1] |= 0xffffffff00000000ULL;
+			if (cp->reg[fd_hi] & 0x80000000ULL)
+				cp->reg[fd_hi] |= 0xffffffff00000000ULL;
 		}
 	} else {
 		cp->reg[fd] = r & 0xffffffffULL;
@@ -1449,12 +1451,14 @@ static int fpu_op(struct cpu *cpu, struct mips_coproc *cp, int op, int fmt,
 			if (fr)
 				cp->reg[fd] = fs_v;
 			else {
+				int fd_hi = (fd+1) & 31;
+
 				cp->reg[fd] = fs_v & 0xffffffffULL;
-				cp->reg[(fd+1) & 31] = (fs_v >> 32) & 0xffffffffULL;
+				cp->reg[fd_hi] = (fs_v >> 32) & 0xffffffffULL;
 				if (cp->reg[fd] & 0x80000000ULL)
 					cp->reg[fd] |= 0xffffffff00000000ULL;
-				if (cp->reg[fd+1] & 0x80000000ULL)
-					cp->reg[fd+1] |= 0xffffffff00000000ULL;
+				if (cp->reg[fd_hi] & 0x80000000ULL)
+					cp->reg[fd_hi] |= 0xffffffff00000000ULL;
 			}
 		} else {
 			cp->reg[fd] = fs_v & 0xffffffffULL;

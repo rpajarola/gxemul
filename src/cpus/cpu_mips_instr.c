@@ -2674,6 +2674,9 @@ X(scd)
  *  arg[0] = ptr to coprocessor register
  *  arg[1] = ptr to rs (base pointer register)
  *  arg[2] = int32_t imm
+ *
+ *  With FR=0, the high half of a 64-bit value is in the next register (after
+ *  register 31: 0; that such a pair is undefined doesn't matter here).
  */
 X(lwc1)
 {
@@ -2703,7 +2706,7 @@ X(ldc1)
 {
 	int use_fp_pairs =
 	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR);
-	uint64_t fpr, *backup_ptr;
+	uint64_t fpr, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
 
 	COPROC_AVAILABILITY_CHECK(1);
 
@@ -2720,7 +2723,7 @@ X(ldc1)
 
 	if (use_fp_pairs) {
 		backup_ptr[0] = (int64_t)(int32_t) fpr;
-		backup_ptr[1] = (int64_t)(int32_t) (fpr >> 32);
+		regs[(backup_ptr - regs + 1) & 31] = (int64_t)(int32_t) (fpr >> 32);
 	} else {
 		*backup_ptr = fpr;
 	}
@@ -2731,7 +2734,7 @@ X(sdc1)
 {
 	int use_fp_pairs =
 	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR);
-	uint64_t fpr, *backup_ptr;
+	uint64_t fpr, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
 
 	COPROC_AVAILABILITY_CHECK(1);
 
@@ -2740,7 +2743,7 @@ X(sdc1)
 
 	if (use_fp_pairs) {
 		uint32_t lo = backup_ptr[0];
-		uint32_t hi = backup_ptr[1];
+		uint32_t hi = regs[(backup_ptr - regs + 1) & 31];
 		fpr = (((uint64_t)hi) << 32) | lo;
 	} else {
 		fpr = *backup_ptr;
