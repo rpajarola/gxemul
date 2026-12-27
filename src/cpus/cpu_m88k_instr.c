@@ -558,6 +558,94 @@ X(set)
 
 
 /*
+ *  The FPU (SFU1) of the MC88100 does the integer multiplications and divisions,
+ *  so if it is disabled, they cause an SFU1 precise exception. (User's Manual,
+ *  2nd ed., 6.8.4.1.) Those of the MC88110 don't. (User's Manual, pages 10-15,
+ *  10-16, and 10-59.)
+ *
+ *  Returns true if there was an exception.
+ */
+static bool m88k_muldiv_disabled(struct cpu *cpu, struct m88k_instr_call *ic)
+{
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) ||
+	    cpu->cd.m88k.cpu_type.type != 88100)
+		return false;
+
+	SYNCH_PC;
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
+	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
+	return true;
+}
+
+
+/*
+ *  Integer divide exception, for a division of s1 by s2.
+ *
+ *  On the MC88100, FPLS1, FPLS2, and FPPT have the operands and the number of
+ *  the destination register. (User's Manual, 2nd ed., 6.8.3.) The MC88110 doesn't
+ *  have these registers.
+ */
+static void m88k_divide_exception(struct cpu *cpu, struct m88k_instr_call *ic,
+	uint32_t s1, uint32_t s2)
+{
+	uint32_t *d = (uint32_t *) ic->arg[0];
+	uint32_t *fcr = cpu->cd.m88k.fcr;
+
+	SYNCH_PC;
+
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		fcr[1] = 0;		/*  FPHS1  */
+		fcr[2] = s1;		/*  FPLS1  */
+		fcr[3] = 0;		/*  FPHS2  */
+		fcr[4] = s2;		/*  FPLS2  */
+
+		/*  XXX guess: the operation field of FPPT, which can't be used
+		    to tell div from divu, is zero.  */
+		fcr[5] = d == &cpu->cd.m88k.zero_scratch ? M88K_ZERO_REG :
+		    d - cpu->cd.m88k.r;
+	}
+
+	m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
+}
+
+
+/*
+ *  Helpers for divu and div, and for their immediate forms.
+ *
+ *  The MC88100 only divides positive numbers: a negative operand of div causes
+ *  an integer divide exception, and software has to do the division. (User's
+ *  Manual, 2nd ed., 6.8.3.)
+ *
+ *  On the MC88110, the only quotient which doesn't fit in 32 bits, that of the
+ *  lowest number and -1, causes an integer overflow exception. (User's Manual,
+ *  page 10-15.) The host must not do that division: it could crash.
+ */
+static void m88k_divu(struct cpu *cpu, struct m88k_instr_call *ic, uint32_t s2)
+{
+	uint32_t s1 = reg(ic->arg[1]);
+
+	if (s2 == 0)
+		m88k_divide_exception(cpu, ic, s1, s2);
+	else
+		reg(ic->arg[0]) = s1 / s2;
+}
+
+static void m88k_div(struct cpu *cpu, struct m88k_instr_call *ic, uint32_t s2)
+{
+	uint32_t s1 = reg(ic->arg[1]);
+
+	if (s2 == 0 || (((s1 | s2) & 0x80000000) &&
+	    cpu->cd.m88k.cpu_type.type == 88100))
+		m88k_divide_exception(cpu, ic, s1, s2);
+	else if (s1 == 0x80000000 && s2 == 0xffffffff) {
+		SYNCH_PC;
+		m88k_exception(cpu, M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+	} else
+		reg(ic->arg[0]) = (int32_t) s1 / (int32_t) s2;
+}
+
+
+/*
  *  or_r0_imm0: d = 0		(optimized case when s1 = r0, imm = 0)
  *  or_r0_imm:  d = imm		(optimized case when s1 = r0)
  *  or_imm:     d = s1 | imm
@@ -609,38 +697,18 @@ X(inc_reg)	{ reg(ic->arg[0]) ++; }
 X(dec_reg)	{ reg(ic->arg[0]) --; }
 X(mulu_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		reg(ic->arg[0]) = reg(ic->arg[1]) * ic->arg[2];
 }
 X(divu_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (ic->arg[2] == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else
-		reg(ic->arg[0]) = (uint32_t) reg(ic->arg[1]) / (uint32_t) ic->arg[2];
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_divu(cpu, ic, ic->arg[2]);
 }
 X(div_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (ic->arg[2] == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else {
-		int32_t res = (int32_t) reg(ic->arg[1]) / (int32_t) ic->arg[2];
-		reg(ic->arg[0]) = res;
-	}
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_div(cpu, ic, ic->arg[2]);
 }
 X(sub_imm)
 {
@@ -719,44 +787,23 @@ X(add)
 }
 X(mul)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		reg(ic->arg[0]) = reg(ic->arg[1]) * reg(ic->arg[2]);
 }
 X(divu)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (reg(ic->arg[2]) == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else
-		reg(ic->arg[0]) = (uint32_t) reg(ic->arg[1]) / (uint32_t) reg(ic->arg[2]);
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_divu(cpu, ic, reg(ic->arg[2]));
 }
 X(div)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (reg(ic->arg[2]) == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else {
-		int32_t res = (int32_t) reg(ic->arg[1]) / (int32_t) reg(ic->arg[2]);
-		reg(ic->arg[0]) = res;
-	}
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_div(cpu, ic, reg(ic->arg[2]));
 }
 
 /*
- *  The following are MC88110 instructions. Unlike on the MC88100, integer
- *  multiplication and division don't need SFU1 (the FPU) to be enabled there.
- *  (MC88110 User's Manual, pages 10-16, 10-58, and 10-59.)
+ *  The following are MC88110 instructions. (MC88110 User's Manual, pages 10-16,
+ *  10-58, and 10-59.) They don't need SFU1; see m88k_muldiv_disabled().
  *
  *  The first register of a pair has the high word. For the pair r0:r1, only r1
  *  is written, since r0 always contains zero.
@@ -2064,7 +2111,7 @@ X(to_be_translated)
 	uint32_t addr, low_pc, iword;
 	unsigned char *page;
 	unsigned char ib[4];
-	uint32_t op26, op10, d, s1, s2, cr6, imm16;
+	uint32_t op26, op10, op8, d, s1, s2, cr6, imm16;
 	int32_t d16, d26; //, simm16;
 	int offset, shift;
 	int in_crosspage_delayslot = 0;
@@ -2510,6 +2557,15 @@ X(to_be_translated)
 		break;
 
 	case 0x3d:
+		op8 = (iword >> 8) & 0xff;
+
+		/*  The MC88100 doesn't decode bits 9 and 8 of divu, mul, div,
+		    and cmp (0x68, 0x6c, 0x78, and 0x7c). (User's Manual, 2nd
+		    ed., table 3-9.) On the MC88110, some of those are other
+		    instructions.  */
+		if (cpu->cd.m88k.cpu_type.type == 88100 && (op8 & 0xe8) == 0x68)
+			op8 &= 0xfc;
+
 		if ((iword & 0xf000) <= 0x3fff ) {
 			/*  Load, Store, xmem, and lda:  */
 			int op = 0, opsize, user = 0, wt = 0;
@@ -2614,7 +2670,7 @@ X(to_be_translated)
 				ic->f = instr(xmem_slow);
 				ic->arg[0] = iword;
 			}
-		} else switch ((iword >> 8) & 0xff) {
+		} else switch (op8) {
 		case 0x40:	/*  and    */
 		case 0x44:	/*  and.c  */
 		case 0x50:	/*  xor    */
@@ -2651,7 +2707,7 @@ X(to_be_translated)
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
 
-			switch ((iword >> 8) & 0xff) {
+			switch (op8) {
 			case 0x40: ic->f = instr(and);   break;
 			case 0x44: ic->f = instr(and_c); break;
 			case 0x50: ic->f = instr(xor);   break;
@@ -2702,7 +2758,7 @@ X(to_be_translated)
 			 *  register.
 			 */
 			if (d == M88K_ZERO_REG) {
-				int opc = (iword >> 8) & 0xff;
+				int opc = op8;
 				if (opc != 0x61 /* addu.co */ && opc != 0x63 /* addu.cio */ &&
 				    opc != 0x65 /* subu.co */ && opc != 0x67 /* subu.cio */ &&
 				    opc != 0x71 /*  add.co */ && opc != 0x73 /*  add.cio */ &&
@@ -2724,21 +2780,7 @@ X(to_be_translated)
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
 
-			/*  The MC88100 doesn't decode bits 9 and 8 of divu and
-			    mul, so there, these are just divu and mul. (MC88100
-			    User's Manual, 2nd ed., table 3-9.)  */
-			if (cpu->cd.m88k.cpu_type.type == 88100) {
-				if (((iword >> 8) & 0xff) == 0x69)
-					ic->f = instr(divu);
-				else
-					ic->f = instr(mul);
-				if (d == M88K_ZERO_REG)
-					ic->arg[0] = (size_t)
-					    &cpu->cd.m88k.zero_scratch;
-				break;
-			}
-
-			switch ((iword >> 8) & 0xff) {
+			switch (op8) {
 			case 0x69: ic->f = instr(divu_d); break;
 			case 0x6d: ic->f = instr(mulu_d); break;
 			case 0x6e: ic->f = instr(muls); break;

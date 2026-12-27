@@ -1,7 +1,7 @@
 /*
- *  Unit test of the M88K integer instructions mulu.d, muls, and divu.d
- *  (src/cpus/cpu_m88k_instr.c), which the MC88110 has. The MC88100 executes them
- *  as mul and divu.
+ *  Unit test of the M88K integer multiply and divide instructions and their
+ *  exceptions (src/cpus/cpu_m88k_instr.c). mulu.d, muls, and divu.d are MC88110
+ *  instructions; the MC88100 executes them as mul and divu.
  *
  *  The page and section numbers are those of the MC88110 Second Generation RISC
  *  Microprocessor User's Manual (1991) and, where noted, of the MC88100 RISC
@@ -9,6 +9,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -36,6 +37,16 @@
 #define	MUL		0x6c00
 #define	MULU_D		0x6d00
 #define	MULS		0x6e00
+#define	DIV		0x7800
+#define	CMP		0x7c00
+
+/*  With b as a 16-bit immediate operand instead of register s2:  */
+#define	IMM(op)		((op) << 16)
+#define	DIVU_IMM	IMM(0x1a)
+#define	MUL_IMM		IMM(0x1b)
+#define	DIV_IMM		IMM(0x1e)
+#define	IMMWORD(d,s1,func,imm)	(((uint32_t)(func) << 10) | \
+				    ((uint32_t)(d) << 21) | ((s1) << 16) | (imm))
 
 #define	PSR		M88K_PSR_IND
 #define	SFD1		M88K_PSR_SFD1
@@ -56,7 +67,7 @@ struct test {
 	const char	*name;
 	int		d, s1, func, s2;
 	uint32_t	a[2];		/*  s1, or s1:s1+1  */
-	uint32_t	b;		/*  s2  */
+	uint32_t	b;		/*  s2, or the immediate operand  */
 	uint32_t	psr;
 	int		vector;		/*  or 0, and then:  */
 	int		n_results;	/*  registers written, from rd  */
@@ -135,6 +146,46 @@ static const struct test tests_88110[] = {
 	    0, { 0 } },
 	{ "divu.d SFD1", 6, 2, DIVU_D, 4, { 7, 0 }, 2, PSR | SFD1, 0,
 	    2, { 3, 0x80000000 } },
+
+	/*  Signed; called divs in the manual (10-15). The only overflow is the
+	    lowest number divided by -1:  */
+	{ "div", 6, 2, DIV, 4, { -43u }, 6, PSR, 0, 1, { -7u } },
+	{ "div by neg.", 6, 2, DIV, 4, { 43 }, -6u, PSR, 0, 1, { -7u } },
+	{ "div neg. by neg.", 6, 2, DIV, 4, { -43u }, -6u, PSR, 0, 1, { 7 } },
+	{ "div min by 1", 6, 2, DIV, 4, { 0x80000000 }, 1, PSR, 0,
+	    1, { 0x80000000 } },
+	{ "div -max by -1", 6, 2, DIV, 4, { 0x80000001 }, -1u, PSR, 0,
+	    1, { 0x7fffffff } },
+	{ "div min by -1", 6, 2, DIV, 4, { 0x80000000 }, -1u, PSR, OVERFLOW,
+	    0, { 0 } },
+	{ "div r0 min by -1", 0, 2, DIV, 4, { 0x80000000 }, -1u, PSR, OVERFLOW,
+	    0, { 0 } },
+	{ "div by 0", 6, 2, DIV, 4, { 0x80000000 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "div imm", 6, 2, DIV_IMM, 0, { -43u }, 6, PSR, 0, 1, { -7u } },
+	{ "div imm min", 6, 2, DIV_IMM, 0, { 0x80000000 }, 0xffff, PSR, 0,
+	    1, { -32768u } },
+	{ "div imm by 0", 6, 2, DIV_IMM, 0, { 7 }, 0, PSR, DIVIDE, 0, { 0 } },
+
+	/*  Unlike on the MC88100, SFU1 isn't needed (10-15, 10-16, 10-59):  */
+	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, 0, 1, { 12 } },
+	{ "mul imm SFD1", 6, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, 0,
+	    1, { 12 } },
+	{ "divu SFD1", 6, 2, DIVU, 4, { -1u }, 2, PSR | SFD1, 0,
+	    1, { 0x7fffffff } },
+	{ "divu by 0 SFD1", 6, 2, DIVU, 4, { 7 }, 0, PSR | SFD1, DIVIDE,
+	    0, { 0 } },
+	{ "divu imm SFD1", 6, 2, DIVU_IMM, 0, { -1u }, 2, PSR | SFD1, 0,
+	    1, { 0x7fffffff } },
+	{ "div SFD1", 6, 2, DIV, 4, { -7u }, 2, PSR | SFD1, 0, 1, { -3u } },
+	{ "div imm SFD1", 6, 2, DIV_IMM, 0, { -7u }, 2, PSR | SFD1, 0,
+	    1, { -3u } },
+
+	/*  Unlike on the MC88100, these bits are decoded (10-14 to 10-16,
+	    10-58, 10-59):  */
+	{ "divu 0x6a", 6, 2, 0x6a00, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "mul 0x6f", 6, 2, 0x6f00, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "div 0x79", 6, 2, 0x7900, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "cmp 0x7d", 6, 2, 0x7d00, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
 };
 
 static const struct test tests_88100[] = {
@@ -159,6 +210,59 @@ static const struct test tests_88100[] = {
 	{ "divu.d by 0", 6, 2, DIVU_D, 4, { 7, 1 }, 0, PSR, DIVIDE, 0, { 0 } },
 	{ "divu.d SFD1", 6, 2, DIVU_D, 4, { 7, 1 }, 2, PSR | SFD1, SFU1,
 	    0, { 0 } },
+
+	/*  The same for the others:  */
+	{ "divu 0x6a", 6, 2, 0x6a00, 4, { -1u }, 2, PSR, 0,
+	    1, { 0x7fffffff } },
+	{ "divu 0x6b", 7, 2, 0x6b00, 4, { -1u }, 2, PSR, 0,
+	    1, { 0x7fffffff } },
+	{ "divu 0x6b by 0", 6, 2, 0x6b00, 4, { 7 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "mul 0x6f", 6, 2, 0x6f00, 4, { 3 }, 4, PSR, 0, 1, { 12 } },
+	{ "div 0x79", 6, 2, 0x7900, 4, { 7 }, 2, PSR, 0, 1, { 3 } },
+	{ "div 0x7a", 6, 2, 0x7a00, 4, { 7 }, 2, PSR, 0, 1, { 3 } },
+	{ "div 0x7b", 6, 2, 0x7b00, 4, { 7 }, 2, PSR, 0, 1, { 3 } },
+	{ "div 0x7b r0 by 0", 0, 2, 0x7b00, 4, { 7 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "cmp", 6, 2, CMP, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7d", 6, 2, 0x7d00, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7e", 6, 2, 0x7e00, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7f", 6, 2, 0x7f00, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7f r0", 0, 2, 0x7f00, 4, { 7 }, 2, PSR, 0, 0, { 0 } },
+
+	/*  A negative operand of div causes an integer divide exception, so
+	    there is no overflow (MC88100 manual, 6.8.3 and page 3-42). The
+	    immediate operand is never negative.  */
+	{ "div", 6, 2, DIV, 4, { 0x7fffffff }, 2, PSR, 0, 1, { 0x3fffffff } },
+	{ "div max", 6, 2, DIV, 4, { 7 }, 0x7fffffff, PSR, 0, 1, { 0 } },
+	{ "div min by -1", 6, 2, DIV, 4, { 0x80000000 }, -1u, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "div neg.", 6, 2, DIV, 4, { -42u }, 6, PSR, DIVIDE, 0, { 0 } },
+	{ "div by neg.", 6, 2, DIV, 4, { 42 }, -6u, PSR, DIVIDE, 0, { 0 } },
+	{ "div neg. by neg.", 6, 2, DIV, 4, { -42u }, -6u, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "div 0 by neg.", 6, 2, DIV, 4, { 0 }, -6u, PSR, DIVIDE, 0, { 0 } },
+	{ "div r0 neg.", 0, 2, DIV, 4, { -42u }, 6, PSR, DIVIDE, 0, { 0 } },
+	{ "div by 0", 31, 2, DIV, 4, { 42 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "div imm", 6, 2, DIV_IMM, 0, { 0x7fffffff }, 0xffff, PSR, 0,
+	    1, { 0x8000 } },
+	{ "div imm neg.", 6, 2, DIV_IMM, 0, { -42u }, 6, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "div imm by 0", 6, 2, DIV_IMM, 0, { 42 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "divu neg.", 6, 2, DIVU, 4, { -1u }, -1u, PSR, 0, 1, { 1 } },
+	{ "divu by 0", 6, 2, DIVU, 4, { -1u }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "divu imm by 0", 6, 2, DIVU_IMM, 0, { 42 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+
+	/*  If SFU1 is disabled, that exception comes first (6.8.4.1):  */
+	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "mul imm SFD1", 6, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "divu SFD1", 6, 2, DIVU, 4, { 7 }, 2, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "divu imm SFD1", 6, 2, DIVU_IMM, 0, { 7 }, 2, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "div SFD1", 6, 2, DIV, 4, { -7u }, 0, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "div imm SFD1", 6, 2, DIV_IMM, 0, { -7u }, 0, PSR | SFD1, SFU1,
+	    0, { 0 } },
 };
 
 #define	N(tests)	(sizeof(tests) / sizeof(tests[0]))
@@ -177,6 +281,7 @@ static void put(uint32_t addr, uint32_t iword)
 static void run_test(const struct test *t)
 {
 	uint32_t *r = cpu->cd.m88k.r, *cr = cpu->cd.m88k.cr;
+	uint32_t *fcr = cpu->cd.m88k.fcr;
 	uint32_t expected[N_M88K_REGS];
 	int i, failed = unit_n_failed;
 
@@ -194,7 +299,10 @@ static void run_test(const struct test *t)
 
 	cr[M88K_CR_PSR] = t->psr;
 	cr[M88K_CR_VBR] = VBR;
-	put(CODE, REG(t->d, t->s1, t->func, t->s2));
+	cr[M88K_CR_SXIP] = cr[M88K_CR_SNIP] = cr[M88K_CR_SFIP] = 0;
+	memset(fcr, 0, 9 * sizeof(fcr[0]));
+	put(CODE, t->func > 0xffff ? IMMWORD(t->d, t->s1, t->func, t->b) :
+	    REG(t->d, t->s1, t->func, t->s2));
 	put(CODE + 4, BR_SELF);
 	cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
 	cpu->pc = CODE;
@@ -205,6 +313,16 @@ static void run_test(const struct test *t)
 		CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * t->vector);
 		CHECK_EQ(cr[M88K_CR_EPSR], t->psr);
 		CHECK_EQ(cr[M88K_CR_SXIP] & ~3, CODE);
+		CHECK_EQ(cr[M88K_CR_SNIP] & ~3, CODE + 4);
+		CHECK_EQ(cr[M88K_CR_SFIP] & ~3, CODE + 8);
+
+		/*  FPLS1, FPLS2, and FPPT have the operands and the number of
+		    the destination register (MC88100 manual, 6.8.3):  */
+		if (t->vector == DIVIDE && cpu->cd.m88k.cpu_type.type == 88100) {
+			CHECK_EQ(fcr[2], t->a[0]);
+			CHECK_EQ(fcr[4], t->b);
+			CHECK_EQ(fcr[5] & 31, t->d);
+		}
 	} else {
 		CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
 		CHECK_EQ(cr[M88K_CR_PSR], t->psr);
@@ -251,11 +369,31 @@ static void test_cpu(const char *cpu_name, const struct test *tests, size_t n)
 }
 
 
-int main(void)
+/*
+ *  Only one machine can be set up in a process (without a configuration file).
+ *  The emulator may also crash, so each CPU is tested in a process of its own.
+ */
+static void test_cpu_in_child(const char *cpu_name, const struct test *tests,
+	size_t n)
 {
 	pid_t pid;
 	int status = 0;
 
+	fflush(stdout);
+	pid = fork();
+	if (pid == 0) {
+		test_cpu(cpu_name, tests, n);
+		exit(unit_result());
+	}
+
+	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid);
+	CHECK_EQ(WIFSIGNALED(status) ? WTERMSIG(status) : 0, 0);
+	CHECK_EQ(WIFEXITED(status) ? WEXITSTATUS(status) : 0, 0);
+}
+
+
+int main(void)
+{
 	debugmsg_init();
 	global_settings = settings_new();
 	debugmsg_set_verbosity_level(SUBSYS_ALL, VERBOSITY_ERROR);
@@ -265,17 +403,8 @@ int main(void)
 	machine_init();
 	timer_init();
 
-	/*  Only one machine can be set up in a process (without a
-	    configuration file), so test the first CPU in another one:  */
-	fflush(stdout);
-	pid = fork();
-	if (pid == 0) {
-		test_cpu("88110", tests_88110, N(tests_88110));
-		return unit_result();
-	}
-	CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && status == 0);
-
-	test_cpu("88100", tests_88100, N(tests_88100));
+	test_cpu_in_child("88110", tests_88110, N(tests_88110));
+	test_cpu_in_child("88100", tests_88100, N(tests_88100));
 
 	return unit_result();
 }

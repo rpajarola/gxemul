@@ -962,7 +962,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 	uint32_t iw;
 	const char *symbol, *mnem = NULL;
 	uint64_t offset;
-	uint32_t op26, op10, op11, d, s1, s2, w5, cr6, imm16;
+	uint32_t op26, op10, op11, op8, d, s1, s2, w5, cr6, imm16;
 	int32_t d16, d26;
 
 	if (running)
@@ -1402,6 +1402,13 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 		break;
 
 	case 0x3d:
+		op8 = (iw >> 8) & 0xff;
+
+		/*  The MC88100 doesn't decode bits 9 and 8 of these (see
+		    cpu_m88k_instr.c):  */
+		if (cpu->cd.m88k.cpu_type.type == 88100 && (op8 & 0xe8) == 0x68)
+			op8 &= 0xfc;
+
 		if ((iw & 0xf000) <= 0x3fff) {
 			int scale = 0;
 
@@ -1456,7 +1463,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 			}
 
 			printf("\n");
-		} else switch ((iw >> 8) & 0xff) {
+		} else switch (op8) {
 		case 0x40:	/*  and  */
 		case 0x44:	/*  and.c  */
 		case 0x50:	/*  xor  */
@@ -1493,7 +1500,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 		case 0xa0:	/*  mak  */
 		case 0xa8:	/*  rot  */
 			/*  Three-register opcodes:  */
-			switch ((iw >> 8) & 0xff) {
+			switch (op8) {
 			case 0x40: mnem = "and"; break;
 			case 0x44: mnem = "and.c"; break;
 			case 0x50: mnem = "xor"; break;
@@ -1531,12 +1538,12 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 			case 0xa8: mnem = "rot"; break;
 			}
 
-			if (((iw >> 8) & 0xff) == 0x58 && d == M88K_ZERO_REG)
+			if (op8 == 0x58 && d == M88K_ZERO_REG)
 				printf("nop");
 
-			if (((iw >> 8) & 0xff) != 0x58 || d != M88K_ZERO_REG) {
+			if (op8 != 0x58 || d != M88K_ZERO_REG) {
 				/*  (Not divu.d and mulu.d, which write r1.)  */
-				if (d == M88K_ZERO_REG && (iw & 0xf900) != 0x6900)
+				if (d == M88K_ZERO_REG && (op8 & 0xf9) != 0x69)
 					printf("\t\t; weird nop encoding: ");
 				printf("%s\tr%i,r%i,r%i", mnem, d, s1, s2);
 			}
