@@ -152,6 +152,34 @@ static uint32_t sfb_reg_bits(int r)
 
 
 /*
+ *  sfb_reg_read():
+ *
+ *  Returns what a read of a register gives.  The foreground, background,
+ *  pixel mask, boolean operation, Bresenham 1 and 2, and deep registers
+ *  read back inverted:  the register tests of the HX option ROM and of the
+ *  DEC 3000 console ("t cxt reg") write 1 to the foreground register and
+ *  expect 0xfffffffe, and so on for these registers, while the copy
+ *  buffer, plane mask, mode, pixel shift and video registers read back
+ *  as written.
+ */
+static uint32_t sfb_reg_read(struct sfb_data *d, int r)
+{
+	switch (r) {
+	case R(SFB_FOREGROUND):
+	case R(SFB_BACKGROUND):
+	case R(SFB_PIXELMASK):
+	case R(SFB_BOOL_OP):
+	case R(SFB_BRESENHAM1):
+	case R(SFB_BRESENHAM2):
+	case R(SFB_DEEP):
+		return ~d->reg[r] & sfb_reg_bits(r);
+	}
+
+	return d->reg[r];
+}
+
+
+/*
  *  sfb_redraw():
  *
  *  Marks the part of the screen that shows the VRAM from offset low to
@@ -560,7 +588,7 @@ DEVICE_ACCESS(sfb)
 			odata = p[0] | (p[1] << 8) | (p[2] << 16) |
 			    ((uint32_t) p[3] << 24);
 	} else if (writeflag == MEM_READ) {
-		odata = d->reg[r];
+		odata = sfb_reg_read(d, r);
 	} else {
 		uint32_t old = d->reg[r];
 
