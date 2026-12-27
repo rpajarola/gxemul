@@ -1,0 +1,256 @@
+/*
+ *  Unit test of the Jensen's interrupt acknowledge register (jensen_inta in
+ *  src/devices/dev_jensen.c), mostly of spurious interrupts: ones whose
+ *  request is gone when the CPU acknowledges it.
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "console.h"
+#include "cpu.h"
+#include "device.h"
+#include "devices.h"
+#include "emul.h"
+#include "interrupt.h"
+#include "machine.h"
+#include "memory.h"
+#include "misc.h"
+#include "settings.h"
+#include "timer.h"
+
+#include "unit.h"
+
+#define	INTA		0x100000000ULL
+#define	PORTBASE	0x10000000000ULL
+
+#define	PIC1		0x20
+#define	PIC2		0xa0
+
+/*  The vectors, as the firmware sets them:  */
+#define	BASE1		0x08
+#define	BASE2		0x10
+
+#define	EOI		0x20
+#define	READ_ISR	0x0b
+
+extern struct settings *global_settings;
+
+static struct cpu *cpu;
+static int irq_h1;		/*  the PICs' interrupt line to the CPU  */
+static struct interrupt isa_irq[16];
+
+
+static void cpu_irq_assert(struct interrupt *interrupt)
+{
+	if (interrupt->line == 1)
+		irq_h1 = 1;
+}
+
+static void cpu_irq_deassert(struct interrupt *interrupt)
+{
+	if (interrupt->line == 1)
+		irq_h1 = 0;
+}
+
+
+static void outb(int port, uint8_t b)
+{
+	memory_device_dispatch(cpu, cpu->mem, PORTBASE + port, &b, 1,
+	    MEM_WRITE);
+}
+
+static uint8_t inb(int port)
+{
+	uint8_t b = 0;
+
+	memory_device_dispatch(cpu, cpu->mem, PORTBASE + port, &b, 1,
+	    MEM_READ);
+	return b;
+}
+
+static uint8_t read_isr(int pic)
+{
+	outb(pic, READ_ISR);
+	return inb(pic);
+}
+
+
+/*  Both INTA cycles. The first one has no data.  */
+static uint8_t inta(void)
+{
+	uint8_t b = 0;
+
+	memory_device_dispatch(cpu, cpu->mem, INTA, &b, 1, MEM_READ);
+	CHECK_EQ(b, 0xff);
+	memory_device_dispatch(cpu, cpu->mem, INTA, &b, 1, MEM_READ);
+	return b;
+}
+
+
+static void pic_init(int pic, int base, int icw3)
+{
+	outb(pic, 0x11);
+	outb(pic + 1, base);
+	outb(pic + 1, icw3);
+	outb(pic + 1, 0x01);
+	outb(pic + 1, 0x00);
+}
+
+
+/*  Interrupts whose request is still there:  */
+static void test_normal(void)
+{
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(irq_h1, 1);
+	CHECK_EQ(inta(), BASE1 + 5);
+	CHECK_EQ(read_isr(PIC1), 0x20);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0);
+
+	/*  Real interrupts at the inputs that spurious ones use:  */
+	INTERRUPT_ASSERT(isa_irq[7]);
+	CHECK_EQ(inta(), BASE1 + 7);
+	CHECK_EQ(read_isr(PIC1), 0x80);
+	INTERRUPT_DEASSERT(isa_irq[7]);
+	outb(PIC1, EOI);
+
+	INTERRUPT_ASSERT(isa_irq[15]);
+	CHECK_EQ(inta(), BASE2 + 7);
+	CHECK_EQ(read_isr(PIC1), 0x04);
+	CHECK_EQ(read_isr(PIC2), 0x80);
+	INTERRUPT_DEASSERT(isa_irq[15]);
+	outb(PIC2, EOI);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+	CHECK_EQ(irq_h1, 0);
+}
+
+
+/*  No request at all: IR7 of the first PIC, but not in service.  */
+static void test_spurious_first(void)
+{
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(irq_h1, 1);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	CHECK_EQ(irq_h1, 0);
+	CHECK_EQ(inta(), BASE1 + 7);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+
+	/*  The same with one of the second PIC's:  */
+	INTERRUPT_ASSERT(isa_irq[12]);
+	INTERRUPT_DEASSERT(isa_irq[12]);
+	CHECK_EQ(inta(), BASE1 + 7);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+
+	/*  A masked request doesn't count:  */
+	outb(PIC1 + 1, 0x20);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(irq_h1, 0);
+	CHECK_EQ(inta(), BASE1 + 7);
+	CHECK_EQ(read_isr(PIC1), 0);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	outb(PIC1 + 1, 0x00);
+}
+
+
+/*
+ *  The first PIC still has a request from the second one, which has none left:
+ *  IR7 of the second PIC. That isn't in service, but the first PIC's IR2 is.
+ */
+static void test_spurious_second(void)
+{
+	/*  IRQ 11 waits while IRQ 10 is handled. The second PIC's EOI
+	    requests an interrupt for it, which the first PIC remembers until
+	    its own EOI, but then IRQ 11 is already gone:  */
+	INTERRUPT_ASSERT(isa_irq[10]);
+	CHECK_EQ(inta(), BASE2 + 2);
+	INTERRUPT_ASSERT(isa_irq[11]);
+	outb(PIC2, EOI);
+	INTERRUPT_DEASSERT(isa_irq[10]);
+	INTERRUPT_DEASSERT(isa_irq[11]);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+	CHECK_EQ(irq_h1, 1);
+
+	CHECK_EQ(inta(), BASE2 + 7);
+	CHECK_EQ(read_isr(PIC1), 0x04);
+	CHECK_EQ(read_isr(PIC2), 0);
+
+	/*  So the handler sends an EOI only to the first PIC:  */
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+	CHECK_EQ(irq_h1, 0);
+}
+
+
+int main(void)
+{
+	static char program[] = "test/FileLoader_A.OUT_M88K";
+	static char type[] = "barem88k";
+	static char cpu_irq[] = "test";
+	char *files[1] = { program };
+	char name[300];
+	struct machine *m;
+	struct emul *emul;
+	struct interrupt templ;
+	int i;
+
+	debugmsg_init();
+	global_settings = settings_new();
+	debugmsg_set_verbosity_level(SUBSYS_ALL, VERBOSITY_ERROR);
+	console_init();
+	cpu_init();
+	device_init();
+	machine_init();
+	timer_init();
+	emul = emul_new(NULL);
+	m = emul_add_machine(emul, NULL);
+
+	/*  Any machine will do, and a real Jensen needs its firmware. The
+	    loaded program isn't used.  */
+	if (!machine_name_to_type(type, NULL, &m->machine_type,
+	    &m->machine_subtype)) {
+		CHECK(!"machine type not found");
+		return unit_result();
+	}
+	m->cpu_name = strdup("88100");
+	if (!emul_machine_setup(m, 1, files, 0, NULL)) {
+		CHECK(!"machine setup failed");
+		return unit_result();
+	}
+	cpu = m->cpus[0];
+
+	for (i = 0; i < 6; i++) {
+		snprintf(name, sizeof(name), "%s.%i", cpu_irq, i);
+		memset(&templ, 0, sizeof(templ));
+		templ.line = i;
+		templ.name = name;
+		templ.interrupt_assert = cpu_irq_assert;
+		templ.interrupt_deassert = cpu_irq_deassert;
+		interrupt_handler_register(&templ);
+	}
+	m->machine_type = MACHINE_JENSEN;	/*  for the clock chip  */
+	dev_jensen_init(m, m->memory, 64 << 20, cpu_irq);
+
+	for (i = 0; i < 16; i++) {
+		snprintf(name, sizeof(name), "%s.jensen.isa.%i", m->path, i);
+		INTERRUPT_CONNECT(name, isa_irq[i]);
+	}
+
+	pic_init(PIC1, BASE1, 0x04);
+	pic_init(PIC2, BASE2, 0x02);
+
+	test_normal();
+	test_spurious_first();
+	test_spurious_second();
+	test_normal();
+
+	return unit_result();
+}
