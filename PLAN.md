@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.22–X.25 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.22–X.26 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -694,7 +694,9 @@ X.25.*
   after any group:
   1. Host errors: undefined shifts in the compare instructions and `mcrf`
      (`src/cpus/cpu_ppc_instr.c`), in `lmw` and `lswi` (which also sign-extend on
-     64-bit CPUs), and in `src/devices/dev_gc.c`; `src/machines/machine_macppc.c`
+     64-bit CPUs, and `lswi` fails to zero-fill unused trailing bytes in the final
+     register: `opcode-gym` `mem.loadstore.lswi_stswi.0`), and in
+     `src/devices/dev_gc.c`; `src/machines/machine_macppc.c`
      always copies 256 bytes of the boot argument, however short it is.
   2. Memory: `lwarx` and `stwcx.` carry on after a failed access; the translation
      caches aren't invalidated when only `MSR[PR]` changes; SRR1 has no cause bits
@@ -704,8 +706,11 @@ X.25.*
   4. 64-bit CPUs in 32-bit mode: effective addresses aren't masked, and the CTR test
      uses 64 bits. They start with SF=0, but the manual's default is 1.
   5. Floating point: arithmetic sets no exception bits and clears the sticky VXSNAN;
-     single precision results aren't rounded; the rounding mode is ignored; enabled
-     exceptions don't trap; subnormals are lost.
+     single precision results (`fdivs`/`fadds`/`fsubs`/`fmuls`) aren't rounded to
+     binary32 (`opcode-gym` `fp.ieee.single.fdivs`); `fmsub`/`fmadd` double-round
+     instead of fused single-rounding (`fp.ieee.fma_all.fmsub_15`); the rounding
+     mode (`FPSCR[RN]`) is ignored (`fp.ieee.rm_arith.*`); enabled exceptions don't
+     trap; subnormals are lost.
   6. 603: `rfi` doesn't clear TGPR; `tlbli` and `tlbld` are fatal errors. 405:
      `MSR[CE]` is treated as TGPR, so it swaps r0 to r3; the cause of a program
      exception belongs in ESR; vectors should use EVPR. AltiVec: `MSR[VEC]` is neither
@@ -719,6 +724,24 @@ X.25.*
   passes with the normal and the sanitizer build; `opcode-gym` passes on
   `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`, also with the sanitizer build
   and `halt_on_error=1`.
+
+### X.26 — PowerPC: missing standard 32-bit PEM instructions (after X.25)
+- **Scope:** found by `opcode-gym` (`testppc -C PPC750` and `macppc -e g4`; all
+  pass on `qemu-ppc` and `lemu`). These standard 32-bit PEM instructions currently
+  drop into the debugger (`UNIMPLEMENTED`) instead of executing:
+  - `OE=1` integer overflow forms (`addo`, `subfo`, `nego`, `mullwo`, etc.,
+    updating `XER[OV]` and sticky `XER[SO]`; `opcode-gym` `int.ovf`).
+  - `crnand` (op 19, XO=225), `mcrxr` (op 31, XO=512), and `lswx`/`stswx`
+    (op 31, XO=533/661; `opcode-gym` `int.cr_strx`).
+  - Floating-point & FPSCR: `fnmadd`/`fnmsub` (op 63, XO=30/31),
+    `fmadds`/`fmsubs`/`fnmadds`/`fnmsubs` (op 59, XO=28–31), `fnabs` (op 63,
+    XO=136), `fctiw` (op 63, XO=14, honoring `FPSCR[RN]`), `mtfsfi`/`mtfsb0`/
+    `mtfsb1`/`mcrfs` (op 63, XO=134/70/38/64), and FP `Rc=1` updating `CR1` from
+    `FPSCR[0:3]` (`fadd.`/`fdiv.`; `opcode-gym` `fp.fpscr_ext`).
+- **May touch:** `src/cpus/cpu_ppc_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** unit tests cover each instruction group and fail before the fix;
+  `opcode-gym` passes 100% (`402/402` on `testppc -C PPC750`, `395/395` on
+  `macppc -e g4`); `make check` passes with normal and sanitizer builds.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
