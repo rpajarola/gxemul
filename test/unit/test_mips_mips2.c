@@ -12,6 +12,7 @@
  *  o)  ldc1 and sdc1.
  *  o)  Paired-single, 64-bit fixed-point without FR, a nonzero ft field, and
  *      COP1X instructions.
+ *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
  *  handler, ends with a branch to itself, so where the CPU is afterwards tells
@@ -1126,6 +1127,49 @@ static void test_cop1_unimplemented(void)
  *  The emulator has no machine setup for some of its CPU types. "as" says which
  *  one it is, or NULL; it is tested as a cpu_name with the same instructions.
  */
+/*
+ *  The lowest number divided by -1 overflows: the quotient is the lowest number
+ *  again, and the remainder 0 (EE Core Instruction Set Manual, p. 51; the TX79
+ *  manual has the same for its divisions).
+ */
+static void test_divide_overflow(void)
+{
+	static const uint64_t min64 = 0x8000000000000000ULL;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	uint64_t *lo = &cpu->cd.mips.lo, *hi = &cpu->cd.mips.hi;
+	uint32_t div = (RS << 21) | (5 << 16) | 0x1a, ddiv = div + 4;
+
+	gpr[RS] = sign_extend(0x80000000);
+	gpr[5] = -1;
+	*lo = *hi = OLD_WORD;
+	test_exception("div", div, CODE, 0, 0, -1);
+	CHECK_EQ(regval(*lo), regval(sign_extend(0x80000000)));
+	CHECK_EQ(regval(*hi), 0);
+
+	gpr[RS] = -7;
+	gpr[5] = 2;
+	test_exception("div", div, CODE, 0, 0, -1);
+	CHECK_EQ(regval(*lo), regval(-3));
+	CHECK_EQ(regval(*hi), regval(-1));
+
+	if (cpu->is_32bit || cpu_in(" R5900 TX7901 "))
+		return;
+
+	gpr[RS] = min64;
+	gpr[5] = -1;
+	*lo = *hi = OLD_WORD;
+	test_exception("ddiv", ddiv, CODE, 0, 0, -1);
+	CHECK_EQ(*lo, min64);
+	CHECK_EQ(*hi, 0);
+
+	gpr[RS] = min64;
+	gpr[5] = 3;
+	test_exception("ddiv", ddiv, CODE, 0, 0, -1);
+	CHECK_EQ(*lo, (uint64_t) ((int64_t) min64 / 3));
+	CHECK_EQ(*hi, (uint64_t) ((int64_t) min64 % 3));
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1167,6 +1211,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_added_instructions();
 	test_branch_likely();
 	test_unimplemented();
+	test_divide_overflow();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
 		return;
 

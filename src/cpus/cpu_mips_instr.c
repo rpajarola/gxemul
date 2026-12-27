@@ -1403,6 +1403,11 @@ X(xori) { reg(ic->arg[1]) = reg(ic->arg[0]) ^ (uint32_t)ic->arg[2]; }
 /*
  *  2-register:
  *
+ *  When the lowest number is divided by -1, the quotient is the lowest number
+ *  (the overflow isn't noticed), and the remainder is 0:  EE Core Instruction
+ *  Set Manual, p. 51.
+ *  XXX guess: other CPUs, whose manuals don't say it, do the same.
+ *
  *  arg[0] = ptr to rs
  *  arg[1] = ptr to rt
  */
@@ -1413,7 +1418,7 @@ X(div)
 	if (b == 0)
 		res = 0, rem = a;
 	else if (a == (int32_t)0x80000000U && b == -1)
-		res = 0, rem = 0;
+		res = a, rem = 0;	/*  see above  */
 	else
 		res = a / b, rem = a - b*res;
 	cpu->cd.mips.lo = (int32_t)res;
@@ -1435,12 +1440,11 @@ X(ddiv)
 	int64_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	int64_t res, rem;
 	if (b == 0)
-		res = 0;
+		res = 0, rem = a;
 	else if (a == (int64_t)0x8000000000000000ULL && b == -1)
-		res = 0;
+		res = a, rem = 0;	/*  see above  */
 	else
-		res = a / b;
-	rem = a - b*res;
+		res = a / b, rem = a - b*res;
 	cpu->cd.mips.lo = res;
 	cpu->cd.mips.hi = rem;
 }
