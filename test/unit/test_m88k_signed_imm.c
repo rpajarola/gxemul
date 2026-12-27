@@ -215,7 +215,10 @@ static void run(const struct test *t, uint32_t psr, int delayed, int again)
 		CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * res->vector);
 		CHECK_EQ(cr[M88K_CR_EPSR], psr);
 		CHECK_EQ(cr[M88K_CR_SXIP] & ~3, CODE + 4);
-		CHECK_EQ(cr[M88K_CR_SNIP] & ~3, next);
+		/*  (On the MC88110, that is ENIP, which is only written if the
+		    instruction is in a delay slot.)  */
+		if (delayed || cpu->cd.m88k.cpu_type.type == 88100)
+			CHECK_EQ(cr[M88K_CR_SNIP] & ~3, next);
 		CHECK_EQ(r[RD], OLD_RD);
 	} else {
 		CHECK_EQ((uint32_t) cpu->pc, next);

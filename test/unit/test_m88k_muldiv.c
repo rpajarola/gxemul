@@ -340,8 +340,10 @@ static void run_test(const struct test *t)
 		CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * t->vector);
 		CHECK_EQ(cr[M88K_CR_EPSR], t->psr);
 		CHECK_EQ(cr[M88K_CR_SXIP] & ~3, CODE);
-		CHECK_EQ(cr[M88K_CR_SNIP] & ~3, CODE + 4);
-		CHECK_EQ(cr[M88K_CR_SFIP] & ~3, CODE + 8);
+		if (cpu->cd.m88k.cpu_type.type == 88100) {
+			CHECK_EQ(cr[M88K_CR_SNIP] & ~3, CODE + 4);
+			CHECK_EQ(cr[M88K_CR_SFIP] & ~3, CODE + 8);
+		}
 
 		/*  FPLS1, FPLS2, and FPPT have the operands and the number of
 		    the destination register (MC88100 manual, 6.8.3):  */

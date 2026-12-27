@@ -120,6 +120,7 @@ struct m88k_cpu_type_def {
 	"CR60", "CR61", "CR62", "CR63"		/*  60 .. 63  */	}
 
 #define M88K_CR_EXIP    4
+#define M88K_EXIP_D	1		/*  in a delay slot  */
 #define M88K_CR_ENIP    5
 #define M88K_CR_SRX     16
 #define M88K_CR_ICMD    25

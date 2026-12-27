@@ -217,8 +217,10 @@ static void check_exception(uint32_t psr)
 	CHECK_EQ(cr[M88K_CR_EPSR], psr);
 	CHECK(cr[M88K_CR_PSR] & M88K_PSR_SFD1);
 	CHECK_EQ(cr[M88K_CR_SXIP] & ~3, CODE);
-	CHECK_EQ(cr[M88K_CR_SNIP] & ~3, CODE + 4);
-	CHECK_EQ(cr[M88K_CR_SFIP] & ~3, CODE + 8);
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		CHECK_EQ(cr[M88K_CR_SNIP] & ~3, CODE + 4);
+		CHECK_EQ(cr[M88K_CR_SFIP] & ~3, CODE + 8);
+	}
 }
 
 

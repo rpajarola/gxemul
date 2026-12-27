@@ -1619,60 +1619,87 @@ X(xcr)
 
 
 /*
+ *  Helper for rte: execute the instruction at nip, which is in the delay slot of a
+ *  branch, and then go on at target.
+ */
+static void m88k_rte_delayed(struct cpu *cpu, uint32_t nip, uint32_t target)
+{
+	struct m88k_instr_call *nic;
+
+	/*  (Fetching the instruction may cause an exception.)  */
+	cpu->pc = nip;
+	cpu->cd.m88k.delay_target = target;
+	cpu->delay_slot = TO_BE_DELAYED;
+	quick_pc_to_pointers(cpu);
+	if (cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT) {
+		cpu->delay_slot = NOT_DELAYED;
+		return;
+	}
+	nic = cpu->cd.m88k.next_ic;
+	nic->f(cpu, nic);
+	cpu->n_translated_instrs ++;
+	if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
+		cpu->delay_slot = NOT_DELAYED;
+		cpu->pc = target;
+		quick_pc_to_pointers(cpu);
+	} else
+		cpu->delay_slot = NOT_DELAYED;
+}
+
+
+/*
  *  rte:  Return from exception
  */
 X(rte)
 {
+	uint32_t *cr = cpu->cd.m88k.cr;
+
 	/*  If executed from user mode, then cause an exception:  */
-	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
+	if (!(cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
 		SYNCH_PC;
 		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
 		return;
 	}
 
-	m88k_stcr(cpu, cpu->cd.m88k.cr[M88K_CR_EPSR], M88K_CR_PSR, 1);
+	m88k_stcr(cpu, cr[M88K_CR_EPSR], M88K_CR_PSR, 1);
+
+	cpu->delay_slot = NOT_DELAYED;
 
 	/*
-	 *  The pipeline is reloaded from SNIP and SFIP: the instruction at
-	 *  NIP (if valid) runs first, then the one at FIP (if valid), and
+	 *  MC88110: go on with the instruction at EXIP. If that is in a delay
+	 *  slot (D), the next one is at ENIP. (User's Manual, 7.3.4.)
+	 */
+	if (cpu->cd.m88k.cpu_type.type == 88110) {
+		uint32_t exip = cr[M88K_CR_EXIP];
+
+		if (exip & M88K_EXIP_D)
+			m88k_rte_delayed(cpu, exip & ~3, cr[M88K_CR_ENIP] & ~3);
+		else {
+			cpu->pc = exip & ~3;
+			quick_pc_to_pointers(cpu);
+		}
+		return;
+	}
+
+	/*
+	 *  MC88100: The pipeline is reloaded from SNIP and SFIP: the instruction
+	 *  at NIP (if valid) runs first, then the one at FIP (if valid), and
 	 *  execution goes on after FIP. NIP and FIP are normally
 	 *  consecutive; if not, NIP is in the delay slot of a branch to FIP.
 	 *  (The E bits are not used; software clears them.)
 	 */
 	{
-		uint32_t snip = cpu->cd.m88k.cr[M88K_CR_SNIP];
-		uint32_t sfip = cpu->cd.m88k.cr[M88K_CR_SFIP];
+		uint32_t snip = cr[M88K_CR_SNIP];
+		uint32_t sfip = cr[M88K_CR_SFIP];
 		uint32_t nip = snip & M88K_NIP_ADDR, fip = sfip & M88K_FIP_ADDR;
 		bool nv = (snip & M88K_NIP_V) != 0, fv = (sfip & M88K_FIP_V) != 0;
-		struct m88k_instr_call *nic;
 
-		cpu->delay_slot = NOT_DELAYED;
-
-		if (nv && fv && fip != nip + 4) {
-			/*  (Fetching the instruction may cause an
-			    exception.)  */
-			cpu->pc = nip;
-			cpu->cd.m88k.delay_target = fip;
-			cpu->delay_slot = TO_BE_DELAYED;
+		if (nv && fv && fip != nip + 4)
+			m88k_rte_delayed(cpu, nip, fip);
+		else {
+			cpu->pc = nv ? nip : fip;
 			quick_pc_to_pointers(cpu);
-			if (cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT) {
-				cpu->delay_slot = NOT_DELAYED;
-				return;
-			}
-			nic = cpu->cd.m88k.next_ic;
-			nic->f(cpu, nic);
-			cpu->n_translated_instrs ++;
-			if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
-				cpu->delay_slot = NOT_DELAYED;
-				cpu->pc = fip;
-				quick_pc_to_pointers(cpu);
-			} else
-				cpu->delay_slot = NOT_DELAYED;
-			return;
 		}
-
-		cpu->pc = nv ? nip : fip;
-		quick_pc_to_pointers(cpu);
 	}
 }
 
