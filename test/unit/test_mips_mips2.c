@@ -19,7 +19,7 @@
  *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
  *  o)  64-bit instructions on 32-bit CPUs, and others that a CPU doesn't have.
  *  o)  pref, dins, dinsm, and dinsu.
- *  o)  mfc0, dmfc0, and cfc0 in user mode, and to $0.
+ *  o)  mfc0, dmfc0, cfc0, mtc0, and dmtc0 in user mode, and the reads to $0.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -1974,6 +1974,8 @@ static void test_cop0_usable(void)
 		{ "dmfc0 $5,count",	0x40254800, 1 },
 		{ "dmfc0 $5,config,1",	0x40258001, 1 },
 		{ "cfc0 $5,$12",	0x40456000, 0 },
+		{ "mtc0 $5,context",	0x40852000, 0 },
+		{ "dmtc0 $5,context",	0x40a52000, 1 },
 	};
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
 	uint64_t *gpr = cpu->cd.mips.gpr;
@@ -1999,12 +2001,14 @@ static void test_cop0_usable(void)
 
 		/*  User mode:  */
 		gpr[5] = OLD_WORD;
+		cop0[COP0_CONTEXT] = 0;
 		cpu->cd.mips.count_register_read_count = 0;
 		test_exception_at(name, iword, CODE, USER_CODE, bd, user | CU1,
 		    EXCEPTION_CPU);
 		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
 		    0);
 		CHECK_EQ(gpr[5], OLD_WORD);
+		CHECK_EQ(cop0[COP0_CONTEXT], 0);
 		CHECK_EQ(cpu->cd.mips.count_register_read_count, 0);
 
 		/*  User mode with CU0:  */

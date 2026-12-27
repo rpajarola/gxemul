@@ -2133,10 +2133,12 @@ X(mtc0)
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
 	uint64_t tmp = (int32_t) reg(ic->arg[0]);
 
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
 
-	/*  TODO: cause exception if necessary  */
 	coproc_register_write(cpu, cpu->cd.mips.coproc[0], rd, &tmp, 0, select);
 
 	/*
@@ -2183,9 +2185,10 @@ X(dmfc0_select0)
 X(dmtc0)
 {
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	coproc_register_write(cpu, cpu->cd.mips.coproc[0], rd,
 	    (uint64_t *)ic->arg[0], 1, select);
 }
