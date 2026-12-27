@@ -190,9 +190,16 @@ struct ppc_cpu {
 #define	PPC_FPSCR_ZX	(1 << 26)	/*  Zero divide  */
 #define	PPC_FPSCR_XX	(1 << 25)	/*  Inexact  */
 #define	PPC_FPSCR_VXNAN	(1 << 24)	/*  Invalid op.: signaling NaN  */
-/*  .. TODO  */
+#define	PPC_FPSCR_VXISI	(1 << 23)	/*  Invalid op.: inf - inf  */
+#define	PPC_FPSCR_VXIDI	(1 << 22)	/*  Invalid op.: inf / inf  */
+#define	PPC_FPSCR_VXZDZ	(1 << 21)	/*  Invalid op.: 0 / 0  */
+#define	PPC_FPSCR_VXIMZ	(1 << 20)	/*  Invalid op.: inf * 0  */
 #define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
+#define	PPC_FPSCR_VXCVI	(1 << 8)	/*  Invalid op.: integer convert  */
 #define	PPC_FPSCR_VXALL	0x01f80700	/*  All the invalid op. bits  */
+#define	PPC_FPSCR_FR	(1 << 18)	/*  Fraction rounded (up)  */
+#define	PPC_FPSCR_FI	(1 << 17)	/*  Fraction inexact  */
+#define	PPC_FPSCR_FPRF	0x0001f000	/*  Result flags: class and FPCC  */
 #define	PPC_FPSCR_FPCC	0x0000f000
 #define	PPC_FPSCR_FPCC_SHIFT	12
 #define	PPC_FPSCR_FL	(1 << 15)	/*  Less than  */
@@ -204,6 +211,7 @@ struct ppc_cpu {
 #define	PPC_FPSCR_UE	(1 << 5)	/*  Underflow enable  */
 #define	PPC_FPSCR_ZE	(1 << 4)	/*  Zero Divide enable  */
 #define	PPC_FPSCR_XE	(1 << 3)	/*  Inexact enable  */
+#define	PPC_FPSCR_RN	3		/*  Rounding mode  */
 
 /*  Exceptions:  */
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */
@@ -215,8 +223,10 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
 
 /*  SRR1 bits which tell the cause of a Program exception:  */
+#define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
 #define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */
 #define	PPC_SRR1_PRG_TRAP	(1 << 17)	/*  Trap instruction  */
+#define	PPC_SRR1_PRG_NEXT	(1 << 16)	/*  SRR0 is a later instruction  */
 
 /*  SRR1 bits which tell the cause of an ISI:  */
 #define	PPC_SRR1_ISI_NOTFOUND	(1 << 30)	/*  Translation not found  */

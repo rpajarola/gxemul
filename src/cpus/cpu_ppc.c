@@ -1892,6 +1892,7 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 
 
 #include "memory_ppc.c"
+#include "cpu_ppc_fp.c"
 
 
 #include "tmp_ppc_tail.c"

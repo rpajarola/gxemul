@@ -48,12 +48,14 @@ static void test_one(const char *name, uint32_t iword, uint64_t addr,
 {
 	uint64_t *spr = cpu->cd.ppc.spr;
 	int failed = unit_n_failed;
+	uint32_t fpscr;
 
 	put(addr, iword);
 	put(addr + 4, B_SELF);
 	put(0x700, B_SELF);
 	spr[SPR_SRR0] = spr[SPR_SRR1] = 0x5555;
 	run(addr, msr);
+	fpscr = cpu->cd.ppc.fpscr;
 
 	CHECK(cpu->running);
 	if (cause != 0) {
@@ -64,10 +66,13 @@ static void test_one(const char *name, uint32_t iword, uint64_t addr,
 		CHECK_EQ(cpu->cd.ppc.msr & (PPC_MSR_EE | PPC_MSR_PR |
 		    PPC_MSR_RI), 0);
 
-		/*  Return to the next instruction:  */
+		/*  Return to the next instruction. A handler has to clear
+		    FPSCR[FEX], or the rfi would cause an exception.  */
 		put(0x700, RFI);
 		spr[SPR_SRR0] += 4;
+		cpu->cd.ppc.fpscr = 0;
 		run(0x700, cpu->cd.ppc.msr);
+		cpu->cd.ppc.fpscr = fpscr;
 		CHECK_EQ(cpu->pc, addr + 4);
 		CHECK_EQ(cpu->cd.ppc.msr, msr);
 	} else {
@@ -699,6 +704,98 @@ static void test_return_mode(const char *name, uint32_t iword)
 }
 
 
+/*
+ *  Enabled floating-point exceptions: the Program exception is taken if FE0 or
+ *  FE1 is set (table 3-11 in the 64-bit edition, and 3.3.6). The result depends
+ *  only on the FPSCR.
+ */
+#define	SRR1_FP		0x00100000	/*  bit 11, or 43  */
+#define	SRR1_NEXT	0x00010000	/*  bit 15, or 47  */
+static void test_fp_exceptions(void)
+{
+	const uint64_t one = 0x3ff0000000000000ULL, old = 0x123456789ULL;
+	const uint64_t snan = 0x7ff0000000000001ULL;
+	const uint64_t inf = 0x7ff0000000000000ULL;
+	const struct {
+		const char	*name;
+		uint32_t	iword;
+		uint64_t	b;
+		uint32_t	fpscr;
+		int		enabled;
+		uint64_t	result;
+	} ops[] = {
+		{ "fdiv by zero",  0xfc811024, 0, 0x10, 1, old },
+		{ "fdivs by zero", 0xec811024, 0, 0x10, 1, old },
+		{ "fdiv by zero",  0xfc811024, 0, 0xe8, 0, inf },
+		{ "fadd, SNaN",	   0xfc81102a, snan, 0x80, 1, old },
+		{ "fsubs, SNaN",   0xec811028, snan, 0x78, 0, snan | 1ULL << 51 },
+		{ "fadd, inexact", 0xfc81102a, 1, 0x8, 1, one },
+		{ "fadd, inexact", 0xfc81102a, 1, 0xf0, 0, one },
+		{ "fmul, tiny",	   0xfc8100b2, 1, 0x20, 1,
+		    0x5cd0000000000000ULL },
+		{ "fmadd, SNaN",   0xfc8110ba, snan, 0x80, 1, old },
+		{ "fmsub, SNaN",   0xfc8110b8, snan, 0x80, 1, old },
+		{ "frsp, SNaN",	   0xfc801018, snan, 0x80, 1, old },
+		{ "fctiwz, inf",   0xfc80101e, inf, 0x80, 1, old },
+		{ "fcmpu, SNaN",   0xfc011000, snan, 0x80, 1, old },
+		{ "fcmpo, inf",	   0xfc011040, inf, 0x80, 0, old },
+		{ "mtfsf",	   0xfdfe158e, 0x01000080, 0, 1, old },
+	};
+	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	size_t i;
+	int failed;
+
+	for (i = 0; i < 4 * sizeof(ops) / sizeof(ops[0]); i++) {
+		const int e = i / 4;
+		uint64_t msr = sf | PPC_MSR_ME | PPC_MSR_FP |
+		    (i & 1 ? PPC_MSR_FE0 : 0) | (i & 2 ? PPC_MSR_FE1 : 0);
+
+		failed = unit_n_failed;
+		cpu->cd.ppc.fpr[1] = one;
+		cpu->cd.ppc.fpr[2] = ops[e].b;
+		cpu->cd.ppc.fpr[4] = old;
+		cpu->cd.ppc.fpscr = ops[e].fpscr;
+		test_one(ops[e].name, ops[e].iword, CODE, msr,
+		    ops[e].enabled && i & 3 ? SRR1_FP : 0);
+		CHECK_EQ(cpu->cd.ppc.fpr[4], ops[e].result);
+		CHECK_EQ(cpu->cd.ppc.fpscr >> 30 & 1, ops[e].enabled);
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s, %i\n", cpu->name, ops[e].name,
+			    (int) i & 3);
+	}
+
+	/*  If the exception was ignored, then mtmsr or rfi causes it later.
+	    SRR0 is the next instruction then (table 6-16).  */
+	for (i = 0; i < 2; i++) {
+		uint64_t msr = sf | PPC_MSR_ME | PPC_MSR_FP | PPC_MSR_FE1;
+
+		failed = unit_n_failed;
+		put(CODE, i ? RFI : 0x7c800124);	/*  mtmsr r4  */
+		put(CODE + 4, B_SELF);
+		put(0x700, B_SELF);
+		cpu->cd.ppc.gpr[4] = msr;
+		spr[SPR_SRR0] = CODE + 4;
+		spr[SPR_SRR1] = msr;
+		cpu->cd.ppc.fpscr = 0;
+		run(CODE, sf | PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, CODE + 4);
+
+		spr[SPR_SRR0] = CODE + 4;
+		spr[SPR_SRR1] = msr;
+		cpu->cd.ppc.fpscr = 0xe1000080;
+		run(CODE, sf | PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, 0x700);
+		CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+		CHECK_EQ(spr[SPR_SRR1], msr | SRR1_FP | SRR1_NEXT);
+		cpu->cd.ppc.fpscr = 0;
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s enables FP exceptions\n",
+			    cpu->name, i ? "rfi" : "mtmsr");
+	}
+}
+
+
 static void test_cpu_exceptions(const char *cpu_name)
 {
 	if (!ppc_new_cpu(cpu_name))
@@ -708,6 +805,9 @@ static void test_cpu_exceptions(const char *cpu_name)
 	test_enable_interrupts("mtmsr", 0x7c800124, 0x7ca00124);
 	if (strcmp(cpu_name, "PPC405GP") == 0)
 		test_enable_interrupts("wrteei", 0x7c008146, 0x7c000146);
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+		test_fp_exceptions();
 
 	if (cpu->is_32bit) {
 		test_relocation(0);

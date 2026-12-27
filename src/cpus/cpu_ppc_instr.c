@@ -34,7 +34,6 @@
  */
 
 
-#include "float_emul.h"
 
 /*  Opcodes which aren't in opcodes_ppc.h:  */
 #define	PPC_HI6_TWI		0x03
@@ -111,6 +110,16 @@ static void instr(program_exception)(struct cpu *cpu,
 	ppc_exception(cpu, PPC_EXCEPTION_PRG);
 	cpu->cd.ppc.spr[SPR_SRR1] |= cause;
 }
+
+
+/*  At the end of a floating-point instruction: e tells whether it should cause a
+    Program exception.  */
+#undef	FP_EXCEPTION_IF
+#define	FP_EXCEPTION_IF(e)						\
+	do {								\
+		if (e)							\
+			instr(program_exception)(cpu, ic, PPC_SRR1_PRG_FP); \
+	} while (0)
 
 
 /*
@@ -928,30 +937,6 @@ X(dcbz)
 
 
 /*
- *  Set VX and FEX in the FPSCR, which are summaries of the other exception bits,
- *  and of those which are enabled. (PowerPC Programming Environments Manual,
- *  2.1.4.)
- *
- *  TODO: The exception which FEX should cause, if MSR[FE0] or MSR[FE1] is set.
- */
-static void instr(fpscr_summary)(struct cpu *cpu)
-{
-	uint32_t f = cpu->cd.ppc.fpscr & ~(PPC_FPSCR_VX | PPC_FPSCR_FEX);
-
-	if (f & PPC_FPSCR_VXALL)
-		f |= PPC_FPSCR_VX;
-	if ((f & PPC_FPSCR_VX && f & PPC_FPSCR_VE) ||
-	    (f & PPC_FPSCR_OX && f & PPC_FPSCR_OE) ||
-	    (f & PPC_FPSCR_UX && f & PPC_FPSCR_UE) ||
-	    (f & PPC_FPSCR_ZX && f & PPC_FPSCR_ZE) ||
-	    (f & PPC_FPSCR_XX && f & PPC_FPSCR_XE))
-		f |= PPC_FPSCR_FEX;
-
-	cpu->cd.ppc.fpscr = f;
-}
-
-
-/*
  *  mtfsf:  Copy FPR into the FPSCR.
  *
  *  arg[0] = ptr to frb
@@ -964,7 +949,8 @@ X(mtfsf)
 	CHECK_FOR_FPU_EXCEPTION;
 	cpu->cd.ppc.fpscr &= ~ic->arg[1];
 	cpu->cd.ppc.fpscr |= (ic->arg[1] & (*(uint64_t *)ic->arg[0]));
-	instr(fpscr_summary)(cpu);
+	ppc_fpscr_summary(cpu);
+	FP_EXCEPTION_IF(ppc_fp_exception_enabled(cpu));
 }
 
 
@@ -1029,65 +1015,21 @@ X(fneg)
 
 
 /*
- *  Set exception bits in the FPSCR, which are sticky. FX is set only when one of
- *  them goes from 0 to 1.
- */
-static void instr(fpscr_set_exceptions)(struct cpu *cpu, uint32_t bits)
-{
-	if (bits & ~cpu->cd.ppc.fpscr)
-		bits |= PPC_FPSCR_FX;
-	cpu->cd.ppc.fpscr |= bits;
-	instr(fpscr_summary)(cpu);
-}
-
-
-/*
  *  fcmpu, fcmpo:  Floating-point Compare Unordered/Ordered
  *
  *  arg[0] = 28 - 4*bf  (bitfield shift)
  *  arg[1] = ptr to fra
  *  arg[2] = ptr to frb
- *
- *  The two differ only in which FPSCR exception bits a NaN sets. Those are
- *  sticky, so nothing is cleared here. (PowerPC Programming Environments
- *  Manual, chapter 8, and 2.1.4 about the FPSCR.)
- *
- *  TODO: The exception which an enabled invalid operation should cause.
  */
 static void instr(fcmp)(struct cpu *cpu, struct ppc_instr_call *ic,
 	int ordered)
 {
-	const uint64_t quiet_bit = 1ULL << 51;
-	uint64_t a = *(uint64_t *)ic->arg[1], b = *(uint64_t *)ic->arg[2];
-	struct ieee_float_value fra, frb;
-	int bf_shift = ic->arg[0];
-	uint32_t c, vx = 0;
+	uint32_t c;
+	int e = ppc_fp_compare(cpu, &c, *(uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[2], ordered);
 
-	ieee_interpret_float_value(a, &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(b, &frb, IEEE_FMT_D);
-	if (fra.nan || frb.nan) {
-		c = 1;
-		if ((fra.nan && !(a & quiet_bit)) ||
-		    (frb.nan && !(b & quiet_bit))) {
-			vx = PPC_FPSCR_VXNAN;
-			if (ordered && !(cpu->cd.ppc.fpscr & PPC_FPSCR_VE))
-				vx |= PPC_FPSCR_VXVC;
-		} else if (ordered)
-			vx = PPC_FPSCR_VXVC;
-	} else if (fra.f < frb.f)
-		c = 8;
-	else if (fra.f > frb.f)
-		c = 4;
-	else
-		c = 2;
-
-	cpu->cd.ppc.cr &= ~((uint32_t)0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
-
-	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
-	cpu->cd.ppc.fpscr |= c << PPC_FPSCR_FPCC_SHIFT;
-	if (vx != 0)
-		instr(fpscr_set_exceptions)(cpu, vx);
+	instr(set_cr_field)(cpu, ic->arg[0], c);
+	FP_EXCEPTION_IF(e);
 }
 X(fcmpu)
 {
@@ -1102,83 +1044,28 @@ X(fcmpo)
 
 
 /*
- *  frsp:  Floating-point Round to Single Precision
- *
- *  arg[0] = ptr to frb
- *  arg[1] = ptr to frt
- *
- *  A NaN stays the same NaN, except that it becomes quiet, and that the bits
- *  which single precision doesn't have are cleared. (PowerPC Programming
- *  Environments Manual, 64-bit edition, C.4.1.)
- *
- *  TODO: The rounding mode, FR, FI, OX, UX, XX, and the class bit of FPRF.
- */
-X(frsp)
-{
-	const uint64_t quiet_bit = 1ULL << 51;
-	uint64_t b;
-	struct ieee_float_value frb;
-	float fl;
-	int c;
-
-	CHECK_FOR_FPU_EXCEPTION;
-
-	b = *(uint64_t *)ic->arg[0];
-	ieee_interpret_float_value(b, &frb, IEEE_FMT_D);
-	if (frb.nan) {
-		c = 1;
-		if (!(b & quiet_bit)) {
-			instr(fpscr_set_exceptions)(cpu, PPC_FPSCR_VXNAN);
-			/*  If enabled, frt and FPRF aren't changed:  */
-			if (cpu->cd.ppc.fpscr & PPC_FPSCR_VE)
-				return;
-		}
-		b = (b | quiet_bit) & ~0x1fffffffULL;
-	} else {
-		fl = frb.f;
-		if (fl < 0.0)
-			c = 8;
-		else if (fl > 0.0)
-			c = 4;
-		else
-			c = 2;
-		b = ieee_store_float_value(fl, IEEE_FMT_D);
-	}
-	cpu->cd.ppc.fpscr &= ~PPC_FPSCR_FPCC;
-	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
-	(*(uint64_t *)ic->arg[1]) = b;
-}
-
-
-/*
+ *  frsp:    Floating-point Round to Single Precision
  *  fctiwz:  Floating-point Convert to Integer Word, Round to Zero
  *
  *  arg[0] = ptr to frb
  *  arg[1] = ptr to frt
  */
+X(frsp)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_round_single(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0]));
+}
 X(fctiwz)
 {
-	struct ieee_float_value frb;
-	uint32_t res = 0;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[0], &frb, IEEE_FMT_D);
-	if (!frb.nan) {
-		if (frb.f >= 2147483647.0)
-			res = 0x7fffffff;
-		else if (frb.f <= -2147483648.0)
-			res = 0x80000000;
-		else
-			res = (int32_t) frb.f;
-	}
-
-	*(uint64_t *)ic->arg[1] = (uint32_t)res;
+	FP_EXCEPTION_IF(ppc_fp_to_int32(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0]));
 }
 
 
 /*
- *  fmul:  Floating-point Multiply
+ *  fmul, fmuls:  Floating-point Multiply
  *
  *  arg[0] = ptr to frt
  *  arg[1] = ptr to fra
@@ -1186,42 +1073,20 @@ X(fctiwz)
  */
 X(fmul)
 {
-	struct ieee_float_value fra;
-	struct ieee_float_value frc;
-	double result = 0.0;
-	int c;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[2], &frc, IEEE_FMT_D);
-	result = fra.f * frc.f;
-	if (isnan(result))
-		c = 1;
-	else {
-		if (result < 0.0)
-			c = 8;
-		else if (result > 0.0)
-			c = 4;
-		else
-			c = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
-
-	(*(uint64_t *)ic->arg[0]) =
-	    ieee_store_float_value(result, IEEE_FMT_D);
+	FP_EXCEPTION_IF(ppc_fp_multiply(cpu, (uint64_t *)ic->arg[0],
+	    *(uint64_t *)ic->arg[1], *(uint64_t *)ic->arg[2], 0));
 }
 X(fmuls)
 {
-	/*  TODO  */
-	instr(fmul)(cpu, ic);
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_multiply(cpu, (uint64_t *)ic->arg[0],
+	    *(uint64_t *)ic->arg[1], *(uint64_t *)ic->arg[2], 1));
 }
 
 
 /*
- *  fmadd:  Floating-point Multiply and Add
+ *  fmadd, fmsub:  Floating-point Multiply and Add/Subtract
  *
  *  arg[0] = ptr to frt
  *  arg[1] = ptr to fra
@@ -1231,81 +1096,26 @@ X(fmadd)
 {
 	uint32_t iw = ic->arg[2];
 	int b = (iw >> 11) & 31, c = (iw >> 6) & 31;
-	struct ieee_float_value fra;
-	struct ieee_float_value frb;
-	struct ieee_float_value frc;
-	double result = 0.0;
-	int cc;
 
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(cpu->cd.ppc.fpr[b], &frb, IEEE_FMT_D);
-	ieee_interpret_float_value(cpu->cd.ppc.fpr[c], &frc, IEEE_FMT_D);
-	result = fra.f * frc.f + frb.f;
-	if (isnan(result))
-		cc = 1;
-	else {
-		if (result < 0.0)
-			cc = 8;
-		else if (result > 0.0)
-			cc = 4;
-		else
-			cc = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (cc << PPC_FPSCR_FPCC_SHIFT);
-
-	(*(uint64_t *)ic->arg[0]) =
-	    ieee_store_float_value(result, IEEE_FMT_D);
+	FP_EXCEPTION_IF(ppc_fp_multiply_add(cpu, (uint64_t *)ic->arg[0],
+	    *(uint64_t *)ic->arg[1], cpu->cd.ppc.fpr[c], cpu->cd.ppc.fpr[b],
+	    0, 0));
 }
-
-
-/*
- *  fmsub:  Floating-point Multiply and Sub
- *
- *  arg[0] = ptr to frt
- *  arg[1] = ptr to fra
- *  arg[2] = copy of the instruction word
- */
 X(fmsub)
 {
 	uint32_t iw = ic->arg[2];
 	int b = (iw >> 11) & 31, c = (iw >> 6) & 31;
-	struct ieee_float_value fra;
-	struct ieee_float_value frb;
-	struct ieee_float_value frc;
-	double result = 0.0;
-	int cc;
 
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(cpu->cd.ppc.fpr[b], &frb, IEEE_FMT_D);
-	ieee_interpret_float_value(cpu->cd.ppc.fpr[c], &frc, IEEE_FMT_D);
-	result = fra.f * frc.f - frb.f;
-	if (isnan(result))
-		cc = 1;
-	else {
-		if (result < 0.0)
-			cc = 8;
-		else if (result > 0.0)
-			cc = 4;
-		else
-			cc = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (cc << PPC_FPSCR_FPCC_SHIFT);
-
-	(*(uint64_t *)ic->arg[0]) =
-	    ieee_store_float_value(result, IEEE_FMT_D);
+	FP_EXCEPTION_IF(ppc_fp_multiply_add(cpu, (uint64_t *)ic->arg[0],
+	    *(uint64_t *)ic->arg[1], cpu->cd.ppc.fpr[c], cpu->cd.ppc.fpr[b],
+	    1, 0));
 }
 
 
 /*
- *  fadd, fsub, fdiv:  Various Floating-point operationgs
+ *  fadd[s], fsub[s], fdiv[s]:  Various Floating-point operations
  *
  *  arg[0] = ptr to fra
  *  arg[1] = ptr to frb
@@ -1313,105 +1123,39 @@ X(fmsub)
  */
 X(fadd)
 {
-	struct ieee_float_value fra;
-	struct ieee_float_value frb;
-	double result = 0.0;
-	int c;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[0], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &frb, IEEE_FMT_D);
-	result = fra.f + frb.f;
-	if (isnan(result))
-		c = 1;
-	else {
-		if (result < 0.0)
-			c = 8;
-		else if (result > 0.0)
-			c = 4;
-		else
-			c = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
-
-	(*(uint64_t *)ic->arg[2]) =
-	    ieee_store_float_value(result, IEEE_FMT_D);
+	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
+	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 0, 0));
 }
 X(fadds)
 {
-	/*  TODO  */
-	instr(fadd)(cpu, ic);
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
+	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 0, 1));
 }
 X(fsub)
 {
-	struct ieee_float_value fra;
-	struct ieee_float_value frb;
-	double result = 0.0;
-	int c;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[0], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &frb, IEEE_FMT_D);
-	result = fra.f - frb.f;
-	if (isnan(result))
-		c = 1;
-	else {
-		if (result < 0.0)
-			c = 8;
-		else if (result > 0.0)
-			c = 4;
-		else
-			c = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
-
-	(*(uint64_t *)ic->arg[2]) =
-	    ieee_store_float_value(result, IEEE_FMT_D);
+	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
+	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 1, 0));
 }
 X(fsubs)
 {
-	/*  TODO  */
-	instr(fsub)(cpu, ic);
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
+	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 1, 1));
 }
 X(fdiv)
 {
-	struct ieee_float_value fra;
-	struct ieee_float_value frb;
-	double result = 0.0;
-	int c;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[0], &fra, IEEE_FMT_D);
-	ieee_interpret_float_value(*(uint64_t *)ic->arg[1], &frb, IEEE_FMT_D);
-	result = fra.f / frb.f;
-	if (isnan(result))
-		c = 1;
-	else {
-		if (result < 0.0)
-			c = 8;
-		else if (result > 0.0)
-			c = 4;
-		else
-			c = 2;
-	}
-	/*  TODO: Signaling vs Quiet NaN  */
-	cpu->cd.ppc.fpscr &= ~(PPC_FPSCR_FPCC | PPC_FPSCR_VXNAN);
-	cpu->cd.ppc.fpscr |= (c << PPC_FPSCR_FPCC_SHIFT);
-
-	(*(uint64_t *)ic->arg[2]) =
-	    ieee_store_float_value(result, IEEE_FMT_D);
+	FP_EXCEPTION_IF(ppc_fp_divide(cpu, (uint64_t *)ic->arg[2],
+	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 0));
 }
 X(fdivs)
 {
-	/*  TODO  */
-	instr(fdiv)(cpu, ic);
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_divide(cpu, (uint64_t *)ic->arg[2],
+	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 1));
 }
 
 
@@ -1912,7 +1656,7 @@ X(mtctr) {
  */
 X(rfi)
 {
-	uint64_t tmp, mask = 0xffff;
+	uint64_t tmp, old_msr = cpu->cd.ppc.msr, mask = 0xffff;
 
 	if (!cpu->is_32bit)
 		mask |= PPC_MSR_SF;
@@ -1922,24 +1666,24 @@ X(rfi)
 	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
 	reg_access_msr(cpu, &tmp, 1, 0);
 
-	cpu->pc = cpu->cd.ppc.spr[SPR_SRR0];
-	if (!(tmp & PPC_MSR_SF))
-		cpu->pc = (uint32_t)cpu->pc;
-	quick_pc_to_pointers(cpu);
+	cpu->pc = EA(cpu->cd.ppc.spr[SPR_SRR0]) &
+	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
+	if (!ppc_fp_msr_changed(cpu, old_msr))
+		quick_pc_to_pointers(cpu);
 }
 X(rfid)
 {
-	uint64_t tmp, mask = 0x800000000000ff73ULL;
+	uint64_t tmp, old_msr = cpu->cd.ppc.msr, mask = 0x800000000000ff73ULL;
 
 	reg_access_msr(cpu, &tmp, 0, 0);
 	tmp &= ~mask;
 	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
 	reg_access_msr(cpu, &tmp, 1, 0);
 
-	cpu->pc = cpu->cd.ppc.spr[SPR_SRR0];
-	if (!(tmp & PPC_MSR_SF))
-		cpu->pc = (uint32_t)cpu->pc;
-	quick_pc_to_pointers(cpu);
+	cpu->pc = EA(cpu->cd.ppc.spr[SPR_SRR0]) &
+	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
+	if (!ppc_fp_msr_changed(cpu, old_msr))
+		quick_pc_to_pointers(cpu);
 }
 
 
@@ -1975,7 +1719,7 @@ X(mfmsr)
 X(mtmsr)
 {
 	MODE_uint_t old_pc;
-	uint64_t x = reg(ic->arg[0]);
+	uint64_t x = reg(ic->arg[0]), old_msr = cpu->cd.ppc.msr;
 
 	/*  TODO: check permission!  */
 
@@ -1996,7 +1740,7 @@ X(mtmsr)
 	 *  exception while accessing the msr), then we _decrease_ the PC by 4
 	 *  again. This is because the next ic could be an end_of_page.
 	 */
-	if ((MODE_uint_t)cpu->pc == old_pc)
+	if ((MODE_uint_t)cpu->pc == old_pc && !ppc_fp_msr_changed(cpu, old_msr))
 		cpu->pc -= 4;
 }
 
@@ -2473,12 +2217,8 @@ X(lfs)
 
 	if (old_pc == cpu->pc) {
 		/*  The load succeeded. Let's convert the value:  */
-		struct ieee_float_value val;
-		(*(uint64_t *)ic->arg[0]) &= 0xffffffff;
-		ieee_interpret_float_value(*(uint64_t *)ic->arg[0],
-		    &val, IEEE_FMT_S);
 		(*(uint64_t *)ic->arg[0]) =
-		    ieee_store_float_value(val.f, IEEE_FMT_D);
+		    ppc_fp_single_to_double(*(uint64_t *)ic->arg[0]);
 	}
 }
 X(lfsx)
@@ -2503,12 +2243,8 @@ X(lfsx)
 
 	if (old_pc == cpu->pc) {
 		/*  The load succeeded. Let's convert the value:  */
-		struct ieee_float_value val;
-		(*(uint64_t *)ic->arg[0]) &= 0xffffffff;
-		ieee_interpret_float_value(*(uint64_t *)ic->arg[0],
-		    &val, IEEE_FMT_S);
 		(*(uint64_t *)ic->arg[0]) =
-		    ieee_store_float_value(val.f, IEEE_FMT_D);
+		    ppc_fp_single_to_double(*(uint64_t *)ic->arg[0]);
 	}
 }
 X(lfd)
@@ -2538,13 +2274,11 @@ X(lfdx)
 X(stfs)
 {
 	uint64_t *old_arg0 = (uint64_t *) ic->arg[0];
-	struct ieee_float_value val;
 	uint64_t tmp_val;
 
 	CHECK_FOR_FPU_EXCEPTION;
 
-	ieee_interpret_float_value(*old_arg0, &val, IEEE_FMT_D);
-	tmp_val = ieee_store_float_value(val.f, IEEE_FMT_S);
+	tmp_val = ppc_fp_double_to_single(*old_arg0);
 
 	ic->arg[0] = (size_t)&tmp_val;
 
@@ -2561,13 +2295,11 @@ X(stfs)
 X(stfsx)
 {
 	uint64_t *old_arg0 = (uint64_t *)ic->arg[0];
-	struct ieee_float_value val;
 	uint64_t tmp_val;
 
 	CHECK_FOR_FPU_EXCEPTION;
 
-	ieee_interpret_float_value(*old_arg0, &val, IEEE_FMT_D);
-	tmp_val = ieee_store_float_value(val.f, IEEE_FMT_S);
+	tmp_val = ppc_fp_double_to_single(*old_arg0);
 
 	ic->arg[0] = (size_t)&tmp_val;
 
