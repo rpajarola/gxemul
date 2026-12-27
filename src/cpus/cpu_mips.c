@@ -1233,9 +1233,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		symbol = get_symbol_name(&cpu->machine->symbol_context,
 		    cpu->cd.mips.gpr[rs] + imm, &offset);
 
-		/*  LWC3 is PREF in the newer ISA levels:  */
-		/*  TODO: Which ISAs? IV? V? 32? 64?  */
-		if (cpu->cd.mips.cpu_type.isa_level >= 4 && hi6 == HI6_LWC3) {
+		if (hi6 == HI6_LWC3 && mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			printf("pref\t0x%x,%i(%s)",
 			    rt, imm, regnames[rs]);
 
@@ -1908,6 +1906,20 @@ int mips_has_mult_rd(const struct mips_cpu_type_def *type)
 {
 	return type->rev == MIPS_R5900 || type->rev == MIPS_TX7900 ||
 	    mips_is_tx39(type);
+}
+
+
+/*
+ *  mips_has_pref():
+ *
+ *  Returns 1 if the opcode of LWC3 is PREF:  in MIPS IV and later, and on the
+ *  R5900 and TX79 (EE Core Instruction Set Manual, p. 96 and 396; TX79 Core
+ *  Architecture User's Manual, p. A-91 and A-141).
+ */
+int mips_has_pref(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level >= 4 || type->rev == MIPS_R5900 ||
+	    type->rev == MIPS_TX7900;
 }
 
 

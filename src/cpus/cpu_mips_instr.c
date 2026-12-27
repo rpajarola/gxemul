@@ -1353,6 +1353,25 @@ X(dext)
 
 
 /*
+ *  dins:  Insert bitfield (64-bit).
+ *
+ *  arg[0] = pointer to rt
+ *  arg[1] = pointer to rs
+ *  arg[2] = (msb << 6) + lsb
+ */
+X(dins)
+{
+	int msb = ic->arg[2] >> 6, lsb = ic->arg[2] & 0x3f;
+	uint64_t rt = reg(ic->arg[0]), rs = reg(ic->arg[1]);
+
+	/*  (If lsb > msb, which is "unpredictable", rt isn't changed.)  */
+	uint64_t mask = (~(uint64_t)0 << lsb) & (~(uint64_t)0 >> (63 - msb));
+
+	reg(ic->arg[0]) = (rt & ~mask) | ((rs << lsb) & mask);
+}
+
+
+/*
  *  dsbh:  Doubleword swap bytes within half-word
  *  dshd:  Doubleword swap half-words within double-word
  *  wsbh:  Word swap bytes within half-word
@@ -5147,8 +5166,8 @@ X(to_be_translated)
 		break;
 
 	case HI6_LWC3:
-		/*  PREF (prefetch) on ISA IV and MIPS32/64:  */
-		if (cpu->cd.mips.cpu_type.isa_level >= 4) {
+		/*  PREF (prefetch) on ISA IV and MIPS32/64, and some others:  */
+		if (mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			/*  Treat as nop for now:  */
 			ic->f = instr(nop);
 		} else {
@@ -5232,6 +5251,25 @@ X(to_be_translated)
 				ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
 				ic->arg[2] = (msb << 5) + lsb;
 				ic->f = instr(ins);
+				if (rt == MIPS_GPR_ZERO)
+					ic->f = instr(nop);
+			}
+			break;
+
+		case SPECIAL3_DINS:
+		case SPECIAL3_DINSM:
+		case SPECIAL3_DINSU:
+			{
+				int msb = rd, lsb = (iword >> 6) & 0x1f;
+				if (s6 != SPECIAL3_DINS)
+					msb += 32;
+				if (s6 == SPECIAL3_DINSU)
+					lsb += 32;
+				ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
+				ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
+				ic->arg[2] = (msb << 6) + lsb;
+				ic->f = instr(dins);
+				x64 = 1;
 				if (rt == MIPS_GPR_ZERO)
 					ic->f = instr(nop);
 			}

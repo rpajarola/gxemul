@@ -18,6 +18,7 @@
  *  o)  ll, sc, lld, and scd.
  *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
  *  o)  64-bit instructions on 32-bit CPUs, and others that a CPU doesn't have.
+ *  o)  pref, dins, dinsm, and dinsu.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -1843,6 +1844,79 @@ static void test_dmfc0(void)
 }
 
 
+/*
+ *  pref: MIPS IV, and on the R5900 and TX79 (EE Core Instruction Set Manual, p.
+ *  96; TX79 Core Architecture User's Manual, p. A-91). It does nothing here, and
+ *  causes no exception for any address.
+ */
+static void test_pref(void)
+{
+	static const uint64_t addrs[] = { KSEG0 + 0x30000, KSEG0 + 0x30001,
+	    0x1234 };
+	size_t i;
+
+	if (cpu->cd.mips.cpu_type.isa_level < 4 && !cpu_in(" R5900 TX7901 "))
+		return;
+
+	for (i = 0; i < sizeof(addrs) / sizeof(addrs[0]); i++) {
+		cpu->cd.mips.gpr[RS] = addrs[i];
+		cpu->cd.mips.gpr[5] = OLD_WORD;
+		test_exceptions("pref", 0xcc850000, -1);
+		CHECK_EQ(cpu->cd.mips.gpr[5], OLD_WORD);
+	}
+}
+
+
+/*
+ *  dins, dinsm, and dinsu, for all bit fields (MIPS64 Architecture For
+ *  Programmers, vol. II, rev 2.50, p. 140 to 145).
+ */
+static void test_dins(void)
+{
+	static const uint64_t rs = 0x0123456789abcdefULL;
+	static const uint64_t rt = 0xfedcba9876543210ULL;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int msb, lsb, i;
+
+	if (level < 32)
+		return;
+
+	if (level == 32 || !is_release2()) {
+		gpr[6] = OLD_WORD;
+		test_exceptions("dinsm", 0x7c863905, EXCEPTION_RI);
+		test_exceptions("dinsu", 0x7c863906, EXCEPTION_RI);
+		test_exceptions("dins", 0x7c863907, EXCEPTION_RI);
+		CHECK_EQ(gpr[6], OLD_WORD);
+		return;
+	}
+
+	for (msb = 0; msb < 64; msb++)
+		for (lsb = 0; lsb <= msb; lsb++) {
+			/*  dins $6,$4,...  */
+			uint32_t iword = 0x7c860000 | (msb & 31) << 11 |
+			    (lsb & 31) << 6 | (msb < 32 ? 7 : lsb < 32 ? 5 : 6);
+			uint64_t expected = rt;
+
+			for (i = lsb; i <= msb; i++) {
+				expected &= ~(1ULL << i);
+				expected |= ((rs >> (i - lsb)) & 1) << i;
+			}
+
+			gpr[RS] = rs;
+			gpr[6] = rt;
+			test_exception("dins", iword, CODE, 0, 0, -1);
+			CHECK_EQ(gpr[6], expected);
+		}
+
+	/*  To $0, and lsb > msb, which is "unpredictable":  */
+	test_exception("dins", 0x7c803907, CODE, 0, 0, -1);
+	test_exception("dins", 0x7c860fc7, CODE, 0, 0, -1);
+	test_exception("dinsu", 0x7c8607c6, CODE, 0, 0, -1);
+	CHECK_EQ(gpr[0], 0);
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1890,6 +1964,8 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_mult_rd();
 	test_64bit_only();
 	test_dmfc0();
+	test_pref();
+	test_dins();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
