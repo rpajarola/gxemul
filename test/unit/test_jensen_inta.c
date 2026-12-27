@@ -359,6 +359,39 @@ static void test_priority_second(void)
 }
 
 
+/*  All requests are there at the first acknowledge, which turns off the
+    interrupt line to the CPU. Each one that has to wait gets its interrupt
+    after the EOIs, in the order of the priorities.  */
+static void test_all_waiting(int first_pic, int second_pic)
+{
+	static const int order[15] = { 0, 1, 8, 9, 10, 11, 12, 13, 14, 15,
+	    3, 4, 5, 6, 7 };
+	int i, irq;
+
+	for (i = 0; i < 15; i++)
+		INTERRUPT_ASSERT(isa_irq[order[i]]);
+
+	for (i = 0; i < 15; i++) {
+		irq = order[i];
+		CHECK_EQ(irq_h1, 1);
+		CHECK_EQ(inta(), irq < 8 ? BASE1 + irq : BASE2 + irq - 8);
+		CHECK_EQ(irq_h1, 0);
+		INTERRUPT_DEASSERT(isa_irq[irq]);
+		CHECK_EQ(irq_h1, 0);
+		if (irq < 8)
+			outb(PIC1, EOI);
+		else {
+			outb(first_pic, EOI);
+			outb(second_pic, EOI);
+		}
+	}
+
+	CHECK_EQ(irq_h1, 0);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+}
+
+
 /*  An interrupt that the firmware left in service doesn't block the ones of
     an operating system that initializes the PICs again:  */
 static void test_init(void)
@@ -449,6 +482,8 @@ int main(void)
 	test_eoi();
 	test_priority();
 	test_priority_second();
+	test_all_waiting(PIC2, PIC1);
+	test_all_waiting(PIC1, PIC2);
 	test_init();
 	test_normal();
 
