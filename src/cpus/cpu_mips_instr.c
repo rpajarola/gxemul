@@ -2715,10 +2715,10 @@ X(ll)
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 		reg(ic->arg[0]) = (int32_t) (word[0] + (word[1] << 8)
-		    + (word[2] << 16) + (word[3] << 24));
+		    + (word[2] << 16) + ((uint32_t)word[3] << 24));
 	else
 		reg(ic->arg[0]) = (int32_t) (word[3] + (word[2] << 8)
-		    + (word[1] << 16) + (word[0] << 24));
+		    + (word[1] << 16) + ((uint32_t)word[0] << 24));
 }
 X(lld)
 {
