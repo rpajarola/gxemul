@@ -164,18 +164,21 @@
 #define	  PPC_31_SRW		  536
 #define	  PPC_31_SUBFO		  552
 #define	  PPC_31_TLBSYNC	  566
+#define	  PPC_31_LFSUX		  567
 #define	  PPC_31_MFSR		  595
 #define	  PPC_31_LSWI		  597
 #define	  PPC_31_SYNC		  598
 #define	  PPC_31_LFDX		  599
 #define	  PPC_31_NEGO		  616
 #define	  PPC_31_DCLST		  630
+#define	  PPC_31_LFDUX		  631
 #define	  PPC_31_SUBFEO		  648
 #define	  PPC_31_ADDEO		  650
 #define	  PPC_31_MFSRIN		  659
 #define	  PPC_31_STSWX		  661
 #define	  PPC_31_STWBRX		  662
 #define	  PPC_31_STFSX		  663
+#define	  PPC_31_STFSUX		  695
 #define	  PPC_31_SUBFZEO	  712
 #define	  PPC_31_ADDZEO		  714
 #define	  PPC_31_STSWI		  725
@@ -183,6 +186,7 @@
 #define	  PPC_31_SUBFMEO	  744
 #define	  PPC_31_ADDMEO		  746
 #define	  PPC_31_MULLWO		  747
+#define	  PPC_31_STFDUX		  759
 #define	  PPC_31_ADDO		  778
 #define	  PPC_31_LHBRX		  790
 #define	  PPC_31_SRAW		  792
@@ -197,6 +201,7 @@
 #define	  PPC_31_DIVWUO		  971
 #define	  PPC_31_TLBLD		  978
 #define	  PPC_31_ICBI		  982
+#define	  PPC_31_STFIWX		  983
 #define	  PPC_31_EXTSW		  986
 #define	  PPC_31_DIVWO		  1003
 #define	  PPC_31_TLBLI		  1010
@@ -219,11 +224,15 @@
 #define	PPC_HI6_STMW		0x2f
 #define	PPC_HI6_LFS		0x30
 
+#define	PPC_HI6_LFSU		0x31
 #define	PPC_HI6_LFD		0x32
+#define	PPC_HI6_LFDU		0x33
 
 #define	PPC_HI6_STFS		0x34
+#define	PPC_HI6_STFSU		0x35
 
 #define	PPC_HI6_STFD		0x36
+#define	PPC_HI6_STFDU		0x37
 
 #define	PPC_HI6_LD		0x3a
 #define	PPC_HI6_59		0x3b

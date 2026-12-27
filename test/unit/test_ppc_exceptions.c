@@ -840,10 +840,39 @@ static void test_fp_unavailable(void)
 		0xfce0004c, 0xfce0008c, 0xfc80110c,	/*  mtfsb1/0, mtfsfi  */
 		0xfc840080, 0xfc011000, 0xfc011040	/*  mcrfs, fcmpu/o  */
 	};
+	/*  The first half are loads, and the second stores:  */
+	static const uint32_t loadstore[] = {
+		0xc0440000, 0xc4440000, 0x7c442c2e, 0x7c442c6e,	/*  lfs...  */
+		0xc8440000, 0xcc440000, 0x7c442cae, 0x7c442cee,	/*  lfd...  */
+		0xd0440000, 0xd4440000, 0x7c442d2e, 0x7c442d6e,	/*  stfs...  */
+		0xd8440000, 0xdc440000, 0x7c442dae, 0x7c442dee,	/*  stfd...  */
+	};
 	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
 	const int is_405 = cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
+	const int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
 	size_t i, n = sizeof(ops) / sizeof(ops[0]);
 	int j;
+
+	/*  Loads and stores change neither the register nor rA if there is an
+	    exception, which can also be a DSI:  */
+	n = sizeof(loadstore) / sizeof(loadstore[0]);
+	for (i = 0; i < n; i++) {
+		uint64_t msr = sf | PPC_MSR_ME | PPC_MSR_DR;
+
+		cpu->cd.ppc.gpr[4] = UNMAPPED;
+		cpu->cd.ppc.gpr[5] = 0x10;
+		cpu->cd.ppc.fpr[2] = 0x3ff0000000000002ULL;
+		test_exception("fp load/store", is_405 ? PPC_EXCEPTION_PRG :
+		    PPC_EXCEPTION_FPU, loadstore[i], msr,
+		    is_405 ? SRR1_ILLEGAL : 0, 0);
+		test_exception("fp load/store", is_405 ? PPC_EXCEPTION_PRG :
+		    !is_603 ? PPC_EXCEPTION_DSI : i < n / 2 ? 0x11 : 0x12,
+		    loadstore[i], msr | PPC_MSR_FP, is_405 ? SRR1_ILLEGAL : 0,
+		    0);
+		CHECK_EQ(cpu->cd.ppc.gpr[4], UNMAPPED);
+		CHECK_EQ(cpu->cd.ppc.fpr[2], 0x3ff0000000000002ULL);
+	}
+	n = sizeof(ops) / sizeof(ops[0]);
 
 	for (i = 0; i < 2 * n; i++) {
 		uint32_t iword = ops[i / 2] | (i & 1);
@@ -1385,12 +1414,13 @@ static void test_cpu(const char *cpu_name)
 	if (is_601 || is_405) {
 		test_places("stfiwx", 0x7c0007ae, SRR1_ILLEGAL);
 		test_places("fsel", 0xfc00002e, SRR1_ILLEGAL);
-	} else
-		test_unimplemented("stfiwx", 0x7c0007ae);
+	}
 
 	/*  The highest bit is set, which the disassembler must handle:  */
-	if (!is_405)
-		test_unimplemented("lfsu", 0xc4010000);
+	if (cpu->is_32bit)
+		test_places("fsqrt", 0xfc00002c, SRR1_ILLEGAL);
+	else
+		test_unimplemented("fsqrt", 0xfc00002c);
 
 	/*  Only the 405 has these:  */
 	if (!is_405) {

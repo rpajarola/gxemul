@@ -1063,6 +1063,78 @@ static void test_single_loadstore(void)
 }
 
 
+/*
+ *  Floating-point loads and stores with update: rA is set to the address, in
+ *  32-bit mode too, where a 64-bit CPU ignores its high half for the access.
+ *  (4.2.4.3 and chapter 8.) And stfiwx, which stores the low half.
+ */
+static void test_fp_update(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		load;
+		int		single;
+		int		update;
+	} ops[] = {
+		{ "lfsu",	0xc4440010, 1, 1, 1 },
+		{ "lfsux",	0x7c442c6e, 1, 1, 1 },
+		{ "lfdu",	0xcc440010, 1, 0, 1 },
+		{ "lfdux",	0x7c442cee, 1, 0, 1 },
+		{ "stfsu",	0xd4440010, 0, 1, 1 },
+		{ "stfsux",	0x7c442d6e, 0, 1, 1 },
+		{ "stfdu",	0xdc440010, 0, 0, 1 },
+		{ "stfdux",	0x7c442dee, 0, 0, 1 },
+		{ "stfiwx",	0x7c442fae, 0, 0, 0 },
+	};
+	const uint64_t old = 0xc0490fdb01234567ULL;	/*  a float  */
+	const uint64_t d = 0xc00921fb60000000ULL;	/*  the same, double  */
+	size_t i;
+
+	for (i = 0; i < 4 * sizeof(ops) / sizeof(ops[0]); i++) {
+		int o = i / 4, mode64 = !cpu->is_32bit && i & 1;
+		int failed = unit_n_failed;
+		uint64_t ra = DATA + 8 - 16, expected;
+
+		if (ops[o].iword == 0x7c442fae &&
+		    cpu->cd.ppc.cpu_type.flags & PPC_601)
+			continue;
+		if (!mode64 && !cpu->is_32bit)
+			ra |= 0x5a5a5a5a00000000ULL;
+
+		put(DATA, 0x11111111);
+		put(DATA + 4, 0x22222222);
+		put(DATA + 8, old >> 32);
+		put(DATA + 12, (uint32_t) old);
+		put(DATA + 16, 0x33333333);
+		put(CODE, ops[o].iword);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.gpr[RA] = ra;
+		cpu->cd.ppc.gpr[RB] = 16;
+		cpu->cd.ppc.fpr[2] = d | (ops[o].single ? 0 : 0x1234567);
+		cpu->cd.ppc.fpscr = 0x20003;
+		run(CODE, PPC_MSR_FP | (mode64 ? PPC_MSR_SF : 0));
+
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.gpr[RA], ops[o].update ? ra + 16 : ra);
+		CHECK_EQ(cpu->cd.ppc.gpr[RB], 16);
+		CHECK_EQ(cpu->cd.ppc.fpscr, 0x20003);
+		CHECK_EQ(cpu->cd.ppc.fpr[2], !ops[o].load ? d |
+		    (ops[o].single ? 0 : 0x1234567) : ops[o].single ? d : old);
+		expected = old;
+		if (!ops[o].load && !ops[o].single)
+			expected = ops[o].update ? d | 0x1234567 :
+			    0x6123456701234567ULL;
+		CHECK_EQ(get64(DATA + 8), expected);
+		CHECK_EQ(get64(DATA), 0x1111111122222222ULL);
+		CHECK_EQ(get64(DATA + 16) >> 32, 0x33333333);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->name, ops[o].name);
+	}
+}
+
+
 /*  The condition register instructions, on all bits of the CR:  */
 static void test_condition_register(void)
 {
@@ -2408,6 +2480,7 @@ int main(void)
 		test_fp_moves();
 		test_fpscr_moves();
 		test_single_loadstore();
+		test_fp_update();
 		test_condition_register();
 		test_compare();
 		test_all_shifts();

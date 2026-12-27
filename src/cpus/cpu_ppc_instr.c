@@ -2477,10 +2477,29 @@ X(xori) { reg(ic->arg[2]) = reg(ic->arg[0]) ^ (uint32_t)ic->arg[1]; }
 #include "tmp_ppc_loadstore.c"
 
 
+/*  The functions in tmp_ppc_loadstore.c. The index is size + 4*zero + 8*load, and
+    then + 32*update, or + 16*update for the indexed ones:  */
+#undef	LOADSTORE
+#undef	LOADSTORE_INDEXED
+#ifdef MODE32
+#define	LOADSTORE		ppc32_loadstore
+#define	LOADSTORE_INDEXED	ppc32_loadstore_indexed
+#else
+#define	LOADSTORE		ppc_loadstore
+#define	LOADSTORE_INDEXED	ppc_loadstore_indexed
+#endif
+
+
 /*
- *  lfs, stfs: Load/Store Floating-point Single precision
+ *  Load/Store Floating-point Single or Double precision:
+ *
+ *  lfs[u][x], lfd[u][x], stfs[u][x], stfd[u][x]
+ *
+ *  f does the access. If it fails, then neither the target register nor the base
+ *  register is changed.
  */
-X(lfs)
+static void instr(load_single)(struct cpu *cpu, struct ppc_instr_call *ic,
+	void (*f)(struct cpu *, struct ppc_instr_call *))
 {
 	/*  Sync. PC in case of an exception, and remember it:  */
 	uint64_t old_pc, low_pc = ((size_t)ic - (size_t)
@@ -2493,12 +2512,7 @@ X(lfs)
 	}
 
 	/*  Perform a 32-bit load:  */
-#ifdef MODE32
-	ppc32_loadstore
-#else
-	ppc_loadstore
-#endif
-	    [2 + 4 + 8](cpu, ic);
+	f(cpu, ic);
 
 	if (old_pc == cpu->pc) {
 		/*  The load succeeded. Let's convert the value:  */
@@ -2506,57 +2520,8 @@ X(lfs)
 		    ppc_fp_single_to_double(*(uint64_t *)ic->arg[0]);
 	}
 }
-X(lfsx)
-{
-	/*  Sync. PC in case of an exception, and remember it:  */
-	uint64_t old_pc, low_pc = ((size_t)ic - (size_t)
-	    cpu->cd.ppc.cur_ic_page) / sizeof(struct ppc_instr_call);
-	old_pc = cpu->pc = (cpu->pc & ~((PPC_IC_ENTRIES_PER_PAGE-1) <<
-	    PPC_INSTR_ALIGNMENT_SHIFT)) + (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
-	if (!(cpu->cd.ppc.msr & PPC_MSR_FP)) {
-		ppc_exception(cpu, PPC_EXCEPTION_FPU);
-		return;
-	}
-
-	/*  Perform a 32-bit load:  */
-#ifdef MODE32
-	ppc32_loadstore_indexed
-#else
-	ppc_loadstore_indexed
-#endif
-	    [2 + 4 + 8](cpu, ic);
-
-	if (old_pc == cpu->pc) {
-		/*  The load succeeded. Let's convert the value:  */
-		(*(uint64_t *)ic->arg[0]) =
-		    ppc_fp_single_to_double(*(uint64_t *)ic->arg[0]);
-	}
-}
-X(lfd)
-{
-	CHECK_FOR_FPU_EXCEPTION;
-
-	/*  Perform a 64-bit load:  */
-#ifdef MODE32
-	ppc32_loadstore
-#else
-	ppc_loadstore
-#endif
-	    [3 + 4 + 8](cpu, ic);
-}
-X(lfdx)
-{
-	CHECK_FOR_FPU_EXCEPTION;
-
-	/*  Perform a 64-bit load:  */
-#ifdef MODE32
-	ppc32_loadstore_indexed
-#else
-	ppc_loadstore_indexed
-#endif
-	    [3 + 4 + 8](cpu, ic);
-}
-X(stfs)
+static void instr(store_single)(struct cpu *cpu, struct ppc_instr_call *ic,
+	void (*f)(struct cpu *, struct ppc_instr_call *))
 {
 	uint64_t *old_arg0 = (uint64_t *) ic->arg[0];
 	uint64_t tmp_val;
@@ -2568,59 +2533,44 @@ X(stfs)
 	ic->arg[0] = (size_t)&tmp_val;
 
 	/*  Perform a 32-bit store:  */
-#ifdef MODE32
-	ppc32_loadstore
-#else
-	ppc_loadstore
-#endif
-	    [2 + 4](cpu, ic);
+	f(cpu, ic);
 
 	ic->arg[0] = (size_t)old_arg0;
 }
-X(stfsx)
+static void instr(loadstore_double)(struct cpu *cpu, struct ppc_instr_call *ic,
+	void (*f)(struct cpu *, struct ppc_instr_call *))
 {
-	uint64_t *old_arg0 = (uint64_t *)ic->arg[0];
-	uint64_t tmp_val;
-
 	CHECK_FOR_FPU_EXCEPTION;
-
-	tmp_val = ppc_fp_double_to_single(*old_arg0);
-
-	ic->arg[0] = (size_t)&tmp_val;
-
-	/*  Perform a 32-bit store:  */
-#ifdef MODE32
-	ppc32_loadstore_indexed
-#else
-	ppc_loadstore_indexed
-#endif
-	    [2 + 4](cpu, ic);
-
-	ic->arg[0] = (size_t)old_arg0;
+	f(cpu, ic);
 }
-X(stfd)
+X(lfs)    { instr(load_single)(cpu, ic, LOADSTORE[2 + 4 + 8]); }
+X(lfsu)   { instr(load_single)(cpu, ic, LOADSTORE[2 + 4 + 8 + 32]); }
+X(lfsx)   { instr(load_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 8]); }
+X(lfsux)  { instr(load_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 8 + 16]); }
+X(lfd)    { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 8]); }
+X(lfdu)   { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 8 + 32]); }
+X(lfdx)   { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 8]); }
+X(lfdux)  { instr(loadstore_double)(cpu, ic,
+		LOADSTORE_INDEXED[3 + 4 + 8 + 16]); }
+X(stfs)   { instr(store_single)(cpu, ic, LOADSTORE[2 + 4]); }
+X(stfsu)  { instr(store_single)(cpu, ic, LOADSTORE[2 + 4 + 32]); }
+X(stfsx)  { instr(store_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4]); }
+X(stfsux) { instr(store_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 16]); }
+X(stfd)   { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4]); }
+X(stfdu)  { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 32]); }
+X(stfdx)  { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4]); }
+X(stfdux) { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 16]); }
+
+
+/*
+ *  stfiwx:  Store Floating-point as Integer Word Indexed
+ *
+ *  This is the low half of the register, without any conversion.
+ */
+X(stfiwx)
 {
 	CHECK_FOR_FPU_EXCEPTION;
-
-	/*  Perform a 64-bit store:  */
-#ifdef MODE32
-	ppc32_loadstore
-#else
-	ppc_loadstore
-#endif
-	    [3 + 4](cpu, ic);
-}
-X(stfdx)
-{
-	CHECK_FOR_FPU_EXCEPTION;
-
-	/*  Perform a 64-bit store:  */
-#ifdef MODE32
-	ppc32_loadstore_indexed
-#else
-	ppc_loadstore_indexed
-#endif
-	    [3 + 4](cpu, ic);
+	LOADSTORE_INDEXED[2 + 4](cpu, ic);
 }
 
 
@@ -2896,12 +2846,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		case 438:	/*  ecowx  */
 			return !is_405;
 
-		/*  lfsux, lfdux, stfsux, stfdux:  */
-		case 567: case 631: case 695: case 759:
-			return has_fp;
-		case 983:	/*  stfiwx  */
-			return has_fp && !is_601;
-
 		/*  mulhdu, ldx, ldux, cntlzd, td, mulhd, mulld[o], tlbiel, lwax,
 		    lwaux, slbmte, slbie, divdu[o], divd[o], slbia, srd, srad,
 		    sradi, slbmfev, slbmfee, and (optional) mtsrd, mtsrdin  */
@@ -2936,12 +2880,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 			return is_601;
 		}
 		return 0;
-
-	case 49:		/*  lfsu  */
-	case 51:		/*  lfdu  */
-	case 53:		/*  stfsu  */
-	case 55:		/*  stfdu  */
-		return has_fp;
 
 	case PPC_HI6_59:
 		switch (xo & 31) {
@@ -3197,7 +3135,9 @@ X(to_be_translated)
 	case PPC_HI6_LWZU:
 	case PPC_HI6_LD:
 	case PPC_HI6_LFD:
+	case PPC_HI6_LFDU:
 	case PPC_HI6_LFS:
+	case PPC_HI6_LFSU:
 	case PPC_HI6_STB:
 	case PPC_HI6_STBU:
 	case PPC_HI6_STH:
@@ -3206,7 +3146,9 @@ X(to_be_translated)
 	case PPC_HI6_STWU:
 	case PPC_HI6_STD:
 	case PPC_HI6_STFD:
+	case PPC_HI6_STFDU:
 	case PPC_HI6_STFS:
+	case PPC_HI6_STFSU:
 		rs = (iword >> 21) & 31;
 		ra = (iword >> 16) & 31;
 		imm = (int16_t)iword;
@@ -3236,7 +3178,11 @@ X(to_be_translated)
 			}
 			break;
 		case PPC_HI6_LFD:  load=1; size=3; fp=1;ic->f=instr(lfd);break;
+		case PPC_HI6_LFDU: load=1; size=3; fp=1; update=1;
+				   ic->f = instr(lfdu); break;
 		case PPC_HI6_LFS:  load=1; size=2; fp=1;ic->f=instr(lfs);break;
+		case PPC_HI6_LFSU: load=1; size=2; fp=1; update=1;
+				   ic->f = instr(lfsu); break;
 		case PPC_HI6_STB:  break;
 		case PPC_HI6_STBU: update=1; break;
 		case PPC_HI6_STH:  size=1; break;
@@ -3255,7 +3201,11 @@ X(to_be_translated)
 			}
 			break;
 		case PPC_HI6_STFD: size=3; fp=1; ic->f = instr(stfd); break;
+		case PPC_HI6_STFDU:size=3; fp=1; update=1;
+				   ic->f = instr(stfdu); break;
 		case PPC_HI6_STFS: size=2; fp=1; ic->f = instr(stfs); break;
+		case PPC_HI6_STFSU:size=2; fp=1; update=1;
+				   ic->f = instr(stfsu); break;
 		}
 		if (ic->f == NULL) {
 			ic->f =
@@ -3272,6 +3222,8 @@ X(to_be_translated)
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: ra=0 && update?\n");
 			goto bad;
 		}
+		if (fp && cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+			goto unknown;
 		if (fp)
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rs]);
 		else
@@ -3881,7 +3833,9 @@ X(to_be_translated)
 		case PPC_31_LHBRX:
 		case PPC_31_LWBRX:
 		case PPC_31_LFDX:
+		case PPC_31_LFDUX:
 		case PPC_31_LFSX:
+		case PPC_31_LFSUX:
 		case PPC_31_STBX:
 		case PPC_31_STBUX:
 		case PPC_31_STHX:
@@ -3893,7 +3847,10 @@ X(to_be_translated)
 		case PPC_31_STHBRX:
 		case PPC_31_STWBRX:
 		case PPC_31_STFDX:
+		case PPC_31_STFDUX:
 		case PPC_31_STFSX:
+		case PPC_31_STFSUX:
+		case PPC_31_STFIWX:
 			if ((xo == PPC_31_STDX || xo == PPC_31_STDUX) &&
 			    cpu->cd.ppc.bits == 32)
 				goto unknown;
@@ -3925,6 +3882,10 @@ X(to_be_translated)
 					   ic->f = instr(lfdx); break;
 			case PPC_31_LFSX:  size=2; load=1; fp=1;
 					   ic->f = instr(lfsx); break;
+			case PPC_31_LFDUX: size=3; load=update=1; fp=1;
+					   ic->f = instr(lfdux); break;
+			case PPC_31_LFSUX: size=2; load=update=1; fp=1;
+					   ic->f = instr(lfsux); break;
 			case PPC_31_STBX:  break;
 			case PPC_31_STBUX: update = 1; break;
 			case PPC_31_STHX:  size=1; break;
@@ -3941,7 +3902,19 @@ X(to_be_translated)
 					   ic->f = instr(stfdx); break;
 			case PPC_31_STFSX: size=2; fp=1;
 					   ic->f = instr(stfsx); break;
+			case PPC_31_STFDUX:size=3; fp=1; update=1;
+					   ic->f = instr(stfdux); break;
+			case PPC_31_STFSUX:size=2; fp=1; update=1;
+					   ic->f = instr(stfsux); break;
+			case PPC_31_STFIWX:
+					   if (cpu->cd.ppc.cpu_type.flags &
+					       PPC_601)
+						goto unknown;
+					   size=2; fp=1;
+					   ic->f = instr(stfiwx); break;
 			}
+			if (fp && cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+				goto unknown;
 			if (fp)
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rs]);
 			else
