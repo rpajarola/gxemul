@@ -158,6 +158,7 @@ struct ppc_cpu {
 #define	PPC_MSR_HV	(1ULL << 60)	/*  Hypervisor  */
 /*  bits 59..17  are reserved  */
 #define	PPC_MSR_VEC	(1 << 25)	/*  Altivec Enable  */
+#define	PPC_MSR_POW	(1 << 18)	/*  Power Management Enable  */
 #define	PPC_MSR_TGPR	(1 << 17)	/*  Temporary gpr0..3  */
 #define	PPC_MSR_ILE	(1 << 16)	/*  Interrupt Little-Endian Mode  */
 #define	PPC_MSR_EE	(1 << 15)	/*  External Interrupt Enable  */
@@ -175,14 +176,23 @@ struct ppc_cpu {
 #define	PPC_MSR_RI	(1 << 1)	/*  Recoverable Interrupt  */
 #define	PPC_MSR_LE	(1)		/*  Little-Endian Mode  */
 
+/*  Bits which are different on the 405:  */
+#define	PPC405_MSR_AP	(1 << 25)	/*  Aux. Processor Available  */
+#define	PPC405_MSR_APE	(1 << 19)	/*  Aux. Processor Exc. Enable  */
+#define	PPC405_MSR_DE	(1 << 9)	/*  Debug Interrupts Enable  */
+
 /*  Floating-point Status:  */
 #define	PPC_FPSCR_FX	(1U << 31)	/*  Exception summary  */
 #define	PPC_FPSCR_FEX	(1 << 30)	/*  Enabled Exception summary  */
 #define	PPC_FPSCR_VX	(1 << 29)	/*  Invalid Operation summary  */
-/*  .. TODO  */
+#define	PPC_FPSCR_OX	(1 << 28)	/*  Overflow  */
+#define	PPC_FPSCR_UX	(1 << 27)	/*  Underflow  */
+#define	PPC_FPSCR_ZX	(1 << 26)	/*  Zero divide  */
+#define	PPC_FPSCR_XX	(1 << 25)	/*  Inexact  */
 #define	PPC_FPSCR_VXNAN	(1 << 24)	/*  Invalid op.: signaling NaN  */
 /*  .. TODO  */
 #define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
+#define	PPC_FPSCR_VXALL	0x01f80700	/*  All the invalid op. bits  */
 #define	PPC_FPSCR_FPCC	0x0000f000
 #define	PPC_FPSCR_FPCC_SHIFT	12
 #define	PPC_FPSCR_FL	(1 << 15)	/*  Less than  */
@@ -190,6 +200,10 @@ struct ppc_cpu {
 #define	PPC_FPSCR_FE	(1 << 13)	/*  Equal or Zero  */
 #define	PPC_FPSCR_FU	(1 << 12)	/*  Unordered or NaN  */
 #define	PPC_FPSCR_VE	(1 << 7)	/*  Invalid Operation enable  */
+#define	PPC_FPSCR_OE	(1 << 6)	/*  Overflow enable  */
+#define	PPC_FPSCR_UE	(1 << 5)	/*  Underflow enable  */
+#define	PPC_FPSCR_ZE	(1 << 4)	/*  Zero Divide enable  */
+#define	PPC_FPSCR_XE	(1 << 3)	/*  Inexact enable  */
 
 /*  Exceptions:  */
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */

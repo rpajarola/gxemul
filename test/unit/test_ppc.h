@@ -42,12 +42,16 @@ static void put(uint64_t addr, uint32_t iword)
 }
 
 
+/*  Runs until the program has reached an endless loop.  */
 static void run(uint64_t pc, uint64_t msr)
 {
+	/*  Address translation is turned on or off?  */
+	if ((cpu->cd.ppc.msr ^ msr) & (PPC_MSR_IR | PPC_MSR_DR))
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+
 	cpu->cd.ppc.msr = msr;
 
-	/*  No decrementer interrupts:  */
-	cpu->cd.ppc.dec_intr_pending = 0;
+	/*  No unexpected decrementer interrupts:  */
 	cpu->cd.ppc.spr[SPR_DEC] = 0x7fffffff;
 
 	cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);

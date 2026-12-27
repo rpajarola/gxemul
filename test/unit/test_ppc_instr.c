@@ -13,6 +13,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_ppc.h"
 
@@ -126,6 +127,162 @@ static void test_all_fcmp(void)
 }
 
 
+/*
+ *  mtfsf: each bit of the mask selects a field of four bits. FEX and VX are set
+ *  from the other bits.
+ */
+static void test_mtfsf(uint32_t old_fpscr, uint64_t b, int fm,
+	uint32_t new_fpscr)
+{
+	int failed = unit_n_failed;
+
+	put(CODE, 0xfc00058e | (fm << 17) | (2 << 11));
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.fpr[2] = b;
+	cpu->cd.ppc.fpscr = old_fpscr;
+	run(CODE, PPC_MSR_FP);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.fpscr, new_fpscr);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: mtfsf 0x%x, 0x%" PRIx64 " (old fpscr 0x%x)\n",
+		    cpu->name, fm, b, (int) old_fpscr);
+}
+
+
+static void test_all_mtfsf(void)
+{
+	const uint64_t high = 0xfff8000000000000ULL;
+	int i;
+
+	/*  Each field, set and cleared (except for the exception bits):  */
+	for (i = 3; i < 8; i++) {
+		uint32_t field = 0xf0000000U >> (4 * i);
+
+		/*  Without VXVC, VXSOFT, VXSQRT, and VXCVI:  */
+		field &= ~0x80700U;
+		test_mtfsf(0, high | 0xfff7f8ff, 0x80 >> i, field);
+		test_mtfsf(0x7f8ff, high, 0x80 >> i, 0x7f8ff & ~field);
+	}
+
+	test_mtfsf(0, high | 0x3, 0xff, 0x3);
+	test_mtfsf(0x3, high, 0xff, 0);
+	test_mtfsf(0x3, high | 0xffffffff, 0, 0x3);
+
+	/*  FX and OX are copied, but FEX and VX aren't:  */
+	test_mtfsf(0, high | 0xf0000000, 0x80, FX | OX);
+	test_mtfsf(0, high | FEX | VX | OX, 0x80, OX);
+	test_mtfsf(FX | VX | VXSNAN, high, 0x80, VX | VXSNAN);
+
+	/*  VX and FEX follow the bits which they are a summary of, whichever
+	    field is written. FX doesn't.  */
+	test_mtfsf(0, high | VXSNAN, 0x40, VX | VXSNAN);
+	test_mtfsf(0, high | VXVC, 0x10, VX | VXVC);
+	test_mtfsf(0, high | 0x100, 0x04, VX | 0x100);
+	test_mtfsf(FX | VX | VXVC, high, 0x10, FX);
+	test_mtfsf(FX | VX | VXVC, high | VE, 0x02, FX | FEX | VX | VXVC | VE);
+	test_mtfsf(FX | FEX | VX | VXVC | VE, high, 0x02, FX | VX | VXVC);
+	test_mtfsf(0, high | OX | 0x40, 0xff, FEX | OX | 0x40);
+	test_mtfsf(0, high | 0x08000020, 0xff, FEX | 0x08000020);
+	test_mtfsf(0, high | 0x04000010, 0xff, FEX | 0x04000010);
+	test_mtfsf(0, high | 0x02000008, 0xff, FEX | 0x02000008);
+	test_mtfsf(0, high | OX | 0xb8, 0xff, OX | 0xb8);
+}
+
+
+static void test_frsp(uint64_t b, uint32_t old_fpscr, uint64_t result,
+	uint32_t new_fpscr)
+{
+	int failed = unit_n_failed;
+
+	put(CODE, 0xfc000018 | (1 << 21) | (2 << 11));
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.fpr[1] = OLD_RD;
+	cpu->cd.ppc.fpr[2] = b;
+	cpu->cd.ppc.fpscr = old_fpscr;
+	run(CODE, PPC_MSR_FP);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.fpr[1], result);
+	CHECK_EQ(cpu->cd.ppc.fpscr, new_fpscr);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: frsp 0x%" PRIx64 " (old fpscr 0x%x)\n",
+		    cpu->name, b, (int) old_fpscr);
+}
+
+
+static void test_all_frsp(void)
+{
+	test_frsp(ONE, 0, ONE, CR_GT << 12);
+	test_frsp(MINUS_0, 0, MINUS_0, CR_EQ << 12);
+	test_frsp(MINUS_INF, 0, MINUS_INF, CR_LT << 12);
+	test_frsp(0x3ff0000010000001ULL, 0, 0x3ff0000020000000ULL, CR_GT << 12);
+
+	/*  A NaN keeps its sign and the bits which fit:  */
+	test_frsp(QNAN, 0, QNAN, CR_UN << 12);
+	test_frsp(QNAN2, CR_EQ << 12, 0xffffffffe0000000ULL, CR_UN << 12);
+	test_frsp(QNAN, VE, QNAN, VE | (CR_UN << 12));
+	test_frsp(SNAN, 0, QNAN, FX | VX | VXSNAN | (CR_UN << 12));
+	test_frsp(SNAN2, 0, 0xffffffffe0000000ULL,
+	    FX | VX | VXSNAN | (CR_UN << 12));
+
+	/*  An enabled exception leaves the register and FPRF alone:  */
+	test_frsp(SNAN, VE | (CR_EQ << 12), OLD_RD,
+	    FX | FEX | VX | VXSNAN | VE | (CR_EQ << 12));
+
+	/*  The exception bits are sticky:  */
+	test_frsp(ONE, FX | VX | VXSNAN, ONE, FX | VX | VXSNAN | (CR_GT << 12));
+	test_frsp(SNAN, VX | VXSNAN, QNAN, VX | VXSNAN | (CR_UN << 12));
+}
+
+
+/*  The condition register instructions, on all bits of the CR:  */
+static void test_condition_register(void)
+{
+	static const struct {
+		const char	*name;
+		int		xo;
+		int		result;	/*  bit 2*a+b is the result  */
+	} ops[] = {
+		{ "crand", 257, 0x8 }, { "crandc", 129, 0x4 },
+		{ "creqv", 289, 0x9 }, { "cror", 449, 0xe },
+		{ "crorc", 417, 0xd }, { "crnor", 33, 0x1 },
+		{ "crxor", 193, 0x6 },
+	};
+	size_t i;
+	int j, bt, ba, bb, failed;
+
+	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
+		for (j = 0, failed = unit_n_failed; j < 256; j++) {
+			uint32_t cr = j & 1 ? 0x369cf05a : 0xc9630fa5, d;
+			int a, b;
+
+			bt = j >> 3;
+			ba = (bt + j) & 31;	/*  sometimes the same bit  */
+			bb = (3 * bt + (j & 7) * 5) & 31;
+			a = cr >> (31 - ba) & 1;
+			b = cr >> (31 - bb) & 1;
+			d = 1U << (31 - bt);
+
+			put(CODE, (19U << 26) | (bt << 21) | (ba << 16) |
+			    (bb << 11) | (ops[i].xo << 1));
+			put(CODE + 4, B_SELF);
+			cpu->cd.ppc.cr = cr;
+			run(CODE, 0);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.cr, (cr & ~d) |
+			    (ops[i].result >> (2 * a + b) & 1 ? d : 0));
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s %i,%i,%i (cr 0x%x)\n",
+				    cpu->name, ops[i].name, bt, ba, bb,
+				    (int) cr);
+				break;
+			}
+		}
+}
+
+
 /*  Shift instructions:  */
 #define	SLW		24
 #define	SRW		536
@@ -198,10 +355,12 @@ static void run_integer(uint32_t iword, uint64_t a, uint64_t b, uint32_t xer,
 
 
 /*  Checks the state afterwards. For a 32-bit CPU, only the low half of result
-    is valid. If rc is set, CR0 is compared with the result.  */
+    is valid. If rc is set, CR0 is compared with the result, or with its low half
+    if the CPU is in 32-bit mode.  */
 static void check_integer(uint64_t result, uint32_t xer, int rc)
 {
-	int64_t r = cpu->is_32bit ? (int32_t) result : (int64_t) result;
+	int mode32 = cpu->is_32bit || !(cpu->cd.ppc.msr & PPC_MSR_SF);
+	int64_t r = mode32 ? (int32_t) result : (int64_t) result;
 	uint32_t cr0 = 0;
 
 	if (rc)
@@ -275,6 +434,119 @@ static void test_all_shifts(void)
 			    (RB << 11) | (SLD << 1) | 1, s, i, 0, PPC_MSR_SF);
 			check_integer((i & 127) >= 64 ? 0 : s << (i & 127),
 			    0, 1);
+		}
+}
+
+
+/*
+ *  Rotate and mask, done one bit at a time as a reference. Bit 0 is the highest
+ *  of n bits. The bits outside of the mask are those of old.
+ */
+static uint64_t rotate_and_mask(uint64_t s, int n, int sh, int mb, int me,
+	uint64_t old)
+{
+	uint64_t result = old;
+	int i = mb;
+
+	for (;;) {
+		uint64_t bit = 1ULL << (n - 1 - i);
+
+		result &= ~bit;
+		if (s >> (n - 1 - (i + sh) % n) & 1)
+			result |= bit;
+		if (i == me)
+			break;
+		i = (i + 1) % n;
+	}
+
+	return result;
+}
+
+
+/*
+ *  The word rotates, with all shift amounts, and many masks. On a 64-bit CPU,
+ *  the high half of the source is ignored.
+ *
+ *  A mask which wraps around isn't used there: the pseudocode in the manual
+ *  extends it to the high half of the result, but the text says otherwise.
+ */
+static void test_rotate_word(void)
+{
+	static const char *names[] = { "rlwimi", "rlwinm", "rlwnm" };
+	static const int opcodes[] = { 20, 21, 23 };
+	int op, sh, m, failed;
+
+	for (op = 0; op < 3; op++)
+	    for (sh = 0, failed = unit_n_failed; sh < 32; sh++)
+		for (m = sh; m < 1024; m += 13) {
+			int mb = m & 31, me = m >> 5;
+			uint64_t s = m & 1 ? 0x5a5aa5a581234567ULL :
+			    0xffffffff7edcba98ULL;
+			uint64_t old = op == 0 ? OLD_RD : 0;
+			uint32_t iword = (opcodes[op] << 26) | (RA << 21) |
+			    (RD << 16) | ((op == 2 ? RB : sh) << 11) |
+			    (mb << 6) | (me << 1);
+
+			if (mb > me && !cpu->is_32bit)
+				continue;
+
+			run_integer(iword | 1, s, sh | 0xffffffe0, 0,
+			    PPC_MSR_SF);
+			check_integer((old & 0xffffffff00000000ULL) |
+			    rotate_and_mask((uint32_t) s, 32, sh, mb, me,
+			    (uint32_t) old), 0, 1);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s. 0x%" PRIx64 ", %i, %i, "
+				    "%i\n", cpu->name, names[op], s, sh, mb, me);
+				sh = m = 1024;
+			}
+		}
+}
+
+
+static const uint64_t rotate_values[] = { 0x8123456789abcdefULL,
+    0x7edcba9876543210ULL, 1, 0x80000000 };
+
+
+/*  The 64-bit rotate instructions, with all shift amounts and masks:  */
+static void test_rotate_doubleword(void)
+{
+	static const char *names[] = { "rldicl", "rldicr", "rldimi" };
+	static const int xos[] = { 0, 1, 3 };
+	int op, sh, m, failed;
+
+	/*  Examples, so that not everything depends on the reference:
+	    srdi rD,rA,4; sldi rD,rA,8; insrdi rD,rA,16,32  */
+	run_integer(0x78000000 | (RA << 21) | (RD << 16) | (28 << 11) | 2 |
+	    (4 << 6), 0x8123456789abcdefULL, 0, 0, PPC_MSR_SF);
+	check_integer(0x08123456789abcdeULL, 0, 0);
+	run_integer(0x78000004 | (RA << 21) | (RD << 16) | (8 << 11) |
+	    (23 << 6) | 0x20, 0x8123456789abcdefULL, 0, 0, PPC_MSR_SF);
+	check_integer(0x23456789abcdef00ULL, 0, 0);
+	run_integer(0x7800000c | (RA << 21) | (RD << 16) | (16 << 11) |
+	    0x20, 0x5555aaaa1234fedcULL, 0, 0, PPC_MSR_SF);
+	check_integer((OLD_RD & 0xffffffff0000ffffULL) | 0xfedc0000, 0, 0);
+
+	for (op = 0; op < 3; op++)
+	    for (sh = 0, failed = unit_n_failed; sh < 64; sh++)
+		for (m = 0; m < 64; m++) {
+			uint64_t s = rotate_values[(sh ^ m) & 3];
+			uint32_t iword = (30U << 26) | (RA << 21) | (RD << 16) |
+			    ((sh & 31) << 11) | ((m & 31) << 6) | (m & 32) |
+			    (xos[op] << 2) | (sh >> 5 << 1) | 1;
+
+			run_integer(iword, s, 0, XER_SO, PPC_MSR_SF);
+			check_integer(rotate_and_mask(s, 64, sh,
+			    op == 1 ? 0 : m,
+			    op == 0 ? 63 : op == 1 ? m : 63 - sh,
+			    op == 2 ? OLD_RD : 0), XER_SO, 1);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s. 0x%" PRIx64 ", %i, %i\n",
+				    cpu->name, names[op], s, sh, m);
+				sh = m = 64;
+			}
 		}
 }
 
@@ -377,16 +649,53 @@ static void test_all_carry(void)
 				if (cpu->is_32bit && msr != 0)
 					continue;
 
-				/*  TODO: In 32-bit mode, a 64-bit CPU should
-				    compare only the low half of the result with
-				    zero, but update_cr0() doesn't, so CR0 isn't
-				    tested there.  */
-				if (!cpu->is_32bit && msr == 0 && t->rc)
-					continue;
-
 				test_carry(t, values[j / n], values[j % n],
 				    xer, msr);
 			}
+	}
+}
+
+
+static void test_multiply(void)
+{
+	static const uint64_t values[] = { 0, 1, 3, 0x7fff, 0x7fffffff,
+	    0x80000000, 0xffffffff, 0x123456789ULL, 0xffffffff80000000ULL,
+	    0xfffffffffffffff9ULL, 0x8000000000000001ULL,
+	    0x5a5a5a5a12345678ULL };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i;
+	int rc, failed;
+
+	/*  -7 * 5, and 0x12345678 * 0x10, whose result needs 33 bits:  */
+	run_integer(0x7c0001d6 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0xfffffff9, 5, 0, PPC_MSR_SF);
+	check_integer((uint64_t) -35, 0, 0);
+	run_integer(0x1c000010 | (RD << 21) | (RA << 16), 0x12345678, 0, 0,
+	    PPC_MSR_SF);
+	check_integer(0x123456780ULL, 0, 0);
+
+	for (i = 0, failed = unit_n_failed; i < n * n; i++) {
+		uint64_t a = values[i / n], b = values[i % n];
+
+		/*  mullw: only the low halves are used, but the product has
+		    64 bits  */
+		for (rc = 0; rc <= 1; rc++) {
+			run_integer(0x7c0001d6 | (RD << 21) | (RA << 16) |
+			    (RB << 11) | rc, a, b, XER_SO, PPC_MSR_SF);
+			check_integer((int64_t)(int32_t) a * (int32_t) b,
+			    XER_SO, rc);
+		}
+
+		/*  mulli: a full 64-bit factor on a 64-bit CPU  */
+		run_integer(0x1c000000 | (RD << 21) | (RA << 16) |
+		    (b & 0xffff), a, 0, XER_CA, PPC_MSR_SF);
+		check_integer(a * (uint64_t)(int64_t)(int16_t) b, XER_CA, 0);
+
+		if (unit_n_failed != failed) {
+			printf("    ^ %s: mullw or mulli, 0x%" PRIx64 ", 0x%"
+			    PRIx64 "\n", cpu->name, a, b);
+			return;
+		}
 	}
 }
 
@@ -408,12 +717,166 @@ static void test_divide_word(void)
 }
 
 
+/*  The result of these divisions, and CR0, is undefined, but they don't cause an
+    exception, and must not crash the emulator either.  */
+static void test_divide_undefined(void)
+{
+	static const uint32_t values[][2] = { { 0x80000000, 0xffffffff },
+	    { 0x80000000, 0 }, { 0xffffffff, 0 }, { 0, 0 }, { 5, 0 } };
+	/*  divw[.] and divwu[.]:  */
+	static const uint32_t iwords[] = { 0x7c0003d6, 0x7c0003d7, 0x7c000396,
+	    0x7c000397 };
+	size_t i, j;
+
+	for (i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+		for (j = 0; j < sizeof(iwords) / sizeof(iwords[0]); j++) {
+			run_integer(iwords[j] | (RD << 21) | (RA << 16) |
+			    (RB << 11), values[i][0], values[i][1], XER_CA,
+			    PPC_MSR_SF);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], XER_CA);
+			CHECK_EQ(cpu->cd.ppc.cr & 0x0fffffff, 0x05555555);
+		}
+
+	/*  The other division by -1 which is close to the limit:  */
+	run_integer(0x7c0003d6 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0x80000001, 0xffffffff, 0, PPC_MSR_SF);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], 0x7fffffff);
+}
+
+
 /*  The version is what software uses to detect the CPU type.  */
 static void test_pvr(uint32_t version)
 {
 	run_integer(0x7c1f42a6 | (RD << 21), 0, 0, 0, 0);	/*  mfpvr  */
 	CHECK_EQ(cpu->pc, CODE + 4);
 	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD] >> 16, version);
+}
+
+
+static uint64_t get64(uint64_t addr)
+{
+	unsigned char buf[8];
+
+	cpu->memory_rw(cpu, cpu->mem, addr, buf, 8, MEM_READ,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+	return memory_readmax64(cpu, buf, 8);
+}
+
+
+/*
+ *  Runs a load or store of r6 (RD), with r4 (RA) + offset, or r4 + r5, as the
+ *  address. result is what r6 should be afterwards, new_ra r4, and mem the
+ *  doubleword at DATA.
+ */
+#define	DATA		0x30000
+#define	OLD_DATA	0x89abcdef81234567ULL
+static void test_loadstore(const char *name, uint32_t iword, uint64_t ra,
+	uint64_t rb, uint64_t result, uint64_t new_ra, uint64_t mem)
+{
+	int i, failed = unit_n_failed;
+
+	/*  The second time, the fast path of a 32-bit CPU knows the page:  */
+	for (i = 0; i < 2; i++) {
+		put(DATA - 8, 0x11111111);
+		put(DATA - 4, 0x22222222);
+		put(DATA, OLD_DATA >> 32);
+		put(DATA + 4, (uint32_t) OLD_DATA);
+		put(DATA + 8, 0x33333333);
+
+		run_integer(iword | (RD << 21) | (RA << 16), ra, rb, 0,
+		    PPC_MSR_SF);
+		check_integer(result, 0, 0);
+		CHECK_EQ(cpu->cd.ppc.gpr[RA], new_ra);
+		CHECK_EQ(get64(DATA - 8), 0x1111111122222222ULL);
+		CHECK_EQ(get64(DATA), mem);
+		CHECK_EQ(get64(DATA + 8) >> 32, 0x33333333);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s, 0x%08x\n", cpu->name, name, (int) iword);
+}
+
+
+static void test_all_loadstore(void)
+{
+	const uint32_t lwz = 0x80000000, lwbrx = 0x7c00042c | (RB << 11);
+	const uint32_t ld = 0xe8000000, ldu = ld | 1, lwa = ld | 2;
+	const uint32_t std = 0xf8000000, stdu = std | 1;
+	const uint64_t d = DATA, old = OLD_DATA;
+
+	/*  Words with the highest bit set are not sign-extended:  */
+	test_loadstore("lwz", lwz, d, 0, old >> 32, d, old);
+	test_loadstore("lwbrx", lwbrx, d - 4, 4, 0xefcdab89, d - 4, old);
+	test_loadstore("lwbrx", lwbrx, d, 3, 0x452381ef, d, old);
+
+	if (cpu->is_32bit)
+		return;
+
+	/*  The two lowest bits are not a part of the offset:  */
+	test_loadstore("ld", ld, d, 0, old, d, old);
+	test_loadstore("ld", ld | 0x10, d - 0x10, 0, old, d - 0x10, old);
+	test_loadstore("ld", ld | 0xfff8, d + 8, 0, old, d + 8, old);
+	test_loadstore("ldu", ldu, d, 0, old, d, old);
+	test_loadstore("ldu", ldu | 0x10, d - 0x10, 0, old, d, old);
+	test_loadstore("ldu", ldu | 0xfff8, d + 8, 0, old, d, old);
+
+	/*  lwa sign-extends:  */
+	test_loadstore("lwa", lwa, d, 0, 0xffffffff89abcdefULL, d, old);
+	test_loadstore("lwa", lwa | 4, d, 0, 0xffffffff81234567ULL, d, old);
+	test_loadstore("lwa", lwa | 0xfffc, d, 0, 0x22222222, d, old);
+
+	test_loadstore("std", std, d, 0, OLD_RD, d, OLD_RD);
+	test_loadstore("std", std | 0xfff8, d + 8, 0, OLD_RD, d + 8, OLD_RD);
+	test_loadstore("stdu", stdu, d, 0, OLD_RD, d, OLD_RD);
+	test_loadstore("stdu", stdu | 0x10, d - 0x10, 0, OLD_RD, d, OLD_RD);
+	test_loadstore("stdu", stdu | 0xfff8, d + 8, 0, OLD_RD, d, OLD_RD);
+}
+
+
+/*  Checks that the disassembly of iword contains text:  */
+static void test_disassemble(uint32_t iword, const char *text)
+{
+	unsigned char instr[4];
+	char buf[200];
+	FILE *f = tmpfile();
+	size_t n;
+	int old_stdout = dup(1);
+
+	if (f == NULL || old_stdout < 0) {
+		CHECK(!"can't redirect stdout");
+		return;
+	}
+
+	memory_writemax64(cpu, instr, 4, iword);
+	fflush(stdout);
+	dup2(fileno(f), 1);
+	cpu->cpu_family->disassemble_instr(cpu, instr, 0, CODE);
+	fflush(stdout);
+	dup2(old_stdout, 1);
+	close(old_stdout);
+
+	rewind(f);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+
+	CHECK(strstr(buf, text) != NULL);
+	if (strstr(buf, text) == NULL)
+		printf("    ^ \"%s\" isn't in: %s\n", text, buf);
+}
+
+
+static void test_all_disassemble(void)
+{
+	/*  The highest bit is set in all of these:  */
+	test_disassemble(0x80c40008, ": 80c40008");
+	test_disassemble(0x80c40008, "lwz\tr6,8(r4)");
+	test_disassemble(0xe8c40010, "ld\tr6,16(r4)");
+	test_disassemble(0xe8c40011, "ldu\tr6,16(r4)");
+	test_disassemble(0xe8c4fff6, "lwa\tr6,-12(r4)");
+	test_disassemble(0xf8c4fff8, "std\tr6,-8(r4)");
+	test_disassemble(0xf8c4fff9, "stdu\tr6,-8(r4)");
 }
 
 
@@ -431,9 +894,19 @@ int main(void)
 
 		test_pvr(versions[i]);
 		test_all_fcmp();
+		test_all_mtfsf();
+		test_all_frsp();
+		test_condition_register();
 		test_all_shifts();
+		test_rotate_word();
+		if (!cpu->is_32bit)
+			test_rotate_doubleword();
 		test_all_carry();
+		test_multiply();
 		test_divide_word();
+		test_divide_undefined();
+		test_all_loadstore();
+		test_all_disassemble();
 	}
 
 	return unit_result();
