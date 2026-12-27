@@ -1837,9 +1837,11 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 	switch (fmt) {
 
 	case COPz_MFCz:		case COPz_MTCz:
-	case COPz_DMFCz:	case COPz_DMTCz:	/*  (64-bit)  */
 	case COPz_CFCz:		case COPz_CTCz:
 		return 1;
+
+	case COPz_DMFCz:	case COPz_DMTCz:	/*  (64-bit)  */
+		return !is_r5900;
 
 	case 0x03:		/*  mfhc1  */
 	case 0x07:		/*  mthc1  */
@@ -1863,20 +1865,25 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 		/*
 		 *  The R5900 has no double precision, and some functions of its
 		 *  own.  The rest is "undefined", not reserved.
-		 *
-		 *  XXX: Double precision, and the others up to 0x0f and from
-		 *  0x20, are accepted here, as if it were a TX79.
 		 */
-		if (is_r5900 && fmt == COP1_FMT_S) {
+		if (is_r5900) {
+			if (fmt == COP1_FMT_D)
+				return 0;
 			switch (function) {
+			case 0x00: case 0x01: case 0x02: case 0x03: /* add... */
+			case 0x04: case 0x05: case 0x06: case 0x07: /* sqrt... */
 			case 0x16:				/*  rsqrt  */
 			case 0x18: case 0x19: case 0x1a:	/*  adda, suba,
 								    mula  */
 			case 0x1c: case 0x1d:		/*  madd, msub  */
 			case 0x1e: case 0x1f:		/*  madda, msuba  */
+			case 0x24:			/*  cvt.w  */
 			case 0x28: case 0x29:		/*  max, min  */
+			case 0x30: case 0x32:		/*  c.f, c.eq  */
+			case 0x34: case 0x36:		/*  c.lt, c.le  */
 				return 1;
 			}
+			return 0;
 		}
 
 		switch (function) {
@@ -1909,6 +1916,8 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 	case COP1_FMT_L:
 		if (fmt == COP1_FMT_L && !has_l)
 			return 0;
+		if (is_r5900)
+			return fmt == COP1_FMT_W && function == 0x20;
 		return function == 0x20 || function == 0x21 ||
 		    (function == 0x26 && fmt == COP1_FMT_W && has_mips3d);
 
@@ -1938,10 +1947,10 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *  mips_has_instruction():
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, REGIMM,
- *  COP1, or COP1X class, or a branch likely.  If not, it causes an exception, as on a
- *  real CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved()).
- *  If it does, but it isn't implemented, the emulation stops, which shows it to
- *  the user.
+ *  COP1, or COP1X class, a branch likely, ll, sc, lld, scd, ldc1, or sdc1.  If
+ *  not, it causes an exception, as on a real CPU (Reserved Instruction, or for
+ *  COP1, see coproc_cop1_reserved()).  If it does, but it isn't implemented, the
+ *  emulation stops, which shows it to the user.
  *
  *  64-bit instructions aren't checked here; see x64 in to_be_translated.
  *
@@ -1956,7 +1965,7 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *	instructions which are not in the figure on p. 565).
  *	TX39 Family Core Architecture User's Manual, p. 196.
  *	TX79 Core Architecture User's Manual, p. A-141, A-142, D-40, D-41.
- *	EE Core Instruction Set Manual, p. 397, 398, 406, 407 (R5900).
+ *	EE Core Instruction Set Manual, p. 396 to 398, and 406 to 408 (R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
  *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
  *
@@ -1987,6 +1996,9 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 		case SPECIAL_MFSA:	/*  or madd16, macc  */
 		case SPECIAL_MTSA:	/*  or dmadd16, dmacc  */
 			return is_r5900 || type->rev == MIPS_R4100;
+		case SPECIAL_DMULT:	case SPECIAL_DMULTU:
+		case SPECIAL_DDIV:	case SPECIAL_DDIVU:
+			return !is_r5900;
 		case SPECIAL_SYNC:
 			return level >= 2 || is_tx39;
 		case SPECIAL_TGE:	case SPECIAL_TGEU:
@@ -2031,6 +2043,16 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	case HI6_BLEZL:
 	case HI6_BGTZL:
 		return level >= 2 || is_tx39;
+
+	case HI6_LL:
+	case HI6_LLD:
+	case HI6_SC:
+	case HI6_SCD:
+		return level >= 2 && !is_r5900;
+
+	case HI6_LDC1:
+	case HI6_SDC1:			/*  (the TX79 has them)  */
+		return level >= 2 && type->rev != MIPS_R5900;
 
 	case HI6_COP1:
 		return mips_has_cop1_instruction(type, iword);

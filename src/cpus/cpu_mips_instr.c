@@ -4898,7 +4898,7 @@ X(to_be_translated)
 	case HI6_SCD:
 		/*  32-bit load-linked/store-condition for ISA II and up:  */
 		/*  (64-bit load-linked/store-condition for ISA III...)  */
-		if (cpu->cd.mips.cpu_type.isa_level < 2) {
+		if (!mips_has_instruction(cpu, iword)) {
 			ic->f = instr(reserved);
 			break;
 		}
@@ -4954,8 +4954,7 @@ X(to_be_translated)
 	case HI6_LDC1:
 	case HI6_SDC1:
 		/*  64-bit floating-point load/store for ISA II and up...  */
-		if ((main_opcode == HI6_LDC1 || main_opcode == HI6_SDC1)
-		    && cpu->cd.mips.cpu_type.isa_level < 2) {
+		if (!mips_has_instruction(cpu, iword)) {
 			ic->f = instr(reserved);
 			break;
 		}

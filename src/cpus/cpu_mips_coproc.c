@@ -1652,6 +1652,11 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 		if (unassemble_only)
 			return 1;
 
+		/*  The R5900 has the operand in ft (EE Core Instruction Set
+		    Manual, p. 376):  */
+		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900)
+			fs = ft;
+
 		fpu_op(cpu, cp, FPU_OP_SQRT, fmt, -1, fs, fd, -1, fmt);
 		return 1;
 	}

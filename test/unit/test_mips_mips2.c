@@ -12,6 +12,7 @@
  *  o)  ldc1 and sdc1.
  *  o)  Paired-single, 64-bit fixed-point without FR, a nonzero ft field, and
  *      COP1X instructions.
+ *  o)  Instructions that the R5900 and TX79 don't have.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -980,6 +981,8 @@ static void test_nonzero_ft(void)
 		if ((is_long && !has_long()) || (level < 2 &&
 		    (func == 0x04 || func == 0x0d)))
 			continue;
+		if (cpu_in(" R5900 "))		/*  no double precision  */
+			continue;
 
 		memcpy(&f_bits, &f, sizeof(f_bits));
 		memcpy(&v, &tests[i].value, sizeof(v));
@@ -1170,6 +1173,78 @@ static void test_divide_overflow(void)
 }
 
 
+/*
+ *  The R5900 and TX79 have no dmult, dmultu, ddiv, ddivu, ll, sc, lld, or scd
+ *  (EE Core Instruction Set Manual, p. 396 to 398; TX79 Core Architecture
+ *  User's Manual, p. A-141, A-142).
+ */
+static void test_r5900_reserved(void)
+{
+	static const uint32_t iwords[] = {
+		0x0085001c, 0x0085001d, 0x0085001e, 0x0085001f,
+		0xc0850000, 0xd0850000, 0xe0850000, 0xf0850000 };
+	static const uint32_t no_double[] = {
+		0xd4850000, 0xf4850000,		/*  ldc1, sdc1  */
+		0x44252000, 0x44a52000,		/*  dmfc1, dmtc1  */
+		0x46282180, 0x46282181,		/*  add.d, sub.d  */
+		0x46202186, 0x46202180 | 0x20,	/*  mov.d, cvt.s.d  */
+		0x4620218d, 0x46282032,		/*  trunc.w.d, c.eq.d  */
+		0x46a021a0,			/*  cvt.s.l  */
+	};
+	static const int undefined[] = {	/*  .s functions  */
+		0x08, 0x0c, 0x0d, 0x0f, 0x11, 0x12, 0x15, 0x21, 0x25, 0x31,
+		0x33, 0x35, 0x37, 0x38, 0x3f };
+	struct mips_coproc *fpu = cpu->cd.mips.coproc[1];
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int reserved = cpu_in(" R5900 TX7901 ");
+	size_t i;
+
+	if (cpu->is_32bit || cpu_in(" VR4121 VR4181 "))
+		return;
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++) {
+		gpr[RS] = KSEG0 + 0x30000;
+		gpr[5] = OLD_WORD;
+		cpu->cd.mips.lo = cpu->cd.mips.hi = OLD_WORD;
+		test_exceptions("r5900", iwords[i],
+		    reserved ? EXCEPTION_RI : -1);
+		if (reserved) {
+			CHECK_EQ(gpr[5], OLD_WORD);
+			CHECK_EQ(cpu->cd.mips.lo, OLD_WORD);
+			CHECK_EQ(cpu->cd.mips.hi, OLD_WORD);
+		}
+	}
+
+	if (!cpu_in(" R5900 "))
+		return;
+
+	for (i = 0; i < sizeof(no_double) / sizeof(no_double[0]); i++)
+		test_exception("double", no_double[i], CODE, 0, CU1,
+		    EXCEPTION_RI);
+	for (i = 0; i < sizeof(undefined) / sizeof(undefined[0]); i++)
+		test_cop1_reserved("undefined", cop1(FMT_S, 0, undefined[i]),
+		    0);
+	test_cop1_reserved("cvt.d.w", cop1(FMT_W, 0, 0x21), 0);
+
+	/*  sqrt.s of ft (p. 376), not fs:  */
+	fpu->reg[FS] = 0x40800000;
+	fpu->reg[8] = 0x41800000;
+	fpu->fcr[MIPS_FPU_FCSR] = 0;
+	test_exception("sqrt.s", 0x46080004 | (FD << 6), CODE, 0, CU1, -1);
+	CHECK_EQ(fpu->reg[FD], 0x40800000);
+
+	/*  Instructions that it has:  */
+	fpu->reg[FS] = 0x40000000;
+	test_exception("add.s", cop1(FMT_S, 8, 0x00), CODE, 0, CU1, -1);
+	CHECK_EQ(fpu->reg[FD], 0x41900000);
+	test_exception("c.lt.s", 0x46080034 | (FS << 11), CODE, 0, CU1, -1);
+	CHECK(fpu->fcr[MIPS_FPU_FCSR] & (1 << MIPS_FCSR_FCC0_SHIFT));
+	fpu->reg[FS] = 3;
+	test_exception("cvt.s.w", cop1(FMT_W, 0, 0x20), CODE, 0, CU1, -1);
+	CHECK_EQ(fpu->reg[FD], 0x40400000);
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1218,6 +1293,10 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_cop1_unimplemented();
 	test_nonzero_ft();
 	test_cop1x();
+	test_r5900_reserved();
+	if (cpu_in(" R5900 "))
+		return;
+
 	test_last_register_pair();
 	if (cpu->cd.mips.cpu_type.isa_level >= 2)
 		test_double_loadstore();
