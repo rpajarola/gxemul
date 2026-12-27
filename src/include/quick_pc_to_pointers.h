@@ -7,7 +7,11 @@
 #define	quick_pc_to_pointers(cpu) {					\
 	uint32_t pc_tmp32 = cpu->pc;					\
 	struct DYNTRANS_TC_PHYSPAGE *ppp_tmp = NULL;			\
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)		\
+	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&		\
+	    cpu->cd.m88k.cmmu[0] != NULL &&				\
+	    cpu->cd.m88k.cmmu[1] != NULL &&				\
+	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==			\
+	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])			\
 		ppp_tmp = cpu->cd.DYNTRANS_ARCH.phys_page[pc_tmp32 >> 12]; \
 	if (ppp_tmp != NULL) {						\
 		cpu->cd.DYNTRANS_ARCH.cur_ic_page = &ppp_tmp->ics[0];	\

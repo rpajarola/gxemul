@@ -1,0 +1,9 @@
+{
+	"gxemul": 1,
+	"name": "Tadpole TP881V - TPROM V5.04",
+	"machine": { "type": "tp881v", "model": "tp881v", "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_tp881v/tp881v_5.04.bin"
+	}
+}

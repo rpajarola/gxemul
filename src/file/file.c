@@ -191,6 +191,11 @@ void file_load(struct machine *machine, struct memory *mem,
 	    mvme187_load_rom(machine, filename, entrypointp))
 		goto ret;
 
+	/*  Tadpole TP881V firmware (TPROM EPROM image)?  */
+	if (machine->machine_type == MACHINE_TP881V &&
+	    tp881v_load_rom(machine, filename, entrypointp))
+		goto ret;
+
 	/*  Is it an ELF?  */
 	if (buf[0] == 0x7f && buf[1]=='E' && buf[2]=='L' && buf[3]=='F') {
 		file_load_elf(machine, mem, filename,

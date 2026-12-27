@@ -2304,8 +2304,14 @@ X(to_be_translated)
 	cpu->pc = (uint32_t)addr;
 	addr &= ~((1 << M88K_INSTR_ALIGNMENT_SHIFT) - 1);
 
-	/*  Read the instruction word from memory:  */
-	page = cpu->cd.m88k.host_load[(uint32_t)addr >> 12];
+	/*  Read the instruction word from memory (only use the data
+	    translation shortcut when code and data CMMUs share SAPR):  */
+	page = NULL;
+	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
+	    cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
+	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+		page = cpu->cd.m88k.host_load[(uint32_t)addr >> 12];
 
 	if (page != NULL) {
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION HIT!\n");  */

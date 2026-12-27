@@ -1027,6 +1027,36 @@ static const struct board sun3_60 = {
       controllers, LANCE, SCC, RTCs). Keep the original copyright header and
       record the source file + MAME version in a comment.
 
+### Tadpole TP881V (M88K, VMEbus)
+
+Target: run the real **TP881 Multiprocessor Monitor V5.04** EPROM and boot/install
+**TP-IX/88K Release 1.07 Beta 2 (UNIX System V.3.2)** on an emulated Tadpole TP881V.
+
+Hardware summary (from TPROM-88K manual, V5.04 EPROM, and MAME's BSD-3 `tp881v.cpp`):
+- MC88100 CPU + MC88200 I/D CMMUs (`0xfff00000`, `0xfff08000`)
+- 256 KB EPROM at `0x00000000`, DRAM at `0x40000000` (default 32 MB)
+- Zilog Z8036 CIOs: per-CPU interrupt controller & timers (`0xfff80000`, 100 Hz / 10 kHz),
+  GCS0 (`0xfff56000`), GCS1 + 93C06 serial EEPROM (`0xfff58000`), VCS (`0xfff5a000`)
+- Dual Zilog Z8030 SCCs in Z-bus direct-register mode (`0xfff54000`, `0xfff52000`) +
+  MC68440 SCC DMAC (`0xfff70000`)
+- MK48T02 Timekeeper RTC/NVRAM at stride-4 (`0xfff5e000`–`0xfff5ffff`)
+- Dual NCR 53C90A SCSI (`0xfff30000`, `0xfff38000`) + SCSI DMACs (`0xfff30080`, `0xfff38080`)
+- Intel 82596CA/DX Ethernet (`0xfff78000` PORT, `0xfff7c000` CA)
+
+Milestones (branch `tp881v`, worktree `../gx-tp881v`):
+- [ ] **TP881V M1 — TPROM V5.04 prompt:** Z8036 CIO + 93C06 EEPROM, Z8030 Z-bus
+      SCC, MK48T02 stride-4 NVRAM/RTC, TP881V board glue (ROM at `0x0`, RAM at
+      `0x40000000`, CMMUs at `0xfff00000`/`0xfff08000`), `--rom` loader, boots
+      `roms/m88k_tp881v/tp881v_5.04.bin` to the interactive `TP881 Multiprocessor
+      Monitor V5.04` menu, with a `test/guests/` boot test and unit tests.
+- [ ] **TP881V M2 — SCSI + DMA & TP-IX/88K boot:** dual NCR 53C90A + TP881V
+      SCSI DMAC (`0xfff30080`/`0xfff38080`, register layout derived from `scsi90.c`
+      in V5.04 ROM and `tpix` kernel), boot/install TP-IX/88K Release 1.07 Beta 2
+      from `media/m88k/m88k_tpix-1.07b2/tpix-1.07b2.tap` to multi-user login.
+- [ ] **TP881V M3 — Ethernet, preset & docs:** Intel 82596CA/DX networking,
+      MC68440 SCC DMA if needed, configuration window preset, `doc/machine_tp881v.html`,
+      and `test/guests/tp881v-tpix-1.07b2` boot test.
+
 ---
 
 ## Ways of working
