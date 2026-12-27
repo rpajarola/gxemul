@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.22–X.31 can run at any time
-(X.26 and X.30 after X.25, X.27 after X.23, X.28 after X.24, X.29 after X.22).
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.25–X.30 can run at any time
+(X.26 after X.25, and X.30 after X.26, which changes the same file).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -636,6 +636,8 @@ X.25.*
   `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`.
 
 ### X.22 — Jensen: the network card's power-up test sometimes fails
+*Done (PR #54). The card raised its interrupt too early, while the firmware was still
+using a register that its interrupt handler changes. What it found is in X.29.*
 - **Why:** `test/boot.sh jensen-nt-3.1` fails now and then (1 of 112 runs under load,
   and once in a full run) with "timed out waiting for string 'System power up OK.'".
   It isn't slow: the firmware prints `Testing NI ....` and then `?05 HLT INSTR`
@@ -652,6 +654,8 @@ X.25.*
   sanitizer build.
 
 ### X.23 — MIPS: missing `cvt.l`, and more reserved instructions
+*Done (PR #56). Branch-likely instructions are reserved on MIPS I too. What it found is
+in X.27.*
 - **Scope:** found while doing X.20. Check each one in the manuals first:
   - `cvt.l.fmt` (COP1 function `0x25`, MIPS III) isn't implemented and stops the
     emulator.
@@ -675,6 +679,8 @@ X.25.*
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ### X.24 — MC88100: FP instructions with `rD = r0` do not raise SFU1 precise exception
+*Done (PR #55). Also fixes the operand format in FPHSn and FPLSn. What it found is in
+X.28.*
 - **Scope:** found during `opcode-gym` MC88100 manual audit. Per the MC88100
   User's Manual (2nd ed., Table 3-4 Note and `fcmp`/`fadd`/etc. descriptions),
   specifying `r0` as the destination register on SFU1 floating-point arithmetic,
@@ -826,6 +832,7 @@ X.25.*
   sanitizer build.
 
 ### X.31 — Small fixes in shared code
+*Done (PR #57).*
 - **Scope:**
   - Undefined shifts of `1 << 31` in `src/cpus/cpu_dyntrans.c` (`is_userpage` and
     `translations_bitmap`; one of them uses `(uint32_t)1` already).
