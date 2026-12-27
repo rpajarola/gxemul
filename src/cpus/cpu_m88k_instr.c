@@ -558,6 +558,27 @@ X(set)
 
 
 /*
+ *  Helper for div and div_imm: signed division by s2, which isn't zero. The
+ *  quotient of the lowest number and -1 doesn't fit in 32 bits (and dividing
+ *  them would crash the emulator). That is an integer overflow exception on the
+ *  MC88110 (User's Manual, page 10-15). The MC88100 doesn't divide negative
+ *  numbers at all (User's Manual, 2nd ed., 6.8.3).
+ */
+static void m88k_div(struct cpu *cpu, struct m88k_instr_call *ic, uint32_t s2)
+{
+	uint32_t s1 = reg(ic->arg[1]);
+
+	if (s1 == 0x80000000 && s2 == 0xffffffff) {
+		SYNCH_PC;
+		m88k_exception(cpu, cpu->cd.m88k.cpu_type.type == 88100 ?
+		    M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE :
+		    M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+	} else
+		reg(ic->arg[0]) = (int32_t) s1 / (int32_t) s2;
+}
+
+
+/*
  *  or_r0_imm0: d = 0		(optimized case when s1 = r0, imm = 0)
  *  or_r0_imm:  d = imm		(optimized case when s1 = r0)
  *  or_imm:     d = s1 | imm
@@ -637,10 +658,8 @@ X(div_imm)
 	} else if (ic->arg[2] == 0) {
 		SYNCH_PC;
 		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else {
-		int32_t res = (int32_t) reg(ic->arg[1]) / (int32_t) ic->arg[2];
-		reg(ic->arg[0]) = res;
-	}
+	} else
+		m88k_div(cpu, ic, ic->arg[2]);
 }
 X(sub_imm)
 {
@@ -747,10 +766,8 @@ X(div)
 	} else if (reg(ic->arg[2]) == 0) {
 		SYNCH_PC;
 		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else {
-		int32_t res = (int32_t) reg(ic->arg[1]) / (int32_t) reg(ic->arg[2]);
-		reg(ic->arg[0]) = res;
-	}
+	} else
+		m88k_div(cpu, ic, reg(ic->arg[2]));
 }
 
 /*
