@@ -41,6 +41,7 @@
 
 /*  With b as a 16-bit immediate operand instead of register s2:  */
 #define	IMM(op)		((op) << 16)
+#define	DIVU_IMM	IMM(0x1a)
 #define	DIV_IMM		IMM(0x1e)
 #define	IMMWORD(d,s1,func,imm)	(((uint32_t)(func) << 10) | \
 				    ((uint32_t)(d) << 21) | ((s1) << 16) | (imm))
@@ -187,15 +188,29 @@ static const struct test tests_88100[] = {
 	{ "divu.d SFD1", 6, 2, DIVU_D, 4, { 7, 1 }, 2, PSR | SFD1, SFU1,
 	    0, { 0 } },
 
-	/*  No overflow exception (MC88100 manual, 6.8.3 and page 3-42):  */
+	/*  A negative operand of div causes an integer divide exception, so
+	    there is no overflow (MC88100 manual, 6.8.3 and page 3-42). The
+	    immediate operand is never negative.  */
 	{ "div", 6, 2, DIV, 4, { 0x7fffffff }, 2, PSR, 0, 1, { 0x3fffffff } },
 	{ "div max", 6, 2, DIV, 4, { 7 }, 0x7fffffff, PSR, 0, 1, { 0 } },
 	{ "div min by -1", 6, 2, DIV, 4, { 0x80000000 }, -1u, PSR, DIVIDE,
 	    0, { 0 } },
+	{ "div neg.", 6, 2, DIV, 4, { -42u }, 6, PSR, DIVIDE, 0, { 0 } },
+	{ "div by neg.", 6, 2, DIV, 4, { 42 }, -6u, PSR, DIVIDE, 0, { 0 } },
+	{ "div neg. by neg.", 6, 2, DIV, 4, { -42u }, -6u, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "div 0 by neg.", 6, 2, DIV, 4, { 0 }, -6u, PSR, DIVIDE, 0, { 0 } },
+	{ "div r0 neg.", 0, 2, DIV, 4, { -42u }, 6, PSR, DIVIDE, 0, { 0 } },
 	{ "div by 0", 31, 2, DIV, 4, { 42 }, 0, PSR, DIVIDE, 0, { 0 } },
 	{ "div imm", 6, 2, DIV_IMM, 0, { 0x7fffffff }, 0xffff, PSR, 0,
 	    1, { 0x8000 } },
+	{ "div imm neg.", 6, 2, DIV_IMM, 0, { -42u }, 6, PSR, DIVIDE,
+	    0, { 0 } },
 	{ "div imm by 0", 6, 2, DIV_IMM, 0, { 42 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "divu neg.", 6, 2, DIVU, 4, { -1u }, -1u, PSR, 0, 1, { 1 } },
+	{ "divu by 0", 6, 2, DIVU, 4, { -1u }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "divu imm by 0", 6, 2, DIVU_IMM, 0, { 42 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
 };
 
 #define	N(tests)	(sizeof(tests) / sizeof(tests[0]))
@@ -214,6 +229,7 @@ static void put(uint32_t addr, uint32_t iword)
 static void run_test(const struct test *t)
 {
 	uint32_t *r = cpu->cd.m88k.r, *cr = cpu->cd.m88k.cr;
+	uint32_t *fcr = cpu->cd.m88k.fcr;
 	uint32_t expected[N_M88K_REGS];
 	int i, failed = unit_n_failed;
 
@@ -232,6 +248,7 @@ static void run_test(const struct test *t)
 	cr[M88K_CR_PSR] = t->psr;
 	cr[M88K_CR_VBR] = VBR;
 	cr[M88K_CR_SXIP] = cr[M88K_CR_SNIP] = cr[M88K_CR_SFIP] = 0;
+	memset(fcr, 0, 9 * sizeof(fcr[0]));
 	put(CODE, t->func > 0xffff ? IMMWORD(t->d, t->s1, t->func, t->b) :
 	    REG(t->d, t->s1, t->func, t->s2));
 	put(CODE + 4, BR_SELF);
@@ -246,6 +263,14 @@ static void run_test(const struct test *t)
 		CHECK_EQ(cr[M88K_CR_SXIP] & ~3, CODE);
 		CHECK_EQ(cr[M88K_CR_SNIP] & ~3, CODE + 4);
 		CHECK_EQ(cr[M88K_CR_SFIP] & ~3, CODE + 8);
+
+		/*  FPLS1, FPLS2, and FPPT have the operands and the number of
+		    the destination register (MC88100 manual, 6.8.3):  */
+		if (t->vector == DIVIDE && cpu->cd.m88k.cpu_type.type == 88100) {
+			CHECK_EQ(fcr[2], t->a[0]);
+			CHECK_EQ(fcr[4], t->b);
+			CHECK_EQ(fcr[5] & 31, t->d);
+		}
 	} else {
 		CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
 		CHECK_EQ(cr[M88K_CR_PSR], t->psr);

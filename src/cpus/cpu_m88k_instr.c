@@ -558,21 +558,67 @@ X(set)
 
 
 /*
- *  Helper for div and div_imm: signed division by s2, which isn't zero. The
- *  quotient of the lowest number and -1 doesn't fit in 32 bits (and dividing
- *  them would crash the emulator). That is an integer overflow exception on the
- *  MC88110 (User's Manual, page 10-15). The MC88100 doesn't divide negative
- *  numbers at all (User's Manual, 2nd ed., 6.8.3).
+ *  Integer divide exception, for a division of s1 by s2.
+ *
+ *  On the MC88100, FPLS1, FPLS2, and FPPT have the operands and the number of
+ *  the destination register. (User's Manual, 2nd ed., 6.8.3.) The MC88110 doesn't
+ *  have these registers.
  */
+static void m88k_divide_exception(struct cpu *cpu, struct m88k_instr_call *ic,
+	uint32_t s1, uint32_t s2)
+{
+	uint32_t *d = (uint32_t *) ic->arg[0];
+	uint32_t *fcr = cpu->cd.m88k.fcr;
+
+	SYNCH_PC;
+
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		fcr[1] = 0;		/*  FPHS1  */
+		fcr[2] = s1;		/*  FPLS1  */
+		fcr[3] = 0;		/*  FPHS2  */
+		fcr[4] = s2;		/*  FPLS2  */
+
+		/*  XXX guess: the operation field of FPPT, which can't be used
+		    to tell div from divu, is zero.  */
+		fcr[5] = d == &cpu->cd.m88k.zero_scratch ? M88K_ZERO_REG :
+		    d - cpu->cd.m88k.r;
+	}
+
+	m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
+}
+
+
+/*
+ *  Helpers for divu and div, and for their immediate forms.
+ *
+ *  The MC88100 only divides positive numbers: a negative operand of div causes
+ *  an integer divide exception, and software has to do the division. (User's
+ *  Manual, 2nd ed., 6.8.3.)
+ *
+ *  On the MC88110, the only quotient which doesn't fit in 32 bits, that of the
+ *  lowest number and -1, causes an integer overflow exception. (User's Manual,
+ *  page 10-15.) The host must not do that division: it could crash.
+ */
+static void m88k_divu(struct cpu *cpu, struct m88k_instr_call *ic, uint32_t s2)
+{
+	uint32_t s1 = reg(ic->arg[1]);
+
+	if (s2 == 0)
+		m88k_divide_exception(cpu, ic, s1, s2);
+	else
+		reg(ic->arg[0]) = s1 / s2;
+}
+
 static void m88k_div(struct cpu *cpu, struct m88k_instr_call *ic, uint32_t s2)
 {
 	uint32_t s1 = reg(ic->arg[1]);
 
-	if (s1 == 0x80000000 && s2 == 0xffffffff) {
+	if (s2 == 0 || (((s1 | s2) & 0x80000000) &&
+	    cpu->cd.m88k.cpu_type.type == 88100))
+		m88k_divide_exception(cpu, ic, s1, s2);
+	else if (s1 == 0x80000000 && s2 == 0xffffffff) {
 		SYNCH_PC;
-		m88k_exception(cpu, cpu->cd.m88k.cpu_type.type == 88100 ?
-		    M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE :
-		    M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+		m88k_exception(cpu, M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
 	} else
 		reg(ic->arg[0]) = (int32_t) s1 / (int32_t) s2;
 }
@@ -643,11 +689,8 @@ X(divu_imm)
 		SYNCH_PC;
 		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
 		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (ic->arg[2] == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
 	} else
-		reg(ic->arg[0]) = (uint32_t) reg(ic->arg[1]) / (uint32_t) ic->arg[2];
+		m88k_divu(cpu, ic, ic->arg[2]);
 }
 X(div_imm)
 {
@@ -655,9 +698,6 @@ X(div_imm)
 		SYNCH_PC;
 		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
 		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (ic->arg[2] == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
 	} else
 		m88k_div(cpu, ic, ic->arg[2]);
 }
@@ -751,11 +791,8 @@ X(divu)
 		SYNCH_PC;
 		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
 		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (reg(ic->arg[2]) == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
 	} else
-		reg(ic->arg[0]) = (uint32_t) reg(ic->arg[1]) / (uint32_t) reg(ic->arg[2]);
+		m88k_divu(cpu, ic, reg(ic->arg[2]));
 }
 X(div)
 {
@@ -763,9 +800,6 @@ X(div)
 		SYNCH_PC;
 		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
 		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (reg(ic->arg[2]) == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
 	} else
 		m88k_div(cpu, ic, reg(ic->arg[2]));
 }
