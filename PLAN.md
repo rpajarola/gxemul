@@ -735,23 +735,38 @@ the assets.*
   `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`, also with the sanitizer build
   and `halt_on_error=1`.
 
-### X.26 — PowerPC: missing standard 32-bit PEM instructions (after X.25)
+### X.26 — PowerPC: missing standard 32-bit PEM instructions & traps (after X.25)
 - **Scope:** found by `opcode-gym` (`testppc -C PPC750` and `macppc -e g4`; all
   pass on `qemu-ppc` and `lemu`). These standard 32-bit PEM instructions currently
-  drop into the debugger (`UNIMPLEMENTED`) instead of executing:
-  - `OE=1` integer overflow forms (`addo`, `subfo`, `nego`, `mullwo`, etc.,
-    updating `XER[OV]` and sticky `XER[SO]`; `opcode-gym` `int.ovf`).
+  drop into the debugger (`UNIMPLEMENTED`) or fail traps instead of executing:
+  - `OE=1` integer overflow forms (`addo`, `subfo`, `nego`, `mullwo`, `divwo`,
+    `divwuo`, `addco`, `addeo`, `subfco`, `subfeo`, `addzeo`, `addmeo`,
+    `subfzeo`, `subfmeo`, updating `XER[OV]` and sticky `XER[SO]`; `opcode-gym`
+    `int.ovf`).
   - `crnand` (op 19, XO=225), `mcrxr` (op 31, XO=512), and `lswx`/`stswx`
-    (op 31, XO=533/661; `opcode-gym` `int.cr_strx`).
+    (op 31, XO=533/661, incl. `XER[25:31]=0`; `opcode-gym` `int.cr_strx`).
   - Floating-point & FPSCR: `fnmadd`/`fnmsub` (op 63, XO=30/31),
     `fmadds`/`fmsubs`/`fnmadds`/`fnmsubs` (op 59, XO=28–31), `fnabs` (op 63,
     XO=136), `fctiw` (op 63, XO=14, honoring `FPSCR[RN]`), `mtfsfi`/`mtfsb0`/
-    `mtfsb1`/`mcrfs` (op 63, XO=134/70/38/64), and FP `Rc=1` updating `CR1` from
-    `FPSCR[0:3]` (`fadd.`/`fdiv.`; `opcode-gym` `fp.fpscr_ext`).
-- **May touch:** `src/cpus/cpu_ppc_instr.c`, `test/unit/`, `test/check.sh`.
-- **Done when:** unit tests cover each instruction group and fail before the fix;
-  `opcode-gym` passes 100% (`402/402` on `testppc -C PPC750`, `395/395` on
-  `macppc -e g4`); `make check` passes with normal and sanitizer builds.
+    `mtfsb1`/`mcrfs` (op 63, XO=134/70/38/64, incl. `mcrfs` clearing copied
+    exception bits and read-only derived `FEX`/`VX`), `FPSCR` sticky flags and
+    `FPRF`, FP `Rc=1` updating `CR1` from `FPSCR[0:3]` (`fadd.`/`fdiv.`), and
+    FP update/indexed-update loads/stores (`lfsu`/`lfsux`/`lfdu`/`lfdux`/
+    `stfsu`/`stfsux`/`stfdu`/`stfdux`; `opcode-gym` `fp.fpscr_ext`).
+  - Optional 32-bit graphics group (`fsel`, `stfiwx`, `fres`, `frsqrte` on
+    603/604/750/7400/970, absent on 601; `opcode-gym` `fp.opt_gfx`).
+  - User-mode privilege check (`MSR[PR]=1` executing `mfmsr` and other
+    supervisor instructions must raise Program exception `0x0700` with
+    `SRR1[13]=1`; `opcode-gym` `trap.prog.priv.0` & `trap.prog.srr1.0` currently
+    give `0x1408` instead of `0x1428`) and single-step Trace exception
+    (`MSR[SE]=1` raising `0x0d00` on 603/604/750/7400, `0x2000` on 601;
+    `opcode-gym` `trap.trace.se.pem`).
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** unit tests cover each instruction group and trap, and fail
+  before the fix; `opcode-gym` passes 100% (`451/451` on `testppc -C PPC750`,
+  `441/441` on `macppc -e g4`); `make check` passes with normal and sanitizer
+  builds.
 
 ### X.27 — MIPS: remaining CPU bugs (after X.23)
 - **Scope:** found while doing X.19, X.20 and X.23; most of them only read in the code,
