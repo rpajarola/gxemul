@@ -85,6 +85,7 @@
   <a href="machine_jensen.html">DECpc AXP 150 ("Jensen") Guide</a>
   <a href="machine_avanti.html">AlphaStation 200/400 Guide</a>
   <a href="machine_sgi_ip6.html">SGI Personal IRIS 4D/20 Guide</a>
+  <a href="machine_mvme88k.html">MVME187 Guide</a>
   <a href="configfiles.html">Configuration Files</a>
   <a href="networking.html">Networking</a>
   <a href="https://github.com/rpajarola/gxemul">GitHub Repository</a>
@@ -170,13 +171,27 @@ as if they were running on real physical hardware. It executes original firmware
     </ul>
     <p>&rarr; <b><a href="machine_sgi_ip6.html">Open SGI Personal IRIS 4D/20 Guide</a></b></p>
   </div>
+
+  <!-- Motorola MVME187 (M88K) -->
+  <div class="card">
+    <h3><span class="tested-ok">Works</span><a href="machine_mvme88k.html">Motorola MVME187 (M88K)</a></h3>
+    <p><b>Architecture:</b> 32-bit Motorola MC88100 CPU with dual MC88200 CMMUs, VMEchip2 &amp; PCCchip2, NCR 53C710 SCSI, Intel 82596CA Ethernet, Cirrus Logic CD2401 serial.</p>
+    <ul>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme88k.html#sysv88">Genuine 187Bug 2.2 Firmware</a> (self-tests pass with <code>skip_failing_tests</code>)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme88k.html#sysv88">UNIX SYSTEM V/88 Release 4 (R40V4.1)</a> (tape install, multi-user, networking)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme88k.html#sysv88">UNIX SYSTEM V/88 Release 4 (R40V4.4)</a> (tape install, multi-user, kernel relink, networking)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme88k.html#sysv88">UNIX SYSTEM V/88 Release 3.2 (R32V3)</a> (boots via 187Bug to multi-user)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme88k.html#openbsdmvme88kinstall">OpenBSD/mvme88k</a> (4.5 &amp; 5.5)</li>
+    </ul>
+    <p>&rarr; <b><a href="machine_mvme88k.html">Open MVME187 Guide</a></b></p>
+  </div>
 </div>
 
 <div class="card">
   <h3>Other Platforms</h3>
   <p>Guides for other workstations and development boards (old and not tested recently):</p>
   <ul>
-    <li><b>Motorola 88K:</b> <a href="machine_luna88k.html">Omron LUNA-88K</a> (OpenBSD/luna88k), <a href="machine_mvme88k.html">Motorola MVME187</a> (OpenBSD/mvme88k)</li>
+    <li><b>Motorola 88K:</b> <a href="machine_luna88k.html">Omron LUNA-88K</a> (OpenBSD/luna88k)</li>
     <li><b>MIPS:</b> <a href="machine_sgi_o2.html">SGI O2 (IP32)</a> (NetBSD/sgimips, OpenBSD/sgi, real PROM), <a href="machine_evbmips.html">MIPS Malta &amp; Algorithmics P5064</a>, <a href="machine_cobalt.html">Cobalt Cube</a></li>
     <li><b>ARM:</b> <a href="machine_cats.html">Chalice CATS</a> (NetBSD/cats, OpenBSD/cats), <a href="machine_netwinder.html">Rebel NetWinder</a>, <a href="machine_evbarm.html">Intel IQ80321</a></li>
     <li><b>SuperH:</b> <a href="machine_landisk.html">I-O DATA Landisk USL-5P</a> (NetBSD/landisk, OpenBSD/landisk), <a href="machine_dreamcast.html">Sega Dreamcast</a></li>
