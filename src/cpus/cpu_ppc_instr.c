@@ -2227,11 +2227,17 @@ X(mulhwu)
 	reg(ic->arg[2]) = sum >> 32;
 }
 DOT2(mulhwu)
+
+/*
+ *  The result of a division by zero, or of 0x80000000 / -1, is undefined, and
+ *  neither causes an exception. (PowerPC Programming Environments Manual,
+ *  chapter 8.)  XXX guess: it is zero.
+ */
 X(divw)
 {
 	int32_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	int32_t sum;
-	if (b == 0)
+	if (b == 0 || (a == INT32_MIN && b == -1))
 		sum = 0;
 	else
 		sum = a / b;

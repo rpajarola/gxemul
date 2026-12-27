@@ -408,6 +408,34 @@ static void test_divide_word(void)
 }
 
 
+/*  The result of these divisions, and CR0, is undefined, but they don't cause an
+    exception, and must not crash the emulator either.  */
+static void test_divide_undefined(void)
+{
+	static const uint32_t values[][2] = { { 0x80000000, 0xffffffff },
+	    { 0x80000000, 0 }, { 0xffffffff, 0 }, { 0, 0 }, { 5, 0 } };
+	/*  divw[.] and divwu[.]:  */
+	static const uint32_t iwords[] = { 0x7c0003d6, 0x7c0003d7, 0x7c000396,
+	    0x7c000397 };
+	size_t i, j;
+
+	for (i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+		for (j = 0; j < sizeof(iwords) / sizeof(iwords[0]); j++) {
+			run_integer(iwords[j] | (RD << 21) | (RA << 16) |
+			    (RB << 11), values[i][0], values[i][1], XER_CA,
+			    PPC_MSR_SF);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], XER_CA);
+			CHECK_EQ(cpu->cd.ppc.cr & 0x0fffffff, 0x05555555);
+		}
+
+	/*  The other division by -1 which is close to the limit:  */
+	run_integer(0x7c0003d6 | (RD << 21) | (RA << 16) | (RB << 11),
+	    0x80000001, 0xffffffff, 0, PPC_MSR_SF);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], 0x7fffffff);
+}
+
+
 /*  The version is what software uses to detect the CPU type.  */
 static void test_pvr(uint32_t version)
 {
@@ -434,6 +462,7 @@ int main(void)
 		test_all_shifts();
 		test_all_carry();
 		test_divide_word();
+		test_divide_undefined();
 	}
 
 	return unit_result();
