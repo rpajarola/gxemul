@@ -896,9 +896,21 @@ static int dev_asc_select(struct cpu *cpu, struct asc_data *d, int from_id,
 	d->reg_ro[NCR_INTR] |= NCRINTR_FC;
 	d->reg_ro[NCR_INTR] |= NCRINTR_BS;
 
+	/*
+	 *  A target with no data to send goes from the command phase
+	 *  straight to the status phase, e.g. for a tape READ that meets
+	 *  a filemark at once (CHECK CONDITION, and the FILEMARK bit in the
+	 *  sense data). With a data in phase of no data, a driver that
+	 *  started its DMA would count bytes that never came.
+	 *
+	 *  With live_phase, the data in phase is kept; the DMA transfer
+	 *  then ends at once with the whole count left, which is what the
+	 *  DEC 3000's drivers were tested with.
+	 */
 	if (ok == 2)
 		d->cur_phase = PHASE_DATA_OUT;
-	else if (d->xferp->data_in != NULL)
+	else if (d->xferp->data_in != NULL &&
+	    (d->xferp->data_in_len > 0 || d->live_phase))
 		d->cur_phase = PHASE_DATA_IN;
 	else
 		d->cur_phase = PHASE_STATUS;
