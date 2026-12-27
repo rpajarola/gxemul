@@ -607,10 +607,12 @@ void m88k_fstcr(struct cpu *cpu, uint32_t value, int fcr)
 		value &= 0xc01f;
 		break;
 	default:
-		if (fcr > 8) {
-			/*  Not implemented by the 88100.  */
-			value = 0;
-		}
+		/*  On the MC88100, fcr1 to fcr8 are read-only, and fcr9 to
+		    fcr61, which are read as zero, are not implemented: writing
+		    any of them does nothing. (User's Manual, 2nd ed., pages
+		    3-59 and 3-61.)  */
+		if (fcr != M88K_FPCR_FPECR)
+			return;
 	}
 
 	cpu->cd.m88k.fcr[fcr] = value;

@@ -506,28 +506,83 @@ static void test_compare(void)
 }
 
 
-/*  fldcr, fstcr, and fxcr may have r0 as the destination (table 3-4):  */
-static void test_control_registers(void)
+/*
+ *  fldcr, fstcr, and fxcr, which may have r0 as the destination (table 3-4).
+ *
+ *  MC88100: fcr1 to fcr8 are read-only, and writing the unimplemented fcr9 to fcr61
+ *  does nothing; they are read as zero (pages 3-59 and 3-61).
+ *
+ *  In user mode, there is a privilege violation for all but FPSR and FPCR.
+ */
+static void test_control_register(int fcr, uint32_t psr, int d)
 {
-	static const uint32_t iwords[] = {
-		0x80004800 | (FPCR << 5),			/*  fldcr  */
-		0x80008800 | (RA << 16) | (FPCR << 5) | RA,	/*  fstcr  */
-		0x8000c800 | (RA << 16) | (FPCR << 5) | RA,	/*  fxcr   */
+	const uint32_t iwords[] = {
+		0x80004800 | ((uint32_t) d << 21),		/*  fldcr  */
+		0x80008800 | (RA << 16) | RA,			/*  fstcr  */
+		0x8000c800 | ((uint32_t) d << 21) | (RA << 16) | RA, /*  fxcr  */
 	};
+	const uint32_t old_fcr = fcr >= 9 && fcr <= 61 ? 0 : 0x15;
+	const uint32_t old_rd = d == 0 ? 0 : 0x12345678;
+	uint32_t *r = cpu->cd.m88k.r;
+	uint32_t cause = 0;
 	size_t i;
 
+	if (fcr < 62 && !(psr & M88K_PSR_MODE))
+		cause = 0x20;					/*  FPRV  */
+	else if (fcr >= 1 && fcr < 62 && cpu->cd.m88k.cpu_type.type == 88110)
+		return;
+
 	for (i = 0; i < N(iwords); i++) {
-		cpu->cd.m88k.cr[M88K_CR_PSR] = PSR;
-		cpu->cd.m88k.r[RA] = 0;
-		put(CODE, iwords[i]);
+		uint32_t expected_fcr = old_fcr;
+		int failed = unit_n_failed;
+
+		if (i > 0 && (fcr < 1 || fcr > 61))
+			expected_fcr = 0x0a;
+		if (cause != 0 && fcr == 0)
+			expected_fcr = cause;
+
+		cpu->cd.m88k.cr[M88K_CR_PSR] = psr;
+		cpu->cd.m88k.cr[M88K_CR_VBR] = VBR;
+		cpu->cd.m88k.fcr[FPECR] = 0;
+		cpu->cd.m88k.fcr[fcr] = old_fcr;
+		r[RA] = 0x0a;
+		r[d] = old_rd;
+		put(CODE, iwords[i] | ((uint32_t) fcr << 5));
 		put(CODE + 4, BR_SELF);
 		cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
 		cpu->pc = CODE;
 		cpu->delay_slot = 0;
 		cpu->run_instr(cpu);
-		CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
-		CHECK_EQ(cpu->cd.m88k.r[0], 0);
+
+		if (cause != 0) {
+			check_exception(psr);
+			CHECK_EQ(cpu->cd.m88k.fcr[FPECR], cause);
+		} else
+			CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.m88k.fcr[fcr], expected_fcr);
+		CHECK_EQ(r[0], 0);
+		CHECK_EQ(r[RA], 0x0a);
+		CHECK_EQ(r[d], cause != 0 || i == 1 || d == 0 ? old_rd : old_fcr);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s of fcr%i, r%i, PSR 0x%08x, on the %s\n",
+			    i == 0 ? "fldcr" : i == 1 ? "fstcr" : "fxcr", fcr, d,
+			    (unsigned) psr, cpu->name);
 	}
+}
+
+
+static void test_control_registers(void)
+{
+	static const int fcrs[] = { 0, 1, 2, 5, 6, 8, 9, 40, 61, FPSR, FPCR };
+	size_t i;
+	int d;
+
+	for (i = 0; i < N(fcrs); i++)
+		for (d = 0; d <= 6; d += 6) {
+			test_control_register(fcrs[i], PSR, d);
+			test_control_register(fcrs[i], PSR | M88K_PSR_MODE, d);
+		}
 }
 
 
