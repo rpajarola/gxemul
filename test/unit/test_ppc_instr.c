@@ -13,6 +13,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_ppc.h"
 
@@ -758,6 +759,132 @@ static void test_pvr(uint32_t version)
 }
 
 
+static uint64_t get64(uint64_t addr)
+{
+	unsigned char buf[8];
+
+	cpu->memory_rw(cpu, cpu->mem, addr, buf, 8, MEM_READ,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+	return memory_readmax64(cpu, buf, 8);
+}
+
+
+/*
+ *  Runs a load or store of r6 (RD), with r4 (RA) + offset, or r4 + r5, as the
+ *  address. result is what r6 should be afterwards, new_ra r4, and mem the
+ *  doubleword at DATA.
+ */
+#define	DATA		0x30000
+#define	OLD_DATA	0x89abcdef81234567ULL
+static void test_loadstore(const char *name, uint32_t iword, uint64_t ra,
+	uint64_t rb, uint64_t result, uint64_t new_ra, uint64_t mem)
+{
+	int i, failed = unit_n_failed;
+
+	/*  The second time, the fast path of a 32-bit CPU knows the page:  */
+	for (i = 0; i < 2; i++) {
+		put(DATA - 8, 0x11111111);
+		put(DATA - 4, 0x22222222);
+		put(DATA, OLD_DATA >> 32);
+		put(DATA + 4, (uint32_t) OLD_DATA);
+		put(DATA + 8, 0x33333333);
+
+		run_integer(iword | (RD << 21) | (RA << 16), ra, rb, 0,
+		    PPC_MSR_SF);
+		check_integer(result, 0, 0);
+		CHECK_EQ(cpu->cd.ppc.gpr[RA], new_ra);
+		CHECK_EQ(get64(DATA - 8), 0x1111111122222222ULL);
+		CHECK_EQ(get64(DATA), mem);
+		CHECK_EQ(get64(DATA + 8) >> 32, 0x33333333);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s, 0x%08x\n", cpu->name, name, (int) iword);
+}
+
+
+static void test_all_loadstore(void)
+{
+	const uint32_t lwz = 0x80000000, lwbrx = 0x7c00042c | (RB << 11);
+	const uint32_t ld = 0xe8000000, ldu = ld | 1, lwa = ld | 2;
+	const uint32_t std = 0xf8000000, stdu = std | 1;
+	const uint64_t d = DATA, old = OLD_DATA;
+
+	/*  Words with the highest bit set are not sign-extended:  */
+	test_loadstore("lwz", lwz, d, 0, old >> 32, d, old);
+	test_loadstore("lwbrx", lwbrx, d - 4, 4, 0xefcdab89, d - 4, old);
+	test_loadstore("lwbrx", lwbrx, d, 3, 0x452381ef, d, old);
+
+	if (cpu->is_32bit)
+		return;
+
+	/*  The two lowest bits are not a part of the offset:  */
+	test_loadstore("ld", ld, d, 0, old, d, old);
+	test_loadstore("ld", ld | 0x10, d - 0x10, 0, old, d - 0x10, old);
+	test_loadstore("ld", ld | 0xfff8, d + 8, 0, old, d + 8, old);
+	test_loadstore("ldu", ldu, d, 0, old, d, old);
+	test_loadstore("ldu", ldu | 0x10, d - 0x10, 0, old, d, old);
+	test_loadstore("ldu", ldu | 0xfff8, d + 8, 0, old, d, old);
+
+	/*  lwa sign-extends:  */
+	test_loadstore("lwa", lwa, d, 0, 0xffffffff89abcdefULL, d, old);
+	test_loadstore("lwa", lwa | 4, d, 0, 0xffffffff81234567ULL, d, old);
+	test_loadstore("lwa", lwa | 0xfffc, d, 0, 0x22222222, d, old);
+
+	test_loadstore("std", std, d, 0, OLD_RD, d, OLD_RD);
+	test_loadstore("std", std | 0xfff8, d + 8, 0, OLD_RD, d + 8, OLD_RD);
+	test_loadstore("stdu", stdu, d, 0, OLD_RD, d, OLD_RD);
+	test_loadstore("stdu", stdu | 0x10, d - 0x10, 0, OLD_RD, d, OLD_RD);
+	test_loadstore("stdu", stdu | 0xfff8, d + 8, 0, OLD_RD, d, OLD_RD);
+}
+
+
+/*  Checks that the disassembly of iword contains text:  */
+static void test_disassemble(uint32_t iword, const char *text)
+{
+	unsigned char instr[4];
+	char buf[200];
+	FILE *f = tmpfile();
+	size_t n;
+	int old_stdout = dup(1);
+
+	if (f == NULL || old_stdout < 0) {
+		CHECK(!"can't redirect stdout");
+		return;
+	}
+
+	memory_writemax64(cpu, instr, 4, iword);
+	fflush(stdout);
+	dup2(fileno(f), 1);
+	cpu->cpu_family->disassemble_instr(cpu, instr, 0, CODE);
+	fflush(stdout);
+	dup2(old_stdout, 1);
+	close(old_stdout);
+
+	rewind(f);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+
+	CHECK(strstr(buf, text) != NULL);
+	if (strstr(buf, text) == NULL)
+		printf("    ^ \"%s\" isn't in: %s\n", text, buf);
+}
+
+
+static void test_all_disassemble(void)
+{
+	/*  The highest bit is set in all of these:  */
+	test_disassemble(0x80c40008, ": 80c40008");
+	test_disassemble(0x80c40008, "lwz\tr6,8(r4)");
+	test_disassemble(0xe8c40010, "ld\tr6,16(r4)");
+	test_disassemble(0xe8c40011, "ldu\tr6,16(r4)");
+	test_disassemble(0xe8c4fff6, "lwa\tr6,-12(r4)");
+	test_disassemble(0xf8c4fff8, "std\tr6,-8(r4)");
+	test_disassemble(0xf8c4fff9, "stdu\tr6,-8(r4)");
+}
+
+
 int main(void)
 {
 	static const char *cpus[] = { "PPC601", "PPC750", "PPC970" };
@@ -783,6 +910,8 @@ int main(void)
 		test_multiply();
 		test_divide_word();
 		test_divide_undefined();
+		test_all_loadstore();
+		test_all_disassemble();
 	}
 
 	return unit_result();

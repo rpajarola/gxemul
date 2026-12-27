@@ -128,9 +128,6 @@ static void test_trap_word(int32_t a, int32_t b)
 /*
  *  An instruction which the CPU has, but not the emulator: the emulation stops
  *  there, with a message, and the guest doesn't get an exception.
- *
- *  TODO: Not for instructions with the highest bit set (most floating-point
- *  ones), because of an undefined shift in ppc_cpu_disassemble_instr().
  */
 static void test_unimplemented(const char *name, uint32_t iword)
 {
@@ -186,11 +183,19 @@ static void test_cpu(const char *cpu_name)
 		test_places("extsw", 0x7c0007b4, SRR1_ILLEGAL);
 		test_places("mulld", 0x7c0001d2, SRR1_ILLEGAL);
 		test_places("fcfid", 0xfc00069c, SRR1_ILLEGAL);
+		test_places("ld", 58U << 26, SRR1_ILLEGAL);
+		test_places("lwa", (58U << 26) | 2, SRR1_ILLEGAL);
+		test_places("std", 62U << 26, SRR1_ILLEGAL);
 	} else {
 		test_unimplemented("tdi", 2U << 26);
 		test_unimplemented("mulld", 0x7c0001d2);
 		test_unimplemented("srad", 0x7c000634);
 	}
+
+	/*  These share their primary opcode with ld and std:  */
+	test_places("opcode 58/3", (58U << 26) | 3, SRR1_ILLEGAL);
+	test_places("opcode 62/2", (62U << 26) | 2, SRR1_ILLEGAL);
+	test_places("opcode 62/3", (62U << 26) | 3, SRR1_ILLEGAL);
 
 	if (cpu->cd.ppc.cpu_type.altivec)
 		test_unimplemented("vaddubm", 0x10000000);
@@ -209,6 +214,14 @@ static void test_cpu(const char *cpu_name)
 		test_places("fsel", 0xfc00002e, SRR1_ILLEGAL);
 	} else
 		test_unimplemented("stfiwx", 0x7c0007ae);
+
+	/*  The highest bit is set, which the disassembler must handle:  */
+	if (is_405)
+		test_places("fnabs", 0xfc000110, SRR1_ILLEGAL);
+	else {
+		test_unimplemented("fnabs", 0xfc000110);
+		test_unimplemented("lfsu", 0xc4010000);
+	}
 
 	if (is_405)
 		test_unimplemented("mfdcr", 0x7c000286);

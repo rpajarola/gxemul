@@ -623,7 +623,7 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 		printf("%016" PRIx64, (uint64_t) dumpaddr);
 
 	/*  NOTE: Fixed to big-endian.  */
-	iword = (instr[0] << 24) + (instr[1] << 16) + (instr[2] << 8)
+	iword = ((uint32_t)instr[0] << 24) + (instr[1] << 16) + (instr[2] << 8)
 	    + instr[3];
 
 	printf(": %08" PRIx32, iword);
@@ -1494,7 +1494,13 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 		imm = (int16_t)(iword & 0xffff);
 		fpreg = 0;
 		switch (hi6) {
-		case PPC_HI6_LD:  load=1; wlen = 8; mnem = "ld"; break;
+		case PPC_HI6_LD:  load=1; wlen = 8; mnem = "ld";
+			if ((iword & 3) == 1)
+				mnem = "ldu";
+			else if ((iword & 3) == 2) {
+				mnem = "lwa"; wlen = 4;
+			}
+			imm &= ~3; break;
 		case PPC_HI6_LWZ:  load=1; wlen = 4;
 			mnem = power? "l" : "lwz"; break;
 		case PPC_HI6_LWZU: load=1; wlen = 4;
@@ -1513,7 +1519,9 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 			mnem = "lbzu"; break;
 		case PPC_HI6_LFD:  load=1; fpreg=1; wlen=8; mnem = "lfd"; break;
 		case PPC_HI6_LFS:  load=1; fpreg=1; wlen=4; mnem = "lfs"; break;
-		case PPC_HI6_STD:  wlen=8; mnem = "std"; break;
+		case PPC_HI6_STD:  wlen=8;
+			mnem = (iword & 3) == 1? "stdu" : "std";
+			imm &= ~3; break;
 		case PPC_HI6_STW:  wlen=4; mnem = power? "st" : "stw"; break;
 		case PPC_HI6_STWU: wlen=4; mnem = power? "stu" : "stwu"; break;
 		case PPC_HI6_STH:  wlen=2; mnem = "sth"; break;

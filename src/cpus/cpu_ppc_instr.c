@@ -3176,7 +3176,20 @@ X(to_be_translated)
 		case PPC_HI6_LHZU: load=1; size=1; update=1; break;
 		case PPC_HI6_LWZ:  load=1; size=2; break;
 		case PPC_HI6_LWZU: load=1; size=2; update=1; break;
-		case PPC_HI6_LD:   load=1; size=3; break;
+		case PPC_HI6_LD:
+			/*  Bits 30-31 tell which one it is, and are not a part
+			    of the offset:  */
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
+			imm &= ~3;
+			load = 1;
+			switch (iword & 3) {
+			case 0:	/*  ld  */  size = 3; break;
+			case 1:	/*  ldu  */ size = 3; update = 1; break;
+			case 2:	/*  lwa  */ size = 2; zero = 0; break;
+			default:goto unknown;
+			}
+			break;
 		case PPC_HI6_LFD:  load=1; size=3; fp=1;ic->f=instr(lfd);break;
 		case PPC_HI6_LFS:  load=1; size=2; fp=1;ic->f=instr(lfs);break;
 		case PPC_HI6_STB:  break;
@@ -3185,7 +3198,17 @@ X(to_be_translated)
 		case PPC_HI6_STHU: size=1; update=1; break;
 		case PPC_HI6_STW:  size=2; break;
 		case PPC_HI6_STWU: size=2; update=1; break;
-		case PPC_HI6_STD:  size=3; break;
+		case PPC_HI6_STD:
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
+			imm &= ~3;
+			size = 3;
+			switch (iword & 3) {
+			case 0:	/*  std  */  break;
+			case 1:	/*  stdu  */ update = 1; break;
+			default:goto unknown;
+			}
+			break;
 		case PPC_HI6_STFD: size=3; fp=1; ic->f = instr(stfd); break;
 		case PPC_HI6_STFS: size=2; fp=1; ic->f = instr(stfs); break;
 		}
