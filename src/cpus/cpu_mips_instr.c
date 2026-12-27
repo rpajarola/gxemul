@@ -4746,7 +4746,8 @@ X(to_be_translated)
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
 			ic->arg[2] = (int64_t)(int16_t)imm;
 
-			if (cpu->cd.mips.cpu_type.isa_level < 32) {
+			/*  (MIPS IV Instruction Set, rev 3.2, table A-18)  */
+			if (cpu->cd.mips.cpu_type.isa_level < 2) {
 				static int warning = 0;
 				if (!warning && !cpu->translation_readahead) {
 					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING! Trap opcode used, but"
