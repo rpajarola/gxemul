@@ -478,6 +478,43 @@ static void test_instruction_access(void)
 }
 
 
+/*
+ *  The instruction in the delay slot of a branch, and the ones after that, are
+ *  executed once, whether the branch is taken or not.
+ */
+static void test_delay_slots(uint32_t pc)
+{
+	uint32_t condition, value;
+	int taken, i;
+
+	for (condition = 0; condition < 16; condition++)
+		for (value = 0; value < 4; value++) {
+			/*  Which bit of the condition is it for this number?
+			    (Page 3-36.)  */
+			static const uint32_t numbers[] = { 5, 0, -5u, 0x80000000 };
+			int failed = unit_n_failed;
+
+			taken = (condition >> value) & 1;
+			put(pc, IMM(0x3b, condition, RJ, 0x40 / 4));
+			for (i = 1; i <= 2; i++) {
+				put(pc + 4 * i, IMM(0x18, RD, RD, i));
+				put(pc + 0x40 + 4 * (i - 1),
+				    IMM(0x18, RD, RD, 0x10 * i));
+			}
+			put(pc + 12, BR_SELF);
+			put(pc + 0x48, BR_SELF);
+			set_registers(SUPER, numbers[value]);
+			run(pc);
+			CHECK_EQ((uint32_t) cpu->pc, pc + (taken ? 0x48 : 12));
+			CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD + (taken ? 0x31 : 3));
+
+			if (unit_n_failed != failed)
+				printf("    ^ bcnd.n 0x%x of 0x%x at 0x%x\n",
+				    (int) condition, (int) numbers[value], (int) pc);
+		}
+}
+
+
 /*  xcr with r0 as the destination only writes the control register.  */
 static void test_xcr_r0(void)
 {
@@ -557,6 +594,8 @@ int main(void)
 	put(RTE_CODE, RTE);
 
 	test_xcr_r0();
+	test_delay_slots(CODE + 0x100);
+	test_delay_slots(CODE + 0xffc);
 	for (i = 0; i < N_TESTS; i++)
 		test_all(&tests[i]);
 	test_all(NULL);

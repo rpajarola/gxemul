@@ -1070,19 +1070,26 @@ X(bcnd_generic)
 X(bcnd_n_generic)
 {
 	bool cond = m88k_cnd(ic->arg[1], reg(ic->arg[0]));
+
 	SYNCH_PC;
-	if (cond) {
+
+	if (cond)
 		cpu->cd.m88k.delay_target = (cpu->pc & ~0xfff)
 		    + (int32_t)ic->arg[2];
-		cpu->delay_slot = TO_BE_DELAYED;
-	} else
-		cpu->delay_slot = NOT_DELAYED;
+	else
+		cpu->cd.m88k.delay_target = cpu->pc + 8;
+
+	cpu->delay_slot = TO_BE_DELAYED;
 	ic[1].f(cpu, ic+1);
 	cpu->n_translated_instrs ++;
-	if (cond && !(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
+	if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
+		/*  Note: Must be non-delayed when jumping to the new pc:  */
 		cpu->delay_slot = NOT_DELAYED;
-		cpu->pc = cpu->cd.m88k.delay_target;
-		quick_pc_to_pointers(cpu);
+		if (cond) {
+			cpu->pc = cpu->cd.m88k.delay_target;
+			quick_pc_to_pointers(cpu);
+		} else
+			cpu->cd.m88k.next_ic ++;
 	} else
 		cpu->delay_slot = NOT_DELAYED;
 }
