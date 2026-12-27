@@ -47,27 +47,42 @@ static void test_one(const char *name, uint32_t iword, uint64_t addr,
 	uint64_t msr, uint32_t cause)
 {
 	uint64_t *spr = cpu->cd.ppc.spr;
+	int is_405 = strcmp(cpu->name, "PPC405GP") == 0;
 	int failed = unit_n_failed;
+	uint32_t fpscr;
 
 	put(addr, iword);
 	put(addr + 4, B_SELF);
 	put(0x700, B_SELF);
 	spr[SPR_SRR0] = spr[SPR_SRR1] = 0x5555;
+	if (is_405)
+		spr[SPR_ESR] = 0xfe808000;
 	run(addr, msr);
+	fpscr = cpu->cd.ppc.fpscr;
 
 	CHECK(cpu->running);
 	if (cause != 0) {
 		/*  6.4.7 (32-bit), 6.4.9 (64-bit):  */
 		CHECK_EQ(cpu->pc, 0x700);
 		CHECK_EQ(spr[SPR_SRR0], addr);
-		CHECK_EQ(spr[SPR_SRR1], msr | cause);
+		if (is_405) {
+			/*  The cause is in ESR. The old value of its highest
+			    bit is kept. (405 manual, 5.5.5.)  */
+			CHECK_EQ(spr[SPR_SRR1], msr);
+			CHECK_EQ(spr[SPR_ESR], 0x80000000 |
+			    (cause == SRR1_TRAP ? 0x02000000 : 0x08000000));
+		} else
+			CHECK_EQ(spr[SPR_SRR1], msr | cause);
 		CHECK_EQ(cpu->cd.ppc.msr & (PPC_MSR_EE | PPC_MSR_PR |
 		    PPC_MSR_RI), 0);
 
-		/*  Return to the next instruction:  */
+		/*  Return to the next instruction. A handler has to clear
+		    FPSCR[FEX], or the rfi would cause an exception.  */
 		put(0x700, RFI);
 		spr[SPR_SRR0] += 4;
+		cpu->cd.ppc.fpscr = 0;
 		run(0x700, cpu->cd.ppc.msr);
+		cpu->cd.ppc.fpscr = fpscr;
 		CHECK_EQ(cpu->pc, addr + 4);
 		CHECK_EQ(cpu->cd.ppc.msr, msr);
 	} else {
@@ -161,6 +176,16 @@ static void test_unimplemented(const char *name, uint32_t iword)
 #define	LWZ		0x80c40000	/*  lwz r6,0(r4)  */
 #define	STW		0x90c40000	/*  stw r6,0(r4)  */
 #define	TRAP		0x7fe00008
+#define	BLR		0x4e800020
+#define	LWARX		0x7cc42828	/*  lwarx r6,r4,r5  */
+#define	STWCX		0x7cc4292d	/*  stwcx. r6,r4,r5  */
+#define	LDARX		0x7cc428a8
+#define	STDCX		0x7cc429ad
+
+/*  The causes of an ISI, in SRR1 (6.4.4, table 6-10):  */
+#define	ISI_NOTFOUND	0x40000000
+#define	ISI_NOEXEC	0x10000000
+#define	ISI_PROTECT	0x08000000
 
 
 /*  The bits of the MSR which the CPU has, except for IP and LE:  */
@@ -179,12 +204,15 @@ static uint64_t all_msr_bits(void)
 		return bits | 0x020e0000;
 
 	bits |= 0x40000 /*  POW  */ | PPC_MSR_ILE | PPC_MSR_RI;
+	if (cpu->cd.ppc.cpu_type.altivec)
+		bits |= PPC_MSR_VEC;
 	return cpu->is_32bit ? bits : bits | PPC_MSR_SF;
 }
 
 
 /*
- *  Runs iword at CODE, in state msr, which should cause exception nr. cause are
+ *  Runs iword at CODE, in state msr, which should cause exception nr (or the one
+ *  whose vector is at nr, if that is larger than 0x100). cause are
  *  the bits which it sets in SRR1, and offset is what is added to the address of
  *  the instruction in SRR0.
  *
@@ -202,7 +230,8 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 	uint64_t new_msr = msr & (PPC_MSR_ILE | PPC_MSR_ME);
 	uint64_t *spr = cpu->cd.ppc.spr;
 	uint64_t gpr6 = cpu->cd.ppc.gpr[6];
-	int i, failed = unit_n_failed;
+	uint32_t vector = nr < 0x100 ? nr * 0x100 : nr;
+	int i, is_miss = nr >= 0x10 && nr <= 0x12, failed = unit_n_failed;
 
 	if (!cpu->is_32bit)
 		new_msr |= PPC_MSR_SF;
@@ -210,42 +239,91 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 	/*  405 (tables 5-7 to 5-15 in its manual): SRR1 is a copy of the MSR,
 	    and CE, ME, and DE aren't changed.  */
 	if (strcmp(cpu->name, "PPC405GP") == 0) {
-		srr1 = msr | cause;
+		srr1 = msr | (nr == PPC_EXCEPTION_PRG ? 0 : cause);
 		new_msr = msr & (0x20000 | PPC_MSR_ME | 0x200);
 	}
 
-	/*  603 TLB misses. (Its manual isn't at hand, so this is only what the
-	    emulator has always done: CR0 is in SRR1, and TGPR is set.)  */
-	if (nr >= 0x10 && nr <= 0x12) {
-		srr1 = (msr & 0xffff) | 0xa0000000;
+	/*  603 TLB misses (table 4-4 in the 603e manual): CR0, the key, whether
+	    it was a fetch, the way, and whether it was a store. gpr 0 to 3 are
+	    replaced (table 2-1).  */
+	if (is_miss) {
+		uint32_t key = msr & PPC_MSR_PR ? 0x20000000 : 0x40000000;
+
+		srr1 = (msr & 0x07c0ffff) | 0xa0000000;
+		if (cpu->cd.ppc.sr[UNMAPPED >> 28] & key)
+			srr1 |= 0x00080000;
+		if (nr == 0x10)
+			srr1 |= 0x00040000;
+		if (nr == 0x12)
+			srr1 |= 0x00010000;
 		new_msr |= PPC_MSR_TGPR;
+	}
+	for (i = 0; i < 4; i++) {
+		cpu->cd.ppc.gpr[i] = 0x100 + i;
+		cpu->cd.ppc.tgpr[i] = 0x200 + i;
 	}
 
 	put(CODE, iword);
 	put(CODE + 4, B_SELF);
-	put(nr * 0x100, B_SELF);
+	put(vector, B_SELF);
 	cpu->cd.ppc.cr = 0xa5a5a5a5;
 	spr[SPR_SRR0] = spr[SPR_SRR1] = 0x5555;
 	run(CODE, msr);
 
 	CHECK(cpu->running);
-	CHECK_EQ(cpu->pc, nr * 0x100);
+	CHECK_EQ(cpu->pc, vector);
 	CHECK_EQ(spr[SPR_SRR0], srr0);
 	CHECK_EQ(spr[SPR_SRR1], srr1);
 	CHECK_EQ(cpu->cd.ppc.msr, new_msr);
 	CHECK_EQ(cpu->cd.ppc.gpr[6], gpr6);
+	CHECK_EQ(cpu->cd.ppc.cr, 0xa5a5a5a5);
+	for (i = 0; i < 4; i++)
+		CHECK_EQ(cpu->cd.ppc.gpr[i], (is_miss ? 0x200U : 0x100U) + i);
+
+	/*  rfi clears TGPR, whatever is in the same bit of SRR1 (WAY):  */
+	if (is_miss) {
+		put(vector, RFI);
+		spr[SPR_SRR0] = CODE + 4;
+		spr[SPR_SRR1] |= PPC_MSR_TGPR;
+		run(vector, cpu->cd.ppc.msr);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.msr, msr & (0xffff | PPC_MSR_ILE));
+		for (i = 0; i < 4; i++) {
+			CHECK_EQ(cpu->cd.ppc.gpr[i], 0x100U + i);
+			CHECK_EQ(cpu->cd.ppc.tgpr[i], 0x200U + i);
+		}
+		put(vector, B_SELF);
+	}
 
 	if (unit_n_failed != failed)
 		printf("    ^ %s: %s, msr 0x%" PRIx64 "\n", cpu->name, name,
 		    msr);
+}
 
-	/*  Swap back the temporary registers of the 603:  */
-	if (nr >= 0x10 && nr <= 0x12)
-		for (i = 0; i < 4; i++) {
-			uint64_t tmp = cpu->cd.ppc.gpr[i];
-			cpu->cd.ppc.gpr[i] = cpu->cd.ppc.tgpr[i];
-			cpu->cd.ppc.tgpr[i] = tmp;
-		}
+
+/*  A load or store with reservation which fails: the register, CR0, and the
+    reservation stay as they were.  */
+static void test_reserved_access(uint64_t msr)
+{
+	int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
+	int i, n = cpu->is_32bit ? 1 : 2;
+
+	for (i = 0; i < n; i++) {
+		cpu->cd.ppc.ll_bit = 0;
+		test_exception("lwarx or ldarx", is_603 ? 0x11 :
+		    PPC_EXCEPTION_DSI, i ? LDARX : LWARX, msr, 0, 0);
+		CHECK_EQ(cpu->cd.ppc.ll_bit, 0);
+		if (!is_603)
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_DSISR], 0x40000000);
+
+		cpu->cd.ppc.ll_bit = 1;
+		cpu->cd.ppc.ll_addr = UNMAPPED;
+		test_exception("stwcx. or stdcx.", is_603 ? 0x12 :
+		    PPC_EXCEPTION_DSI, i ? STDCX : STWCX, msr, 0, 0);
+		CHECK_EQ(cpu->cd.ppc.ll_bit, 1);
+		if (!is_603)
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_DSISR], 0x42000000);
+	}
 }
 
 
@@ -317,16 +395,17 @@ static void test_exception_types(void)
 		if (!is_603)
 			CHECK_EQ(spr[SPR_DSISR], 0x42000000);
 
-		/*  A jump to an unmapped address. (blr)
-		    TODO: SRR1 should tell the cause (6.4.4, 6.4.5).  */
+		test_reserved_access(m | dr);
+
+		/*  A jump to an unmapped address:  */
 		spr[SPR_LR] = UNMAPPED;
 		if (cpu->is_32bit)
 			test_exception("fetch", is_603 ? 0x10 :
-			    PPC_EXCEPTION_ISI, 0x4e800020, m | ir, 0,
+			    PPC_EXCEPTION_ISI, BLR, m | ir, ISI_NOTFOUND,
 			    UNMAPPED - CODE);
 		else
 			test_exception("fetch", PPC_EXCEPTION_ISI, NOP,
-			    msr | ir, 0, 0);
+			    msr | ir, ISI_NOTFOUND, 0);
 	    }
 }
 
@@ -439,6 +518,205 @@ static void test_relocation(int with_mtmsr)
 }
 
 
+/*
+ *  Access rights: the segment register (its Ks and Kp bits select the key for
+ *  the supervisor and the user mode) and the PP bits of a page, or a BAT. (7.4.4,
+ *  7.5.4, and tables 6-9 and 6-10 in the 32-bit edition.)
+ */
+#define	PAGE_TABLE	0x100000	/*  64 KB  */
+#define	PAGE_PHYS	0x60000
+#define	PTE_GUARDED	0x8
+
+#define	SR_KS		0x40000000
+#define	SR_KP		0x20000000
+#define	SR_N		0x10000000
+#define	SR_T		0x80000000
+
+/*  Maps the page at UNMAPPED, or nothing if pp < 0:  */
+static void map_page(uint32_t sr, int pp)
+{
+	const uint32_t vsid = 0x123;
+	uint32_t hash = vsid ^ (UNMAPPED >> 12 & 0xffff);
+	uint32_t pte = PAGE_TABLE + ((hash & 0x3ff) << 6);
+
+	cpu->cd.ppc.spr[SPR_SDR1] = PAGE_TABLE;
+	cpu->cd.ppc.sr[UNMAPPED >> 28] = sr | vsid;
+	put(pte, pp < 0 ? 0 : 0x80000000 | (vsid << 7) |
+	    (UNMAPPED >> 22 & 0x3f));
+	put(pte + 4, PAGE_PHYS | pp);
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*  Fetches from, loads from, and stores to UNMAPPED. The arguments are the SRR1
+    and DSISR bits, or 0 if the access is permitted.  */
+static void test_access(const char *name, uint64_t msr, uint32_t fetch,
+	uint32_t load, uint32_t store)
+{
+	int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
+	int i, failed = unit_n_failed;
+	uint64_t *spr = cpu->cd.ppc.spr;
+
+	msr |= PPC_MSR_ME;
+	put(PAGE_PHYS, B_SELF);
+	put(0x300, B_SELF);
+	put(0x400, B_SELF);
+	spr[SPR_LR] = UNMAPPED;
+	cpu->cd.ppc.gpr[4] = UNMAPPED;
+
+	if (fetch != 0) {
+		test_exception("fetch", is_603 && fetch == ISI_NOTFOUND ?
+		    0x10 : PPC_EXCEPTION_ISI, BLR, msr | PPC_MSR_IR, fetch,
+		    UNMAPPED - CODE);
+	} else {
+		put(CODE, BLR);
+		run(CODE, msr | PPC_MSR_IR);
+		CHECK_EQ(cpu->pc, UNMAPPED);
+	}
+
+	/*  Twice, since the second access can use the translation caches.
+	    lwz r6,0(r4); lwz r6,0(r4); b .  */
+	for (i = 0; i < 2; i++) {
+		uint32_t dsisr = i ? store : load;
+
+		if (dsisr != 0) {
+			cpu->cd.ppc.spr[SPR_DSISR] = 0;
+			test_exception(i ? "store" : "load",
+			    is_603 && dsisr & 0x40000000 ? 0x11 + i :
+			    PPC_EXCEPTION_DSI, i ? STW : LWZ, msr |
+			    PPC_MSR_DR, 0, 0);
+			if (!is_603 || !(dsisr & 0x40000000)) {
+				CHECK_EQ(spr[SPR_DSISR], dsisr);
+				CHECK_EQ(spr[SPR_DAR], UNMAPPED);
+			}
+			continue;
+		}
+		put(PAGE_PHYS, 0x1234567);
+		put(CODE, i ? STW : LWZ);
+		put(CODE + 4, i ? STW : LWZ);
+		put(CODE + 8, B_SELF);
+		cpu->cd.ppc.gpr[6] = 0x7654321;
+		run(CODE, msr | PPC_MSR_DR);
+		CHECK_EQ(cpu->pc, CODE + 8);
+		cpu->cd.ppc.gpr[6] = 0;
+		put(CODE, LWZ);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.gpr[4] = PAGE_PHYS;
+		run(CODE, PPC_MSR_ME);
+		CHECK_EQ(cpu->cd.ppc.gpr[6], i ? 0x7654321 : 0x1234567);
+		cpu->cd.ppc.gpr[4] = UNMAPPED;
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s, msr 0x%" PRIx64 "\n", cpu->name, name,
+		    msr);
+}
+
+
+static void test_access_rights(void)
+{
+	const uint32_t miss = 0x40000000, prot = 0x08000000, st = 0x02000000;
+	const uint32_t sprot = prot | st;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	uint64_t old_u = spr[SPR_IBAT0U];
+	int user, pp;
+
+	/*  CODE and the exception vectors are always accessible:  */
+	spr[SPR_IBAT0U] = 0x00001fff;
+
+	test_access("no page", 0, ISI_NOTFOUND, miss, miss | st);
+
+	for (user = 0; user <= 1; user++) {
+		uint64_t msr = user ? PPC_MSR_PR : 0;
+		uint32_t key = user ? SR_KP : SR_KS;
+
+		/*  Nothing is there; and other causes for not executing:  */
+		map_page(0, -1);
+		test_access("no page", msr, ISI_NOTFOUND, miss, miss | st);
+		map_page(SR_N, -1);
+		test_access("no-execute, no page", msr, ISI_NOEXEC, miss,
+		    miss | st);
+		map_page(SR_N, 2);
+		test_access("no-execute", msr, ISI_NOEXEC, 0, 0);
+		map_page(SR_N | key, 0);
+		test_access("no-execute, no access", msr, ISI_NOEXEC, prot,
+		    sprot);
+		map_page(0, 2 | PTE_GUARDED);
+		test_access("guarded", msr, ISI_NOEXEC, 0, 0);
+
+		/*  Table 7-13, with the key 0, and 1:  */
+		for (pp = 0; pp < 4; pp++) {
+			map_page(SR_KS ^ SR_KP ^ key, pp);
+			test_access("key 0", msr, 0, 0, pp == 3 ? sprot : 0);
+			map_page(key, pp);
+			test_access("key 1", msr, pp == 0 ? ISI_PROTECT : 0,
+			    pp == 0 ? prot : 0, pp == 2 ? 0 : sprot);
+		}
+
+		/*  A BAT has priority over the page table:  */
+		map_page(0, 2);
+		for (pp = 0; pp < 4; pp++) {
+			spr[SPR_IBAT2U] = spr[SPR_DBAT2U] = UNMAPPED | 3;
+			spr[SPR_IBAT2L] = spr[SPR_DBAT2L] = pp;
+			cpu->invalidate_translation_caches(cpu, 0,
+			    INVALIDATE_ALL);
+			if (pp == 0)
+				test_access("BAT, no access", msr, ISI_PROTECT,
+				    prot, sprot);
+			else if (pp != 2) {
+				test_exception("BAT, store", PPC_EXCEPTION_DSI,
+				    STW, msr | PPC_MSR_DR, 0, 0);
+				CHECK_EQ(spr[SPR_DSISR], sprot);
+			}
+		}
+		spr[SPR_IBAT2U] = spr[SPR_DBAT2U] = 0;
+	}
+
+	spr[SPR_IBAT0U] = old_u;
+	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*  A change of only MSR[PR] with mtmsr changes the access rights:  */
+static void test_user_mode(void)
+{
+	int i;
+	uint64_t old_u = cpu->cd.ppc.spr[SPR_IBAT0U];
+
+	cpu->cd.ppc.spr[SPR_IBAT0U] = 0x00001fff;
+	for (i = 0; i < 2; i++) {
+		/*  Only the supervisor can read, or write, this page:  */
+		map_page(SR_KP, i ? 1 : 0);
+		put(PAGE_PHYS, 0x1234567);
+		put(0x300, B_SELF);
+
+		/*  lwz r7,0(r4); stw r7,0(r4); mtmsr r8; then one which
+		    fails  */
+		put(CODE, 0x80e40000);
+		put(CODE + 4, 0x90e40000);
+		put(CODE + 8, 0x7d000124);
+		put(CODE + 12, i ? 0x90e40000 : 0x81240000);
+		put(CODE + 16, B_SELF);
+		cpu->cd.ppc.gpr[4] = UNMAPPED;
+		cpu->cd.ppc.gpr[7] = 0;
+		cpu->cd.ppc.gpr[8] = PPC_MSR_ME | PPC_MSR_PR | PPC_MSR_IR |
+		    PPC_MSR_DR;
+		cpu->cd.ppc.gpr[9] = 0;
+		run(CODE, PPC_MSR_ME | PPC_MSR_IR | PPC_MSR_DR);
+		CHECK_EQ(cpu->cd.ppc.gpr[7], 0x1234567);
+		CHECK_EQ(cpu->pc, 0x300);
+		CHECK_EQ(cpu->cd.ppc.spr[SPR_SRR0], CODE + 12);
+		CHECK_EQ(cpu->cd.ppc.spr[SPR_DSISR], i ? 0x0a000000 :
+		    0x08000000);
+		CHECK_EQ(cpu->cd.ppc.gpr[9], 0);
+	}
+	cpu->cd.ppc.spr[SPR_IBAT0U] = old_u;
+	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
 /*  rfi[d] returns to the mode which the CPU was in, even though the handler of a
     64-bit CPU always runs in 64-bit mode.  */
 static void test_return_mode(const char *name, uint32_t iword)
@@ -462,6 +740,365 @@ static void test_return_mode(const char *name, uint32_t iword)
 }
 
 
+/*
+ *  Enabled floating-point exceptions: the Program exception is taken if FE0 or
+ *  FE1 is set (table 3-11 in the 64-bit edition, and 3.3.6). The result depends
+ *  only on the FPSCR.
+ */
+#define	SRR1_FP		0x00100000	/*  bit 11, or 43  */
+#define	SRR1_NEXT	0x00010000	/*  bit 15, or 47  */
+static void test_fp_exceptions(void)
+{
+	const uint64_t one = 0x3ff0000000000000ULL, old = 0x123456789ULL;
+	const uint64_t snan = 0x7ff0000000000001ULL;
+	const uint64_t inf = 0x7ff0000000000000ULL;
+	const struct {
+		const char	*name;
+		uint32_t	iword;
+		uint64_t	b;
+		uint32_t	fpscr;
+		int		enabled;
+		uint64_t	result;
+	} ops[] = {
+		{ "fdiv by zero",  0xfc811024, 0, 0x10, 1, old },
+		{ "fdivs by zero", 0xec811024, 0, 0x10, 1, old },
+		{ "fdiv by zero",  0xfc811024, 0, 0xe8, 0, inf },
+		{ "fadd, SNaN",	   0xfc81102a, snan, 0x80, 1, old },
+		{ "fsubs, SNaN",   0xec811028, snan, 0x78, 0, snan | 1ULL << 51 },
+		{ "fadd, inexact", 0xfc81102a, 1, 0x8, 1, one },
+		{ "fadd, inexact", 0xfc81102a, 1, 0xf0, 0, one },
+		{ "fmul, tiny",	   0xfc8100b2, 1, 0x20, 1,
+		    0x5cd0000000000000ULL },
+		{ "fmadd, SNaN",   0xfc8110ba, snan, 0x80, 1, old },
+		{ "fmsub, SNaN",   0xfc8110b8, snan, 0x80, 1, old },
+		{ "frsp, SNaN",	   0xfc801018, snan, 0x80, 1, old },
+		{ "fctiwz, inf",   0xfc80101e, inf, 0x80, 1, old },
+		{ "fcmpu, SNaN",   0xfc011000, snan, 0x80, 1, old },
+		{ "fcmpo, inf",	   0xfc011040, inf, 0x80, 0, old },
+		{ "mtfsf",	   0xfdfe158e, 0x01000080, 0, 1, old },
+	};
+	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	size_t i;
+	int failed;
+
+	for (i = 0; i < 4 * sizeof(ops) / sizeof(ops[0]); i++) {
+		const int e = i / 4;
+		uint64_t msr = sf | PPC_MSR_ME | PPC_MSR_FP |
+		    (i & 1 ? PPC_MSR_FE0 : 0) | (i & 2 ? PPC_MSR_FE1 : 0);
+
+		failed = unit_n_failed;
+		cpu->cd.ppc.fpr[1] = one;
+		cpu->cd.ppc.fpr[2] = ops[e].b;
+		cpu->cd.ppc.fpr[4] = old;
+		cpu->cd.ppc.fpscr = ops[e].fpscr;
+		test_one(ops[e].name, ops[e].iword, CODE, msr,
+		    ops[e].enabled && i & 3 ? SRR1_FP : 0);
+		CHECK_EQ(cpu->cd.ppc.fpr[4], ops[e].result);
+		CHECK_EQ(cpu->cd.ppc.fpscr >> 30 & 1, ops[e].enabled);
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s, %i\n", cpu->name, ops[e].name,
+			    (int) i & 3);
+	}
+
+	/*  If the exception was ignored, then mtmsr or rfi causes it later.
+	    SRR0 is the next instruction then (table 6-16).  */
+	for (i = 0; i < 2; i++) {
+		uint64_t msr = sf | PPC_MSR_ME | PPC_MSR_FP | PPC_MSR_FE1;
+
+		failed = unit_n_failed;
+		put(CODE, i ? RFI : 0x7c800124);	/*  mtmsr r4  */
+		put(CODE + 4, B_SELF);
+		put(0x700, B_SELF);
+		cpu->cd.ppc.gpr[4] = msr;
+		spr[SPR_SRR0] = CODE + 4;
+		spr[SPR_SRR1] = msr;
+		cpu->cd.ppc.fpscr = 0;
+		run(CODE, sf | PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, CODE + 4);
+
+		spr[SPR_SRR0] = CODE + 4;
+		spr[SPR_SRR1] = msr;
+		cpu->cd.ppc.fpscr = 0xe1000080;
+		run(CODE, sf | PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, 0x700);
+		CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+		CHECK_EQ(spr[SPR_SRR1], msr | SRR1_FP | SRR1_NEXT);
+		cpu->cd.ppc.fpscr = 0;
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s enables FP exceptions\n",
+			    cpu->name, i ? "rfi" : "mtmsr");
+	}
+}
+
+
+static uint32_t mfspr(int rt, int spr)
+{
+	return 0x7c0002a6 | (rt << 21) | ((spr & 31) << 16) |
+	    ((spr >> 5) << 11);
+}
+
+
+static uint32_t mtspr(int spr, int rs)
+{
+	return mfspr(rs, spr) | 0x100;
+}
+
+
+/*  Loads (or stores, or fetches) at addr on the 603, whose handlers load the TLB
+    with pte. n is the number of TLB misses which are expected.  */
+static void test_603_access(const char *name, uint32_t iword, uint32_t addr,
+	uint32_t pte, int n)
+{
+	const uint64_t msr = PPC_MSR_ME | PPC_MSR_DR | PPC_MSR_IR;
+	static int was_fetch;
+	int i, failed = unit_n_failed;
+
+	/*  The translation caches of the emulator don't tell data from
+	    instructions, so they would hide a TLB miss:  */
+	if (was_fetch != (iword == BLR))
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	was_fetch = iword == BLR;
+
+	for (i = 0; i < 4; i++)
+		cpu->cd.ppc.gpr[i] = 0x100 + i;
+	cpu->cd.ppc.tgpr[1] = pte;
+	cpu->cd.ppc.tgpr[2] = 0;
+	cpu->cd.ppc.tgpr[3] = 0;
+
+	put(CODE, iword);
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.gpr[4] = addr;
+	cpu->cd.ppc.gpr[6] = 0x1111;
+	cpu->cd.ppc.spr[SPR_LR] = addr;
+	run(CODE, msr);
+
+	CHECK_EQ(cpu->pc, iword == BLR ? addr : CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.msr, msr);
+	for (i = 0; i < 4; i++)
+		CHECK_EQ(cpu->cd.ppc.gpr[i], 0x100U + i);
+	CHECK_EQ(cpu->cd.ppc.tgpr[2], (uint64_t) n);
+	if (iword == LWZ)
+		CHECK_EQ(cpu->cd.ppc.gpr[6], pte == 0 ? 0x1111 : B_SELF);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s\n", cpu->name, name);
+}
+
+
+/*
+ *  The software TLB of the 603 (5.4.3 and 5.5.2 in the 603e manual): 2 * 32 sets
+ *  of two entries. The page table is empty, so everything has to be loaded by the
+ *  handlers.
+ */
+static void test_603_tlb(void)
+{
+	const uint32_t page = PAGE_PHYS | 0x100, changed = 0x80;
+	const uint32_t same_set = UNMAPPED + 0x20000, third = UNMAPPED + 0x40000;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	int i;
+
+	map_page(0, -1);
+	put(PAGE_PHYS, B_SELF);
+
+	/*  The handlers: mfspr r0,DMISS (or IMISS); mtspr RPA,r1; tlbld (or
+	    tlbli) r0; addi r2,r2,1; mfspr r3,SRR1; rfi  */
+	for (i = 0; i <= 2; i++) {
+		uint32_t vector = 0x1000 + i * 0x100;
+
+		put(vector, mfspr(0, i == 0 ? SPR_IMISS : SPR_DMISS));
+		put(vector + 4, mtspr(SPR_RPA, 1));
+		put(vector + 8, i == 0 ? 0x7c0007e4 : 0x7c0007a4);
+		put(vector + 12, 0x38420001);
+		put(vector + 16, mfspr(3, SPR_SRR1));
+		put(vector + 20, RFI);
+	}
+
+	test_603_access("load", LWZ, UNMAPPED, page | 2, 1);
+	CHECK_EQ(spr[SPR_DMISS], UNMAPPED);
+	CHECK_EQ(spr[SPR_DCMP], 0x80000000 | (0x123 << 7) |
+	    (UNMAPPED >> 22 & 0x3f));
+	CHECK_EQ(cpu->cd.ppc.tgpr[3] & 0x000f0000, 0);
+	test_603_access("load again", LWZ, UNMAPPED, page | 2, 0);
+	CHECK_EQ(cpu->cd.ppc.gpr[6], B_SELF);
+
+	/*  The first store must set the C bit, in the same way:  */
+	test_603_access("first store", STW, UNMAPPED, page | changed | 2, 1);
+	CHECK_EQ(cpu->cd.ppc.tgpr[3] & 0x000f0000, 0x00010000);
+	test_603_access("store again", STW, UNMAPPED, 0, 0);
+	put(PAGE_PHYS, B_SELF);
+
+	/*  Another page in the same set. After that, the first one is the least
+	    recently used one.  */
+	test_603_access("same set", LWZ, same_set, page | changed | 2, 1);
+	CHECK_EQ(cpu->cd.ppc.tgpr[3] & 0x000f0000, 0x00020000);
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	test_603_access("both", STW, UNMAPPED, 0, 0);
+	test_603_access("both", STW, same_set, 0, 0);
+	put(PAGE_PHYS, B_SELF);
+	test_603_access("third", LWZ, third, page | changed | 2, 1);
+	CHECK_EQ(cpu->cd.ppc.tgpr[3] & 0x000f0000, 0);
+	test_603_access("second", LWZ, same_set, page | 2, 0);
+	test_603_access("first", LWZ, UNMAPPED, page | 2, 1);
+
+	/*  Instructions have their own TLB:  */
+	test_603_access("fetch", BLR, UNMAPPED, page | 2, 1);
+	CHECK_EQ(cpu->cd.ppc.tgpr[3] & 0x000f0000, 0x00040000);
+	CHECK_EQ(spr[SPR_IMISS], UNMAPPED);
+	test_603_access("fetch again", BLR, UNMAPPED, 0, 0);
+
+	/*  tlbie of another set, and then of an address in this set:  */
+	for (i = 0; i <= 1; i++) {
+		put(CODE, 0x7c002264);		/*  tlbie r4  */
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.gpr[4] = i ? 0x100000 : 0x1000;
+		run(CODE, PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		test_603_access("tlbie, fetch", BLR, UNMAPPED, page | 2, i);
+		test_603_access("tlbie, load", LWZ, UNMAPPED, page | 2, i);
+		test_603_access("tlbie, load 2", LWZ, same_set, page | 2, i);
+	}
+
+	/*  An entry which doesn't permit the access causes a DSI:  */
+	test_603_access("read-only", LWZ, third, page | changed | 3, 1);
+	cpu->cd.ppc.gpr[4] = third;
+	test_exception("read-only", PPC_EXCEPTION_DSI, STW, PPC_MSR_ME |
+	    PPC_MSR_DR, 0, 0);
+	CHECK_EQ(spr[SPR_DSISR], 0x0a000000);
+
+	/*  Another exception in a handler gets the normal registers:  */
+	for (i = 0; i < 4; i++) {
+		cpu->cd.ppc.gpr[i] = 0x200 + i;
+		cpu->cd.ppc.tgpr[i] = 0x100 + i;
+	}
+	put(CODE, SC);
+	put(0xc00, B_SELF);
+	run(CODE, PPC_MSR_ME | PPC_MSR_TGPR);
+	CHECK_EQ(cpu->pc, 0xc00);
+	CHECK_EQ(cpu->cd.ppc.msr, PPC_MSR_ME);
+	CHECK_EQ(spr[SPR_SRR1], PPC_MSR_ME);
+	for (i = 0; i < 4; i++)
+		CHECK_EQ(cpu->cd.ppc.gpr[i], 0x100U + i);
+
+	/*  Leave everything as it was:  */
+	memset(cpu->cd.ppc.tlb603, 0, sizeof(cpu->cd.ppc.tlb603));
+	memset(cpu->cd.ppc.tlb603_lru, 0, sizeof(cpu->cd.ppc.tlb603_lru));
+	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
+	for (i = 0x1000; i < 0x1300; i += 4)
+		put(i, B_SELF);
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*  The 405: MSR[CE] doesn't replace r0 to r3, rfi restores the whole MSR, and the
+    vectors are at EVPR (5.5.1 and 5.5.4 in its manual).  */
+static void test_405(void)
+{
+	const uint64_t all = all_msr_bits() & ~(uint64_t)(PPC_MSR_IR |
+	    PPC_MSR_DR);
+	uint64_t *spr = cpu->cd.ppc.spr;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		cpu->cd.ppc.gpr[i] = 0x100 + i;
+		cpu->cd.ppc.tgpr[i] = 0x200 + i;
+	}
+	put(CODE, 0x7c800124);				/*  mtmsr r4  */
+	put(CODE + 4, 0x7ca00124);			/*  mtmsr r5  */
+	put(CODE + 8, B_SELF);
+	cpu->cd.ppc.gpr[4] = 0x20000 | PPC_MSR_ME;
+	cpu->cd.ppc.gpr[5] = PPC_MSR_ME;
+	run(CODE, PPC_MSR_ME);
+	CHECK_EQ(cpu->cd.ppc.msr, PPC_MSR_ME);
+	run(CODE + 4, cpu->cd.ppc.gpr[4]);
+	for (i = 0; i < 4; i++)
+		CHECK_EQ(cpu->cd.ppc.gpr[i], 0x100U + i);
+	put(CODE + 4, B_SELF);
+	run(CODE, PPC_MSR_ME);
+	CHECK_EQ(cpu->cd.ppc.msr, 0x20000 | PPC_MSR_ME);
+	for (i = 0; i < 4; i++)
+		CHECK_EQ(cpu->cd.ppc.gpr[i], 0x100U + i);
+
+	/*  The low half of EVPR is reserved:  */
+	spr[SPR_EVPR] = 0x00051234;
+	put(CODE, SC);
+	put(CODE + 4, B_SELF);
+	put(0x50c00, RFI);
+	put(0x50700, B_SELF);
+	run(CODE, all);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.msr, all);
+	put(CODE, TRAP);
+	run(CODE, all);
+	CHECK_EQ(cpu->pc, 0x50700);
+	spr[SPR_EVPR] = 0;
+}
+
+
+/*  AltiVec instructions, with MSR[VEC] = 0 and 1. (AltiVec manual, 5.4. lvx and
+    stvx ignore the low bits of the address, chapter 6.)  */
+#define	LVX		0x7c2428ce	/*  lvx v1,r4,r5  */
+#define	STVX		0x7c2431ce	/*  stvx v1,r4,r6  */
+#define	VXOR		0x12739cc4	/*  vxor v19,v19,v19  */
+static void test_altivec(void)
+{
+	const uint64_t msr = PPC_MSR_ME | (cpu->is_32bit ? 0 : PPC_MSR_SF);
+	const uint32_t data = 0x30000;
+	int i;
+
+	put(0xf00, RFI);	/*  must not be used  */
+	cpu->cd.ppc.gpr[4] = data;
+	cpu->cd.ppc.gpr[5] = 0;
+	cpu->cd.ppc.gpr[6] = 0x20;
+	cpu->cd.ppc.vr_hi[1] = cpu->cd.ppc.vr_hi[19] = 0x1234;
+	test_exception("lvx", PPC_EXCEPTION_VEC, LVX, msr, 0, 0);
+	test_exception("stvx", PPC_EXCEPTION_VEC, STVX, msr | PPC_MSR_EE, 0, 0);
+	test_exception("vxor", PPC_EXCEPTION_VEC, VXOR, msr | PPC_MSR_FP, 0, 0);
+	CHECK_EQ(cpu->cd.ppc.vr_hi[1], 0x1234);
+	CHECK_EQ(cpu->cd.ppc.vr_hi[19], 0x1234);
+
+	/*  The handler turns it on by changing SRR1:  */
+	for (i = 0; i < 16; i += 4) {
+		put(data + i, 0x01020304 * (i + 1));
+		put(data + 0x20 + i, 0);
+	}
+	put(0xf20, mfspr(7, SPR_SRR1));
+	put(0xf24, 0x64e70200);		/*  oris r7,r7,0x200  */
+	put(0xf28, mtspr(SPR_SRR1, 7));
+	put(0xf2c, RFI);
+	put(CODE, LVX);
+	put(CODE + 4, STVX);
+	put(CODE + 8, VXOR);
+	put(CODE + 12, B_SELF);
+	cpu->cd.ppc.gpr[5] = 0xf;
+	cpu->cd.ppc.gpr[6] = 0x27;
+	run(CODE, msr);
+	CHECK_EQ(cpu->pc, CODE + 12);
+	CHECK_EQ(cpu->cd.ppc.msr, msr | PPC_MSR_VEC);
+	CHECK_EQ(cpu->cd.ppc.vr_hi[1], (uint64_t) 0x01020304 << 32 |
+	    0x01020304 * 5);
+	CHECK_EQ(cpu->cd.ppc.vr_lo[1], (uint64_t) (0x01020304 * 9) << 32 |
+	    0x01020304 * 13);
+	CHECK_EQ(cpu->cd.ppc.vr_hi[19], 0);
+	for (i = 0; i < 16; i += 4) {
+		unsigned char buf[4];
+
+		cpu->memory_rw(cpu, cpu->mem, data + 0x20 + i, buf, 4, MEM_READ,
+		    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+		CHECK_EQ(memory_readmax64(cpu, buf, 4), 0x01020304U * (i + 1));
+	}
+
+	/*  A page fault:  */
+	cpu->cd.ppc.gpr[4] = UNMAPPED;
+	test_exception("lvx, no page", PPC_EXCEPTION_DSI, LVX,
+	    msr | PPC_MSR_VEC | PPC_MSR_DR, 0, 0);
+	CHECK_EQ(cpu->cd.ppc.spr[SPR_DAR], UNMAPPED);
+	test_exception("stvx, no page", PPC_EXCEPTION_DSI, STVX,
+	    msr | PPC_MSR_VEC | PPC_MSR_DR, 0, 0);
+	CHECK_EQ(cpu->cd.ppc.spr[SPR_DAR], UNMAPPED + 0x20);
+}
+
+
 static void test_cpu_exceptions(const char *cpu_name)
 {
 	if (!ppc_new_cpu(cpu_name))
@@ -469,12 +1106,23 @@ static void test_cpu_exceptions(const char *cpu_name)
 
 	test_exception_types();
 	test_enable_interrupts("mtmsr", 0x7c800124, 0x7ca00124);
-	if (strcmp(cpu_name, "PPC405GP") == 0)
+	if (strcmp(cpu_name, "PPC405GP") == 0) {
 		test_enable_interrupts("wrteei", 0x7c008146, 0x7c000146);
+		test_405();
+	}
+	if (strcmp(cpu_name, "PPC603") == 0)
+		test_603_tlb();
+	if (cpu->cd.ppc.cpu_type.altivec)
+		test_altivec();
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+		test_fp_exceptions();
 
 	if (cpu->is_32bit) {
 		test_relocation(0);
 		test_relocation(1);
+		test_access_rights();
+		test_user_mode();
 	} else {
 		test_return_mode("rfi", RFI);
 		test_return_mode("rfid", 0x4c000024);
@@ -524,6 +1172,14 @@ static void test_cpu(const char *cpu_name)
 		test_places("ld", 58U << 26, SRR1_ILLEGAL);
 		test_places("lwa", (58U << 26) | 2, SRR1_ILLEGAL);
 		test_places("std", 62U << 26, SRR1_ILLEGAL);
+		test_places("sld", 0x7c000036, SRR1_ILLEGAL);
+		test_places("sld.", 0x7c000037, SRR1_ILLEGAL);
+		test_places("stdx", 0x7c00012a, SRR1_ILLEGAL);
+		test_places("stdux", 0x7c04016a, SRR1_ILLEGAL);
+		test_places("ldarx", 0x7c0000a8, SRR1_ILLEGAL);
+		test_places("stdcx.", 0x7c0001ad, SRR1_ILLEGAL);
+		test_places("mtmsrd", 0x7c000164, SRR1_ILLEGAL);
+		test_places("rfid", 0x4c000024, SRR1_ILLEGAL);
 	} else {
 		test_unimplemented("tdi", 2U << 26);
 		test_unimplemented("mulld", 0x7c0001d2);
@@ -539,6 +1195,17 @@ static void test_cpu(const char *cpu_name)
 		test_unimplemented("vaddubm", 0x10000000);
 	else if (!is_405)
 		test_places("vaddubm", 0x10000000, SRR1_ILLEGAL);
+
+	if (!cpu->cd.ppc.cpu_type.altivec) {
+		test_places("lvx", LVX, SRR1_ILLEGAL);
+		test_places("stvx", STVX, SRR1_ILLEGAL);
+		if (!is_405)
+			test_places("vxor", VXOR, SRR1_ILLEGAL);
+	}
+
+	/*  Only the 603 loads its TLB with these:  */
+	test_places("tlbld", 0x7c0007a4, SRR1_ILLEGAL);
+	test_places("tlbli", 0x7c0007e4, SRR1_ILLEGAL);
 
 	/*  POWER instructions, which only the 601 has:  */
 	if (is_601)
@@ -561,6 +1228,11 @@ static void test_cpu(const char *cpu_name)
 		test_unimplemented("lfsu", 0xc4010000);
 	}
 
+	/*  Only the 405 has these:  */
+	if (!is_405) {
+		test_places("wrteei 0", 0x7c000146, SRR1_ILLEGAL);
+		test_places("wrteei 1", 0x7c008146, SRR1_ILLEGAL);
+	}
 	if (is_405)
 		test_unimplemented("mfdcr", 0x7c000286);
 	else

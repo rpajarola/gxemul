@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.25–X.30 can run at any time
-(X.26 after X.25, and X.30 after X.26, which changes the same file).
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.26–X.28, X.30 and X.32 can run at any
+time (X.30 after X.26, which changes the same file).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -696,6 +696,9 @@ X.28.*
   with normal and sanitizer builds; the MVME187 guests pass.
 
 ### X.25 — PowerPC: remaining CPU bugs
+*Done (PR #58). 64-bit CPUs still start with SF=0, because the loaders and the firmware
+emulation run 32-bit code on them. No PowerPC guest was booted, since there is none in
+the assets.*
 - **Scope:** found while doing X.21; most of them only read in the code, so confirm
   each one in the manuals and with a test first. In this order, and it can be split
   after any group:
@@ -732,23 +735,38 @@ X.28.*
   `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`, also with the sanitizer build
   and `halt_on_error=1`.
 
-### X.26 — PowerPC: missing standard 32-bit PEM instructions (after X.25)
+### X.26 — PowerPC: missing standard 32-bit PEM instructions & traps (after X.25)
 - **Scope:** found by `opcode-gym` (`testppc -C PPC750` and `macppc -e g4`; all
   pass on `qemu-ppc` and `lemu`). These standard 32-bit PEM instructions currently
-  drop into the debugger (`UNIMPLEMENTED`) instead of executing:
-  - `OE=1` integer overflow forms (`addo`, `subfo`, `nego`, `mullwo`, etc.,
-    updating `XER[OV]` and sticky `XER[SO]`; `opcode-gym` `int.ovf`).
+  drop into the debugger (`UNIMPLEMENTED`) or fail traps instead of executing:
+  - `OE=1` integer overflow forms (`addo`, `subfo`, `nego`, `mullwo`, `divwo`,
+    `divwuo`, `addco`, `addeo`, `subfco`, `subfeo`, `addzeo`, `addmeo`,
+    `subfzeo`, `subfmeo`, updating `XER[OV]` and sticky `XER[SO]`; `opcode-gym`
+    `int.ovf`).
   - `crnand` (op 19, XO=225), `mcrxr` (op 31, XO=512), and `lswx`/`stswx`
-    (op 31, XO=533/661; `opcode-gym` `int.cr_strx`).
+    (op 31, XO=533/661, incl. `XER[25:31]=0`; `opcode-gym` `int.cr_strx`).
   - Floating-point & FPSCR: `fnmadd`/`fnmsub` (op 63, XO=30/31),
     `fmadds`/`fmsubs`/`fnmadds`/`fnmsubs` (op 59, XO=28–31), `fnabs` (op 63,
     XO=136), `fctiw` (op 63, XO=14, honoring `FPSCR[RN]`), `mtfsfi`/`mtfsb0`/
-    `mtfsb1`/`mcrfs` (op 63, XO=134/70/38/64), and FP `Rc=1` updating `CR1` from
-    `FPSCR[0:3]` (`fadd.`/`fdiv.`; `opcode-gym` `fp.fpscr_ext`).
-- **May touch:** `src/cpus/cpu_ppc_instr.c`, `test/unit/`, `test/check.sh`.
-- **Done when:** unit tests cover each instruction group and fail before the fix;
-  `opcode-gym` passes 100% (`402/402` on `testppc -C PPC750`, `395/395` on
-  `macppc -e g4`); `make check` passes with normal and sanitizer builds.
+    `mtfsb1`/`mcrfs` (op 63, XO=134/70/38/64, incl. `mcrfs` clearing copied
+    exception bits and read-only derived `FEX`/`VX`), `FPSCR` sticky flags and
+    `FPRF`, FP `Rc=1` updating `CR1` from `FPSCR[0:3]` (`fadd.`/`fdiv.`), and
+    FP update/indexed-update loads/stores (`lfsu`/`lfsux`/`lfdu`/`lfdux`/
+    `stfsu`/`stfsux`/`stfdu`/`stfdux`; `opcode-gym` `fp.fpscr_ext`).
+  - Optional 32-bit graphics group (`fsel`, `stfiwx`, `fres`, `frsqrte` on
+    603/604/750/7400/970, absent on 601; `opcode-gym` `fp.opt_gfx`).
+  - User-mode privilege check (`MSR[PR]=1` executing `mfmsr` and other
+    supervisor instructions must raise Program exception `0x0700` with
+    `SRR1[13]=1`; `opcode-gym` `trap.prog.priv.0` & `trap.prog.srr1.0` currently
+    give `0x1408` instead of `0x1428`) and single-step Trace exception
+    (`MSR[SE]=1` raising `0x0d00` on 603/604/750/7400, `0x2000` on 601;
+    `opcode-gym` `trap.trace.se.pem`).
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** unit tests cover each instruction group and trap, and fail
+  before the fix; `opcode-gym` passes 100% (`451/451` on `testppc -C PPC750`,
+  `441/441` on `macppc -e g4`); `make check` passes with normal and sanitizer
+  builds.
 
 ### X.27 — MIPS: remaining CPU bugs (after X.23)
 - **Scope:** found while doing X.19, X.20 and X.23; most of them only read in the code,
@@ -803,6 +821,7 @@ X.28.*
   with `-C 88100` and `-C 88110`; the three MVME187 guests pass.
 
 ### X.29 — Jensen: spurious interrupts (after X.22)
+*Done (PR #59). Both were real bugs. What it found is in X.32.*
 - **Scope:** found while doing X.22, only read in the code (`jensen_inta_access()` in
   `src/devices/dev_jensen.c`), so confirm it first:
   - With no active request, it returns vector 7 instead of the first PIC's base + 7
@@ -841,6 +860,30 @@ X.28.*
 - **May touch:** `src/cpus/cpu_dyntrans.c`, `test/boot.sh`, `test/`.
 - **Done when:** a test for `send` fails before the fix; `make check` passes with the
   normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.32 — 8259 interrupt controller: spurious interrupts, EOI, and priority (after X.29)
+- **Scope:** found while doing X.29, only read in the code, so confirm each one in the
+  Intel 8259A datasheet and with a test first:
+  - `apecs_iack` in `src/devices/dev_apecs.c` (AlphaStation 200) sets the in-service bit
+    for a spurious interrupt of the second PIC, as the Jensen did. Check the other
+    machines that have their own acknowledge code too.
+  - `isa_interrupt_common()` in `src/devices/bus_isa.c`: when the last request of the
+    second PIC goes away, it clears IR2 in the first PIC's `irr` and `line`, but not in
+    `latched`. First find out whether a real 8259 would keep that request.
+  - A non-specific EOI (`src/devices/dev_8259.c`) clears all in-service bits, not only
+    the highest.
+  - The acknowledge code ignores the in-service bits: a second acknowledge before the
+    EOI returns the same vector again, and an interrupt of lower priority isn't held
+    back.
+- **Not in this job:** level triggered mode, rotating priorities, special mask mode.
+- **May touch:** `src/devices/dev_8259.c`, `src/devices/bus_isa.c`, the acknowledge code
+  in `src/devices/dev_apecs.c` and `src/devices/dev_jensen.c`, `test/unit/`,
+  `test/check.sh`. Ask first if it needs a change in other machines' devices, or in
+  `struct pic8259_data`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `test/boot.sh --all` passes, with
+  `jensen-nt-3.1` three times. List the machines that use the shared code and have no
+  boot test.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
