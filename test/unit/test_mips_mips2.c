@@ -635,19 +635,23 @@ static void test_directed_converts(void)
 	int func, fr, rm;
 	size_t i;
 
+	for (func = 8; func < 16; func++) {
+		if (func < 12 ? !has_long() : level < 2)
+			test_cop1_reserved(fp_names[func & 3],
+			    cop1(FMT_D, 0, func), 0);
+
+		/*  The source can't be fixed-point:  */
+		test_cop1_reserved(fp_names[func & 3], cop1(FMT_W, 0, func), 0);
+	}
+
 	for (i = 0; i < sizeof(fp_tests) / sizeof(fp_tests[0]); i++)
-	for (func = 8; func < 16; func++)
+	for (func = has_long() ? 8 : 12; func < 16 && level >= 2; func++)
 	for (fr = 0; fr <= (level >= 3 && level != 32); fr++)
 	for (rm = 0; rm < 4; rm++) {
 		const char *name = fp_names[func & 3];
 		double value = fp_tests[i].value;
 		int64_t result = fp_tests[i].result[func & 3];
 		uint32_t inexact = result != value ? CAUSE_I : 0;
-
-		if (func < 12 ? !has_long() : level < 2) {
-			test_cop1_reserved(name, cop1(FMT_D, 0, func), 0);
-			continue;
-		}
 
 		/*
 		 *  Values which don't fit are left to the operating system
@@ -663,10 +667,6 @@ static void test_directed_converts(void)
 		test_convert_value(name, func, value, fr, rm | ENABLE_I,
 		    inexact, result);
 	}
-
-	/*  The source can't be fixed-point:  */
-	for (func = 8; func < 16; func++)
-		test_cop1_reserved(fp_names[func & 3], cop1(FMT_W, 0, func), 0);
 
 	/*  In contrast, cvt.w uses the FCSR's rounding mode:  */
 	for (rm = 0; rm < 4; rm++) {
@@ -750,6 +750,14 @@ static void test_cvt_l(void)
 	int fr, rm;
 	size_t i;
 
+	/*  The source can't be fixed-point:  */
+	test_cop1_reserved("cvt.l.w", cop1(FMT_W, 0, F_CVT_L), 0);
+
+	if (!has_long()) {
+		test_cop1_reserved("cvt.l", cop1(FMT_D, 0, F_CVT_L), 0);
+		return;
+	}
+
 	for (i = 0; i < sizeof(fp_tests) / sizeof(fp_tests[0]); i++)
 	for (fr = 0; fr <= (level >= 3 && level != 32); fr++)
 	for (rm = 0; rm < 4; rm++) {
@@ -757,10 +765,6 @@ static void test_cvt_l(void)
 		int64_t result = fp_tests[i].result[rm];
 		uint32_t cause = result != value ? CAUSE_I : 0;
 
-		if (!has_long()) {
-			test_cop1_reserved("cvt.l", cop1(FMT_D, 0, F_CVT_L), 0);
-			continue;
-		}
 		if (result == NO) {
 			cause = CAUSE_E;
 			result = 0;
@@ -772,8 +776,6 @@ static void test_cvt_l(void)
 		    cause, result);
 	}
 
-	/*  The source can't be fixed-point:  */
-	test_cop1_reserved("cvt.l.w", cop1(FMT_W, 0, F_CVT_L), 0);
 }
 
 
@@ -892,6 +894,8 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	char *files[1] = { program };
 	struct machine *m = emul_add_machine(emul, NULL);
 	static char type[] = "baremips";
+	static int tested[32], n_tested = 0;
+	int i, level;
 
 	if (!machine_name_to_type(type, NULL, &m->machine_type,
 	    &m->machine_subtype)) {
@@ -927,10 +931,19 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
 		return;
 
-	test_directed_converts();
-	test_cvt_l();
 	test_cop1_unimplemented();
 	test_last_register_pair();
+
+	/*  Many values, so only once for each ISA level and release:  */
+	level = cpu->cd.mips.cpu_type.isa_level * 16 +
+	    cpu->cd.mips.cpu_type.isa_revision;
+	for (i = 0; i < n_tested; i++)
+		if (tested[i] == level)
+			return;
+	tested[n_tested++] = level;
+
+	test_directed_converts();
+	test_cvt_l();
 }
 
 
