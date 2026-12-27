@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.21–X.24 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.22–X.25 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -603,6 +603,9 @@ What it found is in X.23.*
   `test/boot.sh --all` pass.
 
 ### X.21 — PowerPC: `divw` crash, and wrong results of other instructions
+*Done (PR #53). All of them were real bugs. Exceptions are tested on seven CPU types,
+but not with a PowerPC guest, since there is none in the assets. What it found is in
+X.25.*
 - **Why:** a guest can crash the emulator: `divw` of `0x80000000` by -1 ends gxemul
   with SIGFPE.
 - **Scope:** found while doing X.16 and X.17, in `src/cpus/cpu_ppc_instr.c` unless
@@ -684,6 +687,38 @@ What it found is in X.23.*
 - **Done when:** a unit test covers `rD = r0` on SFU1 FP ops (and immediate
   divide-by-zero with `rD = r0`) and fails before the fix; `make check` passes
   with normal and sanitizer builds; the MVME187 guests pass.
+
+### X.25 — PowerPC: remaining CPU bugs
+- **Scope:** found while doing X.21; most of them only read in the code, so confirm
+  each one in the manuals and with a test first. In this order, and it can be split
+  after any group:
+  1. Host errors: undefined shifts in the compare instructions and `mcrf`
+     (`src/cpus/cpu_ppc_instr.c`), in `lmw` and `lswi` (which also sign-extend on
+     64-bit CPUs), and in `src/devices/dev_gc.c`; `src/machines/machine_macppc.c`
+     always copies 256 bytes of the boot argument, however short it is.
+  2. Memory: `lwarx` and `stwcx.` carry on after a failed access; the translation
+     caches aren't invalidated when only `MSR[PR]` changes; SRR1 has no cause bits
+     for an ISI (`src/cpus/memory_ppc.c`).
+  3. Wrong CPU: `sld`, `stdx`, `stdux`, `ldarx`, `stdcx.`, `cmpd`, `mtmsrd` and `rfid`
+     run on 32-bit CPUs, and `wrteei` on others than the 405.
+  4. 64-bit CPUs in 32-bit mode: effective addresses aren't masked, and the CTR test
+     uses 64 bits. They start with SF=0, but the manual's default is 1.
+  5. Floating point: arithmetic sets no exception bits and clears the sticky VXSNAN;
+     single precision results aren't rounded; the rounding mode is ignored; enabled
+     exceptions don't trap; subnormals are lost.
+  6. 603: `rfi` doesn't clear TGPR; `tlbli` and `tlbld` are fatal errors. 405:
+     `MSR[CE]` is treated as TGPR, so it swaps r0 to r3; the cause of a program
+     exception belongs in ESR; vectors should use EVPR. AltiVec: `MSR[VEC]` is neither
+     checked nor cleared.
+- **Not in this job:** new instructions (POWER ones of the 601, such as `abs`, and
+  missing 64-bit ones such as `srd`, `ldx`, `mulld` and `divd`).
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`,
+  `src/include/cpu_ppc.h`, `src/devices/dev_gc.c`, `src/machines/machine_macppc.c`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each CPU fix, and fails before it; `make check`
+  passes with the normal and the sanitizer build; `opcode-gym` passes on
+  `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`, also with the sanitizer build
+  and `halt_on_error=1`.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
