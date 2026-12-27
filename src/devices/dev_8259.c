@@ -101,14 +101,18 @@ DEVICE_ACCESS(8259)
 				/*  Put Master in Buffered Mode  */
 				d->current_command = 0x0c;
 			} else if (idata == 0x20) {
+				/*  Non-specific End Of Interrupt: only of the
+				    highest priority in service (Intel 8259A
+				    datasheet, 231468-003, page 15). On most
+				    machines, nothing ever sets isr, and this
+				    does nothing.  */
 				int old_irr = d->irr;
-				/*  End Of Interrupt  */
-				/*  TODO: in buffered mode, is this an EOI 0? */
-				d->irr &= ~d->isr;
-				d->irr |= d->isr & ((d->elcr & d->line) |
+				int highest = d->isr & -d->isr;
+				d->irr &= ~highest;
+				d->irr |= highest & ((d->elcr & d->line) |
 				    d->latched);
-				d->latched &= ~d->isr;
-				d->isr = 0;
+				d->latched &= ~highest;
+				d->isr &= ~highest;
 				/*  Recalculate interrupt assertions,
 				    if necessary:  */
 				if ((old_irr & ~d->ier) != (d->irr & ~d->ier)) {

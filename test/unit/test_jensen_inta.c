@@ -32,6 +32,7 @@
 #define	BASE2		0x10
 
 #define	EOI		0x20
+#define	SPECIFIC_EOI	0x60
 #define	READ_ISR	0x0b
 
 extern struct settings *global_settings;
@@ -223,6 +224,43 @@ static void test_cascade_gone(void)
 }
 
 
+/*  A non-specific EOI ends only the highest interrupt in service, which was
+    acknowledged last.  */
+static void test_eoi(void)
+{
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(inta(), BASE1 + 5);
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(inta(), BASE1 + 3);
+	CHECK_EQ(read_isr(PIC1), 0x28);
+	INTERRUPT_DEASSERT(isa_irq[3]);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0x20);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(irq_h1, 0);
+
+	/*  With nothing in service, it does nothing. (Most machines never
+	    have anything in service.)  */
+	INTERRUPT_ASSERT(isa_irq[5]);
+	outb(PIC1, EOI);
+	CHECK_EQ(irq_h1, 1);
+	CHECK_EQ(inta(), BASE1 + 5);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+
+	/*  A specific EOI ends the one that it names:  */
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(inta(), BASE1 + 3);
+	INTERRUPT_DEASSERT(isa_irq[3]);
+	outb(PIC1, SPECIFIC_EOI + 5);
+	CHECK_EQ(read_isr(PIC1), 0x08);
+	outb(PIC1, SPECIFIC_EOI + 3);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(irq_h1, 0);
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -285,6 +323,7 @@ int main(void)
 	test_spurious_first();
 	test_spurious_second();
 	test_cascade_gone();
+	test_eoi();
 	test_normal();
 
 	return unit_result();
