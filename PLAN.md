@@ -80,7 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.22–X.26 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.22–X.31 can run at any time
+(X.26 and X.30 after X.25, X.27 after X.23, X.28 after X.24, X.29 after X.22).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -742,6 +743,97 @@ X.25.*
 - **Done when:** unit tests cover each instruction group and fail before the fix;
   `opcode-gym` passes 100% (`402/402` on `testppc -C PPC750`, `395/395` on
   `macppc -e g4`); `make check` passes with normal and sanitizer builds.
+
+### X.27 — MIPS: remaining CPU bugs (after X.23)
+- **Scope:** found while doing X.19, X.20 and X.23; most of them only read in the code,
+  so confirm each one in the manuals and with a test first. In this order:
+  1. `ldc1` and `sdc1` lose the high 32 bits on 32-bit CPUs (MIPS II, MIPS32) at the
+     first access to a page: `reg()` is 32 bits wide in the slow path of
+     `src/cpus/cpu_mips_instr_loadstore.c`. The unit test of X.23 works around it
+     (a TODO there). An `ldc1` that takes an exception writes an uninitialised value
+     to the FPU register.
+  2. Paired-single arithmetic gives wrong values instead of stopping.
+  3. One-operand COP1 functions with a nonzero ft field stop the emulator; COP1X on
+     MIPS IV raises Coprocessor Unusable for coprocessor 3; `cvt.l` and `round.l` on
+     release 2 CPUs don't check that FR=1.
+  4. The R5900 accepts instructions which it lacks (double precision, `dmult`, `ddiv`,
+     `ll`, `sc`, `lld`, `scd`: EE Core Instruction Set Manual, p. 396 to 407). The
+     VR5432's rotates and the Allegrex's extras (such as `clz`) are reserved, although
+     these CPUs have them.
+  5. `ddiv` of the lowest number by -1 leaves HI = 0x8000000000000000; `div` gives 0.
+  6. The disassembler prints nothing for coprocessor instructions (`add.d`, `mfc0`).
+- **Not in this job:** setup of the R6000 and Allegrex.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.28 — M88K: r0 as destination, and other exceptions (after X.24)
+- **Scope:** found while doing X.15, X.19 and X.24, in `src/cpus/cpu_m88k*.c`. Check
+  each one in the manuals first. The first four are confirmed with a test:
+  1. `xcr r0,rS,crN` overwrites r0, which must always be zero. (`ldcr`, `fldcr` and
+     `fxcr` use a scratch register.)
+  2. `add` and `sub` immediate with r0 as destination never cause an integer overflow
+     exception; the register forms do. System V/88 R3.2 and OpenBSD have such words in
+     translated code (`sub r0,r9,0x636f`, `sub r0,r0,0`), so log whether the guests run
+     them.
+  3. `mul` immediate with r0 doesn't trap on the MC88100 when SFU1 is disabled.
+  4. The MC88100 executes `fcvt`, which isn't in its table 3-4.
+
+  Only read in the code and the manuals:
+  - MC88110: a double precision operand in an odd register pair is an unimplemented
+    opcode (7.5.4.1); `fpu_precise()` writes fcr1 to fcr5, which it doesn't have;
+    `PSR[SGN]` (signed immediates) isn't implemented.
+  - FPPT should have the upper bit of each size field cleared (MC88100 manual, page
+    6-37).
+  - `fldcr` and `fstcr` in user mode raise a privilege violation, not the floating
+    point one.
+  - Instruction access exceptions don't set SNIP and SFIP as the manual says; SXIP of
+    an interrupt is the next instruction, not the last one.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k`
+  with `-C 88100` and `-C 88110`; the three MVME187 guests pass.
+
+### X.29 — Jensen: spurious interrupts (after X.22)
+- **Scope:** found while doing X.22, only read in the code (`jensen_inta_access()` in
+  `src/devices/dev_jensen.c`), so confirm it first:
+  - With no active request, it returns vector 7 instead of the first PIC's base + 7
+    (0x0f). The PALcode knows only 0x0f as spurious, so 7 would end in its
+    "unexpected interrupt" halt.
+  - It sets the in-service bit for a spurious interrupt of the second PIC. A real 8259
+    doesn't.
+- **May touch:** `src/devices/dev_jensen.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers both, and fails before the fix; `make check` passes
+  with the normal and the sanitizer build; `jensen-nt-3.1` passes three times.
+
+### X.30 — PowerPC: POWER instructions of the 601, and missing 64-bit ones (after X.25)
+- **Why:** `opcode-gym` can't finish on the PPC601: it stops at `abs`.
+- **Scope:** `ppc_has_instruction()` in `src/cpus/cpu_ppc_instr.c` lists what the CPUs
+  have but gxemul doesn't implement:
+  - 601: `abs`, `nabs`, `mul`, `div`, `divs`, `doz`, `dozi`, `clcs`, `lscbx`, `maskg`,
+    `maskir`, `rlmi`, `rrib`, and the shifts with MQ (`sle`, `slq`, `sre`, ...). See
+    the PowerPC 601 User's Manual, chapter 10.
+  - 64-bit: `ldx`, `ldux`, `lwax`, `lwaux`, `srd`, `srad`, `sradi`, `cntlzd`, `mulld`,
+    `mulhd`, `mulhdu`, `divd`, `divdu`, `td`, `tdi`, `rldic`, `rldcl`, `rldcr`,
+    `fcfid`, `fctid`, `fctidz`. See the 64-bit Programming Environments Manual. `divd`
+    of the lowest number by -1 must not crash the emulator.
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** unit tests cover each instruction; `opcode-gym` passes on
+  `testppc -C PPC601` and `-C PPC970`; `make check` passes with the normal and the
+  sanitizer build.
+
+### X.31 — Small fixes in shared code
+- **Scope:**
+  - Undefined shifts of `1 << 31` in `src/cpus/cpu_dyntrans.c` (`is_userpage` and
+    `translations_bitmap`; one of them uses `(uint32_t)1` already).
+  - `send` in `test/boot.sh` can't send 16 or more identical characters: `od` needs
+    `-v`.
+- **May touch:** `src/cpus/cpu_dyntrans.c`, `test/boot.sh`, `test/`.
+- **Done when:** a test for `send` fails before the fix; `make check` passes with the
+  normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
