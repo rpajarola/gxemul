@@ -280,6 +280,11 @@ DEVICE_ACCESS(apecs_conf)
 /*
  *  PCI interrupt acknowledge: the SIO's 8259s answer with the vector of
  *  the highest priority pending interrupt, and mark it in service.
+ *
+ *  If the request is gone (a spurious interrupt), an 8259 answers with its
+ *  IR7, but doesn't set the in-service bit for it (Intel 8259A datasheet,
+ *  231468-003, pages 7 and 18). If that is the second PIC, the first one did
+ *  have a request, on IR2, so that is in service.
  */
 DEVICE_ACCESS(apecs_iack)
 {
@@ -301,7 +306,8 @@ DEVICE_ACCESS(apecs_iack)
 			for (irq2 = 0; irq2 < 7; irq2++)
 				if (active2 & (1 << irq2))
 					break;
-			pic2->isr |= 1 << irq2;
+			if (active2)
+				pic2->isr |= 1 << irq2;
 			pic1->isr |= 1 << 2;
 			vector = pic2->irq_base + irq2;
 		} else if (irq < 8) {
