@@ -352,6 +352,7 @@ void mips_cpu_exception(struct cpu *cpu, int exccode, int tlb, uint64_t vaddr,
         /*  uint64_t pagemask,  */  int coproc_nr, uint64_t vaddr_vpn2,
         int vaddr_asid, int x_64);
 int mips_is_allegrex(const struct mips_cpu_type_def *type);
+int mips_has_cop1x(const struct mips_cpu_type_def *type);
 int mips_has_instruction(struct cpu *cpu, uint32_t iword);
 int mips_cpu_run(struct emul *emul, struct machine *machine);
 void mips_cpu_dumpinfo(struct cpu *cpu, bool verbose);
@@ -375,8 +376,10 @@ void coproc_tlbpr(struct cpu *cpu, int readflag);
 void coproc_tlbwri(struct cpu *cpu, int randomflag);
 void coproc_rfe(struct cpu *cpu);
 void coproc_eret(struct cpu *cpu);
+void coproc_disassemble(struct cpu *cpu, int cpnr, uint32_t iword, int running,
+	uint64_t dumpaddr);
 void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
-        uint32_t function, int unassemble_only, int running);
+        uint32_t function);
 
 
 /*  memory_mips.c:  */

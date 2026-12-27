@@ -1535,7 +1535,7 @@ static int fpu_needs_fr(struct cpu *cpu, uint32_t iword)
  *  Debug trace should be printed for known instructions.
  */
 static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
-	uint32_t function, int unassemble_only)
+	uint32_t function)
 {
 	int fd, fs, ft, fmt, cond, cc;
 
@@ -1549,35 +1549,12 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 
 	/*  bc1f, bc1t, bc1fl, bc1tl:  */
 	if ((function & 0x03e00000) == 0x01000000) {
-		int nd, tf, imm;
-		const char *instr_mnem;
-
-		/*  cc are bits 20..18:  */
-		cc = (function >> 18) & 7;
-		nd = (function >> 17) & 1;
-		tf = (function >> 16) & 1;
-		imm = function & 65535;
-		if (imm >= 32768)
-			imm -= 65536;
-
-		instr_mnem = NULL;
-		if (nd == 0 && tf == 0)  instr_mnem = "bc1f";
-		if (nd == 0 && tf == 1)  instr_mnem = "bc1t";
-		if (nd == 1 && tf == 0)  instr_mnem = "bc1fl";
-		if (nd == 1 && tf == 1)  instr_mnem = "bc1tl";
-
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%s\t%i,0x%016llx\n", instr_mnem, cc,
-			    (long long) (cpu->pc + 4 + (imm << 2)));
-		if (unassemble_only)
-			return 1;
-
 		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "INTERNAL ERROR: MIPS coprocessor branches should not"
 		    " be implemented in cpu_mips_coproc.c, but in"
 		    " cpu_mips_instr.c!\n");
 	}
 
-	if (!unassemble_only && fpu_needs_fr(cpu, function)) {
+	if (fpu_needs_fr(cpu, function)) {
 		coproc_cop1_reserved(cpu, function);
 		return 1;
 	}
@@ -1587,7 +1564,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	 *  registers as if they had one value.  The other formats here are
 	 *  mfc1, etc. with nonzero bits where there should be zeroes.
 	 */
-	if (!unassemble_only && (fmt < COP1_FMT_S || fmt == COP1_FMT_PS))
+	if (fmt < COP1_FMT_S || fmt == COP1_FMT_PS)
 		return 0;
 
 	/*
@@ -1599,59 +1576,30 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 
 	/*  add.fmt: Floating-point add  */
 	if ((function & 0x0000003f) == 0x00000000) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "add.%s\tr%i,r%i,r%i\n",
-			    fmtname[fmt], fd, fs, ft);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_ADD, fmt, ft, fs, fd, -1, fmt);
 		return 1;
 	}
 
 	/*  sub.fmt: Floating-point subtract  */
 	if ((function & 0x0000003f) == 0x00000001) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "sub.%s\tr%i,r%i,r%i\n",
-			    fmtname[fmt], fd, fs, ft);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_SUB, fmt, ft, fs, fd, -1, fmt);
 		return 1;
 	}
 
 	/*  mul.fmt: Floating-point multiply  */
 	if ((function & 0x0000003f) == 0x00000002) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "mul.%s\tr%i,r%i,r%i\n",
-			    fmtname[fmt], fd, fs, ft);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_MUL, fmt, ft, fs, fd, -1, fmt);
 		return 1;
 	}
 
 	/*  div.fmt: Floating-point divide  */
 	if ((function & 0x0000003f) == 0x00000003) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "div.%s\tr%i,r%i,r%i\n",
-			    fmtname[fmt], fd, fs, ft);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_DIV, fmt, ft, fs, fd, -1, fmt);
 		return 1;
 	}
 
 	/*  sqrt.fmt: Floating-point square-root  */
 	if ((function & 0x0000003f) == 0x00000004) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "sqrt.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		/*  The R5900 has the operand in ft (EE Core Instruction Set
 		    Manual, p. 376):  */
 		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900)
@@ -1663,33 +1611,18 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 
 	/*  abs.fmt: Floating-point absolute value  */
 	if ((function & 0x0000003f) == 0x00000005) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "abs.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_ABS, fmt, -1, fs, fd, -1, fmt);
 		return 1;
 	}
 
 	/*  mov.fmt: Floating-point (non-arithmetic) move  */
 	if ((function & 0x0000003f) == 0x00000006) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "mov.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_MOV, fmt, -1, fs, fd, -1, fmt);
 		return 1;
 	}
 
 	/*  neg.fmt: Floating-point negate  */
 	if ((function & 0x0000003f) == 0x00000007) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "neg.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_NEG, fmt, -1, fs, fd, -1, fmt);
 		return 1;
 	}
@@ -1704,15 +1637,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	 *  table B-27); see mips_has_instruction().
 	 */
 	if ((function & 0x00000038) == 0x00000008) {
-		static const char *names[4] = {
-		    "round", "trunc", "ceil", "floor" };
 		int to_w = function & 4;
-
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%s.%s.%s\tr%i,r%i\n", names[function & 3],
-			    to_w? "w" : "l", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
 
 		fpu_op(cpu, cp, FPU_OP_ROUND + (function & 3), fmt, -1, fs, fd,
 		    -1, to_w? COP1_FMT_W : COP1_FMT_L);
@@ -1723,12 +1648,6 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	if ((function & 0x000000f0) == 0x00000030) {
 		int cond_true;
 		int bit;
-
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "c.%s.%s\tcc%i,r%i,r%i\n", ccname[cond],
-			    fmtname[fmt], cc, fs, ft);
-		if (unassemble_only)
-			return 1;
 
 		cond_true = fpu_op(cpu, cp, FPU_OP_C, fmt,
 		    ft, fs, -1, cond, fmt);
@@ -1759,44 +1678,24 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 
 	/*  cvt.s.fmt: Convert to single floating-point  */
 	if ((function & 0x0000003f) == 0x00000020) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.s.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_S);
 		return 1;
 	}
 
 	/*  cvt.d.fmt: Convert to double floating-point  */
 	if ((function & 0x0000003f) == 0x00000021) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.d.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_D);
 		return 1;
 	}
 
 	/*  cvt.w.fmt: Convert to word fixed-point  */
 	if ((function & 0x0000003f) == 0x00000024) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.w.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_W);
 		return 1;
 	}
 
 	/*  cvt.l.fmt: Convert to long fixed-point  */
 	if ((function & 0x0000003f) == 0x00000025) {
-		if (cpu->machine->instruction_trace || unassemble_only)
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.l.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
-		if (unassemble_only)
-			return 1;
-
 		fpu_op(cpu, cp, FPU_OP_CVT, fmt, -1, fs, fd, -1, COP1_FMT_L);
 		return 1;
 	}
@@ -2320,26 +2219,201 @@ void coproc_eret(struct cpu *cpu)
 
 
 /*
+ *  cop0_disassemble():
+ *
+ *  Helper for coproc_disassemble(), for a coprocessor 0 instruction other than
+ *  a move.  Returns 0 if it isn't known.
+ */
+static int cop0_disassemble(struct cpu *cpu, uint32_t iword, int running)
+{
+	const uint64_t *reg = cpu->cd.mips.coproc[0]->reg;
+	int rt = (iword >> 16) & 31, code = (iword >> 6) & 0x7ffff;
+
+	if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+		switch (iword & 0xfffff) {
+		case COP0_EI:	printf("ei"); return 1;
+		case COP0_DI:	printf("di"); return 1;
+		}
+	}
+
+	if ((iword & 0x03e0ffdf) == 0x01606000) {
+		printf("%ci", iword & 0x20 ? 'e' : 'd');
+		if (rt != MIPS_GPR_ZERO)
+			printf("\t%s", regnames[rt]);
+		return 1;
+	}
+
+	if (!(iword & (1 << 25)))
+		return 0;
+
+	switch (iword & 0xff) {
+	case COP0_TLBR:		printf("tlbr"); break;
+	case COP0_TLBWI:
+	case COP0_TLBWR:
+		printf((iword & 0xff) == COP0_TLBWI ? "tlbwi" : "tlbwr");
+		if (running)
+			printf("\tindex=%08" PRIx64", random=%08" PRIx64
+			    ", mask=%016" PRIx64", hi=%016" PRIx64
+			    ", lo0=%016" PRIx64", lo1=%016" PRIx64,
+			    reg[COP0_INDEX], reg[COP0_RANDOM],
+			    reg[COP0_PAGEMASK], reg[COP0_ENTRYHI],
+			    reg[COP0_ENTRYLO0], reg[COP0_ENTRYLO1]);
+		break;
+	case COP0_TLBP:		printf("tlbp"); break;
+	case COP0_RFE:		printf("rfe"); break;	/*  R2000/R3000  */
+	case COP0_ERET:		printf("eret"); break;	/*  R4000  */
+	case COP0_DERET:	printf("deret"); break;
+	case COP0_WAIT:
+		printf("wait");
+		if (code > 0)
+			printf("\t0x%x", code);
+		break;
+	case COP0_STANDBY:	printf("standby"); break;
+	case COP0_SUSPEND:	printf("suspend"); break;
+	case COP0_HIBERNATE:	printf("hibernate"); break;
+	default:
+		return 0;
+	}
+	return 1;
+}
+
+
+/*
+ *  cop1_disassemble():
+ *
+ *  Helper for coproc_disassemble(), for a coprocessor 1 instruction other than
+ *  a move.  Returns 0 if it isn't known.
+ */
+static int cop1_disassemble(struct cpu *cpu, uint32_t iword, uint64_t dumpaddr)
+{
+	static const char *names[0x40] = {
+		[0x00] = "add", "sub", "mul", "div",
+		    "sqrt", "abs", "mov", "neg",
+		[0x08] = "round.l", "trunc.l", "ceil.l", "floor.l",
+		    "round.w", "trunc.w", "ceil.w", "floor.w",
+		[0x15] = "recip", "rsqrt",
+		[0x20] = "cvt.s", "cvt.d",
+		[0x24] = "cvt.w", "cvt.l",
+	};
+	int fmt = (iword >> 21) & 31, function = iword & 0x3f;
+	int ft = (iword >> 16) & 31, fs = (iword >> 11) & 31;
+	int fd = (iword >> 6) & 31;
+
+	if (fmt == COPz_BCzc) {
+		uint64_t addr = dumpaddr + 4 +
+		    (int64_t) (int16_t) (iword & 0xffff) * 4;
+		uint64_t offset;
+		char *symbol = get_symbol_name(&cpu->machine->symbol_context,
+		    addr, &offset);
+
+		printf("bc1%c%s\t%i,", iword & 0x10000 ? 't' : 'f',
+		    iword & 0x20000 ? "l" : "", (iword >> 18) & 7);
+		if (cpu->is_32bit)
+			printf("0x%08" PRIx32, (uint32_t) addr);
+		else
+			printf("0x%016" PRIx64, addr);
+		if (symbol != NULL && offset != addr)
+			printf("\t<%s>", symbol);
+		return 1;
+	}
+
+	if (fmt != COP1_FMT_S && fmt != COP1_FMT_D && fmt != COP1_FMT_W &&
+	    fmt != COP1_FMT_L && fmt != COP1_FMT_PS)
+		return 0;
+
+	if (function >= 0x30) {
+		printf("c.%s.%s\tcc%i,r%i,r%i", ccname[function & 15],
+		    fmtname[fmt], (iword >> 8) & 7, fs, ft);
+		return 1;
+	}
+
+	/*  These have other names:  cvt.s.pu and cvt.pw.ps:  */
+	if (names[function] == NULL || (fmt == COP1_FMT_PS && function >= 0x20))
+		return 0;
+
+	printf("%s.%s\tr%i,r%i", names[function], fmtname[fmt], fd, fs);
+	if (function < 0x04)
+		printf(",r%i", ft);
+	return 1;
+}
+
+
+/*
+ *  coproc_disassemble():
+ *
+ *  Prints a coprocessor instruction in human readable form, without a newline.
+ *  The parameters are those of mips_cpu_disassemble_instr().  Nothing is
+ *  executed, or changed.
+ */
+void coproc_disassemble(struct cpu *cpu, int cpnr, uint32_t iword, int running,
+	uint64_t dumpaddr)
+{
+	static const char *moves[8] = { "mfc", "dmfc", "cfc", "mfhc",
+	    "mtc", "dmtc", "ctc", "mthc" };
+	int copz = (iword >> 21) & 31, rt = (iword >> 16) & 31;
+	int rd = (iword >> 11) & 31, select = iword & 7;
+	int is_control = copz == COPz_CFCz || copz == COPz_CTCz;
+
+	if (cpnr == 3 && mips_has_cop1x(&cpu->cd.mips.cpu_type)) {
+		printf("cop1x\t0x%08" PRIx32" (unimplemented)", iword);
+		return;
+	}
+
+	if (cpnr <= 1 && copz < 8 && (iword & 0x7f8) == 0 &&
+	    (!is_control || select == 0) &&
+	    (cpnr == 1 || (copz != 0x03 && copz != 0x07))) {
+		printf("%s%i\t%s,", moves[copz], cpnr, regnames[rt]);
+		if (cpnr == 0 && !is_control)
+			printf("%s", cop0_names[rd]);
+		else
+			printf("r%i", rd);
+		if (select != 0)
+			printf(",%i", select);
+
+		/*  The value, if this is the instruction at the pc:  */
+		if (running && (copz == COPz_MTCz || copz == COPz_DMTCz)) {
+			uint64_t value = cpu->cd.mips.gpr[rt];
+			if (copz == COPz_MTCz)
+				value = (int32_t) value;
+			if (cpu->is_32bit)
+				printf(" [%08" PRIx32"]", (uint32_t) value);
+			else
+				printf(" [%016" PRIx64"]", value);
+		}
+		return;
+	}
+
+	if (cpnr == 0 && cop0_disassemble(cpu, iword, running))
+		return;
+	if (cpnr == 1 && cop1_disassemble(cpu, iword, dumpaddr))
+		return;
+
+	/*  TODO: coprocessor R2020 on DECstation?  */
+	if ((cpnr == 0 || cpnr == 3) && (iword & 0x03ffffff) == 0x0100ffff) {
+		printf("decstation_r2020_writeback");
+		return;
+	}
+
+	printf("cop%i\t0x%08" PRIx32" (%s)", cpnr, iword,
+	    cpu->cd.mips.coproc[cpnr] == NULL ? "coprocessor not available"
+	    : "unimplemented");
+}
+
+
+/*
  *  coproc_function():
  *
  *  Execute a coprocessor specific instruction. cp must be != NULL.
- *  Debug trace should be printed for known instructions, if
- *  unassemble_only is non-zero. (This will NOT execute the instruction.)
  *
  *  TODO:  This is a mess and should be restructured (again).
  */
 void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
-	uint32_t function, int unassemble_only, int running)
+	uint32_t function)
 {
-	int co_bit, op, rt, rd, fs, copz;
+	int rt, rd, fs, copz;
 	uint64_t tmpvalue;
 
 	if (cp == NULL) {
-		if (unassemble_only) {
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cop%i\t0x%08x (coprocessor not available)\n",
-			    cpnr, (int)function);
-			return;
-		}
 		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ pc=0x%016llx cop%i\t0x%08x (coprocessor not "
 		    "available)", (long long)cpu->pc, cpnr, (int)function);
 		return;
@@ -2358,18 +2432,6 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 
 	if (cpnr < 2 && (((function & 0x03e007f8) == (COPz_MFCz << 21))
 	              || ((function & 0x03e007f8) == (COPz_DMFCz << 21)))) {
-		if (unassemble_only) {
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%s%i\t%s,", copz==COPz_DMFCz? "dmfc" : "mfc",
-			    cpnr, regnames[rt]);
-			if (cpnr == 0)
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%s", cop0_names[rd]);
-			else
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "r%i", rd);
-			if (function & 7)
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, ",%i", (int)(function & 7));
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\n");
-			return;
-		}
 		coproc_register_read(cpu, cpu->cd.mips.coproc[cpnr],
 		    rd, &tmpvalue, function & 7);
 		cpu->cd.mips.gpr[rt] = tmpvalue;
@@ -2391,23 +2453,6 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 			if (tmpvalue & 0x80000000ULL)
 				tmpvalue |= 0xffffffff00000000ULL;
 		}
-		if (unassemble_only) {
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%s%i\t%s,", copz==COPz_DMTCz? "dmtc" : "mtc",
-			    cpnr, regnames[rt]);
-			if (cpnr == 0)
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%s", cop0_names[rd]);
-			else
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "r%i", rd);
-			if (function & 7)
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, ",%i", (int)(function & 7));
-			/*  The value, if this is the instruction at the pc:  */
-			if (running && cpu->is_32bit)
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, " [%08" PRIx32"]", (uint32_t) tmpvalue);
-			else if (running)
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, " [%016" PRIx64"]", (uint64_t) tmpvalue);
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\n");
-			return;
-		}
 		coproc_register_write(cpu, cpu->cd.mips.coproc[cpnr], rd,
 		    &tmpvalue, copz == COPz_DMTCz, function & 7);
 		return;
@@ -2419,11 +2464,6 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 		case COPz_CFCz:		/*  Copy from FPU control register  */
 			rt = (function >> 16) & 31;
 			fs = (function >> 11) & 31;
-			if (unassemble_only) {
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cfc%i\t%s,r%i\n", cpnr,
-				    regnames[rt], fs);
-				return;
-			}
 			cpu->cd.mips.gpr[rt] = (int32_t)cp->fcr[fs];
 			/*  TODO: implement delay for gpr[rt]
 			    (for MIPS I,II,III only)  */
@@ -2431,11 +2471,6 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 		case COPz_CTCz:		/*  Copy to FPU control register  */
 			rt = (function >> 16) & 31;
 			fs = (function >> 11) & 31;
-			if (unassemble_only) {
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "ctc%i\t%s,r%i\n", cpnr,
-				    regnames[rt], fs);
-				return;
-			}
 
 			switch (cpnr) {
 			case 0:	/*  System coprocessor  */
@@ -2491,7 +2526,7 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 
 	/*  Math (Floating point) coprocessor calls:  */
 	if (cpnr==1) {
-		if (fpu_function(cpu, cp, function, unassemble_only))
+		if (fpu_function(cpu, cp, function))
 			return;
 	}
 
@@ -2499,125 +2534,26 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 	/*  Ugly R5900 hacks:  */
 	if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
 		if ((function & 0xfffff) == COP0_EI) {
-			if (unassemble_only) {
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "ei\n");
-				return;
-			}
 			cpu->cd.mips.coproc[0]->reg[COP0_STATUS] |=
 			    R5900_STATUS_EIE;
 			return;
 		}
 
 		if ((function & 0xfffff) == COP0_DI) {
-			if (unassemble_only) {
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "di\n");
-				return;
-			}
 			cpu->cd.mips.coproc[0]->reg[COP0_STATUS] &=
 			    ~R5900_STATUS_EIE;
 			return;
 		}
 	}
 
-	co_bit = (function >> 25) & 1;
-
 	/*  TLB operations and other things:  */
-	if (cp->coproc_nr == 0) {
-		if (!unassemble_only) {
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "FATAL INTERNAL ERROR: Should be implemented"
-			    " with dyntrans instead.\n");
-		}
-
-		switch (co_bit) {
-		case 0:
-			if ((function & 0x03e0ffdf) == 0x01606000) {
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "%ci", function & 0x20? 'e' : 'd');
-				if (rt != MIPS_GPR_ZERO)
-					debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\t%s", regnames[rt]);
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\n");
-				return;
-			}
-			break;
-		case 1:
-			op = (function) & 0xff;
-			switch (op) {
-			case COP0_TLBR:		/*  Read indexed TLB entry  */
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "tlbr\n");
-				return;
-			case COP0_TLBWI:	/*  Write indexed  */
-			case COP0_TLBWR:	/*  Write random  */
-				if (op == COP0_TLBWI)
-					debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "tlbwi");
-				else
-					debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "tlbwr");
-				if (!running) {
-					debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\n");
-					return;
-				}
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\tindex=%08llx",
-				    (long long)cp->reg[COP0_INDEX]);
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, ", random=%08llx",
-				    (long long)cp->reg[COP0_RANDOM]);
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, ", mask=%016llx",
-				    (long long)cp->reg[COP0_PAGEMASK]);
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, ", hi=%016llx",
-				    (long long)cp->reg[COP0_ENTRYHI]);
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, ", lo0=%016llx",
-				    (long long)cp->reg[COP0_ENTRYLO0]);
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, ", lo1=%016llx\n",
-				    (long long)cp->reg[COP0_ENTRYLO1]);
-				return;
-			case COP0_TLBP:		/*  Probe TLB for
-						    matching entry  */
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "tlbp\n");
-				return;
-			case COP0_RFE:		/*  R2000/R3000 only:
-						    Return from Exception  */
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "rfe\n");
-				return;
-			case COP0_ERET:	/*  R4000: Return from exception  */
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "eret\n");
-				return;
-			case COP0_DERET:
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "deret\n");
-				return;
-			case COP0_WAIT:
-				{
-					int code = (function >> 6) & 0x7ffff;
-					debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "wait");
-					if (code > 0)
-						debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\t0x%x", code);
-					debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "\n");
-				}
-				return;
-			case COP0_STANDBY:
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "standby\n");
-				return;
-			case COP0_SUSPEND:
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "suspend\n");
-				return;
-			case COP0_HIBERNATE:
-				debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "hibernate\n");
-				return;
-			default:
-				;
-			}
-			break;
-		}
-	}
+	if (cp->coproc_nr == 0)
+		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "FATAL INTERNAL ERROR: Should be implemented"
+		    " with dyntrans instead.\n");
 
 	/*  TODO: coprocessor R2020 on DECstation?  */
 	if ((cp->coproc_nr==0 || cp->coproc_nr==3) && function == 0x0100ffff) {
-		if (unassemble_only) {
-			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "decstation_r2020_writeback\n");
-			return;
-		}
 		/*  TODO  */
-		return;
-	}
-
-	if (unassemble_only) {
-		debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cop%i\t0x%08x (unimplemented)\n", cpnr, (int)function);
 		return;
 	}
 

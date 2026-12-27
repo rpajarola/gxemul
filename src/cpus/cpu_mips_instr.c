@@ -2212,7 +2212,7 @@ X(cop1_slow)
 {
 	COPROC_AVAILABILITY_CHECK(1);
 
-	coproc_function(cpu, cpu->cd.mips.coproc[1], 1, ic->arg[0], 0, 1);
+	coproc_function(cpu, cpu->cd.mips.coproc[1], 1, ic->arg[0]);
 }
 
 
@@ -4672,12 +4672,7 @@ X(to_be_translated)
 		break;
 
 	case HI6_COP3:
-		/*  COP1X in MIPS IV, MIPS64, and release 2 of MIPS32 (MIPS32
-		    Architecture For Programmers, vol. II-A, rev 3.02, table
-		    A.2; COP3 in release 1: vol. I, rev 0.95, table A-2):  */
-		if (cpu->cd.mips.cpu_type.isa_level >= 4 &&
-		    (cpu->cd.mips.cpu_type.isa_level != 32 ||
-		    cpu->cd.mips.cpu_type.isa_revision >= 2)) {
+		if (mips_has_cop1x(&cpu->cd.mips.cpu_type)) {
 			if (cpu->cd.mips.cpu_type.flags & NOFPU ||
 			    cpu->cd.mips.coproc[1] == NULL) {
 				ic->f = instr(cpu);

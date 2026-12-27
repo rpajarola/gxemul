@@ -694,8 +694,6 @@ void mips_cpu_tlbdump(struct cpu *cpu, int rawflag)
  *  If running is 0, things that depend on the runtime environment (eg.
  *  register contents) will not be shown, and addr will be used instead of
  *  cpu->pc for relative addresses.
- *
- *  NOTE 2:  coprocessor instructions are not decoded nicely yet  (TODO)
  */
 int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	int running, uint64_t dumpaddr)
@@ -758,6 +756,39 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	switch (hi6) {
 	case HI6_SPECIAL:
 		special6 = instr[0] & 0x3f;
+
+		if (mips_is_allegrex(&cpu->cd.mips.cpu_type)) {
+			static const char *names[0x40] = {
+				[ALLEGREX_CLZ] = "clz",
+				[ALLEGREX_CLO] = "clo",
+				[ALLEGREX_MADD] = "madd",
+				[ALLEGREX_MADDU] = "maddu",
+				[ALLEGREX_MAX] = "max",
+				[ALLEGREX_MIN] = "min",
+				[ALLEGREX_MSUB] = "msub",
+				[ALLEGREX_MSUBU] = "msubu",
+			};
+			if (names[special6] != NULL) {
+				rs = ((instr[3] & 3) << 3) +
+				    ((instr[2] >> 5) & 7);
+				rt = instr[2] & 31;
+				rd = (instr[1] >> 3) & 31;
+				printf("%s\t", names[special6]);
+				if (special6 == ALLEGREX_CLZ ||
+				    special6 == ALLEGREX_CLO)
+					printf("%s,%s", regnames[rd],
+					    regnames[rs]);
+				else if (special6 == ALLEGREX_MAX ||
+				    special6 == ALLEGREX_MIN)
+					printf("%s,%s,%s", regnames[rd],
+					    regnames[rs], regnames[rt]);
+				else
+					printf("%s,%s", regnames[rs],
+					    regnames[rt]);
+				break;
+			}
+		}
+
 		switch (special6) {
 		case SPECIAL_SLL:
 		case SPECIAL_SRL:
@@ -1137,7 +1168,13 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 				case BSHFL_WSBH:
 				case BSHFL_SEB:
 				case BSHFL_SEH:
+				case BSHFL_WSBW:	/*  (Allegrex)  */
+				case BSHFL_BITREV:	/*  (Allegrex)  */
 					switch (sub10) {
+					case BSHFL_WSBW: printf("wsbw"); break;
+					case BSHFL_BITREV:
+						printf("bitrev");
+						break;
 					case BSHFL_WSBH: printf("wsbh"); break;
 					case BSHFL_SEB:  printf("seb"); break;
 					case BSHFL_SEH:  printf("seh"); break;
@@ -1256,14 +1293,11 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	case HI6_COP1:
 	case HI6_COP2:
 	case HI6_COP3:
-		imm = (instr[3] << 24) + (instr[2] << 16) +
+		instrword = ((uint32_t) instr[3] << 24) + (instr[2] << 16) +
 		     (instr[1] << 8) + instr[0];
-		imm &= ((1 << 26) - 1);
-
-		/*  Call coproc_function(), but ONLY disassembly, no exec:  */
-		coproc_function(cpu, cpu->cd.mips.coproc[hi6 - HI6_COP0],
-		    hi6 - HI6_COP0, imm, 1, running);
-		return sizeof(instrword);
+		coproc_disassemble(cpu, hi6 - HI6_COP0, instrword, running,
+		    dumpaddr);
+		break;
 
 	case HI6_CACHE:
 		rt   = ((instr[3] & 3) << 3) + (instr[2] >> 5); /*  base  */
@@ -1827,6 +1861,20 @@ int mips_is_allegrex(const struct mips_cpu_type_def *type)
 
 
 /*
+ *  mips_has_cop1x():
+ *
+ *  Returns 1 if the opcode of COP3 is COP1X:  in MIPS IV, MIPS64, and release 2
+ *  of MIPS32 (MIPS32 Architecture For Programmers, vol. II-A, rev 3.02, table
+ *  A.2; it is COP3 in release 1: vol. I, rev 0.95, table A-2).
+ */
+int mips_has_cop1x(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level >= 4 &&
+	    (type->isa_level != 32 || type->isa_revision >= 2);
+}
+
+
+/*
  *  mips_has_cop1_instruction():
  *
  *  Helper for mips_has_instruction(), which see.
@@ -2133,8 +2181,8 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	case HI6_COP1:
 		return mips_has_cop1_instruction(type, iword);
 
-	case HI6_COP3:			/*  COP1X, see there  */
-		if (level < 4)
+	case HI6_COP3:
+		if (!mips_has_cop1x(type))
 			return 1;
 		switch (iword & 0x3f) {
 		case 0x00: case 0x01:		/*  lwxc1, ldxc1  */
