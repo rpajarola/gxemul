@@ -340,8 +340,11 @@ Everything below is in `media/` (not in git).
   - **Framebuffer: HX (PMAGB-BA) in the TC option slots.** With the
     display on (`-X`, or `"display": {"enabled": true}`), slot TC0 (and
     TC1/TC2 with more cards) holds an HX, gxemul's `dev_sfb`. The console
-    firmware has its own HX driver (no option ROM code needed; with
-    gxemul's fake ROM the self-test shows `TC0 ?? 300`, harmless) and
+    firmware has its own HX driver (no option ROM code needed; its
+    power-up test of the HX shows `TC0 ?? 300 TC0 64`: the register
+    test passes since some SFB registers read back inverted, the Bt459
+    color signature test (0x64) fails, as the signature registers are
+    not computed; a failed test keeps AUTO_ACTION BOOT from booting) and
     uses the screen and LK401 keyboard as its console; OSF/1 attaches
     `fb0 at tc0 slot 0` (1280x1024) and the console stays there. Typed
     input goes to the keyboard through the main console (telnet port
@@ -467,8 +470,8 @@ Everything below is in `media/` (not in git).
       the PCBs (state at 0x6c), UCBs (status at 0x88, current IRP at
       0x78) and the timer queue can be read with the control socket.
   - TODO: FEPROM programming, ISDN audio, the LANCE reset and DMA
-    enable bits in SSR, the real serial ROM version, the HX option ROM's self-test
-    (TC0 ?? 300 with the fake ROM), mouse input under X.
+    enable bits in SSR, the real serial ROM version, the Bt459 signature
+    registers (the console's HX test, TC0 ?? 300 64), mouse input under X.
 
 ## Things to get from the real machines (when they run)
 
