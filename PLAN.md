@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.21–X.23 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.21–X.24 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -669,6 +669,21 @@ What it found is in X.23.*
 - **Done when:** a unit test covers each fix, and fails before it; `make check` passes
   with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.24 — MC88100: FP instructions with `rD = r0` do not raise SFU1 precise exception
+- **Scope:** found during `opcode-gym` MC88100 manual audit. Per the MC88100
+  User's Manual (2nd ed., Table 3-4 Note and `fcmp`/`fadd`/etc. descriptions),
+  specifying `r0` as the destination register on SFU1 floating-point arithmetic,
+  compare, or conversion instructions must raise an SFU1 precise floating-point
+  unimplemented exception (vector 114, `FPECR.FUNIMP`). In
+  `src/cpus/cpu_m88k_instr.c`, `X(fpu)` does not check `d == M88K_ZERO_REG` on
+  MC88100 and silently discards the result. Check the MC88110 User's Manual for
+  whether MC88110 differs. (Also check the unfixed MC88100 note from X.19:
+  immediate `div r0, rS, 0` / `divu r0, rS, 0` with `d == r0` skips trapping.)
+- **May touch:** `src/cpus/cpu_m88k_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers `rD = r0` on SFU1 FP ops (and immediate
+  divide-by-zero with `rD = r0`) and fails before the fix; `make check` passes
+  with normal and sanitizer builds; the MVME187 guests pass.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
