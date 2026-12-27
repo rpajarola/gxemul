@@ -1351,6 +1351,12 @@ static void test_rotates(void)
 	/*  Not a rotate:  */
 	CHECK_EQ(result_of("srl", 0x00043102, word, 0), 0x089abcde);
 	CHECK_EQ(result_of("srlv", 0x00a43006, word, 36), 0x089abcde);
+	if (!cpu->is_32bit) {
+		CHECK_EQ(result_of("dsll", 0x00043138, 0x89abcdef01234567ULL,
+		    0), 0x9abcdef012345670ULL);
+		CHECK_EQ(result_of("dsll32", 0x0004313c, 0x89abcdef01234567ULL,
+		    0), 0x1234567000000000ULL);
+	}
 }
 
 
