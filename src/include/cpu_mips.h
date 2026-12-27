@@ -318,6 +318,23 @@ struct mips_cpu {
 };
 
 
+/*
+ *  Instructions of the Allegrex (the CPU of the Playstation Portable), in
+ *  SPECIAL, instead of 64-bit ones.  The last two are in SPECIAL3's BSHFL.
+ *  See mips_has_instruction().
+ */
+#define	ALLEGREX_CLZ		0x16
+#define	ALLEGREX_CLO		0x17
+#define	ALLEGREX_MADD		0x1c
+#define	ALLEGREX_MADDU		0x1d
+#define	ALLEGREX_MAX		0x2c
+#define	ALLEGREX_MIN		0x2d
+#define	ALLEGREX_MSUB		0x2e
+#define	ALLEGREX_MSUBU		0x2f
+#define	BSHFL_WSBW		0x003
+#define	BSHFL_BITREV		0x014
+
+
 /*  cpu_mips.c:  */
 void mips_cpu_interrupt_assert(struct interrupt *interrupt);
 void mips_cpu_interrupt_deassert(struct interrupt *interrupt);
@@ -334,6 +351,7 @@ void mips_cpu_set_r3000_cache_sizes(struct cpu *cpu, int icache_size,
 void mips_cpu_exception(struct cpu *cpu, int exccode, int tlb, uint64_t vaddr,
         /*  uint64_t pagemask,  */  int coproc_nr, uint64_t vaddr_vpn2,
         int vaddr_asid, int x_64);
+int mips_is_allegrex(const struct mips_cpu_type_def *type);
 int mips_has_instruction(struct cpu *cpu, uint32_t iword);
 int mips_cpu_run(struct emul *emul, struct machine *machine);
 void mips_cpu_dumpinfo(struct cpu *cpu, bool verbose);

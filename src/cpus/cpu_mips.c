@@ -1816,6 +1816,17 @@ void mips_cpu_reset(struct cpu *cpu)
 
 
 /*
+ *  mips_is_allegrex():
+ *
+ *  Returns 1 for the CPU of the Playstation Portable.
+ */
+int mips_is_allegrex(const struct mips_cpu_type_def *type)
+{
+	return type->rev == 0 && type->isa_level == 2;
+}
+
+
+/*
  *  mips_has_cop1_instruction():
  *
  *  Helper for mips_has_instruction(), which see.
@@ -1946,11 +1957,12 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 /*
  *  mips_has_instruction():
  *
- *  Tells whether the emulated CPU has an instruction of the SPECIAL, REGIMM,
- *  COP1, or COP1X class, a branch likely, ll, sc, lld, scd, ldc1, or sdc1.  If
- *  not, it causes an exception, as on a real CPU (Reserved Instruction, or for
- *  COP1, see coproc_cop1_reserved()).  If it does, but it isn't implemented, the
- *  emulation stops, which shows it to the user.
+ *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
+ *  SPECIAL3, REGIMM, COP1, or COP1X class, a branch likely, ll, sc, lld, scd,
+ *  ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3: whether it has the class, except
+ *  on the Allegrex.)  If not, it causes an exception, as on a real CPU (Reserved
+ *  Instruction, or for COP1, see coproc_cop1_reserved()).  If it does, but it
+ *  isn't implemented, the emulation stops, which shows it to the user.
  *
  *  64-bit instructions aren't checked here; see x64 in to_be_translated.
  *
@@ -1968,10 +1980,14 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *	EE Core Instruction Set Manual, p. 396 to 398, and 406 to 408 (R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
  *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
+ *	VR5432 User's Manual, vol. 2, p. 337, 406 to 408, 502, 503 (rotates).
  *
- *  XXX guess: the Allegrex has movz and movn (from memory; no manual), and the
- *  other CPUs without a manual here (RM5200, RM7000, ...) add nothing to these
- *  classes.  In doubt (MIPS-3D on the SR7100), this returns 1.
+ *  XXX guess: there is no manual for the Allegrex.  Its instructions are those
+ *  in the opcode table of the PSP homebrew toolchain's assembler (pspdev's
+ *  binutils), and anything else in SPECIAL2 and SPECIAL3 is reserved.
+ *
+ *  XXX guess: the other CPUs without a manual here (RM5200, RM7000, ...) add
+ *  nothing to these classes.  In doubt (MIPS-3D on the SR7100), this returns 1.
  */
 int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 {
@@ -1980,12 +1996,38 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	int release2 = level >= 32 && type->isa_revision >= 2;
 	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
 	int is_tx39 = type->rev == MIPS_TX3900 && level == 1;  /*  not R4650  */
-	int is_allegrex = type->rev == 0 && level == 2;
+	int is_allegrex = mips_is_allegrex(type);
+	int has_rotate = release2 || type->rev == MIPS_R5400 || is_allegrex;
 
 	switch (iword >> 26) {
 
 	case HI6_SPECIAL:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case ALLEGREX_CLZ:	case ALLEGREX_CLO:
+			case ALLEGREX_MADD:	case ALLEGREX_MADDU:
+			case ALLEGREX_MSUB:	case ALLEGREX_MSUBU:
+			case ALLEGREX_MAX:	case ALLEGREX_MIN:
+				return 1;
+			}
+		}
+
 		switch (iword & 0x3f) {
+		case SPECIAL_SRL:	case SPECIAL_DSRL:
+		case SPECIAL_DSRL32:
+			/*  With 1 in the rs field, a rotate:  */
+			if (((iword >> 21) & 0x1f) == 1)
+				return has_rotate;
+			/*  Fall-through  */
+		case SPECIAL_SLL:	case SPECIAL_SRA:
+		case SPECIAL_DSLL:	case SPECIAL_DSRA:
+		case SPECIAL_DSLL32:	case SPECIAL_DSRA32:
+			/*  XXX guess: other values are reserved.  (In release
+			    2, the result is "unpredictable".)  */
+			return ((iword >> 21) & 0x1f) == 0 || release2;
+		case SPECIAL_SRLV:	case SPECIAL_DSRLV:
+			/*  XXX guess: reserved without rotates, like srl.  */
+			return ((iword >> 6) & 0x1f) != 1 || has_rotate;
 		case 0x01:		/*  movf, movt  */
 			return level >= 4;
 		case SPECIAL_MOVZ:
@@ -2037,6 +2079,40 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			return release2;
 		}
 		return 0;
+
+	case HI6_SPECIAL2:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case 0x00:		/*  halt  */
+			case 0x24: case 0x26:	/*  mfic, mtic  */
+			case 0x3d:		/*  mfdr, mtdr  */
+			case 0x3e: case 0x3f:	/*  dret, dbreak  */
+				return 1;
+			}
+			return 0;
+		}
+
+		/*  TODO: is this correct? Or are there other non-MIPS32/64
+		    MIPS processors that have support for SPECIAL2 opcodes?  */
+		return level >= 32 || type->rev == MIPS_R5900;
+
+	case HI6_SQ_SPECIAL3:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case SPECIAL3_EXT:
+			case SPECIAL3_INS:
+				return 1;
+			case SPECIAL3_BSHFL:
+				switch ((iword >> 6) & 0x1f) {
+				case BSHFL_WSBH:	case BSHFL_WSBW:
+				case BSHFL_SEB:		case BSHFL_SEH:
+				case BSHFL_BITREV:
+					return 1;
+				}
+			}
+			return 0;
+		}
+		return release2 || type->rev == MIPS_R5900;
 
 	case HI6_BEQL:
 	case HI6_BNEL:

@@ -13,6 +13,7 @@
  *  o)  Paired-single, 64-bit fixed-point without FR, a nonzero ft field, and
  *      COP1X instructions.
  *  o)  Instructions that the R5900 and TX79 don't have.
+ *  o)  Rotates, and the Allegrex's own instructions.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -280,7 +281,7 @@ static void test_added_instructions(void)
 	static const char *traps[8] = {
 	    "tge", "tgeu", "tlt", "tltu", "teq", NULL, "tne", NULL };
 	int level = cpu->cd.mips.cpu_type.isa_level;
-	int has_movz = level >= 4 || cpu_in(" R5900 TX7901 ");
+	int has_movz = level >= 4 || cpu_in(" R5900 TX7901 Allegrex ");
 	uint64_t *gpr = cpu->cd.mips.gpr;
 	int i;
 
@@ -1245,6 +1246,196 @@ static void test_r5900_reserved(void)
 }
 
 
+/*  Runs op $6,$4,$5, etc. and returns $6; none may cause an exception.  */
+static uint64_t result_of(const char *name, uint32_t iword, uint64_t r4,
+	uint64_t r5)
+{
+	uint64_t *gpr = cpu->cd.mips.gpr;
+
+	gpr[4] = r4;
+	gpr[5] = r5;
+	gpr[6] = OLD_WORD;
+	test_exception(name, iword, CODE, 0, 0, -1);
+	CHECK_EQ(gpr[0], 0);
+	return regval(gpr[6]);
+}
+
+
+/*
+ *  Rotates are in release 2 of MIPS32/64, and on the VR5432 (User's Manual,
+ *  vol. 2, p. 406 to 408, 502, 503) and the Allegrex. The others don't have
+ *  them.
+ */
+static void test_rotates(void)
+{
+	static const uint64_t v = 0x0123456789abcdefULL;
+	static const uint64_t word = 0xffffffff89abcdefULL;
+	static const struct {
+		const char	*name;
+		uint32_t	iword;		/*  $6,$4,amount (or $5)  */
+		int		only64;
+		uint64_t	amount;		/*  $5  */
+		uint64_t	expected;
+	} tests[] = {
+		{ "ror 0",	0x00243002, 0, 0, 0xffffffff89abcdefULL },
+		{ "ror 4",	0x00243102, 0, 0, 0xfffffffff89abcdeULL },
+		{ "ror 31",	0x002437c2, 0, 0, 0x0000000013579bdfULL },
+		{ "rorv 0",	0x00a43046, 0, 0, 0xffffffff89abcdefULL },
+		{ "rorv 8",	0x00a43046, 0, 8, 0xffffffffef89abcdULL },
+		{ "rorv 32",	0x00a43046, 0, 32, 0xffffffff89abcdefULL },
+		{ "rorv -28",	0x00a43046, 0, -28, 0xfffffffff89abcdeULL },
+		{ "dror 0",	0x0024303a, 1, 0, 0x0123456789abcdefULL },
+		{ "dror 4",	0x0024313a, 1, 0, 0xf0123456789abcdeULL },
+		{ "dror32 0",	0x0024303e, 1, 0, 0x89abcdef01234567ULL },
+		{ "dror32 28",	0x0024373e, 1, 0, 0x123456789abcdef0ULL },
+		{ "drorv 0",	0x00a43056, 1, 64, 0x0123456789abcdefULL },
+		{ "drorv 8",	0x00a43056, 1, 8, 0xef0123456789abcdULL },
+	};
+	int has_rotate = is_release2() || cpu_in(" VR5432 Allegrex ");
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		int failed = unit_n_failed;
+
+		if (!has_rotate || (tests[i].only64 && cpu->is_32bit)) {
+			/*  (On the Allegrex, this one is a clz.)  */
+			if (cpu_in(" Allegrex ") &&
+			    (tests[i].iword & 0x3f) == 0x16)
+				continue;
+			test_exceptions(tests[i].name, tests[i].iword,
+			    EXCEPTION_RI);
+			continue;
+		}
+
+		CHECK_EQ(result_of(tests[i].name, tests[i].iword,
+		    tests[i].only64 ? v : word, tests[i].amount),
+		    regval(tests[i].expected));
+
+		/*  To $0:  */
+		result_of(tests[i].name, tests[i].iword & ~0xf800,
+		    tests[i].only64 ? v : word, 1);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->cd.mips.cpu_type.name,
+			    tests[i].name);
+	}
+
+	/*  Not a rotate:  */
+	CHECK_EQ(result_of("srl", 0x00043102, word, 0), 0x089abcde);
+	CHECK_EQ(result_of("srlv", 0x00a43006, word, 36), 0x089abcde);
+}
+
+
+/*
+ *  The instructions of the Allegrex which aren't in MIPS II. (There is no
+ *  manual; the encodings are those of the PSP homebrew toolchain.)
+ */
+static void test_allegrex(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		uint32_t	r4, r5;
+		uint32_t	expected;	/*  $6  */
+	} tests[] = {
+		/*  clz and clo $6,$4:  */
+		{ "clz",	0x00803016, 0x00012345, 0, 15 },
+		{ "clz",	0x00803016, 0, 0, 32 },
+		{ "clz",	0x00803016, 0x80000000, 0, 0 },
+		{ "clo",	0x00803017, 0xfffe0000, 0, 15 },
+		{ "clo",	0x00803017, 0xffffffff, 0, 32 },
+
+		/*  max and min $6,$4,$5:  */
+		{ "max",	0x0085302c, 5, 0xffffffff, 5 },
+		{ "max",	0x0085302c, 0x80000000, 0x7fffffff,
+		    0x7fffffff },
+		{ "min",	0x0085302d, 5, 0xffffffff, 0xffffffff },
+		{ "min",	0x0085302d, 0x80000000, 0x7fffffff,
+		    0x80000000 },
+
+		/*  seb, seh, wsbh, wsbw, bitrev $6,$5:  */
+		{ "seb",	0x7c053420, 0, 0x12345680, 0xffffff80 },
+		{ "seh",	0x7c053620, 0, 0x12348680, 0xffff8680 },
+		{ "wsbh",	0x7c0530a0, 0, 0x12345678, 0x34127856 },
+		{ "wsbw",	0x7c0530e0, 0, 0x12345678, 0x78563412 },
+		{ "bitrev",	0x7c053520, 0, 0x12345678, 0x1e6a2c48 },
+
+		/*  ext and ins $6,$4,4,8:  */
+		{ "ext",	0x7c863900, 0x89abcdef, 0, 0xde },
+		{ "ins",	0x7c865904, 0x000000ab, 0, 0x12345ab8 },
+
+		/*  addu $6,$4,$5 and slt:  */
+		{ "addu",	0x00853021, 3, 4, 7 },
+		{ "slt",	0x0085302a, 3, 4, 1 },
+	};
+	static const struct {
+		const char	*name;
+		uint32_t	iword;		/*  $4,$5  */
+		uint64_t	expected;	/*  hi and lo  */
+	} accumulate[] = {
+		/*  1:00000005 + -2 * 3, - -2 * 3, + 0xfffffffe * 3, and -  */
+		{ "madd",	0x0085001c, 0x00000000ffffffffULL },
+		{ "maddu",	0x0085001d, 0x00000003ffffffffULL },
+		{ "msub",	0x0085002e, 0x000000010000000bULL },
+		{ "msubu",	0x0085002f, 0xfffffffe0000000bULL },
+	};
+	static const uint32_t reserved[] = {
+		0x00053038, 0x0005303a,			/*  dsll, dsrl  */
+		0x70853002, 0x70803020,			/*  mul, clz  */
+		0x7c863903, 0x7c0530a4, 0x7c06003b,	/*  dext, dsbh, rdhwr */
+		0x7c053420 | (1 << 6),
+	};
+	static const uint32_t stop[] = { 0x70000000, 0x70060024, 0x70060026 };
+	uint64_t *lo = &cpu->cd.mips.lo, *hi = &cpu->cd.mips.hi;
+	size_t i;
+
+	if (!cpu_in(" Allegrex ")) {
+		/*  Release 2 doesn't have wsbw and bitrev:  */
+		for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+			if (tests[i].iword == 0x7c0530e0 ||
+			    tests[i].iword == 0x7c053520) {
+				if (is_release2())
+					test_stop(tests[i].name,
+					    tests[i].iword, 0);
+				else if (!cpu_in(" R5900 "))
+					test_exceptions(tests[i].name,
+					    tests[i].iword, EXCEPTION_RI);
+			}
+		return;
+	}
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		int failed = unit_n_failed;
+		int is_ext = (tests[i].iword >> 26) == 0x1f &&
+		    (tests[i].iword & 0x3f) != 0x20;
+
+		CHECK_EQ(result_of(tests[i].name, tests[i].iword, tests[i].r4,
+		    tests[i].r5), tests[i].expected);
+		/*  To $0:  */
+		result_of(tests[i].name, tests[i].iword &
+		    ~(is_ext ? 0x1f0000 : 0xf800), 0x123, 0x456);
+		if (unit_n_failed != failed)
+			printf("    ^ %s\n", tests[i].name);
+	}
+
+	for (i = 0; i < sizeof(accumulate) / sizeof(accumulate[0]); i++) {
+		int failed = unit_n_failed;
+
+		*hi = 1;
+		*lo = 5;
+		result_of(accumulate[i].name, accumulate[i].iword, -2, 3);
+		CHECK_EQ((*hi << 32) | (uint32_t) *lo, accumulate[i].expected);
+		if (unit_n_failed != failed)
+			printf("    ^ %s\n", accumulate[i].name);
+	}
+
+	for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); i++)
+		test_exceptions("reserved", reserved[i], EXCEPTION_RI);
+	for (i = 0; i < sizeof(stop) / sizeof(stop[0]); i++)
+		test_stop("halt, mfic, mtic", stop[i], 0);
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1287,6 +1478,8 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_branch_likely();
 	test_unimplemented();
 	test_divide_overflow();
+	test_rotates();
+	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
 		return;
 
@@ -1350,6 +1543,7 @@ int main(void)
 
 	test_cpu(emul, "R3000", "TX3920");	/*  MIPS I, and more  */
 	test_cpu(emul, "R3000", "R6000");	/*  MIPS II  */
+	test_cpu(emul, "R3000", "Allegrex");
 
 	return unit_result();
 }
