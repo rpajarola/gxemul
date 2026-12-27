@@ -42,6 +42,7 @@
 /*  With b as a 16-bit immediate operand instead of register s2:  */
 #define	IMM(op)		((op) << 16)
 #define	DIVU_IMM	IMM(0x1a)
+#define	MUL_IMM		IMM(0x1b)
 #define	DIV_IMM		IMM(0x1e)
 #define	IMMWORD(d,s1,func,imm)	(((uint32_t)(func) << 10) | \
 				    ((uint32_t)(d) << 21) | ((s1) << 16) | (imm))
@@ -163,6 +164,20 @@ static const struct test tests_88110[] = {
 	{ "div imm min", 6, 2, DIV_IMM, 0, { 0x80000000 }, 0xffff, PSR, 0,
 	    1, { -32768u } },
 	{ "div imm by 0", 6, 2, DIV_IMM, 0, { 7 }, 0, PSR, DIVIDE, 0, { 0 } },
+
+	/*  Unlike on the MC88100, SFU1 isn't needed (10-15, 10-16, 10-59):  */
+	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, 0, 1, { 12 } },
+	{ "mul imm SFD1", 6, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, 0,
+	    1, { 12 } },
+	{ "divu SFD1", 6, 2, DIVU, 4, { -1u }, 2, PSR | SFD1, 0,
+	    1, { 0x7fffffff } },
+	{ "divu by 0 SFD1", 6, 2, DIVU, 4, { 7 }, 0, PSR | SFD1, DIVIDE,
+	    0, { 0 } },
+	{ "divu imm SFD1", 6, 2, DIVU_IMM, 0, { -1u }, 2, PSR | SFD1, 0,
+	    1, { 0x7fffffff } },
+	{ "div SFD1", 6, 2, DIV, 4, { -7u }, 2, PSR | SFD1, 0, 1, { -3u } },
+	{ "div imm SFD1", 6, 2, DIV_IMM, 0, { -7u }, 2, PSR | SFD1, 0,
+	    1, { -3u } },
 };
 
 static const struct test tests_88100[] = {
@@ -210,6 +225,17 @@ static const struct test tests_88100[] = {
 	{ "divu neg.", 6, 2, DIVU, 4, { -1u }, -1u, PSR, 0, 1, { 1 } },
 	{ "divu by 0", 6, 2, DIVU, 4, { -1u }, 0, PSR, DIVIDE, 0, { 0 } },
 	{ "divu imm by 0", 6, 2, DIVU_IMM, 0, { 42 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+
+	/*  If SFU1 is disabled, that exception comes first (6.8.4.1):  */
+	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "mul imm SFD1", 6, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "divu SFD1", 6, 2, DIVU, 4, { 7 }, 2, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "divu imm SFD1", 6, 2, DIVU_IMM, 0, { 7 }, 2, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "div SFD1", 6, 2, DIV, 4, { -7u }, 0, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "div imm SFD1", 6, 2, DIV_IMM, 0, { -7u }, 0, PSR | SFD1, SFU1,
 	    0, { 0 } },
 };
 

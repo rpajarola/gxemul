@@ -558,6 +558,27 @@ X(set)
 
 
 /*
+ *  The FPU (SFU1) of the MC88100 does the integer multiplications and divisions,
+ *  so if it is disabled, they cause an SFU1 precise exception. (User's Manual,
+ *  2nd ed., 6.8.4.1.) Those of the MC88110 don't. (User's Manual, pages 10-15,
+ *  10-16, and 10-59.)
+ *
+ *  Returns true if there was an exception.
+ */
+static bool m88k_muldiv_disabled(struct cpu *cpu, struct m88k_instr_call *ic)
+{
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) ||
+	    cpu->cd.m88k.cpu_type.type != 88100)
+		return false;
+
+	SYNCH_PC;
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
+	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
+	return true;
+}
+
+
+/*
  *  Integer divide exception, for a division of s1 by s2.
  *
  *  On the MC88100, FPLS1, FPLS2, and FPPT have the operands and the number of
@@ -676,29 +697,17 @@ X(inc_reg)	{ reg(ic->arg[0]) ++; }
 X(dec_reg)	{ reg(ic->arg[0]) --; }
 X(mulu_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		reg(ic->arg[0]) = reg(ic->arg[1]) * ic->arg[2];
 }
 X(divu_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		m88k_divu(cpu, ic, ic->arg[2]);
 }
 X(div_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		m88k_div(cpu, ic, ic->arg[2]);
 }
 X(sub_imm)
@@ -778,36 +787,23 @@ X(add)
 }
 X(mul)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		reg(ic->arg[0]) = reg(ic->arg[1]) * reg(ic->arg[2]);
 }
 X(divu)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		m88k_divu(cpu, ic, reg(ic->arg[2]));
 }
 X(div)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		m88k_div(cpu, ic, reg(ic->arg[2]));
 }
 
 /*
- *  The following are MC88110 instructions. Unlike on the MC88100, integer
- *  multiplication and division don't need SFU1 (the FPU) to be enabled there.
- *  (MC88110 User's Manual, pages 10-16, 10-58, and 10-59.)
+ *  The following are MC88110 instructions. (MC88110 User's Manual, pages 10-16,
+ *  10-58, and 10-59.) They don't need SFU1; see m88k_muldiv_disabled().
  *
  *  The first register of a pair has the high word. For the pair r0:r1, only r1
  *  is written, since r0 always contains zero.
