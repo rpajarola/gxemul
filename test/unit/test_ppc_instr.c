@@ -1,7 +1,8 @@
 /*
  *  Unit test of the results and flags of some PowerPC instructions
  *  (src/cpus/cpu_ppc_instr.c): fcmpu and fcmpo, shifts, and those which add
- *  or subtract with carry; and of the processor version register.
+ *  or subtract with carry, or with overflow; and of the processor version
+ *  register.
  *
  *  Small programs are run on emulated 32-bit and 64-bit CPUs. Each program, and
  *  each exception vector, ends with a branch to itself.
@@ -20,6 +21,7 @@
 #include "test_ppc.h"
 
 #define	XER_SO		0x80000000
+#define	XER_OV		0x40000000
 #define	XER_CA		0x20000000
 
 #define	DATA		0x30000
@@ -1085,6 +1087,203 @@ static void test_all_carry(void)
 }
 
 
+/*
+ *  Instructions with OE = 1. They do the same as those with OE = 0, and:
+ *
+ *  OV is set if the signed result doesn't fit into 64 bits, or into 32 bits in
+ *  32-bit mode, and cleared otherwise. The word multiplication and divisions
+ *  don't depend on the mode. SO is sticky, and CR0 gets its new value. (Table
+ *  2-6, and 64-bit edition, 4.2.1.1.)
+ */
+static const struct overflow_test {
+	const char	*name;
+	int		xo;		/*  without the OE bit  */
+	int		complement;	/*  of rA  */
+	int		b;
+	int		carry_in;	/*  0, 1, or -1 for the old carry  */
+	int		sets_ca;
+} overflow_tests[] = {
+	{ "addo",    266, 0, REG_B, 0, 0 },
+	{ "addco",    10, 0, REG_B, 0, 1 },
+	{ "addeo",   138, 0, REG_B, -1, 1 },
+	{ "addmeo",  234, 0, MINUS_1, -1, 1 },
+	{ "addzeo",  202, 0, ZERO, -1, 1 },
+	{ "subfo",    40, 1, REG_B, 1, 0 },
+	{ "subfco",    8, 1, REG_B, 1, 1 },
+	{ "subfeo",  136, 1, REG_B, -1, 1 },
+	{ "subfmeo", 232, 1, MINUS_1, -1, 1 },
+	{ "subfzeo", 200, 1, ZERO, -1, 1 },
+	{ "nego",    104, 1, ZERO, 1, 0 },
+};
+
+#define	OE		0x400
+
+/*  xer has the old value of the lowest bits too, which is the byte count of the
+    string instructions.  */
+static void test_overflow(const struct overflow_test *t, uint64_t a, uint64_t b,
+	uint32_t old_xer, uint64_t msr, int rc)
+{
+	const int mode32 = cpu->is_32bit || !(msr & PPC_MSR_SF);
+	uint64_t x = t->complement ? ~a : a, lo, hi;
+	uint64_t y = t->b == REG_B ? b : t->b == ZERO ? 0 : ~(uint64_t) 0;
+	int c = t->carry_in, carry, overflow, failed = unit_n_failed;
+	uint32_t new_xer = old_xer & ~XER_OV;
+	int64_t sum;
+
+	if (c < 0)
+		c = (old_xer & XER_CA) != 0;
+	lo = (uint64_t)(uint32_t) x + (uint32_t) y + c;
+	hi = (x >> 32) + (y >> 32) + (lo >> 32);
+	carry = (mode32 ? lo : hi) >> 32;
+
+	if (mode32) {
+		sum = (int64_t)(int32_t) x + (int32_t) y + c;
+		overflow = sum != (int32_t) sum;
+	} else {
+		/*  If both additions overflow, then the sum is correct:  */
+		overflow = __builtin_add_overflow((int64_t) x, (int64_t) y,
+		    &sum);
+		overflow ^= __builtin_add_overflow(sum, c, &sum);
+	}
+	if (overflow)
+		new_xer |= XER_OV | XER_SO;
+	if (t->sets_ca)
+		new_xer = (new_xer & ~XER_CA) | (carry ? XER_CA : 0);
+
+	run_integer((31U << 26) | (RD << 21) | (RA << 16) |
+	    (t->b == REG_B ? RB << 11 : 0) | OE | (t->xo << 1) | rc, a, b,
+	    old_xer, msr);
+	check_integer(hi << 32 | (uint32_t) lo, new_xer, rc);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s%s 0x%" PRIx64 ", 0x%" PRIx64 " (xer 0x%x, "
+		    "msr 0x%" PRIx64 ")\n", cpu->name, t->name, rc ? "." : "",
+		    a, b, (int) old_xer, msr);
+}
+
+
+static void test_all_overflow(void)
+{
+	static const uint64_t values[] = {
+		0, 1, 2, 0x7ffffffe, 0x7fffffff, 0x80000000, 0x80000001,
+		0xfffffffe, 0xffffffff, 0x100000000ULL,
+		0x7ffffffffffffffeULL, 0x7fffffffffffffffULL,
+		0x7fffffff80000000ULL, 0x8000000000000000ULL,
+		0x8000000000000001ULL, 0x800000007fffffffULL,
+		0xffffffff7fffffffULL, 0xffffffff80000000ULL,
+		0xffffffffffffffffULL };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i, j;
+	int k;
+
+	for (i = 0; i < sizeof(overflow_tests) / sizeof(overflow_tests[0]);
+	    i++) {
+		int failed = unit_n_failed;
+
+		for (j = 0; j < n * n && unit_n_failed == failed; j++)
+			for (k = 0; k < 8 && unit_n_failed == failed; k++) {
+				uint64_t msr = k & 4 ? PPC_MSR_SF : 0;
+
+				if (cpu->is_32bit && msr != 0)
+					continue;
+
+				test_overflow(&overflow_tests[i], values[j / n],
+				    values[j % n], (k & 1 ? XER_SO : 0) |
+				    (k & 2 ? XER_CA : 0) |
+				    ((j ^ k) & 1 ? XER_OV | 0x7f : 0), msr,
+				    (j ^ (k >> 1)) & 1);
+			}
+	}
+
+	/*  The target register can be a source too: addo. r6,r6,r6  */
+	run_integer(0x7cc63615, 0, 0, 0, 0);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], (uint32_t)(2 * OLD_RD));
+	CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], XER_OV | XER_SO);
+}
+
+
+/*  mullwo, divwo, and divwuo. The quotient is undefined if it overflows, and so
+    is CR0 then, except for SO. The high half of the quotient is always undefined,
+    and so is CR0 in 64-bit mode.  */
+static void test_overflow_word(void)
+{
+	static const uint64_t values[] = { 0, 1, 2, 3, 0xffff, 0x10000, 0xb504,
+	    0xb505, 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff,
+	    0x5a5a5a5a00000000ULL, 0x5a5a5a5affffffffULL,
+	    0xffffffff80000000ULL };
+	static const struct {
+		const char	*name;
+		int		xo;
+	} ops[] = { { "mullwo", 235 }, { "divwo", 491 }, { "divwuo", 459 } };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i, j;
+	int k, failed;
+
+	for (i = 0; i < 3; i++)
+	    for (j = 0, failed = unit_n_failed; j < 32 * n * n &&
+		unit_n_failed == failed; j++) {
+		uint64_t a = values[j / 32 / n], b = values[j / 32 % n];
+		int32_t sa = a, sb = b;
+		int rc = j & 1, overflow = 0;
+		uint32_t old_xer = (j & 2 ? XER_SO : 0) |
+		    (j & 4 ? XER_OV | 0x7f : 0) | (j & 8 ? XER_CA : 0);
+		uint32_t new_xer = old_xer & ~XER_OV;
+		uint64_t msr = j & 16 ? PPC_MSR_SF : 0;
+		int64_t result = 0;
+
+		if (cpu->is_32bit && msr != 0)
+			continue;
+
+		switch (i) {
+		case 0:	result = (int64_t) sa * sb;
+			overflow = result != (int32_t) result;
+			break;
+		case 1:	overflow = sb == 0 || (sb == -1 &&
+			    (uint32_t) a == 0x80000000);
+			if (!overflow)
+				result = sa / sb;
+			break;
+		case 2:	overflow = (uint32_t) b == 0;
+			if (!overflow)
+				result = (uint32_t) a / (uint32_t) b;
+			break;
+		}
+		if (overflow)
+			new_xer |= XER_OV | XER_SO;
+
+		run_integer((31U << 26) | (RD << 21) | (RA << 16) |
+		    (RB << 11) | OE | (ops[i].xo << 1) | rc, a, b, old_xer,
+		    msr);
+		if (i == 0)
+			check_integer(result, new_xer, rc);
+		else {
+			k = (int32_t) result < 0 ? CR_LT : result != 0 ? CR_GT :
+			    CR_EQ;
+			if (new_xer & XER_SO)
+				k |= CR_SO;
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], new_xer);
+			if (!overflow)
+				CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD],
+				    (uint32_t) result);
+			if (!rc)
+				CHECK_EQ(cpu->cd.ppc.cr, 0x05555555);
+			else if (!overflow && msr == 0)
+				CHECK_EQ(cpu->cd.ppc.cr >> 28, k);
+			else
+				CHECK_EQ(cpu->cd.ppc.cr >> 28 & CR_SO,
+				    k & CR_SO);
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s%s 0x%" PRIx64 ", 0x%" PRIx64
+			    " (xer 0x%x, msr 0x%" PRIx64 ")\n", cpu->name,
+			    ops[i].name, rc ? "." : "", a, b, (int) old_xer,
+			    msr);
+	    }
+}
+
+
 static void test_multiply(void)
 {
 	static const uint64_t values[] = { 0, 1, 3, 0x7fff, 0x7fffffff,
@@ -1593,6 +1792,8 @@ int main(void)
 		if (!cpu->is_32bit)
 			test_rotate_doubleword();
 		test_all_carry();
+		test_all_overflow();
+		test_overflow_word();
 		test_multiply();
 		test_divide_word();
 		test_divide_undefined();

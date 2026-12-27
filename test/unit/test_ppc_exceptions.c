@@ -1239,7 +1239,10 @@ static void test_cpu(const char *cpu_name)
 		test_places("mfdcr", 0x7c000286, SRR1_ILLEGAL);
 
 	test_unimplemented("crnand", 0x4c0001c2);
-	test_unimplemented("addco", 0x7c000414);
+
+	/*  mulhw and mulhwu have no OE bit:  */
+	test_places("mulhw, OE", 0x7c000496, SRR1_ILLEGAL);
+	test_places("mulhwu., OE", 0x7c000417, SRR1_ILLEGAL);
 }
 
 

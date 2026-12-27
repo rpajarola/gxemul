@@ -2214,6 +2214,104 @@ DOT2(subfze)
 
 
 /*
+ *  Set XER[OV] to ov. XER[SO] is sticky.
+ */
+static void instr(set_overflow)(struct cpu *cpu, int ov)
+{
+	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_OV;
+	if (ov)
+		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_OV | PPC_XER_SO;
+}
+
+
+/*
+ *  Set XER[OV] if a + b + carry_in overflows, as a signed number. A 64-bit CPU in
+ *  32-bit mode looks at the low 32 bits. (PowerPC Programming Environments
+ *  Manual, 64-bit edition, 4.2.1.1 and table 2-6.)
+ */
+static void instr(sum_overflow)(struct cpu *cpu, MODE_uint_t a, MODE_uint_t b,
+	int carry_in)
+{
+	MODE_uint_t sum = a + b + carry_in;
+
+	/*  The sign of the sum differs from that of both a and b:  */
+	uint64_t ov = (a ^ sum) & (b ^ sum);
+
+#ifndef MODE32
+	if (cpu->cd.ppc.msr & PPC_MSR_SF)
+		ov >>= 32;
+#endif
+	instr(set_overflow)(cpu, ov >> 31 & 1);
+}
+
+
+/*
+ *  addo etc.:  Add and subtract with the OE bit set.
+ *
+ *  The arguments are those of the instructions without it. XER[OV] is set first,
+ *  since the destination register can be a source too. As above, to subtract is
+ *  to add the complement, plus 1.
+ */
+#define	SUM_OE(n, a, b, carry_in)					\
+	X(n ## o)							\
+	{								\
+		instr(sum_overflow)(cpu, a, b, carry_in);		\
+		instr(n)(cpu, ic);					\
+	}
+SUM_OE(add, reg(ic->arg[0]), reg(ic->arg[1]), 0)
+DOT2(addo)
+SUM_OE(addc, reg(ic->arg[0]), reg(ic->arg[1]), 0)
+DOT2(addco)
+SUM_OE(adde, reg(ic->arg[0]), reg(ic->arg[1]), PPC_CARRY_IN)
+DOT2(addeo)
+SUM_OE(addme, reg(ic->arg[0]), -1, PPC_CARRY_IN)
+DOT2(addmeo)
+SUM_OE(addze, reg(ic->arg[0]), 0, PPC_CARRY_IN)
+DOT2(addzeo)
+SUM_OE(subf, ~reg(ic->arg[0]), reg(ic->arg[1]), 1)
+DOT2(subfo)
+SUM_OE(subfc, ~reg(ic->arg[0]), reg(ic->arg[1]), 1)
+DOT2(subfco)
+SUM_OE(subfe, ~reg(ic->arg[0]), reg(ic->arg[1]), PPC_CARRY_IN)
+DOT2(subfeo)
+SUM_OE(subfme, ~reg(ic->arg[0]), -1, PPC_CARRY_IN)
+DOT2(subfmeo)
+SUM_OE(subfze, ~reg(ic->arg[0]), 0, PPC_CARRY_IN)
+DOT2(subfzeo)
+SUM_OE(neg, ~reg(ic->arg[0]), 0, 1)
+DOT1(nego)
+
+
+/*
+ *  mullwo, divwo, divwuo:  Multiply and divide with the OE bit set.
+ *
+ *  XER[OV] is set if the result doesn't fit into 32 bits, in both modes of a
+ *  64-bit CPU, or if it is undefined (see divw). (4.2.1.1, and chapter 8.)
+ */
+X(mullwo)
+{
+	int64_t product = (int64_t)(int32_t)reg(ic->arg[0])
+	    * (int64_t)(int32_t)reg(ic->arg[1]);
+	instr(set_overflow)(cpu, product != (int32_t)product);
+	instr(mullw)(cpu, ic);
+}
+DOT2(mullwo)
+X(divwo)
+{
+	int32_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
+	instr(set_overflow)(cpu, b == 0 || (a == INT32_MIN && b == -1));
+	instr(divw)(cpu, ic);
+}
+DOT2(divwo)
+X(divwuo)
+{
+	instr(set_overflow)(cpu, (uint32_t)reg(ic->arg[1]) == 0);
+	instr(divwu)(cpu, ic);
+}
+DOT2(divwuo)
+
+
+/*
  *  ori, xori etc.:
  *
  *  arg[0] = pointer to source uint64_t
@@ -2645,12 +2743,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 
 		/*  dcbi, mcrxr, lswx, stswx  */
 		case 470: case 512: case 533: case 661:
-		/*  Those with the OE bit set: subfco, addco, subfo, nego,
-		    subfeo, addeo, subfzeo, addzeo, subfmeo, addmeo, mullwo,
-		    addo, divwuo, divwo  */
-		case 520: case 522: case 552: case 616:
-		case 648: case 650: case 712: case 714: case 744: case 746:
-		case 747: case 778: case 971: case 1003:
 			return 1;
 
 		case 758:	/*  dcba  */
@@ -2778,7 +2870,7 @@ X(to_be_translated)
 	unsigned char *page;
 	unsigned char ib[4];
 	int main_opcode, rt, rs, ra, rb, rc, aa_bit, l_bit, lk_bit, spr, sh,
-	    xo, imm, load, size, update, zero, bf, bo, bi, bh, oe_bit,
+	    xo, imm, load, size, update, zero, bf, bo, bi, bh,
 	    bfa, fp, byterev, nb, mb, me;
 	void (*samepage_function)(struct cpu *, struct ppc_instr_call *);
 	void (*rc_f)(struct cpu *, struct ppc_instr_call *);
@@ -3589,15 +3681,16 @@ X(to_be_translated)
 			break;
 
 		case PPC_31_NEG:
+		case PPC_31_NEGO:
 			rt = (iword >> 21) & 31;
 			ra = (iword >> 16) & 31;
 			rc = iword & 1;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rt]);
-			if (rc)
-				ic->f = instr(neg_dot);
+			if (xo == PPC_31_NEGO)
+				ic->f = rc? instr(nego_dot) : instr(nego);
 			else
-				ic->f = instr(neg);
+				ic->f = rc? instr(neg_dot) : instr(neg);
 			break;
 
 		case PPC_31_LWARX:
@@ -3814,71 +3907,84 @@ X(to_be_translated)
 		case PPC_31_SUBFE:
 		case PPC_31_SUBFME:
 		case PPC_31_SUBFZE:
+		case PPC_31_MULLWO:
+		case PPC_31_DIVWO:
+		case PPC_31_DIVWUO:
+		case PPC_31_ADDO:
+		case PPC_31_ADDCO:
+		case PPC_31_ADDEO:
+		case PPC_31_ADDMEO:
+		case PPC_31_ADDZEO:
+		case PPC_31_SUBFO:
+		case PPC_31_SUBFCO:
+		case PPC_31_SUBFEO:
+		case PPC_31_SUBFMEO:
+		case PPC_31_SUBFZEO:
 			rt = (iword >> 21) & 31;
 			ra = (iword >> 16) & 31;
 			rb = (iword >> 11) & 31;
-			oe_bit = (iword >> 10) & 1;
 			rc = iword & 1;
-			if (oe_bit) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "oe_bit not yet implemented\n");
-				goto bad;
-			}
+			rc_f = NULL;
 			switch (xo) {
-			case PPC_31_MULLW:  ic->f = instr(mullw); break;
-			case PPC_31_MULHW:  ic->f = instr(mulhw); break;
-			case PPC_31_MULHWU: ic->f = instr(mulhwu); break;
-			case PPC_31_DIVW:   ic->f = instr(divw); break;
-			case PPC_31_DIVWU:  ic->f = instr(divwu); break;
-			case PPC_31_ADD:    ic->f = instr(add); break;
-			case PPC_31_ADDC:   ic->f = instr(addc); break;
-			case PPC_31_ADDE:   ic->f = instr(adde); break;
-			case PPC_31_ADDME:  ic->f = instr(addme); break;
-			case PPC_31_ADDZE:  ic->f = instr(addze); break;
-			case PPC_31_SUBF:   ic->f = instr(subf); break;
-			case PPC_31_SUBFC:  ic->f = instr(subfc); break;
-			case PPC_31_SUBFE:  ic->f = instr(subfe); break;
-			case PPC_31_SUBFME: ic->f = instr(subfme); break;
-			case PPC_31_SUBFZE: ic->f = instr(subfze); break;
+			case PPC_31_MULLW:   ic->f = instr(mullw);
+					  rc_f  = instr(mullw_dot); break;
+			case PPC_31_MULHW:   ic->f = instr(mulhw);
+					  rc_f  = instr(mulhw_dot); break;
+			case PPC_31_MULHWU:  ic->f = instr(mulhwu);
+					  rc_f  = instr(mulhwu_dot); break;
+			case PPC_31_DIVW:    ic->f = instr(divw);
+					  rc_f  = instr(divw_dot); break;
+			case PPC_31_DIVWU:   ic->f = instr(divwu);
+					  rc_f  = instr(divwu_dot); break;
+			case PPC_31_ADD:     ic->f = instr(add);
+					  rc_f  = instr(add_dot); break;
+			case PPC_31_ADDC:    ic->f = instr(addc);
+					  rc_f  = instr(addc_dot); break;
+			case PPC_31_ADDE:    ic->f = instr(adde);
+					  rc_f  = instr(adde_dot); break;
+			case PPC_31_ADDME:   ic->f = instr(addme);
+					  rc_f  = instr(addme_dot); break;
+			case PPC_31_ADDZE:   ic->f = instr(addze);
+					  rc_f  = instr(addze_dot); break;
+			case PPC_31_SUBF:    ic->f = instr(subf);
+					  rc_f  = instr(subf_dot); break;
+			case PPC_31_SUBFC:   ic->f = instr(subfc);
+					  rc_f  = instr(subfc_dot); break;
+			case PPC_31_SUBFE:   ic->f = instr(subfe);
+					  rc_f  = instr(subfe_dot); break;
+			case PPC_31_SUBFME:  ic->f = instr(subfme);
+					  rc_f  = instr(subfme_dot); break;
+			case PPC_31_SUBFZE:  ic->f = instr(subfze);
+					  rc_f  = instr(subfze_dot); break;
+			case PPC_31_MULLWO:  ic->f = instr(mullwo);
+					  rc_f  = instr(mullwo_dot); break;
+			case PPC_31_DIVWO:   ic->f = instr(divwo);
+					  rc_f  = instr(divwo_dot); break;
+			case PPC_31_DIVWUO:  ic->f = instr(divwuo);
+					  rc_f  = instr(divwuo_dot); break;
+			case PPC_31_ADDO:    ic->f = instr(addo);
+					  rc_f  = instr(addo_dot); break;
+			case PPC_31_ADDCO:   ic->f = instr(addco);
+					  rc_f  = instr(addco_dot); break;
+			case PPC_31_ADDEO:   ic->f = instr(addeo);
+					  rc_f  = instr(addeo_dot); break;
+			case PPC_31_ADDMEO:  ic->f = instr(addmeo);
+					  rc_f  = instr(addmeo_dot); break;
+			case PPC_31_ADDZEO:  ic->f = instr(addzeo);
+					  rc_f  = instr(addzeo_dot); break;
+			case PPC_31_SUBFO:   ic->f = instr(subfo);
+					  rc_f  = instr(subfo_dot); break;
+			case PPC_31_SUBFCO:  ic->f = instr(subfco);
+					  rc_f  = instr(subfco_dot); break;
+			case PPC_31_SUBFEO:  ic->f = instr(subfeo);
+					  rc_f  = instr(subfeo_dot); break;
+			case PPC_31_SUBFMEO: ic->f = instr(subfmeo);
+					  rc_f  = instr(subfmeo_dot); break;
+			case PPC_31_SUBFZEO: ic->f = instr(subfzeo);
+					  rc_f  = instr(subfzeo_dot); break;
 			}
-			if (rc) {
-				switch (xo) {
-				case PPC_31_ADD:
-					ic->f = instr(add_dot); break;
-				case PPC_31_ADDC:
-					ic->f = instr(addc_dot); break;
-				case PPC_31_ADDE:
-					ic->f = instr(adde_dot); break;
-				case PPC_31_ADDME:
-					ic->f = instr(addme_dot); break;
-				case PPC_31_ADDZE:
-					ic->f = instr(addze_dot); break;
-				case PPC_31_DIVW:
-					ic->f = instr(divw_dot); break;
-				case PPC_31_DIVWU:
-					ic->f = instr(divwu_dot); break;
-				case PPC_31_MULLW:
-					ic->f = instr(mullw_dot); break;
-				case PPC_31_MULHW:
-					ic->f = instr(mulhw_dot); break;
-				case PPC_31_MULHWU:
-					ic->f = instr(mulhwu_dot); break;
-				case PPC_31_SUBF:
-					ic->f = instr(subf_dot); break;
-				case PPC_31_SUBFC:
-					ic->f = instr(subfc_dot); break;
-				case PPC_31_SUBFE:
-					ic->f = instr(subfe_dot); break;
-				case PPC_31_SUBFME:
-					ic->f = instr(subfme_dot); break;
-				case PPC_31_SUBFZE:
-					ic->f = instr(subfze_dot); break;
-				default:if (!cpu->translation_readahead)
-						fatal_error(SUBSYS_CPU, "cpu", "RC bit not yet "
-						    "implemented\n");
-					goto bad;
-				}
-			}
+			if (rc)
+				ic->f = rc_f;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
