@@ -1,0 +1,19 @@
+{
+	"gxemul": 1,
+	"name": "DECpc AXP 150 - Windows NT 3.1",
+	"machine": { "type": "jensen", "model": "300", "memory_mb": 64 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/axp_jensen/jensen_v1_3.rom",
+		"nvram": "nvram.bin",
+		"skip_failing_tests": false,
+		"populate_ecu": true
+	},
+	"drives": [
+		{ "file": "disks/axp_jensen_nt-3.1/nt_disk.img",
+		  "kind": "disk", "id": 0, "overlay": true,
+		  "vendor": "DEC", "product": "RZ25L    (C) DEC" }
+	],
+	"serial": { "vt100": true },
+	"network": { "mac": "08:00:2b:9b:80:4b", "nat": true }
+}
