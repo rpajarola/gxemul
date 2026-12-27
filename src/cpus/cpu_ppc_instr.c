@@ -3092,6 +3092,11 @@ X(to_be_translated)
 	case PPC_HI6_CMPI:
 		bf = (iword >> 23) & 7;
 		l_bit = (iword >> 21) & 1;
+		/*  L must be 0 on a 32-bit CPU. The 601 ignores it (601 manual,
+		    3.3.2), and so does the 405, which executes all invalid
+		    forms (405 manual, 9.2). XXX guess: the others too.  */
+		if (cpu->cd.ppc.bits == 32)
+			l_bit = 0;
 		ra = (iword >> 16) & 31;
 		if (main_opcode == PPC_HI6_CMPLI) {
 			imm = iword & 0xffff;
@@ -3417,6 +3422,8 @@ X(to_be_translated)
 			break;
 
 		case PPC_19_RFID:
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
 			ic->f = instr(rfid);
 			break;
 
@@ -3534,6 +3541,8 @@ X(to_be_translated)
 		case PPC_31_CMP:
 			bf = (iword >> 23) & 7;
 			l_bit = (iword >> 21) & 1;
+			if (cpu->cd.ppc.bits == 32)
+				l_bit = 0;	/*  as for cmpi  */
 			ra = (iword >> 16) & 31;
 			rb = (iword >> 11) & 31;
 			if (xo == PPC_31_CMPL) {
@@ -3628,6 +3637,8 @@ X(to_be_translated)
 
 		case PPC_31_MTMSR:
 		case PPC_31_MTMSRD:
+			if (xo == PPC_31_MTMSRD && cpu->cd.ppc.bits == 32)
+				goto unknown;
 			rs = (iword >> 21) & 31;
 			l_bit = (iword >> 16) & 1;
 			if (l_bit) {
@@ -3792,6 +3803,9 @@ X(to_be_translated)
 		case PPC_31_LDARX:
 		case PPC_31_STWCX_DOT:
 		case PPC_31_STDCX_DOT:
+			if ((xo == PPC_31_LDARX || xo == PPC_31_STDCX_DOT) &&
+			    cpu->cd.ppc.bits == 32)
+				goto unknown;
 			ic->arg[0] = iword;
 			ic->f = instr(llsc);
 			break;
@@ -3814,6 +3828,8 @@ X(to_be_translated)
 			break;
 
 		case PPC_31_WRTEEI:
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+				goto unknown;	/*  Only the 405 has it.  */
 			ic->arg[0] = iword & 0x8000;
 			ic->arg[1] = (addr & 0xfff) + 4;
 			ic->f = instr(wrteei);
@@ -3848,6 +3864,9 @@ X(to_be_translated)
 		case PPC_31_STWBRX:
 		case PPC_31_STFDX:
 		case PPC_31_STFSX:
+			if ((xo == PPC_31_STDX || xo == PPC_31_STDUX) &&
+			    cpu->cd.ppc.bits == 32)
+				goto unknown;
 			rs = (iword >> 21) & 31;
 			ra = (iword >> 16) & 31;
 			rb = (iword >> 11) & 31;
@@ -3945,7 +3964,10 @@ X(to_be_translated)
 					  rc_f  = instr(extsw_dot); break;
 			case PPC_31_SLW:  ic->f = instr(slw);
 					  rc_f  = instr(slw_dot); break;
-			case PPC_31_SLD:  ic->f = instr(sld);
+			case PPC_31_SLD:
+					  if (cpu->cd.ppc.bits == 32)
+						goto unknown;
+					  ic->f = instr(sld);
 					  rc_f  = instr(sld_dot); break;
 			case PPC_31_SRAW: ic->f = instr(sraw);
 					  rc_f  = instr(sraw_dot); break;

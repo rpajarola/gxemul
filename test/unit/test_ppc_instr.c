@@ -312,11 +312,11 @@ static void test_compare(void)
 		logical = i >> 4 & 1;
 		imm = i >> 5 & 1;
 		l = i >> 6 & 1;
-		if (l && cpu->is_32bit)
-			continue;
 
+		/*  The 601 ignores L, and compares words (3.3.2 in its manual).
+		    So does the emulator for the other 32-bit CPUs.  */
 		shift = 28 - 4 * crf;
-		c = l ? (logical ? values[v].doubleword_unsigned :
+		c = l && !cpu->is_32bit ? (logical ? values[v].doubleword_unsigned :
 		    values[v].doubleword) : (logical ?
 		    values[v].word_unsigned : values[v].word);
 		if (imm)

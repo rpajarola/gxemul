@@ -763,6 +763,14 @@ static void test_cpu(const char *cpu_name)
 		test_places("ld", 58U << 26, SRR1_ILLEGAL);
 		test_places("lwa", (58U << 26) | 2, SRR1_ILLEGAL);
 		test_places("std", 62U << 26, SRR1_ILLEGAL);
+		test_places("sld", 0x7c000036, SRR1_ILLEGAL);
+		test_places("sld.", 0x7c000037, SRR1_ILLEGAL);
+		test_places("stdx", 0x7c00012a, SRR1_ILLEGAL);
+		test_places("stdux", 0x7c04016a, SRR1_ILLEGAL);
+		test_places("ldarx", 0x7c0000a8, SRR1_ILLEGAL);
+		test_places("stdcx.", 0x7c0001ad, SRR1_ILLEGAL);
+		test_places("mtmsrd", 0x7c000164, SRR1_ILLEGAL);
+		test_places("rfid", 0x4c000024, SRR1_ILLEGAL);
 	} else {
 		test_unimplemented("tdi", 2U << 26);
 		test_unimplemented("mulld", 0x7c0001d2);
@@ -800,6 +808,11 @@ static void test_cpu(const char *cpu_name)
 		test_unimplemented("lfsu", 0xc4010000);
 	}
 
+	/*  Only the 405 has these:  */
+	if (!is_405) {
+		test_places("wrteei 0", 0x7c000146, SRR1_ILLEGAL);
+		test_places("wrteei 1", 0x7c008146, SRR1_ILLEGAL);
+	}
 	if (is_405)
 		test_unimplemented("mfdcr", 0x7c000286);
 	else
