@@ -13,6 +13,7 @@
  *  o)  Paired-single, 64-bit fixed-point without FR, a nonzero ft field, and
  *      COP1X instructions.
  *  o)  Instructions that the R5900 and TX79 don't have.
+ *  o)  Moves from a coprocessor to $0.
  *  o)  Rotates, and the Allegrex's own instructions.
  *  o)  div and ddiv of the lowest number by -1.
  *
@@ -1436,6 +1437,73 @@ static void test_allegrex(void)
 }
 
 
+/*
+ *  Moves from coprocessors 0 and 1 to $0: it stays 0, but they still cause an
+ *  exception if coprocessor 1 isn't usable.
+ */
+static void test_moves_to_zero(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;		/*  to $0  */
+		int		cop;
+		int		is_64bit;
+	} tests[] = {
+		{ "mfc1",	0x44002000, 1, 0 },	/*  $f4  */
+		{ "dmfc1",	0x44202000, 1, 1 },
+		{ "cfc1",	0x4440f800, 1, 0 },	/*  $31  */
+		{ "mfc0",	0x40006000, 0, 0 },	/*  status  */
+		{ "mfc0 count",	0x40004800, 0, 0 },
+		{ "dmfc0",	0x40206000, 0, 1 },
+		{ "cfc0",	0x40406000, 0, 0 },
+	};
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int has_fpu = !(cpu->cd.mips.cpu_type.flags & NOFPU);
+	size_t i;
+	int bd;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (bd = 0; bd <= 1; bd++) {
+		int failed = unit_n_failed;
+		uint32_t iword = tests[i].iword;
+
+		if (tests[i].is_64bit && (cpu->is_32bit || cpu_in(" R5900 ")))
+			continue;
+
+		if (tests[i].cop == 1) {
+			test_exception(tests[i].name, iword, CODE, bd, 0,
+			    EXCEPTION_CPU);
+			CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >>
+			    CAUSE_CE_SHIFT, 1);
+			CHECK_EQ(gpr[0], 0);
+			gpr[0] = 0;
+			if (!has_fpu)
+				continue;
+			cpu->cd.mips.coproc[1]->reg[FS] = OLD_WORD;
+			cpu->cd.mips.coproc[1]->fcr[MIPS_FPU_FCSR] = 3;
+		}
+
+		test_exception(tests[i].name, iword, CODE, bd, CU1, -1);
+		CHECK_EQ(gpr[0], 0);
+		gpr[0] = 0;
+
+		/*  The same to $5:  */
+		if (tests[i].cop == 1) {
+			gpr[5] = 0;
+			test_exception(tests[i].name, iword | (5 << 16), CODE,
+			    bd, CU1, -1);
+			CHECK_EQ(regval(gpr[5]),
+			    (iword & 0xf800) == 0xf800 ? 3 : OLD_WORD);
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s to $0, delay slot: %i\n",
+			    cpu->cd.mips.cpu_type.name, tests[i].name, bd);
+	}
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1478,6 +1546,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_branch_likely();
 	test_unimplemented();
 	test_divide_overflow();
+	test_moves_to_zero();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)

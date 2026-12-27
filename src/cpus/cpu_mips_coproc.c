@@ -2434,13 +2434,10 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 	              || ((function & 0x03e007f8) == (COPz_DMFCz << 21)))) {
 		coproc_register_read(cpu, cpu->cd.mips.coproc[cpnr],
 		    rd, &tmpvalue, function & 7);
-		cpu->cd.mips.gpr[rt] = tmpvalue;
-		if (copz == COPz_MFCz) {
-			/*  Sign-extend:  */
-			cpu->cd.mips.gpr[rt] &= 0xffffffffULL;
-			if (cpu->cd.mips.gpr[rt] & 0x80000000ULL)
-				cpu->cd.mips.gpr[rt] |= 0xffffffff00000000ULL;
-		}
+		if (copz == COPz_MFCz)
+			tmpvalue = (int32_t) tmpvalue;
+		if (rt != MIPS_GPR_ZERO)
+			cpu->cd.mips.gpr[rt] = tmpvalue;
 		return;
 	}
 
@@ -2464,7 +2461,8 @@ void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,
 		case COPz_CFCz:		/*  Copy from FPU control register  */
 			rt = (function >> 16) & 31;
 			fs = (function >> 11) & 31;
-			cpu->cd.mips.gpr[rt] = (int32_t)cp->fcr[fs];
+			if (rt != MIPS_GPR_ZERO)
+				cpu->cd.mips.gpr[rt] = (int32_t)cp->fcr[fs];
 			/*  TODO: implement delay for gpr[rt]
 			    (for MIPS I,II,III only)  */
 			return;
