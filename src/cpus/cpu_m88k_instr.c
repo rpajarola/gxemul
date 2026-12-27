@@ -1647,6 +1647,120 @@ static void m88k_rte_delayed(struct cpu *cpu, uint32_t nip, uint32_t target)
 }
 
 
+/*  Used by the function below:  */
+X(idle);
+X(idle_with_tb1);
+
+
+/*
+ *  delay_slot_e:  The instruction in a delay slot, with the E bit set: an
+ *                 instruction access exception
+ */
+X(delay_slot_e)
+{
+	cpu->cd.m88k.sfip_e = false;
+	SYNCH_PC;
+	m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
+}
+
+
+/*
+ *  Helper for rte on the MC88100, if SNIP or SFIP is valid and has its E bit set.
+ *
+ *  An instruction with the E bit is not executed, but causes an instruction access
+ *  exception, also if it can be fetched. Debuggers use this for tracing: with the E
+ *  bit in SFIP, one instruction is executed, and then there is an exception. (User's
+ *  Manual, 2nd ed., 6.4.3.1.2, 6.4.3.1.3, and 6.7.2.)
+ */
+static void m88k_rte_e(struct cpu *cpu, uint32_t snip, uint32_t sfip)
+{
+	struct m88k_cpu *m = &cpu->cd.m88k;
+	uint32_t nip = snip & M88K_NIP_ADDR, fip = sfip & M88K_FIP_ADDR;
+	bool nv = (snip & M88K_NIP_V) != 0, fv = (sfip & M88K_FIP_V) != 0;
+	struct m88k_instr_call *nic;
+	void (*nic_f)(struct cpu *, struct m88k_instr_call *);
+	void (*slot_f)(struct cpu *, struct m88k_instr_call *);
+	unsigned char ib[4];
+	bool combined, has_slot, sequential;
+	int allow_combinations;
+	size_t cache_ofs;
+
+	/*  Set while the instruction at SNIP is executed. If it is false
+	    afterwards, that has caused an exception.  */
+	m->sfip_e = fv && (sfip & M88K_FIP_E);
+
+	/*  If not consecutive, SNIP is in the delay slot of a branch to SFIP:  */
+	if (nv && fv && fip != nip + 4) {
+		m->delay_target = fip;
+		cpu->delay_slot = TO_BE_DELAYED;
+	}
+
+	if (nv && (snip & M88K_NIP_E)) {
+		cpu->pc = nip;
+		m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
+		cpu->delay_slot = NOT_DELAYED;
+		return;
+	}
+
+	if (nv) {
+		cpu->pc = nip;
+		quick_pc_to_pointers(cpu);
+		if (!m->sfip_e) {
+			cpu->delay_slot = NOT_DELAYED;
+			return;
+		}
+
+		/*  Execute only this instruction, not a combination. If it is a
+		    branch with a delay slot, SFIP is that slot.  */
+		has_slot = cpu->memory_rw(cpu, cpu->mem, nip, ib, sizeof(ib),
+		    MEM_READ, CACHE_INSTRUCTION | NO_EXCEPTIONS) &&
+		    m88k_cpu_instruction_has_delayslot(cpu, ib);
+		nic = m->next_ic;
+		nic_f = nic->f;
+		slot_f = nic[1].f;
+		combined = nic_f == instr(idle) || nic_f == instr(idle_with_tb1);
+		if (combined)
+			nic->f = instr(to_be_translated);
+		if (has_slot)
+			nic[1].f = instr(delay_slot_e);
+		allow_combinations = cpu->machine->allow_instruction_combinations;
+		cpu->machine->allow_instruction_combinations = 0;
+		cache_ofs = cpu->translation_cache_cur_ofs;
+
+		m->next_ic = nic + 1;
+		nic->f(cpu, nic);
+		cpu->n_translated_instrs ++;
+
+		sequential = m->next_ic == nic + 1;
+		cpu->machine->allow_instruction_combinations = allow_combinations;
+
+		/*  (If the translation cache was full, it has been emptied, and
+		    nic may be part of another page now.)  */
+		if (cpu->translation_cache_cur_ofs >= cache_ofs) {
+			if (combined)
+				nic->f = nic_f;
+			if (has_slot)
+				nic[1].f = slot_f;
+		}
+
+		cpu->delay_slot = NOT_DELAYED;
+		if (!m->sfip_e)
+			return;
+
+		/*  After a branch which is taken, the instruction at SFIP is not
+		    executed, and its E bit is ignored.  */
+		if (fip == nip + 4 && !sequential) {
+			m->sfip_e = false;
+			return;
+		}
+	}
+
+	m->sfip_e = false;
+	cpu->pc = fip;
+	m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
+}
+
+
 /*
  *  rte:  Return from exception
  */
@@ -1664,6 +1778,7 @@ X(rte)
 	m88k_stcr(cpu, cr[M88K_CR_EPSR], M88K_CR_PSR, 1);
 
 	cpu->delay_slot = NOT_DELAYED;
+	cpu->cd.m88k.sfip_e = false;
 
 	/*
 	 *  MC88110: go on with the instruction at EXIP. If that is in a delay
@@ -1686,7 +1801,7 @@ X(rte)
 	 *  at NIP (if valid) runs first, then the one at FIP (if valid), and
 	 *  execution goes on after FIP. NIP and FIP are normally
 	 *  consecutive; if not, NIP is in the delay slot of a branch to FIP.
-	 *  (The E bits are not used; software clears them.)
+	 *  See m88k_rte_e() for the E bits, which are only used with the V bits.
 	 */
 	{
 		uint32_t snip = cr[M88K_CR_SNIP];
@@ -1694,7 +1809,9 @@ X(rte)
 		uint32_t nip = snip & M88K_NIP_ADDR, fip = sfip & M88K_FIP_ADDR;
 		bool nv = (snip & M88K_NIP_V) != 0, fv = (sfip & M88K_FIP_V) != 0;
 
-		if (nv && fv && fip != nip + 4)
+		if ((nv && (snip & M88K_NIP_E)) || (fv && (sfip & M88K_FIP_E)))
+			m88k_rte_e(cpu, snip, sfip);
+		else if (nv && fv && fip != nip + 4)
 			m88k_rte_delayed(cpu, nip, fip);
 		else {
 			cpu->pc = nv ? nip : fip;

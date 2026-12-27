@@ -267,6 +267,10 @@ struct m88k_cpu {
 	/*  Delayed-branch target (for exception handling):  */
 	uint32_t	delay_target;
 
+	/*  MC88100: rte is executing the instruction at SNIP, and the E bit was
+	    set in SFIP (see m88k_rte_e()). An exception clears this.  */
+	bool		sfip_e;
+
 	/*  Spin (idle) loops: the closing branch's own function, and the
 	    loop's first instruction (see m88k_spin_loop()).  */
 #define	M88K_N_SPIN_LOOPS	32

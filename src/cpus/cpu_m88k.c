@@ -748,6 +748,20 @@ static void m88100_save_pointers(struct cpu *cpu, int vector, int is_trap)
 
 	if (vector == M88K_EXCEPTION_INSTRUCTION_ACCESS && !is_trap)
 		cpu->cd.m88k.cr[M88K_CR_SXIP] |= M88K_XIP_E;
+
+	/*
+	 *  The instruction which rte returned to caused this exception, and the
+	 *  E bit was set for the one after it. That is now the next one, so the
+	 *  bit moves to SNIP. (6.4.3.1.3.) But a trap instruction clears the V
+	 *  bit, and then the E bit is ignored. (6.7.2.)
+	 */
+	if (cpu->cd.m88k.sfip_e) {
+		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap)
+			cpu->cd.m88k.cr[M88K_CR_SFIP] |= M88K_FIP_E;
+		else if (!is_trap &&
+		    vector != M88K_EXCEPTION_BOUNDS_CHECK_VIOLATION)
+			cpu->cd.m88k.cr[M88K_CR_SNIP] |= M88K_NIP_E;
+	}
 }
 
 
@@ -845,6 +859,7 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 		else
 			m88100_save_pointers(cpu, vector, is_trap);
 	}
+	cpu->cd.m88k.sfip_e = false;
 
 	cpu->pc = cpu->cd.m88k.cr[M88K_CR_VBR] + 8 * vector;
 
@@ -952,6 +967,7 @@ void m88k_cpu_reset(struct cpu *cpu)
 		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_BO;
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
+	cpu->cd.m88k.sfip_e = false;
 	cpu->delay_slot = NOT_DELAYED;
 
 	for (i = 0; i < MAX_M8820X_CMMUS; i++) {
