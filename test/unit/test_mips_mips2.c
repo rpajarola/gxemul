@@ -15,6 +15,7 @@
  *  o)  Instructions that the R5900 and TX79 don't have.
  *  o)  Moves from a coprocessor to $0.
  *  o)  Rotates, and the Allegrex's own instructions.
+ *  o)  ll, sc, lld, and scd.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -1504,6 +1505,128 @@ static void test_moves_to_zero(void)
 }
 
 
+/*  Physical memory at addr (in kseg0), as one value of len bytes.  */
+static uint64_t get_mem(uint64_t addr, int len)
+{
+	unsigned char buf[8];
+
+	cpu->memory_rw(cpu, cpu->mem, addr - KSEG0, buf, len, MEM_READ,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+	return memory_readmax64(cpu, buf, len);
+}
+
+
+static void put_mem(uint64_t addr, int len, uint64_t value)
+{
+	unsigned char buf[8];
+
+	memory_writemax64(cpu, buf, len, value);
+	cpu->memory_rw(cpu, cpu->mem, addr - KSEG0, buf, len, MEM_WRITE,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+}
+
+
+/*
+ *  Load linked and store conditional (ISA, p. A-89 to A-92, and A-120 to A-125).
+ *  $0 stays 0, also if it is the register which sc writes its result to.
+ */
+static void test_ll_sc(void)
+{
+	static const uint64_t v = 0x89abcdef01234567ULL;
+	static const uint64_t old = 0x5555555566666666ULL;
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	uint64_t addr = KSEG0 + 0x30010;
+	int is_64bit, bd, ofs, linked;
+
+	if (cpu->cd.mips.cpu_type.isa_level < 2 ||
+	    cpu_in(" R5900 TX7901 VR4121 VR4181 "))
+		return;
+
+	for (is_64bit = 0; is_64bit <= !cpu->is_32bit; is_64bit++) {
+		const char *ll_name = is_64bit ? "lld" : "ll";
+		const char *sc_name = is_64bit ? "scd" : "sc";
+		/*  ll $5,0(rs) and sc $5,0(rs):  */
+		uint32_t ll = (is_64bit ? 0xd0050000 : 0xc0050000) | (RS << 21);
+		uint32_t sc = (is_64bit ? 0xf0050000 : 0xe0050000) | (RS << 21);
+		uint32_t to_zero = ~(5 << 16);
+		int len = is_64bit ? 8 : 4, failed = unit_n_failed;
+		uint64_t mem = is_64bit ? v : (uint32_t) v;
+		uint64_t mem_old = is_64bit ? old : (uint32_t) old;
+
+		gpr[RS] = addr;
+		put_mem(addr, len, mem);
+		gpr[5] = 0;
+		test_exception(ll_name, ll, CODE, 0, 0, -1);
+		CHECK_EQ(regval(gpr[5]), regval(mem));
+
+		/*  A store which succeeds, and one without an ll:  */
+		gpr[5] = old;
+		test_exception(sc_name, sc, CODE, 0, 0, -1);
+		CHECK_EQ(regval(gpr[5]), 1);
+		CHECK_EQ(get_mem(addr, len), mem_old);
+		gpr[5] = v;
+		test_exception(sc_name, sc, CODE, 0, 0, -1);
+		CHECK_EQ(regval(gpr[5]), 0);
+		CHECK_EQ(get_mem(addr, len), mem_old);
+
+		/*  ll to $0 is an ll, too, and sc $0 stores 0:  */
+		for (bd = 0; bd <= 1; bd++) {
+			put_mem(addr, len, mem);
+			test_exception(ll_name, ll & to_zero, CODE, bd, 0, -1);
+			CHECK_EQ(gpr[0], 0);
+			gpr[0] = 0;
+			gpr[5] = old;
+			test_exception(sc_name, sc, CODE, bd, 0, -1);
+			CHECK_EQ(regval(gpr[5]), 1);
+			CHECK_EQ(get_mem(addr, len), mem_old);
+
+			test_exception(ll_name, ll, CODE, bd, 0, -1);
+			test_exception(sc_name, sc & to_zero, CODE, bd, 0, -1);
+			CHECK_EQ(gpr[0], 0);
+			gpr[0] = 0;
+			CHECK_EQ(get_mem(addr, len), 0);
+		}
+
+		/*  Unaligned addresses:  */
+		for (linked = 0; linked <= 1; linked++)
+		for (ofs = 1; ofs < len; ofs++)
+		for (bd = 0; bd <= 1; bd++) {
+			gpr[RS] = addr;
+			put_mem(addr, 8, v);
+			put_mem(addr + 8, 8, v);
+			if (linked)
+				test_exception(ll_name, ll, CODE, 0, 0, -1);
+			else
+				cpu->cd.mips.rmw = 0;
+
+			gpr[RS] = addr + ofs;
+			gpr[5] = OLD_WORD;
+			cop0[COP0_BADVADDR] = 0;
+			test_exception(sc_name, sc, CODE, bd, 0,
+			    EXCEPTION_ADES);
+			CHECK_EQ(regval(cop0[COP0_BADVADDR]),
+			    regval(addr + ofs));
+			CHECK_EQ(gpr[5], OLD_WORD);
+
+			cop0[COP0_BADVADDR] = 0;
+			test_exception(ll_name, ll, CODE, bd, 0,
+			    EXCEPTION_ADEL);
+			CHECK_EQ(regval(cop0[COP0_BADVADDR]),
+			    regval(addr + ofs));
+			CHECK_EQ(gpr[5], OLD_WORD);
+			CHECK_EQ(get_mem(addr, 8), v);
+			CHECK_EQ(get_mem(addr + 8, 8), v);
+		}
+		cpu->cd.mips.rmw = 0;
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s and %s\n",
+			    cpu->cd.mips.cpu_type.name, ll_name, sc_name);
+	}
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
@@ -1547,6 +1670,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_unimplemented();
 	test_divide_overflow();
 	test_moves_to_zero();
+	test_ll_sc();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)

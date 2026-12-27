@@ -2570,6 +2570,24 @@ X(rdhwr_cc)
 
 
 /*
+ *  Helper for ll, etc.:  An unaligned address causes the same exception as for
+ *  the ordinary load or store of 1 << size bytes, which has the same arguments.
+ */
+static void instr(linked_unaligned)(struct cpu *cpu,
+	struct mips_instr_call *ic, int size, int store)
+{
+#ifdef MODE32
+	mips32_loadstore
+#else
+	mips_loadstore
+#endif
+	    [ (cpu->byte_order == EMUL_LITTLE_ENDIAN? 0 : 16) +
+	    store * 8 + size * 2 + !store]
+	    (cpu, ic);
+}
+
+
+/*
  *  Load linked / store conditional:
  *
  *  A Load-linked instruction initiates a RMW (read-modify-write) sequence.
@@ -2578,7 +2596,11 @@ X(rdhwr_cc)
  *
  *  A Store-conditional instruction ends the sequence.
  *
- *  arg[0] = ptr to rt
+ *  An unaligned address causes an exception, with or without a sequence (MIPS IV
+ *  Instruction Set, rev 3.2, p. A-89 and A-121).
+ *
+ *  arg[0] = ptr to rt (for sc and scd: also if it is $0, which is what they
+ *           store then. They set it to 0 again after writing the result.)
  *  arg[1] = ptr to rs
  *  arg[2] = int32_t imm
  */
@@ -2596,7 +2618,8 @@ X(ll)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: load linked unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 2, 0);
+		return;
 	}
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, word,
@@ -2633,7 +2656,8 @@ X(lld)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: load linked unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 3, 0);
+		return;
 	}
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, word,
@@ -2675,7 +2699,8 @@ X(sc)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: sc unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 2, 1);
+		return;
 	}
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
@@ -2689,6 +2714,7 @@ X(sc)
 	if (cpu->cd.mips.rmw == 0 || (MODE_int_t)cpu->cd.mips.rmw_addr != addr
 	    || cpu->cd.mips.rmw_len != sizeof(word)) {
 		reg(ic->arg[0]) = 0;
+		cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 		cpu->cd.mips.rmw = 0;
 		return;
 	}
@@ -2715,6 +2741,7 @@ X(sc)
 	}
 
 	reg(ic->arg[0]) = 1;
+	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 	cpu->cd.mips.rmw = 0;
 }
 X(scd)
@@ -2732,7 +2759,8 @@ X(scd)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: sc unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 3, 1);
+		return;
 	}
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
@@ -2748,6 +2776,7 @@ X(scd)
 	if (cpu->cd.mips.rmw == 0 || (MODE_int_t)cpu->cd.mips.rmw_addr != addr
 	    || cpu->cd.mips.rmw_len != sizeof(word)) {
 		reg(ic->arg[0]) = 0;
+		cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 		cpu->cd.mips.rmw = 0;
 		return;
 	}
@@ -2774,6 +2803,7 @@ X(scd)
 	}
 
 	reg(ic->arg[0]) = 1;
+	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 	cpu->cd.mips.rmw = 0;
 }
 
@@ -4987,11 +5017,10 @@ X(to_be_translated)
 		ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
 		ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
 		ic->arg[2] = (int32_t)imm;
-		if (!store && rt == MIPS_GPR_ZERO) {
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "HM... unusual load linked\n");
-			goto bad;
-		}
+
+		/*  Load into the dummy scratch register, if rt = zero  */
+		if (!store && rt == MIPS_GPR_ZERO)
+			ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
 		break;
 
 	case HI6_LWL:
