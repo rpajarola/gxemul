@@ -47,6 +47,17 @@
 #define DOT2(n) X(n ## _dot) { instr(n)(cpu,ic); \
 	update_cr0(cpu, reg(ic->arg[2])); }
 
+/*
+ *  Floating-point instructions with Rc = 1 copy FX, FEX, VX, and OX to CR1. This
+ *  also happens if there is an enabled exception, but not if the FPU is
+ *  unavailable. (PowerPC Programming Environments Manual, 2.1.3.2 and 3.3.6.)
+ */
+#define FPDOT(n) X(n ## _dot) { \
+	int available = (cpu->cd.ppc.msr & PPC_MSR_FP) != 0; \
+	instr(n)(cpu,ic); \
+	if (available) \
+		instr(set_cr_field)(cpu, 24, cpu->cd.ppc.fpscr >> 28); }
+
 #ifndef CHECK_FOR_FPU_EXCEPTION
 #define CHECK_FOR_FPU_EXCEPTION { if (!(cpu->cd.ppc.msr & PPC_MSR_FP)) { \
 		/*  Synchronize the PC, and cause an FPU exception:  */  \
@@ -969,20 +980,64 @@ X(dcbz)
 
 
 /*
- *  mtfsf:  Copy FPR into the FPSCR.
+ *  mtfsf:   Copy FPR into the FPSCR.
+ *  mtfsfi:  Copy an immediate value into a field of the FPSCR.
  *
- *  arg[0] = ptr to frb
+ *  arg[0] = ptr to frb, or the value
  *  arg[1] = mask
- *
- *  FEX and VX can't be set directly.
  */
 X(mtfsf)
 {
 	CHECK_FOR_FPU_EXCEPTION;
-	cpu->cd.ppc.fpscr &= ~ic->arg[1];
-	cpu->cd.ppc.fpscr |= (ic->arg[1] & (*(uint64_t *)ic->arg[0]));
+	FP_EXCEPTION_IF(ppc_fpscr_write(cpu, *(uint64_t *)ic->arg[0],
+	    ic->arg[1]));
+}
+FPDOT(mtfsf)
+X(mtfsfi)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fpscr_write(cpu, ic->arg[0], ic->arg[1]));
+}
+FPDOT(mtfsfi)
+
+
+/*
+ *  mtfsb0, mtfsb1:  Clear or set a bit in the FPSCR.
+ *
+ *  arg[0] = the bit
+ */
+X(mtfsb0)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	cpu->cd.ppc.fpscr &= ~(uint32_t)ic->arg[0];
 	ppc_fpscr_summary(cpu);
-	FP_EXCEPTION_IF(ppc_fp_exception_enabled(cpu));
+}
+FPDOT(mtfsb0)
+X(mtfsb1)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fpscr_set_bit(cpu, ic->arg[0]));
+}
+FPDOT(mtfsb1)
+
+
+/*
+ *  mcrfs:  Copy a field of the FPSCR to condition register, and clear the
+ *          exception bits in it. (Chapter 8. FEX and VX only depend on the
+ *          others.)
+ *
+ *  arg[0] = 28 - 4*bf
+ *  arg[1] = 28 - 4*bfa
+ */
+X(mcrfs)
+{
+	uint32_t field = 0xfU << ic->arg[1];
+
+	CHECK_FOR_FPU_EXCEPTION;
+	instr(set_cr_field)(cpu, ic->arg[0],
+	    (cpu->cd.ppc.fpscr >> ic->arg[1]) & 0xf);
+	cpu->cd.ppc.fpscr &= ~(field & (PPC_FPSCR_FX | PPC_FPSCR_EXCEPTIONS));
+	ppc_fpscr_summary(cpu);
 }
 
 
@@ -996,6 +1051,7 @@ X(mffs)
 	CHECK_FOR_FPU_EXCEPTION;
 	(*(uint64_t *)ic->arg[0]) = cpu->cd.ppc.fpscr;
 }
+FPDOT(mffs)
 
 
 /*
@@ -1014,10 +1070,11 @@ X(fmr)
 	CHECK_FOR_FPU_EXCEPTION;
 	*(uint64_t *)ic->arg[1] = *(uint64_t *)ic->arg[0];
 }
+FPDOT(fmr)
 
 
 /*
- *  fabs:  Floating-point Absulute Value
+ *  fabs, fnabs:  Floating-point [Negative] Absolute Value
  *
  *  arg[0] = ptr to frb
  *  arg[1] = ptr to frt
@@ -1029,6 +1086,15 @@ X(fabs)
 	v = *(uint64_t *)ic->arg[0];
 	*(uint64_t *)ic->arg[1] = v & 0x7fffffffffffffffULL;
 }
+FPDOT(fabs)
+X(fnabs)
+{
+	uint64_t v;
+	CHECK_FOR_FPU_EXCEPTION;
+	v = *(uint64_t *)ic->arg[0];
+	*(uint64_t *)ic->arg[1] = v | 0x8000000000000000ULL;
+}
+FPDOT(fnabs)
 
 
 /*
@@ -1044,6 +1110,7 @@ X(fneg)
 	v = *(uint64_t *)ic->arg[0];
 	*(uint64_t *)ic->arg[1] = v ^ 0x8000000000000000ULL;
 }
+FPDOT(fneg)
 
 
 /*
@@ -1077,6 +1144,7 @@ X(fcmpo)
 
 /*
  *  frsp:    Floating-point Round to Single Precision
+ *  fctiw:   Floating-point Convert to Integer Word, according to FPSCR[RN]
  *  fctiwz:  Floating-point Convert to Integer Word, Round to Zero
  *
  *  arg[0] = ptr to frb
@@ -1088,12 +1156,21 @@ X(frsp)
 	FP_EXCEPTION_IF(ppc_fp_round_single(cpu, (uint64_t *)ic->arg[1],
 	    *(uint64_t *)ic->arg[0]));
 }
+FPDOT(frsp)
+X(fctiw)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_to_int32(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0], cpu->cd.ppc.fpscr & PPC_FPSCR_RN));
+}
+FPDOT(fctiw)
 X(fctiwz)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_to_int32(cpu, (uint64_t *)ic->arg[1],
-	    *(uint64_t *)ic->arg[0]));
+	    *(uint64_t *)ic->arg[0], 1));
 }
+FPDOT(fctiwz)
 
 
 /*
@@ -1109,22 +1186,25 @@ X(fmul)
 	FP_EXCEPTION_IF(ppc_fp_multiply(cpu, (uint64_t *)ic->arg[0],
 	    *(uint64_t *)ic->arg[1], *(uint64_t *)ic->arg[2], 0));
 }
+FPDOT(fmul)
 X(fmuls)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_multiply(cpu, (uint64_t *)ic->arg[0],
 	    *(uint64_t *)ic->arg[1], *(uint64_t *)ic->arg[2], 1));
 }
+FPDOT(fmuls)
 
 
 /*
- *  fmadd, fmsub:  Floating-point Multiply and Add/Subtract
+ *  f[n]madd[s], f[n]msub[s]:  Floating-point [Negative] Multiply and Add/Subtract
  *
  *  arg[0] = ptr to frt
  *  arg[1] = ptr to fra
  *  arg[2] = copy of the instruction word
  */
-X(fmadd)
+static void instr(multiply_add)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int subtract, int negate, int single)
 {
 	uint32_t iw = ic->arg[2];
 	int b = (iw >> 11) & 31, c = (iw >> 6) & 31;
@@ -1132,18 +1212,24 @@ X(fmadd)
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_multiply_add(cpu, (uint64_t *)ic->arg[0],
 	    *(uint64_t *)ic->arg[1], cpu->cd.ppc.fpr[c], cpu->cd.ppc.fpr[b],
-	    0, 0));
+	    subtract, negate, single));
 }
-X(fmsub)
-{
-	uint32_t iw = ic->arg[2];
-	int b = (iw >> 11) & 31, c = (iw >> 6) & 31;
-
-	CHECK_FOR_FPU_EXCEPTION;
-	FP_EXCEPTION_IF(ppc_fp_multiply_add(cpu, (uint64_t *)ic->arg[0],
-	    *(uint64_t *)ic->arg[1], cpu->cd.ppc.fpr[c], cpu->cd.ppc.fpr[b],
-	    1, 0));
-}
+X(fmadd)   { instr(multiply_add)(cpu, ic, 0, 0, 0); }
+X(fmsub)   { instr(multiply_add)(cpu, ic, 1, 0, 0); }
+X(fnmadd)  { instr(multiply_add)(cpu, ic, 0, 1, 0); }
+X(fnmsub)  { instr(multiply_add)(cpu, ic, 1, 1, 0); }
+X(fmadds)  { instr(multiply_add)(cpu, ic, 0, 0, 1); }
+X(fmsubs)  { instr(multiply_add)(cpu, ic, 1, 0, 1); }
+X(fnmadds) { instr(multiply_add)(cpu, ic, 0, 1, 1); }
+X(fnmsubs) { instr(multiply_add)(cpu, ic, 1, 1, 1); }
+FPDOT(fmadd)
+FPDOT(fmsub)
+FPDOT(fnmadd)
+FPDOT(fnmsub)
+FPDOT(fmadds)
+FPDOT(fmsubs)
+FPDOT(fnmadds)
+FPDOT(fnmsubs)
 
 
 /*
@@ -1159,36 +1245,42 @@ X(fadd)
 	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
 	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 0, 0));
 }
+FPDOT(fadd)
 X(fadds)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
 	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 0, 1));
 }
+FPDOT(fadds)
 X(fsub)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
 	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 1, 0));
 }
+FPDOT(fsub)
 X(fsubs)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_add(cpu, (uint64_t *)ic->arg[2],
 	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 1, 1));
 }
+FPDOT(fsubs)
 X(fdiv)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_divide(cpu, (uint64_t *)ic->arg[2],
 	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 0));
 }
+FPDOT(fdiv)
 X(fdivs)
 {
 	CHECK_FOR_FPU_EXCEPTION;
 	FP_EXCEPTION_IF(ppc_fp_divide(cpu, (uint64_t *)ic->arg[2],
 	    *(uint64_t *)ic->arg[0], *(uint64_t *)ic->arg[1], 1));
 }
+FPDOT(fdivs)
 
 
 /*
@@ -2857,12 +2949,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 			return is_64bit;
 		case 24:	/*  fres  */
 			return has_fp && !is_601;
-		case PPC_59_FDIVS:
-		case PPC_59_FSUBS:
-		case PPC_59_FADDS:
-		case PPC_59_FMULS:
-		case 28: case 29: case 30: case 31:	/*  f[n]m{add,sub}s  */
-			return has_fp;
 		}
 		return 0;
 
@@ -2873,32 +2959,12 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		case 23:	/*  fsel  */
 		case 26:	/*  frsqrte  */
 			return has_fp && !is_601;
-		case PPC_63_FDIV:
-		case PPC_63_FSUB:
-		case PPC_63_FADD:
-		case PPC_63_FMUL:
-		case 28: case 29: case 30: case 31:	/*  f[n]m{add,sub}  */
-			return has_fp;
 		}
 		switch (xo) {
 		case 814:	/*  fctid  */
 		case 815:	/*  fctidz  */
 		case 846:	/*  fcfid  */
 			return is_64bit;
-		case PPC_63_FRSP:
-		case 14:	/*  fctiw  */
-		case PPC_63_FCTIWZ:
-		case 38:	/*  mtfsb1  */
-		case PPC_63_FNEG:
-		case 64:	/*  mcrfs  */
-		case 70:	/*  mtfsb0  */
-		case PPC_63_FMR:
-		case 134:	/*  mtfsfi  */
-		case PPC_63_FNABS:
-		case PPC_63_FABS:
-		case PPC_63_MFFS:
-		case PPC_63_MTFSF:
-			return has_fp;
 		}
 		return 0;
 	}
@@ -4088,6 +4154,10 @@ X(to_be_translated)
 		}
 		break;
 
+/*  With Rc = 1, FPSCR[0-3] is copied to CR1:  */
+#undef	FP_INSTR
+#define	FP_INSTR(n)	(rc? instr(n ## _dot) : instr(n))
+
 	case PPC_HI6_59:
 		xo = (iword >>  1) & 1023;
 		rt = (iword >> 21) & 31;
@@ -4096,14 +4166,9 @@ X(to_be_translated)
 		rs = (iword >>  6) & 31;	/*  actually frc  */
 		rc = iword & 1;
 
-		if (rc) {
-			if (!ppc_has_instruction(cpu, iword))
-				goto unknown;
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "Floating point (59) "
-				    "with rc bit! TODO\n");
-			goto bad;
-		}
+		/*  The 405 has no FPU:  */
+		if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+			goto unknown;
 
 		/*  NOTE: Some floating-point instructions are selected
 		    using only the lowest 5 bits, not all 10!  */
@@ -4112,19 +4177,33 @@ X(to_be_translated)
 		case PPC_59_FSUBS:
 		case PPC_59_FADDS:
 			switch (xo & 31) {
-			case PPC_59_FDIVS: ic->f = instr(fdivs); break;
-			case PPC_59_FSUBS: ic->f = instr(fsubs); break;
-			case PPC_59_FADDS: ic->f = instr(fadds); break;
+			case PPC_59_FDIVS: ic->f = FP_INSTR(fdivs); break;
+			case PPC_59_FSUBS: ic->f = FP_INSTR(fsubs); break;
+			case PPC_59_FADDS: ic->f = FP_INSTR(fadds); break;
 			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			break;
 		case PPC_59_FMULS:
-			ic->f = instr(fmuls);
+			ic->f = FP_INSTR(fmuls);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rs]); /* frc */
+			break;
+		case PPC_59_FMSUBS:
+		case PPC_59_FMADDS:
+		case PPC_59_FNMSUBS:
+		case PPC_59_FNMADDS:
+			switch (xo & 31) {
+			case PPC_59_FMSUBS:  ic->f = FP_INSTR(fmsubs); break;
+			case PPC_59_FMADDS:  ic->f = FP_INSTR(fmadds); break;
+			case PPC_59_FNMSUBS: ic->f = FP_INSTR(fnmsubs); break;
+			case PPC_59_FNMADDS: ic->f = FP_INSTR(fnmadds); break;
+			}
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
+			ic->arg[2] = iword;
 			break;
 		default:/*  Use all 10 bits of xo:  */
 			switch (xo) {
@@ -4141,14 +4220,9 @@ X(to_be_translated)
 		rs = (iword >>  6) & 31;	/*  actually frc  */
 		rc = iword & 1;
 
-		if (rc) {
-			if (!ppc_has_instruction(cpu, iword))
-				goto unknown;
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "Floating point (63) "
-				    "with rc bit! TODO\n");
-			goto bad;
-		}
+		/*  The 405 has no FPU:  */
+		if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+			goto unknown;
 
 		/*  NOTE: Some floating-point instructions are selected
 		    using only the lowest 5 bits, not all 10!  */
@@ -4157,25 +4231,29 @@ X(to_be_translated)
 		case PPC_63_FSUB:
 		case PPC_63_FADD:
 			switch (xo & 31) {
-			case PPC_63_FDIV: ic->f = instr(fdiv); break;
-			case PPC_63_FSUB: ic->f = instr(fsub); break;
-			case PPC_63_FADD: ic->f = instr(fadd); break;
+			case PPC_63_FDIV: ic->f = FP_INSTR(fdiv); break;
+			case PPC_63_FSUB: ic->f = FP_INSTR(fsub); break;
+			case PPC_63_FADD: ic->f = FP_INSTR(fadd); break;
 			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			break;
 		case PPC_63_FMUL:
-			ic->f = instr(fmul);
+			ic->f = FP_INSTR(fmul);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rs]); /* frc */
 			break;
 		case PPC_63_FMSUB:
 		case PPC_63_FMADD:
+		case PPC_63_FNMSUB:
+		case PPC_63_FNMADD:
 			switch (xo & 31) {
-			case PPC_63_FMSUB: ic->f = instr(fmsub); break;
-			case PPC_63_FMADD: ic->f = instr(fmadd); break;
+			case PPC_63_FMSUB:  ic->f = FP_INSTR(fmsub); break;
+			case PPC_63_FMADD:  ic->f = FP_INSTR(fmadd); break;
+			case PPC_63_FNMSUB: ic->f = FP_INSTR(fnmsub); break;
+			case PPC_63_FNMADD: ic->f = FP_INSTR(fnmadd); break;
 			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
@@ -4185,6 +4263,8 @@ X(to_be_translated)
 			switch (xo) {
 			case PPC_63_FCMPU:
 			case PPC_63_FCMPO:
+				if (rc)
+					goto unknown;
 				ic->f = xo == PPC_63_FCMPU?
 				    instr(fcmpu) : instr(fcmpo);
 				ic->arg[0] = 28 - 4*(rt >> 2);
@@ -4192,26 +4272,37 @@ X(to_be_translated)
 				ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				break;
 			case PPC_63_FRSP:
+			case PPC_63_FCTIW:
 			case PPC_63_FCTIWZ:
 			case PPC_63_FNEG:
 			case PPC_63_FABS:
+			case PPC_63_FNABS:
 			case PPC_63_FMR:
 				switch (xo) {
-				case PPC_63_FRSP:   ic->f = instr(frsp); break;
-				case PPC_63_FCTIWZ: ic->f = instr(fctiwz);break;
-				case PPC_63_FNEG:   ic->f = instr(fneg); break;
-				case PPC_63_FABS:   ic->f = instr(fabs); break;
-				case PPC_63_FMR:    ic->f = instr(fmr); break;
+				case PPC_63_FRSP:
+				    ic->f = FP_INSTR(frsp); break;
+				case PPC_63_FCTIW:
+				    ic->f = FP_INSTR(fctiw); break;
+				case PPC_63_FCTIWZ:
+				    ic->f = FP_INSTR(fctiwz); break;
+				case PPC_63_FNEG:
+				    ic->f = FP_INSTR(fneg); break;
+				case PPC_63_FABS:
+				    ic->f = FP_INSTR(fabs); break;
+				case PPC_63_FNABS:
+				    ic->f = FP_INSTR(fnabs); break;
+				case PPC_63_FMR:
+				    ic->f = FP_INSTR(fmr); break;
 				}
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 				break;
 			case PPC_63_MFFS:
-				ic->f = instr(mffs);
+				ic->f = FP_INSTR(mffs);
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 				break;
 			case PPC_63_MTFSF:
-				ic->f = instr(mtfsf);
+				ic->f = FP_INSTR(mtfsf);
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				ic->arg[1] = 0;
 				for (bi=7; bi>=0; bi--) {
@@ -4219,6 +4310,25 @@ X(to_be_translated)
 					if (iword & (1 << (17+bi)))
 						ic->arg[1] |= 0xf;
 				}
+				break;
+			case PPC_63_MTFSFI:
+				ic->f = FP_INSTR(mtfsfi);
+				ic->arg[0] = ((iword >> 12) & 0xf) <<
+				    (28 - 4*(rt >> 2));
+				ic->arg[1] = 0xfU << (28 - 4*(rt >> 2));
+				break;
+			case PPC_63_MTFSB0:
+			case PPC_63_MTFSB1:
+				ic->f = xo == PPC_63_MTFSB0?
+				    FP_INSTR(mtfsb0) : FP_INSTR(mtfsb1);
+				ic->arg[0] = 0x80000000U >> rt;
+				break;
+			case PPC_63_MCRFS:
+				if (rc)
+					goto unknown;
+				ic->f = instr(mcrfs);
+				ic->arg[0] = 28 - 4*(rt >> 2);
+				ic->arg[1] = 28 - 4*(ra >> 2);
 				break;
 			default:goto unknown;
 			}

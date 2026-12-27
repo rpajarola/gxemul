@@ -243,6 +243,28 @@ static void fp_finish_special(struct cpu *cpu, uint64_t *frt, int type,
 
 
 /*
+ *  Rounding a magnitude to an integer: returns 1 if it should be incremented, and
+ *  0 if the rest should be dropped. The highest bit of rest is one half. odd is
+ *  the lowest bit of the integer. (3.3.5.)
+ */
+static int fp_round_up(int rn, int negative, int odd, uint64_t rest)
+{
+	const uint64_t half = 1ULL << 63;
+
+	switch (rn) {
+	case 0:	/*  nearest, or to the even one  */
+		return rest > half || (rest == half && odd);
+	case 1:	/*  toward zero  */
+		return 0;
+	case 2:	/*  toward +infinity  */
+		return rest != 0 && !negative;
+	default:/*  toward -infinity  */
+		return rest != 0 && negative;
+	}
+}
+
+
+/*
  *  Finishes an instruction whose exact result is x: rounds it to double or
  *  single precision, according to FPSCR[RN]. (3.3.5, 3.3.6.2, and C.4.1.)
  */
@@ -255,7 +277,7 @@ static void fp_finish_round(struct cpu *cpu, uint64_t *frt, struct ppc_fp x,
 	const int adjust = single ? 192 : 1536;
 	const int rn = fpscr & PPC_FPSCR_RN;
 	uint32_t bits = 0, fprf = PFP_FPRF_NORMAL;
-	uint64_t frac, rest, half = 1ULL << 63;
+	uint64_t frac, rest;
 	int tiny, up;
 
 	if (x.type != PFP_FINITE) {
@@ -272,25 +294,11 @@ static void fp_finish_round(struct cpu *cpu, uint64_t *frt, struct ppc_fp x,
 	} else if (tiny)
 		fp_shift_right(&x, min_exp - x.exp);
 
-	/*  Split the number into the fraction, and the rest, where half is
-	    exactly the middle between two fractions:  */
+	/*  Split the number into the fraction, and the rest:  */
 	frac = x.hi >> (64 - precision);
 	rest = (x.hi << precision) | (x.lo != 0);
 
-	switch (rn) {
-	case 0:	/*  nearest, or to the even one  */
-		up = rest > half || (rest == half && frac & 1);
-		break;
-	case 1:	/*  toward zero  */
-		up = 0;
-		break;
-	case 2:	/*  toward +infinity  */
-		up = rest != 0 && !x.negative;
-		break;
-	default:/*  toward -infinity  */
-		up = rest != 0 && x.negative;
-	}
-
+	up = fp_round_up(rn, x.negative, frac & 1, rest);
 	if (rest != 0)
 		bits |= PPC_FPSCR_XX | PPC_FPSCR_FI;
 	if (tiny && rest != 0)
@@ -463,9 +471,14 @@ static int ppc_fp_msr_changed(struct cpu *cpu, uint64_t old_msr)
  */
 
 
-/*  frt = a * c + b, or a * c - b, with only one rounding  */
+/*
+ *  frt = a * c + b, or a * c - b, with only one rounding
+ *
+ *  If negate is set, then the result is negated after it has been rounded, but a
+ *  NaN isn't. FPRF is that of the final result. (Chapter 8, fnmadd.)
+ */
 static int ppc_fp_multiply_add(struct cpu *cpu, uint64_t *frt, uint64_t a,
-	uint64_t c, uint64_t b, int subtract, int single)
+	uint64_t c, uint64_t b, int subtract, int negate, int single)
 {
 	struct ppc_fp x = fp_unpack(a), y = fp_unpack(c), z = fp_unpack(b);
 	uint32_t bits = 0;
@@ -482,6 +495,13 @@ static int ppc_fp_multiply_add(struct cpu *cpu, uint64_t *frt, uint64_t a,
 			bits = PPC_FPSCR_VXISI;
 		else {
 			fp_finish_round(cpu, frt, fp_add(cpu, x, z), single);
+			if (negate) {
+				/*  The bits for < and >, or C for zero:  */
+				cpu->cd.ppc.fpscr ^= (cpu->cd.ppc.fpscr &
+				    PPC_FPSCR_FE ? 0x10 : 0x0c) <<
+				    PPC_FPSCR_FPCC_SHIFT;
+				*frt ^= PFP_SIGN;
+			}
 			return ppc_fp_exception_enabled(cpu);
 		}
 	}
@@ -587,25 +607,32 @@ static int ppc_fp_round_single(struct cpu *cpu, uint64_t *frt, uint64_t b)
 
 
 /*
- *  fctiwz: Convert to an integer, rounding toward zero. (Table 3-12.)
+ *  fctiw, fctiwz: Convert to an integer, with rounding mode rn. (Table 3-12, and
+ *  C.4.2.)
  *
  *  FPRF is undefined; it isn't changed here. The high half of the register is
  *  undefined too; it is cleared.
  */
-static int ppc_fp_to_int32(struct cpu *cpu, uint64_t *frt, uint64_t b)
+static int ppc_fp_to_int32(struct cpu *cpu, uint64_t *frt, uint64_t b, int rn)
 {
 	struct ppc_fp x = fp_unpack(b);
 	uint32_t bits = 0, fprf = (cpu->cd.ppc.fpscr & PPC_FPSCR_FPRF) >>
 	    PPC_FPSCR_FPCC_SHIFT;
-	uint64_t result = 0;
+	uint64_t result = 0, rest;
 
 	if (x.type == PFP_FINITE && x.exp < 32) {
 		if (x.exp >= 0) {
 			result = x.hi >> (63 - x.exp);
-			x.hi = x.hi << 1 << x.exp;
-		}
-		if (x.hi != 0)
+			rest = x.hi << 1 << x.exp;
+		} else
+			/*  1 stands for anything less than one half:  */
+			rest = x.exp == -1 ? x.hi : 1;
+		if (rest != 0)
 			bits = PPC_FPSCR_XX | PPC_FPSCR_FI;
+		if (fp_round_up(rn, x.negative, result & 1, rest)) {
+			bits |= PPC_FPSCR_FR;
+			result ++;
+		}
 	} else if (x.type != PFP_ZERO)
 		result = 1ULL << 32;	/*  too large  */
 
@@ -620,6 +647,34 @@ static int ppc_fp_to_int32(struct cpu *cpu, uint64_t *frt, uint64_t b)
 		result = (uint32_t)-result;
 
 	fp_finish(cpu, frt, result, fprf, bits);
+	return ppc_fp_exception_enabled(cpu);
+}
+
+
+/*
+ *  mtfsf, mtfsfi: Copy the bits in mask from value to the FPSCR.
+ *
+ *  FEX and VX can't be set directly. FX is a normal bit here: setting another
+ *  exception bit doesn't set it. (Chapter 8, mtfsfi.)
+ */
+static int ppc_fpscr_write(struct cpu *cpu, uint32_t value, uint32_t mask)
+{
+	cpu->cd.ppc.fpscr &= ~mask;
+	cpu->cd.ppc.fpscr |= value & mask;
+	ppc_fpscr_summary(cpu);
+	return ppc_fp_exception_enabled(cpu);
+}
+
+
+/*  mtfsb1: Set one bit. If it is an exception bit, then this may set FX.  */
+static int ppc_fpscr_set_bit(struct cpu *cpu, uint32_t bit)
+{
+	if (bit & PPC_FPSCR_EXCEPTIONS)
+		fp_set_exceptions(cpu, bit);
+	else {
+		cpu->cd.ppc.fpscr |= bit;
+		ppc_fpscr_summary(cpu);
+	}
 	return ppc_fp_exception_enabled(cpu);
 }
 

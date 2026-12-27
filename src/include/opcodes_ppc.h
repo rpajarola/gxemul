@@ -231,12 +231,16 @@
 #define	  PPC_59_FSUBS		  20
 #define	  PPC_59_FADDS		  21
 #define	  PPC_59_FMULS		  25
+#define	  PPC_59_FMSUBS		  28
 #define	  PPC_59_FMADDS		  29
+#define	  PPC_59_FNMSUBS	  30
+#define	  PPC_59_FNMADDS	  31
 
 #define	PPC_HI6_STD		0x3e
 #define	PPC_HI6_63		0x3f
 #define	  PPC_63_FCMPU		  0
 #define	  PPC_63_FRSP		  12
+#define	  PPC_63_FCTIW		  14
 #define	  PPC_63_FCTIWZ		  15
 #define	  PPC_63_FDIV		  18
 #define	  PPC_63_FSUB		  20
@@ -244,8 +248,14 @@
 #define	  PPC_63_FMUL		  25
 #define	  PPC_63_FMSUB		  28
 #define	  PPC_63_FMADD		  29
+#define	  PPC_63_FNMSUB		  30
+#define	  PPC_63_FNMADD		  31
+#define	  PPC_63_MTFSB1		  38
 #define	  PPC_63_FNEG		  40
+#define	  PPC_63_MCRFS		  64
+#define	  PPC_63_MTFSB0		  70
 #define	  PPC_63_FMR		  72
+#define	  PPC_63_MTFSFI		  134
 #define	  PPC_63_FNABS		  136
 #define	  PPC_63_FABS		  264
 #define	  PPC_63_MFFS		  583

@@ -824,6 +824,55 @@ static void test_return_mode(const char *name, uint32_t iword)
 }
 
 
+/*  All floating-point instructions with primary opcodes 59 and 63, with Rc = 0
+    and then 1 (if they have it). If MSR[FP] is 0, they do nothing but cause the
+    exception. The 405 doesn't have any of them.  */
+static void test_fp_unavailable(void)
+{
+	static const uint32_t ops[] = {
+		0xfc81102a, 0xfc811028, 0xfc8100f2, 0xfc811024,	/*  fadd...  */
+		0xec81102a, 0xec811028, 0xec8100f2, 0xec811024,
+		0xfc8110f8, 0xfc8110fa, 0xfc8110fc, 0xfc8110fe,	/*  fmsub...  */
+		0xec8110f8, 0xec8110fa, 0xec8110fc, 0xec8110fe,
+		0xfc801018, 0xfc80101c, 0xfc80101e,	/*  frsp, fctiw[z]  */
+		0xfc801090, 0xfc801050, 0xfc801210, 0xfc801110,	/*  fmr...  */
+		0xfc80048e, 0xfdfe158e,			/*  mffs, mtfsf  */
+		0xfce0004c, 0xfce0008c, 0xfc80110c,	/*  mtfsb1/0, mtfsfi  */
+		0xfc840080, 0xfc011000, 0xfc011040	/*  mcrfs, fcmpu/o  */
+	};
+	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
+	const int is_405 = cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
+	size_t i, n = sizeof(ops) / sizeof(ops[0]);
+	int j;
+
+	for (i = 0; i < 2 * n; i++) {
+		uint32_t iword = ops[i / 2] | (i & 1);
+		uint64_t msr = sf | PPC_MSR_ME;
+
+		/*  The last three have no Rc:  */
+		int illegal = is_405 || (i & 1 && i / 2 >= n - 3);
+
+		cpu->cd.ppc.fpscr = 0x81000001;
+		for (j = 0; j < 5; j++)
+			cpu->cd.ppc.fpr[j] = 0x3ff0000000000001ULL + j;
+
+		if (illegal) {
+			test_exception("fp, illegal", PPC_EXCEPTION_PRG, iword,
+			    msr, SRR1_ILLEGAL, 0);
+			test_exception("fp, illegal", PPC_EXCEPTION_PRG, iword,
+			    msr | PPC_MSR_FP, SRR1_ILLEGAL, 0);
+		} else
+			test_exception("fp unavailable", PPC_EXCEPTION_FPU,
+			    iword, msr, 0, 0);
+
+		CHECK_EQ(cpu->cd.ppc.fpscr, 0x81000001);
+		for (j = 0; j < 5; j++)
+			CHECK_EQ(cpu->cd.ppc.fpr[j], 0x3ff0000000000001ULL + j);
+	}
+	cpu->cd.ppc.fpscr = 0;
+}
+
+
 /*
  *  Enabled floating-point exceptions: the Program exception is taken if FE0 or
  *  FE1 is set (table 3-11 in the 64-bit edition, and 3.3.6). The result depends
@@ -860,6 +909,34 @@ static void test_fp_exceptions(void)
 		{ "fcmpu, SNaN",   0xfc011000, snan, 0x80, 1, old },
 		{ "fcmpo, inf",	   0xfc011040, inf, 0x80, 0, old },
 		{ "mtfsf",	   0xfdfe158e, 0x01000080, 0, 1, old },
+
+		/*  With Rc = 1, CR1 is changed even if there is an exception:  */
+		{ "fdiv. by zero", 0xfc811025, 0, 0x10, 1, old },
+		{ "fadds., SNaN",  0xec81102b, snan, 0x80, 1, old },
+		{ "fadd., inexact", 0xfc81102b, 1, 0x8, 1, one },
+		{ "fadd., inexact", 0xfc81102b, 1, 0xf0, 0, one },
+		{ "fnmadds, SNaN", 0xec8110be, snan, 0x80, 1, old },
+		{ "fnmadds., SNaN", 0xec8110bf, snan, 0x80, 1, old },
+		{ "fnmsub., SNaN", 0xfc8110bd, snan, 0x80, 1, old },
+		{ "fctiw, inf",	   0xfc80101c, inf, 0x80, 1, old },
+		{ "fctiw., inf",   0xfc80101d, inf, 0x80, 1, old },
+		{ "mtfsf.",	   0xfdfe158f, 0x01000080, 0, 1, old },
+
+		/*  "Move to FPSCR" which sets FEX (3.3.6, 6.4.9):  */
+		{ "mtfsb1 7",	   0xfce0004c, 0, 0x80, 1, old },
+		{ "mtfsb1. 7",	   0xfce0004d, 0, 0x80, 1, old },
+		{ "mtfsb1 24",	   0xff00004c, 0, 0xa1000000, 1, old },
+		{ "mtfsb1 7",	   0xfce0004c, 0, 0x78, 0, old },
+		{ "mtfsb1 1",	   0xfc20004c, 0, 0xf8, 0, old },
+		{ "mtfsfi 1,1",	   0xfc80110c, 0, 0x80, 1, old },
+		{ "mtfsfi. 1,1",   0xfc80110d, 0, 0x80, 1, old },
+		{ "mtfsfi 1,1",	   0xfc80110c, 0, 0x70, 0, old },
+		{ "mtfsfi 0,6",	   0xfc00610c, 0, 0xf8, 0, old },
+
+		/*  mtfsb0 and mcrfs, which clear it:  */
+		{ "mtfsb0 7",	   0xfce0008c, 0, 0xe1000080, 0, old },
+		{ "mtfsb0 24",	   0xff00008c, 0, 0xe1000080, 0, old },
+		{ "mcrfs 1,1",	   0xfc840080, 0, 0xe1000080, 0, old },
 	};
 	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
 	uint64_t *spr = cpu->cd.ppc.spr;
@@ -876,8 +953,12 @@ static void test_fp_exceptions(void)
 		cpu->cd.ppc.fpr[2] = ops[e].b;
 		cpu->cd.ppc.fpr[4] = old;
 		cpu->cd.ppc.fpscr = ops[e].fpscr;
+		cpu->cd.ppc.cr = 0xa5a5a5a5;
 		test_one(ops[e].name, ops[e].iword, CODE, msr,
 		    ops[e].enabled && i & 3 ? SRR1_FP : 0);
+		if (ops[e].iword & 1)
+			CHECK_EQ(cpu->cd.ppc.cr, 0xa0a5a5a5 |
+			    (cpu->cd.ppc.fpscr >> 28) << 24);
 		CHECK_EQ(cpu->cd.ppc.fpr[4], ops[e].result);
 		CHECK_EQ(cpu->cd.ppc.fpscr >> 30 & 1, ops[e].enabled);
 		if (unit_n_failed != failed)
@@ -1199,6 +1280,7 @@ static void test_cpu_exceptions(const char *cpu_name)
 	if (cpu->cd.ppc.cpu_type.altivec)
 		test_altivec();
 
+	test_fp_unavailable();
 	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
 		test_fp_exceptions();
 
@@ -1307,12 +1389,8 @@ static void test_cpu(const char *cpu_name)
 		test_unimplemented("stfiwx", 0x7c0007ae);
 
 	/*  The highest bit is set, which the disassembler must handle:  */
-	if (is_405)
-		test_places("fnabs", 0xfc000110, SRR1_ILLEGAL);
-	else {
-		test_unimplemented("fnabs", 0xfc000110);
+	if (!is_405)
 		test_unimplemented("lfsu", 0xc4010000);
-	}
 
 	/*  Only the 405 has these:  */
 	if (!is_405) {

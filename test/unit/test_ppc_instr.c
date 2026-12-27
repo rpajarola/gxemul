@@ -273,6 +273,13 @@ static void test_all_frsp(void)
 #define	FDIVS		0xec811024
 #define	FRSP		0xfc801018
 #define	FCTIWZ		0xfc80101e
+#define	FNMSUB		0xfc8110fc
+#define	FNMADD		0xfc8110fe
+#define	FMSUBS		0xec8110f8
+#define	FMADDS		0xec8110fa
+#define	FNMSUBS		0xec8110fc
+#define	FNMADDS		0xec8110fe
+#define	FCTIW		0xfc80101c
 
 static const struct arith_test {
 	uint32_t	iword;
@@ -505,34 +512,502 @@ static const struct arith_test {
 	{ FCTIWZ, 0, QNAN, 0, 0, 0x80000000, 0xa0000100 },
 	{ FCTIWZ, 0, SNAN, 0, 0, 0x80000000, 0xa1000100 },
 	{ FCTIWZ, 0, QNAN, 0, VE, OLD_RD, 0xe0000180 },
+
+	/*  The other multiply-add instructions, and fctiw. The expected values
+	    were calculated with exact fractions, from the rules in the manual:
+	    the result is rounded before it is negated, and a NaN isn't
+	    negated.  */
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x0, 0xbcc0000000000000ULL, 0x82028000 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x0, 0xbcc0000000000000ULL, 0x82028000 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x0, 0x3ffffffffffffffeULL, 0x82064000 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0x4010000020000000ULL, 0x82064000 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0xbfffffffc0000000ULL, 0x82068000 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0xc010000020000000ULL, 0x82068000 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0x3fffffffc0000000ULL, 0x82064000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x92029000 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x92029000 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x0, 0x7ff0000000000000ULL, 0x92025000 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x0, 0xb7ffffff80000000ULL, 0x18000 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x1, 0xbcc0000000000000ULL, 0x82028001 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x1, 0xbcc0000000000000ULL, 0x82028001 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x1, 0x3ffffffffffffffdULL, 0x82024001 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0x4010000000000000ULL, 0x82024001 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0xbfffffffa0000000ULL, 0x82028001 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0xc010000000000000ULL, 0x82028001 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0x3fffffffa0000000ULL, 0x82024001 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x1, 0xffefffffffffffffULL, 0x92028001 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x1, 0xc7efffffe0000000ULL, 0x92028001 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x1, 0x47efffffe0000000ULL, 0x92024001 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x1, 0xb7ffffff80000000ULL, 0x18001 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x2, 0xbcc0000000000001ULL, 0x82068002 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x2, 0xbcc0000000000001ULL, 0x82068002 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x2, 0x3ffffffffffffffdULL, 0x82024002 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0x4010000020000000ULL, 0x82064002 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0xbfffffffa0000000ULL, 0x82028002 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0xc010000020000000ULL, 0x82068002 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0x3fffffffa0000000ULL, 0x82024002 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x2, 0xfff0000000000000ULL, 0x92029002 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x2, 0xc7efffffe0000000ULL, 0x92028002 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x2, 0x47efffffe0000000ULL, 0x92024002 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x2, 0xb7ffffff80000000ULL, 0x18002 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x3, 0xbcc0000000000000ULL, 0x82028003 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x3, 0xbcc0000000000000ULL, 0x82028003 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x3, 0x3ffffffffffffffeULL, 0x82064003 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0x4010000000000000ULL, 0x82024003 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0xbfffffffc0000000ULL, 0x82068003 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0xc010000000000000ULL, 0x82028003 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0x3fffffffc0000000ULL, 0x82064003 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x3, 0xffefffffffffffffULL, 0x92028003 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x3, 0xfff0000000000000ULL, 0x92029003 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x3, 0x7ff0000000000000ULL, 0x92025003 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x3, 0xb7ffffff80000000ULL, 0x18003 },
+	{ FMADDS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020020000000ULL, 0x82064000 },
+	{ FMADDS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020000000000ULL, 0x82024000 },
+	{ FMSUBS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020000000000ULL, 0x82024000 },
+	{ FMSUBS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020000000000ULL, 0x82024000 },
+	{ FNMADDS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020020000000ULL, 0x82068000 },
+	{ FNMADDS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020000000000ULL, 0x82028000 },
+	{ FNMSUBS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020000000000ULL, 0x82028000 },
+	{ FNMSUBS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020000000000ULL, 0x82028000 },
+	{ FNMADD, 0x7ff8000000000123ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000123ULL, 0x11000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xfff8000000000123ULL, 0x7ff0000000000001ULL,
+	    0x0, 0xfff8000000000123ULL, 0xa1011000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0xfff0000000000001ULL,
+	    0x0, 0xfff8000000000001ULL, 0xa1011000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x0, 0x7ff8000000000000ULL, 0xa0111000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000000ULL, 0xa0811000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x9000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x9000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x5080, 0x123456789abcdefULL, 0xe0105080 },
+	{ FNMADD, 0x7ff0000000000001ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x80, 0x123456789abcdefULL, 0xe1000080 },
+	{ FNMADD, 0x0, 0x0, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMADD, 0x0, 0x0, 0xbff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUBS, 0x7ff8000000000123ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000123ULL, 0x11000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0xfff8000000000123ULL, 0x7ff0000000000001ULL,
+	    0x0, 0xfff8000000000123ULL, 0xa1011000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0xfff0000000000001ULL,
+	    0x0, 0xfff8000000000001ULL, 0xa1011000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x0, 0x7ff8000000000000ULL, 0xa0111000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000000ULL, 0xa0811000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x9000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff0000000000000ULL, 0x5000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x5080, 0x123456789abcdefULL, 0xe0105080 },
+	{ FNMSUBS, 0x7ff0000000000001ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x80, 0x123456789abcdefULL, 0xe1000080 },
+	{ FNMSUBS, 0x0, 0x8000000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUBS, 0x0, 0x0, 0xbff0000000000000ULL,
+	    0x0, 0x0, 0x2000 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x40, 0x9fffffffffffffffULL, 0xd0008040 },
+	{ FNMSUB, 0x10000000000000ULL, 0x0, 0x3fe0000000000000ULL,
+	    0x20, 0xe000000000000000ULL, 0xc8008020 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0x4000000000000000ULL,
+	    0x40, 0xbbffffffe0000000ULL, 0xd0008040 },
+	{ FMADDS, 0x3810000000000000ULL, 0x0, 0x3fe0000000000000ULL,
+	    0x20, 0x4400000000000000ULL, 0xc8004020 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x8, 0xc000000000000001ULL, 0xc2028008 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x0, 0x2, 0x82020000 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x0, 0xfffffffe, 0x82020000 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x0, 0x2, 0x82060000 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x0, 0x7fffffff, 0xa0000100 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x0, 0x7fffffff, 0x82020000 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x0, 0x80000000, 0x82020000 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x0, 0x80000000, 0xa0000100 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x1, 0x2, 0x82020001 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x1, 0xfffffffe, 0x82020001 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x1, 0x1, 0x82020001 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x1, 0x7fffffff, 0x82020001 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x1, 0x7fffffff, 0x82020001 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x1, 0x80000000, 0x82020001 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x1, 0x80000000, 0x82020001 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x2, 0x3, 0x82060002 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x2, 0xfffffffe, 0x82020002 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x2, 0x2, 0x82060002 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x2, 0x1, 0x82060002 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x2, 0x0, 0x82020002 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x2, 0x1, 0x82060002 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x2, 0x0, 0x82020002 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x2, 0x7fffffff, 0xa0000102 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x2, 0x7fffffff, 0xa0000102 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x2, 0x80000000, 0x82020002 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x2, 0x80000000, 0x82020002 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x3, 0x2, 0x82020003 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x3, 0xfffffffd, 0x82060003 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x3, 0x1, 0x82020003 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x3, 0x0, 0x82020003 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x3, 0xffffffff, 0x82060003 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x3, 0x0, 0x82020003 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x3, 0xffffffff, 0x82060003 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x3, 0x7fffffff, 0x82020003 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x3, 0x7fffffff, 0x82020003 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x3, 0x80000000, 0xa0000103 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x3, 0x80000000, 0xa0000103 },
+	{ FCTIW, 0x0, 0x0, 0x0,
+	    0x24002, 0x0, 0x4002 },
+	{ FCTIW, 0x0, 0xc01c000000000000ULL, 0x0,
+	    0x24002, 0xfffffff9, 0x4002 },
+	{ FCTIW, 0x0, 0x41dfffffffc00000ULL, 0x0,
+	    0x24002, 0x7fffffff, 0x4002 },
+	{ FCTIW, 0x0, 0xc1e0000000000000ULL, 0x0,
+	    0x24002, 0x80000000, 0x4002 },
+	{ FCTIW, 0x0, 0x41e0000000000000ULL, 0x0,
+	    0x24002, 0x7fffffff, 0xa0004102 },
+	{ FCTIW, 0x0, 0xc1e0000000200000ULL, 0x0,
+	    0x24002, 0x80000000, 0xa0004102 },
+	{ FCTIW, 0x0, 0x7e37e43c8800759cULL, 0x0,
+	    0x24002, 0x7fffffff, 0xa0004102 },
+	{ FCTIW, 0x0, 0x7ff0000000000000ULL, 0x0,
+	    0x0, 0x7fffffff, 0xa0000100 },
+	{ FCTIW, 0x0, 0xfff0000000000000ULL, 0x0,
+	    0x0, 0x80000000, 0xa0000100 },
+	{ FCTIW, 0x0, 0x7ff8000000000123ULL, 0x0,
+	    0x0, 0x80000000, 0xa0000100 },
+	{ FCTIW, 0x0, 0xfff0000000000001ULL, 0x0,
+	    0x0, 0x80000000, 0xa1000100 },
+	{ FCTIW, 0x0, 0x7ff8000000000123ULL, 0x0,
+	    0x80, 0x123456789abcdefULL, 0xe0000180 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x8, 0x2, 0xc2020008 },
 };
+
+
+/*  With Rc = 1, FPSCR[0-3] is copied to CR1 too. (2.1.3.2, table 2-2.)  */
+#define	OLD_CR		0xa5a5a5a5U
+static uint32_t cr1(uint32_t fpscr, int rc)
+{
+	return rc ? (OLD_CR & 0xf0ffffff) | (fpscr >> 28) << 24 : OLD_CR;
+}
 
 
 static void test_arithmetic(void)
 {
 	size_t i;
 
-	for (i = 0; i < sizeof(arith_tests) / sizeof(arith_tests[0]); i++) {
-		const struct arith_test *t = &arith_tests[i];
-		int failed = unit_n_failed;
+	for (i = 0; i < 2 * sizeof(arith_tests) / sizeof(arith_tests[0]); i++) {
+		const struct arith_test *t = &arith_tests[i / 2];
+		int rc = i & 1, failed = unit_n_failed;
 
-		put(CODE, t->iword);
+		put(CODE, t->iword | rc);
 		put(CODE + 4, B_SELF);
 		cpu->cd.ppc.fpr[1] = t->a;
 		cpu->cd.ppc.fpr[2] = t->b;
 		cpu->cd.ppc.fpr[3] = t->c;
 		cpu->cd.ppc.fpr[4] = OLD_RD;
 		cpu->cd.ppc.fpscr = t->old_fpscr;
+		cpu->cd.ppc.cr = OLD_CR;
 		run(CODE, PPC_MSR_FP);
 		CHECK_EQ(cpu->pc, CODE + 4);
 		CHECK_EQ(cpu->cd.ppc.fpr[4], t->result);
 		CHECK_EQ(cpu->cd.ppc.fpscr, t->fpscr);
+		CHECK_EQ(cpu->cd.ppc.cr, cr1(t->fpscr, rc));
 
 		if (unit_n_failed != failed)
 			printf("    ^ %s: 0x%08x, 0x%" PRIx64 ", 0x%" PRIx64
 			    ", 0x%" PRIx64 " (old fpscr 0x%x)\n", cpu->name,
-			    (int) t->iword, t->a, t->b, t->c,
+			    (int) t->iword | rc, t->a, t->b, t->c,
 			    (int) t->old_fpscr);
+	}
+}
+
+
+/*  fmr, fneg, fabs and fnabs only change the sign, even that of a NaN, and
+    leave the FPSCR alone. mffs is similar.  */
+static void test_fp_moves(void)
+{
+	static const uint64_t values[] = { ONE, MINUS_0, MINUS_INF, QNAN2, SNAN,
+	    SNAN2 };
+	static const uint32_t old_fpscr[] = { 0, 0x90064001, 0xe1000080 };
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		uint64_t	clear;
+		uint64_t	flip;
+	} ops[] = {
+		{ "fmr",   0xfc801090, 0, 0 },
+		{ "fneg",  0xfc801050, 0, MINUS_0 },
+		{ "fabs",  0xfc801210, MINUS_0, 0 },
+		{ "fnabs", 0xfc801110, MINUS_0, MINUS_0 },
+		{ "mffs",  0xfc80048e, 0, 0 },
+	};
+	size_t i, j, k;
+
+	for (i = 0; i < 2 * sizeof(ops) / sizeof(ops[0]); i++)
+	    for (j = 0; j < sizeof(values) / sizeof(values[0]); j++)
+		for (k = 0; k < 3; k++) {
+			int o = i / 2, rc = i & 1, failed = unit_n_failed;
+			uint64_t result = (values[j] & ~ops[o].clear) ^
+			    ops[o].flip;
+
+			if (strcmp(ops[o].name, "mffs") == 0)
+				result = old_fpscr[k];
+			put(CODE, ops[o].iword | rc);
+			put(CODE + 4, B_SELF);
+			cpu->cd.ppc.fpr[2] = values[j];
+			cpu->cd.ppc.fpr[4] = OLD_RD;
+			cpu->cd.ppc.fpscr = old_fpscr[k];
+			cpu->cd.ppc.cr = OLD_CR;
+			run(CODE, PPC_MSR_FP);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.fpr[4], result);
+			CHECK_EQ(cpu->cd.ppc.fpr[2], values[j]);
+			CHECK_EQ(cpu->cd.ppc.fpscr, old_fpscr[k]);
+			CHECK_EQ(cpu->cd.ppc.cr, cr1(old_fpscr[k], rc));
+
+			if (unit_n_failed != failed)
+				printf("    ^ %s: %s%s 0x%" PRIx64 "\n",
+				    cpu->name, ops[o].name, rc ? "." : "",
+				    values[j]);
+		}
+}
+
+
+/*  VX and FEX, which depend on the other bits. (Table 2-4.)  */
+static uint32_t fpscr_summary(uint32_t f)
+{
+	f &= ~(VX | FEX);
+	if (f & 0x01f80700)
+		f |= VX;
+	/*  VX, OX, UX, ZX, XX, and VE, OE, UE, ZE, XE are in the same order:  */
+	if ((f >> 22) & f & 0xf8)
+		f |= FEX;
+	return f;
+}
+
+
+static void test_fpscr_move(uint32_t iword, uint32_t old_fpscr, uint32_t fpscr,
+	uint32_t cr)
+{
+	int failed = unit_n_failed;
+
+	put(CODE, iword);
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.fpscr = old_fpscr;
+	cpu->cd.ppc.cr = OLD_CR;
+	run(CODE, PPC_MSR_FP);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.fpscr, fpscr);
+	CHECK_EQ(cpu->cd.ppc.cr, cr);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: 0x%08x (old fpscr 0x%x)\n", cpu->name,
+		    (int) iword, (int) old_fpscr);
+}
+
+
+/*
+ *  mcrfs, mtfsb0, mtfsb1, mtfsfi, and mtfsf with Rc = 1. (Chapter 8.)
+ *
+ *  FEX and VX can't be changed directly. Only mtfsb1 sets FX if it sets another
+ *  exception bit which was 0. mcrfs clears the exception bits which it copies.
+ */
+static void test_fpscr_moves(void)
+{
+	const uint32_t exceptions = 0x1ff80700;		/*  without FX  */
+	static const uint32_t old[] = { 0, 0xffffffff, 0x000000f8, 0x9ff80700,
+	    0x81000080, 0x0007f0ff, 0x02000008, 0x55555555, 0xaaaaaaaa,
+	    0x10000040, 0x00080080, 0x00000180 };
+	size_t i;
+	int j, rc, imm;
+
+	for (i = 0; i < sizeof(old) / sizeof(old[0]); i++) {
+		uint32_t f = fpscr_summary(old[i]), new;
+
+		for (j = 0; j < 32; j++)
+			for (rc = 0; rc <= 1; rc++) {
+				uint32_t bit = 0x80000000U >> j;
+
+				new = fpscr_summary(f & ~bit);
+				test_fpscr_move(0xfc00008c | (j << 21) | rc, f,
+				    new, cr1(new, rc));
+
+				new = f | bit;
+				if (bit & exceptions && !(f & bit))
+					new |= FX;
+				new = fpscr_summary(new);
+				test_fpscr_move(0xfc00004c | (j << 21) | rc, f,
+				    new, cr1(new, rc));
+			}
+
+		for (j = 0; j < 8; j++) {
+			int shift = 28 - 4 * j, crf;
+
+			for (imm = 0; imm < 32; imm++) {
+				rc = imm & 1;
+				new = f & ~(0xfU << shift);
+				new |= (uint32_t)(imm >> 1) << shift;
+				new = fpscr_summary(new);
+				test_fpscr_move(0xfc00010c | (j << 23) |
+				    ((imm >> 1) << 12) | rc, f, new,
+				    cr1(new, rc));
+			}
+
+			for (crf = 0; crf < 8; crf++) {
+				int cr_shift = 28 - 4 * crf;
+
+				new = f & ~((exceptions | FX) & 0xfU << shift);
+				test_fpscr_move(0xfc000080 | (crf << 23) |
+				    (j << 18), f, fpscr_summary(new),
+				    (OLD_CR & ~(0xfU << cr_shift)) |
+				    ((f >> shift) & 0xf) << cr_shift);
+			}
+		}
+
+		cpu->cd.ppc.fpr[2] = 0x90000003;
+		new = fpscr_summary((f & 0x0ffffff0) | 0x90000003);
+		test_fpscr_move(0xfd02158f, f, new, cr1(new, 1));
 	}
 }
 
@@ -1930,6 +2405,8 @@ int main(void)
 		test_all_mtfsf();
 		test_all_frsp();
 		test_arithmetic();
+		test_fp_moves();
+		test_fpscr_moves();
 		test_single_loadstore();
 		test_condition_register();
 		test_compare();

@@ -213,6 +213,7 @@ struct ppc_cpu {
 #define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
 #define	PPC_FPSCR_VXCVI	(1 << 8)	/*  Invalid op.: integer convert  */
 #define	PPC_FPSCR_VXALL	0x01f80700	/*  All the invalid op. bits  */
+#define	PPC_FPSCR_EXCEPTIONS	0x1ff80700	/*  VXALL, OX, UX, ZX, XX  */
 #define	PPC_FPSCR_FR	(1 << 18)	/*  Fraction rounded (up)  */
 #define	PPC_FPSCR_FI	(1 << 17)	/*  Fraction inexact  */
 #define	PPC_FPSCR_FPRF	0x0001f000	/*  Result flags: class and FPCC  */
