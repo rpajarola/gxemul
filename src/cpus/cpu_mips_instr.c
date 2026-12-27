@@ -2165,6 +2165,39 @@ X(cop1_reserved)
 
 
 /*
+ *  cop1x:  COP1X instruction, on a CPU that has some.
+ *
+ *  They use coprocessor 1, not 3.  An undefined one is a Reserved Instruction
+ *  (VR10000 Series User's Manual, table 14-4; MIPS32 Architecture For
+ *  Programmers, vol. II-A, rev 3.02, table A.20).
+ *
+ *  XXX guess: this is so on all MIPS IV CPUs.
+ *
+ *  TODO: Implement them.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop1x)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+
+	COPROC_AVAILABILITY_CHECK(1);
+
+	/*  In release 2, they are only legal if FR = 1 (table A.20):  */
+	if (!mips_has_instruction(cpu, ic->arg[0]) ||
+	    (type->isa_level >= 32 && type->isa_revision >= 2 &&
+	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR))) {
+		mips_cpu_exception(cpu, EXCEPTION_RI, 0, 0, 0, 0, 0, 0);
+		return;
+	}
+
+	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED COP1X instruction"
+	    " %08" PRIx32, (uint32_t) ic->arg[0]);
+	cpu->cd.mips.next_ic = &nothing_call;
+}
+
+
+/*
  *  syscall, break:  Synchronize the PC and cause an exception.
  */
 X(syscall)
@@ -4556,6 +4589,23 @@ X(to_be_translated)
 		break;
 
 	case HI6_COP3:
+		/*  COP1X in MIPS IV, MIPS64, and release 2 of MIPS32 (MIPS32
+		    Architecture For Programmers, vol. II-A, rev 3.02, table
+		    A.2; COP3 in release 1: vol. I, rev 0.95, table A-2):  */
+		if (cpu->cd.mips.cpu_type.isa_level >= 4 &&
+		    (cpu->cd.mips.cpu_type.isa_level != 32 ||
+		    cpu->cd.mips.cpu_type.isa_revision >= 2)) {
+			if (cpu->cd.mips.cpu_type.flags & NOFPU ||
+			    cpu->cd.mips.coproc[1] == NULL) {
+				ic->f = instr(cpu);
+				ic->arg[0] = 1;
+			} else {
+				ic->f = instr(cop1x);
+				ic->arg[0] = iword;
+			}
+			break;
+		}
+
 		/*  Always cause a coprocessor unusable exception if
 		    there is no coprocessor 3:  */
 		if (cpu->cd.mips.coproc[3] == NULL) {

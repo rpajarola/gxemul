@@ -10,6 +10,8 @@
  *  o)  Reserved and unimplemented COP1 instructions.
  *  o)  64-bit values in the register pair 31 and 0.
  *  o)  ldc1 and sdc1.
+ *  o)  Paired-single, 64-bit fixed-point without FR, a nonzero ft field, and
+ *      COP1X instructions.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
  *  handler, ends with a branch to itself, so where the CPU is afterwards tells
@@ -623,6 +625,14 @@ static int has_long(void)
 }
 
 
+/*  Release 2 needs FR = 1 for them (MIPS32, vol. II-A, rev 3.02, p. 288).  */
+static int is_release2(void)
+{
+	return cpu->cd.mips.cpu_type.isa_level >= 32 &&
+	    cpu->cd.mips.cpu_type.isa_revision >= 2;
+}
+
+
 static uint32_t cop1(int fmt, int ft, int function)
 {
 	return (0x11U << 26) | (fmt << 21) | (ft << 16) | (FS << 11) |
@@ -647,7 +657,8 @@ static void test_directed_converts(void)
 
 	for (i = 0; i < sizeof(fp_tests) / sizeof(fp_tests[0]); i++)
 	for (func = has_long() ? 8 : 12; func < 16 && level >= 2; func++)
-	for (fr = 0; fr <= (level >= 3 && level != 32); fr++)
+	for (fr = func < 12 && is_release2(); fr <= (level >= 3 &&
+	    (level != 32 || is_release2())); fr++)
 	for (rm = 0; rm < 4; rm++) {
 		const char *name = fp_names[func & 3];
 		double value = fp_tests[i].value;
@@ -829,7 +840,7 @@ static void test_cvt_l(void)
 	}
 
 	for (i = 0; i < sizeof(fp_tests) / sizeof(fp_tests[0]); i++)
-	for (fr = 0; fr <= (level >= 3 && level != 32); fr++)
+	for (fr = is_release2(); fr <= (level != 32 || is_release2()); fr++)
 	for (rm = 0; rm < 4; rm++) {
 		double value = fp_tests[i].value;
 		int64_t result = fp_tests[i].result[rm];
@@ -845,7 +856,6 @@ static void test_cvt_l(void)
 		test_convert_value("cvt", F_CVT_L, value, fr, rm | ENABLE_I,
 		    cause, result);
 	}
-
 }
 
 
@@ -871,7 +881,6 @@ static const struct {
 	{ FMT_S, 0x15, MIPS4 MIPS64 " 4KEc 24KEc " },
 	{ FMT_S, 0x16, MIPS4 MIPS64 " 4KEc 24KEc R5900 " },
 	{ FMT_D, 0x16, MIPS4 MIPS64 " 4KEc 24KEc " },
-	{ FMT_S, 0x26, MIPS64 " 4KEc 24KEc " },
 	{ FMT_D, 0x26, "" },
 
 	/*  adda, suba, mula, and madd, msub, madda, msuba, or MIPS-3D:  */
@@ -898,8 +907,164 @@ static const struct {
 };
 
 
+/*
+ *  Paired-single is MIPS64 and release 2 of MIPS32. The emulator doesn't
+ *  implement it.
+ */
+static void test_paired_single(void)
+{
+	/*  add, sub, mul, abs, mov, neg, cvt.s.pu, cvt.s.pl, pll, and c.eq; and
+	    addr, cvt.pw (MIPS-3D):  */
+	static const int funcs[] = { 0x00, 0x01, 0x02, 0x05, 0x06, 0x07, 0x20,
+	    0x28, 0x2c, 0x32, 0x18, 0x24 };
+	int has_ps = cpu_in(MIPS64 " 4KEc 24KEc ");
+	size_t i;
+
+	for (i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+		int func = funcs[i];
+		uint32_t iword = cop1(FMT_PS, 8, func);
+
+		if (has_ps && ((func != 0x18 && func != 0x24) ||
+		    cpu_in(MIPS3D)))
+			test_stop("paired single", iword, CU1 | STATUS_FR);
+		else
+			test_cop1_reserved("paired single", iword,
+			    cpu_in(" R5900 "));
+	}
+
+	if (has_ps)
+		test_stop("cvt.ps.s", cop1(FMT_S, 8, 0x26), CU1 | STATUS_FR);
+	else
+		test_cop1_reserved("cvt.ps.s", cop1(FMT_S, 8, 0x26), 0);
+}
+
+
+/*
+ *  The instructions with one operand ignore the ft field. (A guess, except for
+ *  mov, which always did.)
+ */
+static void test_nonzero_ft(void)
+{
+	static const struct {
+		const char	*name;
+		int		fmt;
+		int		func;
+		double		value;
+		uint64_t	expected;	/*  as a double, or .w, or .l  */
+	} tests[] = {
+		{ "sqrt.d",	FMT_D, 0x04, 6.25, 0x4004000000000000ULL },
+		{ "abs.d",	FMT_D, 0x05, -2.5, 0x4004000000000000ULL },
+		{ "mov.d",	FMT_D, 0x06, -2.5, 0xc004000000000000ULL },
+		{ "neg.d",	FMT_D, 0x07, -2.5, 0x4004000000000000ULL },
+		{ "round.l.d",	FMT_D, 0x08, 2.75, 3 },
+		{ "trunc.w.d",	FMT_D, 0x0d, 2.75, 2 },
+		{ "cvt.s.d",	FMT_D, 0x20, 2.5, 0x40200000 },
+		{ "cvt.d.s",	FMT_S, 0x21, 2.5, 0x4004000000000000ULL },
+		{ "cvt.w.d",	FMT_D, 0x24, 3.0, 3 },
+		{ "cvt.l.d",	FMT_D, 0x25, 3.0, 3 },
+	};
+	struct mips_coproc *fpu = cpu->cd.mips.coproc[1];
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int fr = is_release2();
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		int func = tests[i].func;
+		int is_long = (func >= 8 && func < 12) || func == F_CVT_L;
+		int is_64bit = is_long || func < 8 || func == 0x21;
+		uint64_t e = tests[i].expected, v;
+		float f = tests[i].value;
+		uint32_t f_bits;
+
+		if ((is_long && !has_long()) || (level < 2 &&
+		    (func == 0x04 || func == 0x0d)))
+			continue;
+
+		memcpy(&f_bits, &f, sizeof(f_bits));
+		memcpy(&v, &tests[i].value, sizeof(v));
+		if (tests[i].fmt == FMT_S)
+			v = f_bits;
+		fpu->reg[FS] = fr ? v : sign_extend(v);
+		fpu->reg[FS + 1] = sign_extend(v >> 32);
+		fpu->reg[FD] = fpu->reg[FD + 1] = OLD_WORD;
+		fpu->reg[31] = fpu->reg[0] = 0x3f800000;
+		fpu->fcr[MIPS_FPU_FCSR] = 0;
+		test_exception(tests[i].name, cop1(tests[i].fmt, 31, func),
+		    CODE, 0, CU1 | (fr ? STATUS_FR : 0), -1);
+		CHECK_EQ(fpu->reg[FD], is_64bit && fr ? e : sign_extend(e));
+		CHECK_EQ(fpu->reg[FD + 1], is_64bit && !fr ?
+		    sign_extend(e >> 32) : OLD_WORD);
+	}
+}
+
+
+/*
+ *  COP1X instructions (ISA, table B-27; MIPS32, vol. II-A, rev 3.02, table
+ *  A.20) use coprocessor 1. The emulator doesn't implement them. On other CPUs,
+ *  this opcode is for coprocessor 3, which they don't have.
+ */
+static void test_cop1x(void)
+{
+	static const struct {
+		int		func;
+		const char	*cpus;		/*  CPUs that have it  */
+	} tests[] = {
+		/*  lwxc1, ldxc1, swxc1, sdxc1, prefx, luxc1, suxc1, alnv.ps:  */
+		{ 0x00, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x01, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x08, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x09, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x0f, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x05, MIPS64 " 4KEc 24KEc " },
+		{ 0x0d, MIPS64 " 4KEc 24KEc " },
+		{ 0x1e, MIPS64 " 4KEc 24KEc " },
+		/*  madd.s, msub.d, nmadd.s, nmsub.d, madd.ps, nmsub.ps:  */
+		{ 0x20, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x29, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x30, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x39, MIPS4 MIPS64 " 4KEc 24KEc " },
+		{ 0x26, MIPS64 " 4KEc 24KEc " },
+		{ 0x3e, MIPS64 " 4KEc 24KEc " },
+		{ 0x02, "" }, { 0x07, "" }, { 0x10, "" }, { 0x1f, "" },
+		{ 0x22, "" }, { 0x2f, "" }, { 0x3f, "" },
+	};
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int has_cop1x = cpu_in(MIPS4 MIPS64 " 4KEc 24KEc ");
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		uint32_t iword = (0x13U << 26) | (RS << 21) | (5 << 16) |
+		    tests[i].func;
+
+		/*  Coprocessor 1, or 3, unusable:  */
+		test_exception("cop1x", iword, CODE, 1, 0, EXCEPTION_CPU);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
+		    has_cop1x ? 1 : 3);
+
+		if (!has_cop1x)
+			test_exception("cop1x", iword, CODE, 0, CU1,
+			    EXCEPTION_CPU);
+		else if (cpu_in(tests[i].cpus))
+			test_stop("cop1x", iword, CU1 | STATUS_FR);
+		else
+			test_exception("cop1x", iword, CODE, 0,
+			    CU1 | STATUS_FR, EXCEPTION_RI);
+
+		if (is_release2())
+			test_exception("cop1x", iword, CODE, 0, CU1,
+			    EXCEPTION_RI);
+	}
+}
+
+
 static void test_cop1_unimplemented(void)
 {
+	/*  round.l, trunc.l, ceil.l, floor.l, cvt.l, cvt.s.l, cvt.d.l, cvt.ps.s,
+	    and add.ps are reserved without FR in release 2:  */
+	static const uint32_t needs_fr[] = {
+		0x46202188, 0x46002189, 0x4620218a, 0x4600218b, 0x462021a5,
+		0x460021a5, 0x46a021a0, 0x46a021a1, 0x460821a6, 0x46c82180 };
+
 	/*  mfhc1, mthc1, bc1any2, bc1any4, and undefined ones:  */
 	static const struct {
 		int		rs;
@@ -939,11 +1104,15 @@ static void test_cop1_unimplemented(void)
 	if (level < 2)
 		test_cop1_reserved("sqrt.d", cop1(FMT_D, 0, 0x04), 0);
 
-	if (!cpu_in(MIPS64 " 4KEc 24KEc "))
-		test_cop1_reserved("add.ps", cop1(FMT_PS, 0, 0),
-		    cpu_in(" R5900 "));
+	/*  mfc1 with a nonzero field was an add of the format 0:  */
+	test_stop("mfc1", cop1(0x00, 5, 0x00), CU1);
+
+	test_paired_single();
 	if (!has_long())
 		test_cop1_reserved("cvt.s.l", cop1(FMT_L, 0, 0x20), 0);
+	if (is_release2())
+		for (i = 0; i < sizeof(needs_fr) / sizeof(needs_fr[0]); i++)
+			test_cop1_reserved("without FR", needs_fr[i], 1);
 
 	/*  bc1f and bc1t with condition code 1 are MIPS IV:  */
 	if (level < 4) {
@@ -1002,6 +1171,8 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 		return;
 
 	test_cop1_unimplemented();
+	test_nonzero_ft();
+	test_cop1x();
 	test_last_register_pair();
 	if (cpu->cd.mips.cpu_type.isa_level >= 2)
 		test_double_loadstore();

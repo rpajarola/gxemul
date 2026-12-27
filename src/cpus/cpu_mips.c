@@ -1937,8 +1937,8 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 /*
  *  mips_has_instruction():
  *
- *  Tells whether the emulated CPU has an instruction of the SPECIAL, REGIMM, or
- *  COP1 class, or a branch likely.  If not, it causes an exception, as on a
+ *  Tells whether the emulated CPU has an instruction of the SPECIAL, REGIMM,
+ *  COP1, or COP1X class, or a branch likely.  If not, it causes an exception, as on a
  *  real CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved()).
  *  If it does, but it isn't implemented, the emulation stops, which shows it to
  *  the user.
@@ -2034,6 +2034,25 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 
 	case HI6_COP1:
 		return mips_has_cop1_instruction(type, iword);
+
+	case HI6_COP3:			/*  COP1X, see there  */
+		if (level < 4)
+			return 1;
+		switch (iword & 0x3f) {
+		case 0x00: case 0x01:		/*  lwxc1, ldxc1  */
+		case 0x08: case 0x09:		/*  swxc1, sdxc1  */
+		case 0x0f:			/*  prefx  */
+		case 0x20: case 0x21:		/*  madd.s, .d  */
+		case 0x28: case 0x29:		/*  msub.s, .d  */
+		case 0x30: case 0x31:		/*  nmadd.s, .d  */
+		case 0x38: case 0x39:		/*  nmsub.s, .d  */
+			return 1;
+		case 0x05: case 0x0d:		/*  luxc1, suxc1  */
+		case 0x1e:			/*  alnv.ps  */
+		case 0x26: case 0x2e: case 0x36: case 0x3e:  /*  madd.ps...  */
+			return level == 64 || release2;
+		}
+		return 0;
 	}
 
 	return 1;

@@ -1495,6 +1495,40 @@ static int fpu_op(struct cpu *cpu, struct mips_coproc *cp, int op, int fmt,
 
 
 /*
+ *  fpu_needs_fr():
+ *
+ *  Returns 1 if a COP1 instruction can't be executed because the Status
+ *  register's FR bit is 0:  In release 2 of MIPS32/64, the 64-bit fixed-point
+ *  and paired-single formats are only legal if 64-bit floating point operations
+ *  are enabled, and cause a Reserved Instruction exception otherwise (MIPS32
+ *  Architecture For Programmers, vol. II-A, rev 3.02, p. 288, 293 and 294).
+ *
+ *  Before that, the result is "unpredictable" (MIPS64 Specification, rev 1.0,
+ *  p. 72 and 73).  An R4000 can convert with a pair of registers.
+ */
+static int fpu_needs_fr(struct cpu *cpu, uint32_t iword)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+	int fmt = (iword >> 21) & 31, function = iword & 0x3f;
+
+	if (type->isa_level < 32 || type->isa_revision < 2 ||
+	    cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR)
+		return 0;
+
+	switch (fmt) {
+	case COP1_FMT_L:
+	case COP1_FMT_PS:
+		return 1;
+	case COP1_FMT_S:
+	case COP1_FMT_D:
+		return (function >= 0x08 && function <= 0x0b) ||  /*  .l  */
+		    function == 0x25 || function == 0x26;  /*  cvt.l, cvt.ps  */
+	}
+	return 0;
+}
+
+
+/*
  *  fpu_function():
  *
  *  Returns 1 if function was implemented, 0 otherwise.
@@ -1542,6 +1576,26 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 		    " be implemented in cpu_mips_coproc.c, but in"
 		    " cpu_mips_instr.c!\n");
 	}
+
+	if (!unassemble_only && fpu_needs_fr(cpu, function)) {
+		coproc_cop1_reserved(cpu, function);
+		return 1;
+	}
+
+	/*
+	 *  Paired-single isn't implemented: say so, instead of handling the
+	 *  registers as if they had one value.  The other formats here are
+	 *  mfc1, etc. with nonzero bits where there should be zeroes.
+	 */
+	if (!unassemble_only && (fmt < COP1_FMT_S || fmt == COP1_FMT_PS))
+		return 0;
+
+	/*
+	 *  NOTE: Functions with one operand have a ft field of zero.  The
+	 *  operation is "unpredictable" otherwise (MIPS32 Architecture For
+	 *  Programmers, vol. II-A, rev 3.02, p. 19).
+	 *  XXX guess: the field is ignored.
+	 */
 
 	/*  add.fmt: Floating-point add  */
 	if ((function & 0x0000003f) == 0x00000000) {
@@ -1592,7 +1646,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	}
 
 	/*  sqrt.fmt: Floating-point square-root  */
-	if ((function & 0x001f003f) == 0x00000004) {
+	if ((function & 0x0000003f) == 0x00000004) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "sqrt.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
@@ -1603,7 +1657,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	}
 
 	/*  abs.fmt: Floating-point absolute value  */
-	if ((function & 0x001f003f) == 0x00000005) {
+	if ((function & 0x0000003f) == 0x00000005) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "abs.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
@@ -1625,7 +1679,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	}
 
 	/*  neg.fmt: Floating-point negate  */
-	if ((function & 0x001f003f) == 0x00000007) {
+	if ((function & 0x0000003f) == 0x00000007) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "neg.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
@@ -1644,7 +1698,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	 *  source must be single or double (MIPS IV Instruction Set, rev 3.2,
 	 *  table B-27); see mips_has_instruction().
 	 */
-	if ((function & 0x001f0038) == 0x00000008) {
+	if ((function & 0x00000038) == 0x00000008) {
 		static const char *names[4] = {
 		    "round", "trunc", "ceil", "floor" };
 		int to_w = function & 4;
@@ -1699,7 +1753,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	}
 
 	/*  cvt.s.fmt: Convert to single floating-point  */
-	if ((function & 0x001f003f) == 0x00000020) {
+	if ((function & 0x0000003f) == 0x00000020) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.s.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
@@ -1710,7 +1764,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	}
 
 	/*  cvt.d.fmt: Convert to double floating-point  */
-	if ((function & 0x001f003f) == 0x00000021) {
+	if ((function & 0x0000003f) == 0x00000021) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.d.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
@@ -1721,7 +1775,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	}
 
 	/*  cvt.w.fmt: Convert to word fixed-point  */
-	if ((function & 0x001f003f) == 0x00000024) {
+	if ((function & 0x0000003f) == 0x00000024) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.w.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
@@ -1732,7 +1786,7 @@ static int fpu_function(struct cpu *cpu, struct mips_coproc *cp,
 	}
 
 	/*  cvt.l.fmt: Convert to long fixed-point  */
-	if ((function & 0x001f003f) == 0x00000025) {
+	if ((function & 0x0000003f) == 0x00000025) {
 		if (cpu->machine->instruction_trace || unassemble_only)
 			debugmsg(SUBSYS_CPU, "cpu_mips_coproc", VERBOSITY_DEBUG, "cvt.l.%s\tr%i,r%i\n", fmtname[fmt], fd, fs);
 		if (unassemble_only)
