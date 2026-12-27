@@ -3,6 +3,7 @@
  *  (src/cpus/cpu_mips_instr.c and cpu_mips_coproc.c):
  *
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
+ *  o)  The reserved SPECIAL function 0x0e.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
  *  handler, ends with a branch to itself, so where the CPU is afterwards tells
@@ -205,6 +206,18 @@ static void test_immediate_traps(void)
 }
 
 
+/*
+ *  SPECIAL function 0x0e is reserved in all of MIPS I to IV (ISA, tables A-37
+ *  to A-40), and a Reserved Instruction exception (R4000, p. 139), whatever
+ *  the other fields are.
+ */
+static void test_reserved_special(void)
+{
+	test_exceptions("special 0x0e", 0x0000000e, EXCEPTION_RI);
+	test_exceptions("special 0x0e", 0x03ffffce, EXCEPTION_RI);
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 {
 	static char program[] = "test/FileLoader_ELF_MIPS";
@@ -232,6 +245,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 	put_loop(KSEG0 + 0x180);
 
 	test_immediate_traps();
+	test_reserved_special();
 }
 
 

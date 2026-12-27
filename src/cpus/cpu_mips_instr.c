@@ -4093,6 +4093,12 @@ X(to_be_translated)
 			ic->f = instr(nop);
 			break;
 
+		case 0x0e:
+			/*  Reserved in MIPS I to IV (MIPS IV Instruction Set,
+			    rev 3.2, tables A-37 to A-40).  */
+			ic->f = instr(reserved);
+			break;
+
 		default:goto bad;
 		}
 		break;
