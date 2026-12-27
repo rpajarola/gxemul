@@ -4,6 +4,7 @@
  *
  *  o)  tgei, tgeiu, tlti, tltiu, teqi, and tnei.
  *  o)  The reserved SPECIAL function 0x0e.
+ *  o)  round, trunc, ceil, and floor, to .w and .l.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
  *  handler, ends with a branch to itself, so where the CPU is afterwards tells
@@ -13,6 +14,7 @@
  *  Microprocessor User's Manual, 2nd ed. ("R4000").
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -218,6 +220,216 @@ static void test_reserved_special(void)
 }
 
 
+#define	CU1		0x20000000
+#define	FS		4
+#define	FD		6
+#define	OLD_WORD	0x12345678
+
+#define	FMT_S		16
+#define	FMT_D		17
+#define	FMT_W		20
+
+/*  FCSR bits:  */
+#define	CAUSE_E		0x20000
+#define	CAUSE_I		0x01000
+#define	ENABLE_I	0x00080
+#define	FLAG_I		0x00004
+
+#define	F_CVT_W		0x24
+
+/*  The functions are 8 (.l) or 12 (.w) + the rounding mode (R4000, p. B-62,
+    and Table 6-4).  */
+static const char *fp_names[4] = { "round", "trunc", "ceil", "floor" };
+
+#define	TWO31		2147483648.0
+#define	TWO52		4503599627370496.0
+#define	TWO63		9223372036854775808.0
+#define	NO		INT64_MIN	/*  not representable in .l  */
+
+static const struct {
+	double		value;
+	int64_t		result[4];	/*  round, trunc, ceil, floor  */
+} fp_tests[] = {
+	{ 0.0,			{ 0, 0, 0, 0 } },
+	{ -0.0,			{ 0, 0, 0, 0 } },
+	{ 5.0,			{ 5, 5, 5, 5 } },
+	{ -5.0,			{ -5, -5, -5, -5 } },
+	{ 0.25,			{ 0, 0, 1, 0 } },
+	{ -0.25,		{ 0, 0, 0, -1 } },
+	{ 1.25,			{ 1, 1, 2, 1 } },
+	{ -1.25,		{ -1, -1, -1, -2 } },
+	{ 1.75,			{ 2, 1, 2, 1 } },
+	{ -1.75,		{ -2, -1, -1, -2 } },
+
+	/*  Halfway, to the even one:  */
+	{ 0.5,			{ 0, 0, 1, 0 } },
+	{ -0.5,			{ 0, 0, 0, -1 } },
+	{ 1.5,			{ 2, 1, 2, 1 } },
+	{ -1.5,			{ -2, -1, -1, -2 } },
+	{ 2.5,			{ 2, 2, 3, 2 } },
+	{ -2.5,			{ -2, -2, -2, -3 } },
+	{ 3.5,			{ 4, 3, 4, 3 } },
+	{ -3.5,			{ -4, -3, -3, -4 } },
+
+	/*  Near the limits of .w. The rounded value has to fit:  */
+	{ TWO31 - 1,		{ 0x7fffffff, 0x7fffffff,
+				  0x7fffffff, 0x7fffffff } },
+	{ TWO31 - 0.75,		{ 0x7fffffff, 0x7fffffff,
+				  0x80000000LL, 0x7fffffff } },
+	{ TWO31 - 0.5,		{ 0x80000000LL, 0x7fffffff,
+				  0x80000000LL, 0x7fffffff } },
+	{ TWO31,		{ 0x80000000LL, 0x80000000LL,
+				  0x80000000LL, 0x80000000LL } },
+	{ -TWO31,		{ -0x80000000LL, -0x80000000LL,
+				  -0x80000000LL, -0x80000000LL } },
+	{ -TWO31 - 0.5,		{ -0x80000000LL, -0x80000000LL,
+				  -0x80000000LL, -0x80000001LL } },
+	{ -TWO31 - 1,		{ -0x80000001LL, -0x80000001LL,
+				  -0x80000001LL, -0x80000001LL } },
+
+	/*  Only for .l:  */
+	{ TWO52 - 0.5,		{ 1LL << 52, (1LL << 52) - 1,
+				  1LL << 52, (1LL << 52) - 1 } },
+	{ -TWO52 + 1.5,		{ -(1LL << 52) + 2, -(1LL << 52) + 2,
+				  -(1LL << 52) + 2, -(1LL << 52) + 1 } },
+	{ TWO63 / 2,		{ 1LL << 62, 1LL << 62, 1LL << 62, 1LL << 62 } },
+	{ -TWO63 / 2,		{ -(1LL << 62), -(1LL << 62),
+				  -(1LL << 62), -(1LL << 62) } },
+
+	/*  For neither:  */
+	{ TWO63,		{ NO, NO, NO, NO } },
+	{ -TWO63 * 2,		{ NO, NO, NO, NO } },
+	{ INFINITY,		{ NO, NO, NO, NO } },
+	{ -INFINITY,		{ NO, NO, NO, NO } },
+	{ NAN,			{ NO, NO, NO, NO } },
+};
+
+
+static uint64_t sign_extend(uint64_t x)
+{
+	return (int64_t) (int32_t) x;
+}
+
+
+/*
+ *  Runs a conversion of the 64-bit value v in fs. expected is the result, if
+ *  cause (in the FCSR) has no enabled exception and isn't "unimplemented
+ *  operation"; otherwise, there is an exception, and fd isn't changed.
+ */
+static void test_convert(const char *name, int fmt, int func, uint64_t v,
+	int fr, uint32_t fcsr, uint32_t cause, int64_t expected)
+{
+	struct mips_coproc *fpu = cpu->cd.mips.coproc[1];
+	int mips1 = cpu->cd.mips.cpu_type.isa_level < 2;
+	int to_l = func < 12;
+	int exception = cause & CAUSE_E || cause & (fcsr << 5);
+	int failed = unit_n_failed;
+	char s[80];
+
+	fpu->reg[FS] = fr ? v : sign_extend(v);
+	fpu->reg[FS + 1] = sign_extend(v >> 32);
+	fpu->reg[FD] = fpu->reg[FD + 1] = OLD_WORD;
+	fpu->fcr[MIPS_FPU_FCSR] = fcsr;
+
+	snprintf(s, sizeof(s), "%s.%c.%c", name, to_l ? 'l' : 'w',
+	    fmt == FMT_S ? 's' : fmt == FMT_D ? 'd' : 'w');
+
+	/*  The FPU of a MIPS I CPU signals its exceptions with an interrupt
+	    (hardware interrupt 5), which isn't enabled here.  */
+	test_exception(s, (0x11U << 26) | (fmt << 21) | (FS << 11) |
+	    (FD << 6) | func, CODE, 0, CU1 | (fr ? STATUS_FR : 0),
+	    exception && !mips1 ? EXCEPTION_FPE : -1);
+
+	if (mips1)
+		CHECK_EQ(cpu->cd.mips.coproc[0]->reg[COP0_CAUSE],
+		    exception ? 0x8000 : 0);
+
+	CHECK_EQ(fpu->fcr[MIPS_FPU_FCSR], fcsr | cause |
+	    (exception ? 0 : cause >> 10));
+	if (exception) {
+		CHECK_EQ(fpu->reg[FD], OLD_WORD);
+		CHECK_EQ(fpu->reg[FD + 1], OLD_WORD);
+	} else if (to_l && fr) {
+		CHECK_EQ(fpu->reg[FD], (uint64_t) expected);
+		CHECK_EQ(fpu->reg[FD + 1], OLD_WORD);
+	} else {
+		CHECK_EQ(fpu->reg[FD], sign_extend(expected));
+		CHECK_EQ(fpu->reg[FD + 1], to_l ?
+		    sign_extend((uint64_t) expected >> 32) : OLD_WORD);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s 0x%" PRIx64 ", fr = %i, old fcsr = 0x%x\n",
+		    cpu->cd.mips.cpu_type.name, s, v, fr, (int) fcsr);
+}
+
+
+/*  Converts a double, and also a float if it has the same value.  */
+static void test_convert_value(const char *name, int func, double value,
+	int fr, uint32_t fcsr, uint32_t cause, int64_t expected)
+{
+	float f = value;
+	uint64_t d_bits;
+	uint32_t f_bits;
+
+	memcpy(&d_bits, &value, sizeof(d_bits));
+	memcpy(&f_bits, &f, sizeof(f_bits));
+	test_convert(name, FMT_D, func, d_bits, fr, fcsr, cause, expected);
+	if (f == value || isnan(value))
+		test_convert(name, FMT_S, func, f_bits, fr, fcsr, cause,
+		    expected);
+}
+
+
+static void test_directed_converts(void)
+{
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int func, fr, rm;
+	size_t i;
+
+	for (i = 0; i < sizeof(fp_tests) / sizeof(fp_tests[0]); i++)
+	for (func = 8; func < 16; func++)
+	for (fr = 0; fr <= (level >= 3 && level != 32); fr++)
+	for (rm = 0; rm < 4; rm++) {
+		const char *name = fp_names[func & 3];
+		double value = fp_tests[i].value;
+		int64_t result = fp_tests[i].result[func & 3];
+		uint32_t inexact = result != value ? CAUSE_I : 0;
+
+		/*
+		 *  Values which don't fit are left to the operating system
+		 *  (R4000, table 7-2), and so are the instructions that the
+		 *  CPU doesn't have (R4000, p. 196; ISA, table B-27):
+		 */
+		if (result == NO || level < (func < 12 ? 3 : 2) ||
+		    (func >= 12 && result != (int32_t) result)) {
+			test_convert_value(name, func, value, fr, rm,
+			    CAUSE_E, 0);
+			continue;
+		}
+
+		test_convert_value(name, func, value, fr, rm, inexact, result);
+		test_convert_value(name, func, value, fr, rm | ENABLE_I,
+		    inexact, result);
+	}
+
+	/*  The source can't be fixed-point:  */
+	for (func = 8; func < 16; func++)
+		test_convert(fp_names[func & 3], FMT_W, func, 5, 0, 0,
+		    CAUSE_E, 0);
+
+	/*  In contrast, cvt.w uses the FCSR's rounding mode:  */
+	for (rm = 0; rm < 4; rm++) {
+		static const int up[4] = { 4, 3, 4, 3 };
+		static const int down[4] = { -2, -2, -2, -3 };
+
+		test_convert_value("cvt", F_CVT_W, 3.5, 0, rm, CAUSE_I, up[rm]);
+		test_convert_value("cvt", F_CVT_W, -2.5, 0, rm, CAUSE_I,
+		    down[rm]);
+	}
+}
+
+
 static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 {
 	static char program[] = "test/FileLoader_ELF_MIPS";
@@ -246,6 +458,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, int isa_level)
 
 	test_immediate_traps();
 	test_reserved_special();
+	test_directed_converts();
 }
 
 
