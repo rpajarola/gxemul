@@ -55,6 +55,7 @@
 #define	RONE		4
 #define	RJ		8
 #define	RPSR		9
+#define	RMIN		10	/*  the smallest signed number  */
 
 #define	OLD_RD		0x01234567
 
@@ -116,6 +117,11 @@ static const struct test tests[] = {
 	{ "add",      IMM(0x1c, RD, RMAX, 1), USER, 9 },
 	{ "add reg",  REG(RD, RMAX, 0x7000, RMAX), USER, 9 },
 	{ "add.co",   REG(RD, RMAX, 0x7100, RONE), USER, 9 },
+	{ "add r0",   IMM(0x1c, 0, RMAX, 1), USER, 9 },
+	{ "add reg r0", REG(0, RMAX, 0x7000, RMAX), USER, 9 },
+	{ "sub",      IMM(0x1d, RD, RMIN, 1), USER, 9 },
+	{ "sub r0",   IMM(0x1d, 0, RMIN, 1), USER, 9 },
+	{ "sub reg r0", REG(0, RMIN, 0x7400, RONE), USER, 9 },
 
 	/*  6.8.4.1 (FPU disabled) and 6.8.4.4:  */
 	{ "mul",      IMM(0x1b, RD, RMAX, 3), USER | M88K_PSR_SFD1, 114 },
@@ -141,6 +147,7 @@ static void set_registers(uint32_t psr, uint32_t target)
 {
 	cpu->cd.m88k.r[RA] = DATA;
 	cpu->cd.m88k.r[RMAX] = 0x7fffffff;
+	cpu->cd.m88k.r[RMIN] = 0x80000000;
 	cpu->cd.m88k.r[RONE] = 1;
 	cpu->cd.m88k.r[RD] = cpu->cd.m88k.r[RD + 1] = OLD_RD;
 	cpu->cd.m88k.r[RJ] = target;
@@ -366,6 +373,27 @@ static void test_memory_access(void)
 }
 
 
+/*  xcr with r0 as the destination only writes the control register.  */
+static void test_xcr_r0(void)
+{
+	put(CODE, CR(0, RMAX, 0xc000, M88K_CR_SR0));
+	put(CODE + 4, IMM(0x1d, 0, 0, 0));			/*  sub r0,r0,0  */
+	put(CODE + 8, REG(RD, 0, 0x5800, 0));			/*  or rd,r0,r0  */
+	put(CODE + 12, BR_SELF);
+	set_registers(SUPER, 0);
+	cpu->cd.m88k.cr[M88K_CR_SR0] = 0x12345678;
+	run(CODE);
+	CHECK_EQ((uint32_t) cpu->pc, CODE + 12);
+	CHECK_EQ(cpu->cd.m88k.cr[M88K_CR_SR0], 0x7fffffff);
+	CHECK_EQ(cpu->cd.m88k.r[0], 0);
+	CHECK_EQ(cpu->cd.m88k.r[RD], 0);
+
+	/*  Don't let the other tests fail, too:  */
+	cpu->cd.m88k.r[0] = 0;
+	cpu->running = true;
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -402,6 +430,7 @@ int main(void)
 		put(VBR + 8 * i, BR_SELF);
 	put(RTE_CODE, RTE);
 
+	test_xcr_r0();
 	for (i = 0; i < N_TESTS; i++)
 		test_all(&tests[i]);
 	test_all(NULL);

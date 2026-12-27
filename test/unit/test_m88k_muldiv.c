@@ -177,6 +177,8 @@ static const struct test tests_88110[] = {
 	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, 0, 1, { 12 } },
 	{ "mul imm SFD1", 6, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, 0,
 	    1, { 12 } },
+	{ "mul imm r0 SFD1", 0, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, 0,
+	    0, { 0 } },
 	{ "divu SFD1", 6, 2, DIVU, 4, { -1u }, 2, PSR | SFD1, 0,
 	    1, { 0x7fffffff } },
 	{ "divu by 0 SFD1", 6, 2, DIVU, 4, { 7 }, 0, PSR | SFD1, DIVIDE,
@@ -261,6 +263,7 @@ static const struct test tests_88100[] = {
 	    0, { 0 } },
 
 	/*  These exceptions don't depend on the destination:  */
+	{ "mul imm r0", 0, 2, MUL_IMM, 0, { 42 }, 6, PSR, 0, 0, { 0 } },
 	{ "div imm r0", 0, 2, DIV_IMM, 0, { 42 }, 6, PSR, 0, 0, { 0 } },
 	{ "div imm r0 neg.", 0, 2, DIV_IMM, 0, { -42u }, 6, PSR, DIVIDE,
 	    0, { 0 } },
@@ -273,6 +276,9 @@ static const struct test tests_88100[] = {
 	/*  If SFU1 is disabled, that exception comes first (6.8.4.1):  */
 	{ "mul SFD1", 6, 2, MUL, 4, { 3 }, 4, PSR | SFD1, SFU1, 0, { 0 } },
 	{ "mul imm SFD1", 6, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, SFU1,
+	    0, { 0 } },
+	{ "mul r0 SFD1", 0, 2, MUL, 4, { 3 }, 4, PSR | SFD1, SFU1, 0, { 0 } },
+	{ "mul imm r0 SFD1", 0, 2, MUL_IMM, 0, { 3 }, 4, PSR | SFD1, SFU1,
 	    0, { 0 } },
 	{ "divu SFD1", 6, 2, DIVU, 4, { 7 }, 2, PSR | SFD1, SFU1, 0, { 0 } },
 	{ "divu imm SFD1", 6, 2, DIVU_IMM, 0, { 7 }, 2, PSR | SFD1, SFU1,

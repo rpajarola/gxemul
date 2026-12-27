@@ -2345,10 +2345,11 @@ X(to_be_translated)
 				ic->f = instr(dec_reg);
 		}
 
-		/*  With r0 as the destination, divu and div still have to run,
-		    since they can cause an integer divide exception.  */
+		/*  With r0 as the destination, the instructions which can
+		    cause an exception still have to run: divu, mul, add, sub,
+		    and div.  */
 		if (d == M88K_ZERO_REG) {
-			if (op26 == 0x1a || op26 == 0x1e)
+			if (op26 >= 0x1a && op26 <= 0x1e)
 				ic->arg[0] = (size_t)
 				    &cpu->cd.m88k.zero_scratch;
 			else
@@ -2388,6 +2389,9 @@ X(to_be_translated)
 			ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = cr6;
+			if (d == M88K_ZERO_REG)
+				ic->arg[0] = (size_t)
+				    &cpu->cd.m88k.zero_scratch;
 			if (s1 != s2)
 				goto bad;
 		} else if ((iword & 0x0000f800) == 0x0000c800) {
