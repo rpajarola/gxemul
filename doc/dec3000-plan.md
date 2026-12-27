@@ -271,9 +271,10 @@ Everything below is in `media/` (not in git).
       system machine check (0x660) with the cause from IR and TCEREG:
       TC_TIMEOUT_RD (0x14) for reads, which OSF/1's badaddr() probes
       require (a BIU hard error gives 0x84, and a panic).
-    - ISDN: a register-level 79C30A model is there, but the test's
-      indirect register 0xa2 still reads back 0 (register layout or byte
-      lane not right yet).
+    - ISDN: a register-level 79C30A model. Each indirect register has
+      its size from the data sheet, and DR wraps to its first byte after
+      the last one (the register test writes LPR, 0xa2, and reads it
+      back without loading CR again).
     - SCC: OK. IOCTL SCC DMA (comm port and printer port, transmit and
       receive, as on the 3MIN's IOASIC but with 34-bit pointers). Needed
       in dev_scc: a reset discards the receive FIFO, a disabled receiver

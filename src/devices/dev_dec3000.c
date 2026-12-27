@@ -501,6 +501,85 @@ static void ioctl_regs_access(struct dec3000_data *d, uint32_t off,
 
 
 /*
+ *  The 79C30A's indirect registers and their sizes in bytes (Am79C30A/32A
+ *  data sheet, "Microprocessor Access Guide for Indirect Registers"), and
+ *  the "perform operations n-m" commands, which go through a range of
+ *  them in turn. Unknown commands are taken as 16 bytes.
+ */
+static const struct {
+	uint8_t		cmd, len;
+} isdn_regs[] = {
+	{ 0x20, 1 }, { 0x21, 1 },			/*  INIT2, INIT  */
+	{ 0x41, 1 }, { 0x42, 1 }, { 0x43, 1 }, { 0x44, 1 }, /*  MCR1-4  */
+	{ 0x61, 16 }, { 0x62, 16 },			/*  X, R coeff.  */
+	{ 0x63, 2 }, { 0x64, 2 }, { 0x65, 2 }, { 0x66, 2 }, /*  GX..STG  */
+	{ 0x67, 2 }, { 0x68, 2 },			/*  FTGR, ATGR  */
+	{ 0x69, 1 }, { 0x6a, 1 },			/*  MMR1, MMR2  */
+	{ 0x6c, 1 }, { 0x6d, 1 }, { 0x6e, 1 },		/*  MMR3, STRA, STRF  */
+	{ 0x70, 2 }, { 0x71, 2 },			/*  PEAKX, PEAKR  */
+	{ 0x81, 3 }, { 0x82, 3 },			/*  FRAR1-3, SRAR1-3  */
+	{ 0x83, 2 }, { 0x84, 2 }, { 0x85, 2 },		/*  TAR, DRLR, DTCR  */
+	{ 0x86, 1 }, { 0x87, 1 },			/*  DMR1, DMR2  */
+	{ 0x89, 2 },					/*  DRCR  */
+	{ 0x8a, 1 }, { 0x8b, 1 },			/*  RNGR1, RNGR2  */
+	{ 0x8c, 1 }, { 0x8d, 1 },			/*  FRAR4, SRAR4  */
+	{ 0x8e, 1 }, { 0x8f, 1 },			/*  DMR3, DMR4  */
+	{ 0x91, 1 }, { 0x92, 1 },			/*  ASR, EFCR  */
+	{ 0xa1, 1 }, { 0xa2, 1 }, { 0xa3, 1 }, { 0xa4, 1 }, /*  LSR..LMR2  */
+	{ 0xa6, 1 }, { 0xa7, 1 }, { 0xa8, 1 }		/*  MF, MFSB, MFQB  */
+};
+static const struct {
+	uint8_t		cmd, first, last;
+} isdn_groups[] = {
+	{ 0x45, 0x41, 0x44 },	/*  MCR1-4  */
+	{ 0x6b, 0x61, 0x6a },	/*  MAP 1-10  */
+	{ 0x88, 0x81, 0x87 },	/*  DLC 1-7  */
+	{ 0x90, 0x8c, 0x8f },	/*  DLC 12-15  */
+	{ 0xa5, 0xa2, 0xa4 }	/*  LIU 2-4  */
+};
+
+static int isdn_reg_len(int cmd)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(isdn_regs) / sizeof(isdn_regs[0]); i++)
+		if (isdn_regs[i].cmd == cmd)
+			return isdn_regs[i].len;
+	return 16;
+}
+
+/*
+ *  The byte that DR reaches as byte idx after CR = cmd, and the number of
+ *  bytes of the command. After the last byte, DR goes on with the first
+ *  again: the console's register test writes a one-byte register through
+ *  DR and reads it back without loading CR again.
+ */
+static uint8_t *isdn_byte(struct dec3000_data *d, int cmd, int idx,
+	int *total)
+{
+	size_t g;
+	int c;
+
+	for (g = 0; g < sizeof(isdn_groups) / sizeof(isdn_groups[0]); g++)
+		if (isdn_groups[g].cmd == cmd)
+			break;
+
+	if (g == sizeof(isdn_groups) / sizeof(isdn_groups[0])) {
+		*total = isdn_reg_len(cmd);
+		return &d->isdn_ind[cmd][idx % *total];
+	}
+
+	*total = 0;
+	for (c = isdn_groups[g].first; c <= isdn_groups[g].last; c++)
+		*total += isdn_reg_len(c);
+	idx %= *total;
+	for (c = isdn_groups[g].first; idx >= isdn_reg_len(c); c++)
+		idx -= isdn_reg_len(c);
+	return &d->isdn_ind[c][idx];
+}
+
+
+/*
  *  The AMD 79C30A's registers, so that they can be written and read back:
  *  direct registers 0..7 at 4-byte steps; CR (0) selects an indirect
  *  register, whose bytes are then read and written through DR (1). The
@@ -511,8 +590,8 @@ static void ioctl_regs_access(struct dec3000_data *d, uint32_t off,
 static void isdn_access(struct dec3000_data *d, uint32_t off, uint32_t *val,
 	int writeflag)
 {
-	int reg = (off >> 2) & 7;
-	uint8_t b = 0;
+	int reg = (off >> 2) & 7, total;
+	uint8_t b = 0, *p;
 
 	if (writeflag)
 		b = (*val & 0xff00)? (*val >> 8) : *val;
@@ -526,11 +605,12 @@ static void isdn_access(struct dec3000_data *d, uint32_t off, uint32_t *val,
 			b = 0;
 		break;
 	case 1:	/*  DR  */
+		p = isdn_byte(d, d->isdn_cr, d->isdn_idx, &total);
 		if (writeflag)
-			d->isdn_ind[d->isdn_cr][d->isdn_idx] = b;
+			*p = b;
 		else
-			b = d->isdn_ind[d->isdn_cr][d->isdn_idx];
-		d->isdn_idx = (d->isdn_idx + 1) & 15;
+			b = *p;
+		d->isdn_idx = (d->isdn_idx + 1) % total;
 		break;
 	default:
 		/*  Status and buffer registers: nothing pending.  */
