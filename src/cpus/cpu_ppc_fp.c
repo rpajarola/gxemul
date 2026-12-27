@@ -386,6 +386,30 @@ static struct ppc_fp fp_multiply(struct ppc_fp a, struct ppc_fp b)
 }
 
 
+/*  Divides two finite numbers.  */
+static struct ppc_fp fp_divide(struct ppc_fp a, struct ppc_fp b)
+{
+	/*  Only the highest 53 bits of the operands are used, so rem, which is
+	    less than 2 * div, doesn't overflow:  */
+	uint64_t rem = a.hi >> 11, div = b.hi >> 11;
+	int i;
+
+	for (i = 0, a.hi = 0; i < 64; i++) {
+		a.hi <<= 1;
+		if (rem >= div) {
+			rem -= div;
+			a.hi |= 1;
+		}
+		rem <<= 1;
+	}
+	a.lo = rem != 0;
+	a.exp -= b.exp;
+	a.negative ^= b.negative;
+	fp_normalize(&a);
+	return a;
+}
+
+
 /*  Adds two numbers, at least one of which isn't infinite.  */
 static struct ppc_fp fp_add(struct cpu *cpu, struct ppc_fp a, struct ppc_fp b)
 {
@@ -552,8 +576,7 @@ static int ppc_fp_divide(struct cpu *cpu, uint64_t *frt, uint64_t a,
 	uint64_t b, int single)
 {
 	struct ppc_fp x = fp_unpack(a), y = fp_unpack(b);
-	int i, negative = x.negative ^ y.negative;
-	uint64_t rem, div;
+	int negative = x.negative ^ y.negative;
 
 	if (x.type == PFP_NAN || y.type == PFP_NAN)
 		fp_finish_nan(cpu, frt, a, b, 0, 0);
@@ -568,24 +591,91 @@ static int ppc_fp_divide(struct cpu *cpu, uint64_t *frt, uint64_t a,
 		    PPC_FPSCR_ZX);
 	else if (x.type == PFP_ZERO || y.type == PFP_INFINITE)
 		fp_finish_special(cpu, frt, PFP_ZERO, negative, 0);
+	else
+		fp_finish_round(cpu, frt, fp_divide(x, y), single);
+	return ppc_fp_exception_enabled(cpu);
+}
+
+
+/*
+ *  Finishes fres or frsqrte, whose result is an estimate: it can overflow or
+ *  underflow, but XX isn't affected. FR and FI are undefined; they are cleared
+ *  here. (Chapter 8, fres and frsqrte.)
+ */
+static void fp_finish_estimate(struct cpu *cpu, uint64_t *frt, struct ppc_fp x)
+{
+	uint32_t old = cpu->cd.ppc.fpscr, f;
+
+	fp_finish_round(cpu, frt, x, 1);
+
+	f = cpu->cd.ppc.fpscr & ~(PPC_FPSCR_XX | PPC_FPSCR_FR | PPC_FPSCR_FI);
+	f |= old & PPC_FPSCR_XX;
+	if (!(old & PPC_FPSCR_FX) && !(f & ~old & PPC_FPSCR_EXCEPTIONS))
+		f &= ~PPC_FPSCR_FX;
+	cpu->cd.ppc.fpscr = f;
+	ppc_fpscr_summary(cpu);
+}
+
+
+/*
+ *  fres: An estimate of 1 / b, in single precision.
+ *
+ *  XXX guess: the real CPUs return less precise values, which differ between
+ *  them, and which the manuals don't describe. The error may be up to 1/256;
+ *  here, the result is as exact as possible.
+ */
+static int ppc_fp_reciprocal(struct cpu *cpu, uint64_t *frt, uint64_t b)
+{
+	struct ppc_fp x = fp_unpack(b), one = fp_unpack(0x3ff0000000000000ULL);
+
+	if (x.type == PFP_NAN)
+		fp_finish_nan(cpu, frt, b, 0, 0, 0);
+	else if (x.type == PFP_INFINITE)
+		fp_finish_special(cpu, frt, PFP_ZERO, x.negative, 0);
+	else if (x.type == PFP_ZERO)
+		fp_finish_special(cpu, frt, PFP_INFINITE, x.negative,
+		    PPC_FPSCR_ZX);
+	else
+		fp_finish_estimate(cpu, frt, fp_divide(one, x));
+	return ppc_fp_exception_enabled(cpu);
+}
+
+
+/*
+ *  frsqrte: An estimate of 1 / sqrt(b). The result has the double precision
+ *  format, but its value is one in single precision.
+ *
+ *  XXX guess: as for fres. The error may be up to 1/32; it is less than 1/16384
+ *  here.
+ */
+static int ppc_fp_reciprocal_sqrt(struct cpu *cpu, uint64_t *frt, uint64_t b)
+{
+	struct ppc_fp x = fp_unpack(b);
+	uint64_t m, q = 0;
+	int i, odd = x.exp & 1;
+
+	if (x.type == PFP_NAN)
+		fp_finish_nan(cpu, frt, b, 0, 0, 0);
+	else if (x.type == PFP_ZERO)
+		fp_finish_special(cpu, frt, PFP_INFINITE, x.negative,
+		    PPC_FPSCR_ZX);
+	else if (x.negative)
+		fp_finish_nan(cpu, frt, 0, 0, 0, PPC_FPSCR_VXSQRT);
+	else if (x.type == PFP_INFINITE)
+		fp_finish_special(cpu, frt, PFP_ZERO, 0, 0);
 	else {
-		/*  Only the highest 53 bits of the operands are used, so rem,
-		    which is less than 2 * div, doesn't overflow:  */
-		rem = x.hi >> 11;
-		div = y.hi >> 11;
-		for (i = 0, x.hi = 0; i < 64; i++) {
-			x.hi <<= 1;
-			if (rem >= div) {
-				rem -= div;
-				x.hi |= 1;
-			}
-			rem <<= 1;
-		}
-		x.lo = rem != 0;
-		x.exp -= y.exp;
-		x.negative = negative;
+		/*  b is m / 2^29 * 2^(x.exp - odd), where m / 2^29 is at least 1
+		    and less than 4. The highest q for which q / 2^16 isn't more
+		    than 1 / sqrt(m / 2^29):  */
+		m = x.hi >> (34 - odd);
+		for (i = 16; i >= 0; i--)
+			if ((q | 1U << i) * (q | 1U << i) * m <= 1ULL << 61)
+				q |= 1U << i;
+
+		x.hi = q;
+		x.exp = 63 - 16 - (x.exp - odd) / 2;
 		fp_normalize(&x);
-		fp_finish_round(cpu, frt, x, single);
+		fp_finish_estimate(cpu, frt, x);
 	}
 	return ppc_fp_exception_enabled(cpu);
 }

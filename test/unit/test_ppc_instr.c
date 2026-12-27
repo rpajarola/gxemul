@@ -914,6 +914,157 @@ static void test_fp_moves(void)
 }
 
 
+/*  fsel f4,f1,f3,f2: f3 if f1 >= 0, or else f2. It doesn't change the FPSCR.  */
+static void test_fsel(void)
+{
+	static const struct {
+		uint64_t	a;
+		int		selects_c;
+	} tests[] = {
+		{ 0, 1 }, { MINUS_0, 1 }, { ONE, 1 }, { INF, 1 }, { 1, 1 },
+		{ ONE | MINUS_0, 0 }, { MINUS_INF, 0 }, { MINUS_0 | 1, 0 },
+		{ QNAN, 0 }, { QNAN2, 0 }, { SNAN, 0 }, { SNAN2, 0 },
+	};
+	size_t i;
+
+	for (i = 0; i < 2 * sizeof(tests) / sizeof(tests[0]); i++) {
+		int rc = i & 1, failed = unit_n_failed;
+
+		put(CODE, 0xfc8110ee | rc);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.fpr[1] = tests[i / 2].a;
+		cpu->cd.ppc.fpr[2] = SNAN;
+		cpu->cd.ppc.fpr[3] = SNAN2;
+		cpu->cd.ppc.fpr[4] = OLD_RD;
+		cpu->cd.ppc.fpscr = 0x90064080;
+		cpu->cd.ppc.cr = OLD_CR;
+		run(CODE, PPC_MSR_FP);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.fpr[4], tests[i / 2].selects_c ? SNAN2 :
+		    SNAN);
+		CHECK_EQ(cpu->cd.ppc.fpscr, 0x90064080);
+		CHECK_EQ(cpu->cd.ppc.cr, cr1(0x90064080, rc));
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: fsel 0x%" PRIx64 "\n", cpu->name,
+			    tests[i / 2].a);
+	}
+}
+
+
+/*
+ *  fres and frsqrte: the special cases (chapter 8), and those where the estimate
+ *  overflows or underflows. FR and FI are undefined, and XX isn't changed.
+ */
+#define	FRES		0xec801030
+#define	FRSQRTE		0xfc801034
+#define	ZX		0x04000000
+#define	VXSQRT		0x00000200
+static const struct {
+	uint32_t	iword;
+	uint64_t	b;
+	uint32_t	old_fpscr;
+	uint64_t	result;
+	uint32_t	fpscr;
+} estimate_tests[] = {
+	{ FRES, INF, 0, 0, 0x2000 },
+	{ FRES, MINUS_INF, 0, MINUS_0, 0x12000 },
+	{ FRES, 0, 0, INF, FX | ZX | 0x5000 },
+	{ FRES, MINUS_0, 0, MINUS_INF, FX | ZX | 0x9000 },
+	{ FRES, 0, 0x4010, OLD_RD, FX | FEX | ZX | 0x4010 },
+	{ FRES, QNAN2, 0, QNAN2, 0x11000 },
+	{ FRES, SNAN, 0, QNAN | 1, FX | VX | VXSNAN | 0x11000 },
+	{ FRES, SNAN, 0x4080, OLD_RD, FX | FEX | VX | VXSNAN | 0x4080 },
+	{ FRES, ONE, 0x8, ONE, 0x4008 },
+	{ FRES, TWO | MINUS_0, 0x02000000, 0xbfe0000000000000ULL, 0x02008000 },
+	{ FRES, 0x37e0000000000000ULL, 0, INF, FX | OX | 0x5000 },
+	{ FRES, 0x37e0000000000000ULL, 0x40, 0x3c00000000000000ULL,
+	    FX | FEX | OX | 0x4040 },
+	{ FRES, 0x4800000000000000ULL, 0, 0x37e0000000000000ULL, 0x14000 },
+	{ FRSQRTE, INF, 0, 0, 0x2000 },
+	{ FRSQRTE, MINUS_INF, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FRSQRTE, ONE | MINUS_0, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FRSQRTE, ONE | MINUS_0, 0x4080, OLD_RD,
+	    FX | FEX | VX | VXSQRT | 0x4080 },
+	{ FRSQRTE, 0, 0, INF, FX | ZX | 0x5000 },
+	{ FRSQRTE, MINUS_0, 0, MINUS_INF, FX | ZX | 0x9000 },
+	{ FRSQRTE, 0, 0x4010, OLD_RD, FX | FEX | ZX | 0x4010 },
+	{ FRSQRTE, QNAN2, 0, QNAN2, 0x11000 },
+	{ FRSQRTE, SNAN2, 0, QNAN2, FX | VX | VXSNAN | 0x11000 },
+	{ FRSQRTE, SNAN2, 0x4080, OLD_RD, FX | FEX | VX | VXSNAN | 0x4080 },
+	{ FRSQRTE, 0x4010000000000000ULL, 0x8, 0x3fe0000000000000ULL, 0x4008 },
+};
+
+
+static double to_double(uint64_t x)
+{
+	double d;
+
+	memcpy(&d, &x, sizeof(d));
+	return d;
+}
+
+
+static void test_estimate(void)
+{
+	const uint32_t undefined = 0x60000;	/*  FR, FI  */
+	size_t i;
+
+	for (i = 0; i < 2 * sizeof(estimate_tests) / sizeof(estimate_tests[0]);
+	    i++) {
+		int t = i / 2, rc = i & 1, failed = unit_n_failed;
+
+		put(CODE, estimate_tests[t].iword | rc);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.fpr[2] = estimate_tests[t].b;
+		cpu->cd.ppc.fpr[4] = OLD_RD;
+		cpu->cd.ppc.fpscr = estimate_tests[t].old_fpscr;
+		cpu->cd.ppc.cr = OLD_CR;
+		run(CODE, PPC_MSR_FP);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.fpr[4], estimate_tests[t].result);
+		CHECK_EQ(cpu->cd.ppc.fpscr & ~undefined,
+		    estimate_tests[t].fpscr);
+		CHECK_EQ(cpu->cd.ppc.cr, cr1(estimate_tests[t].fpscr, rc));
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: 0x%08x, 0x%" PRIx64 "\n", cpu->name,
+			    (int) estimate_tests[t].iword | rc,
+			    estimate_tests[t].b);
+	}
+
+	/*  The precision: 1/256 for fres, and 1/32 for frsqrte, in all rounding
+	    modes. No exception is set, not even inexact.  */
+	for (i = 0; i < 2000; i++) {
+		int failed = unit_n_failed, sqrt = i & 1;
+		uint64_t b = 0x3810000000000000ULL + i * 0x000fedcba9876543ULL /
+		    8;
+		double x = to_double(b), y, error;
+
+		put(CODE, sqrt ? FRSQRTE : FRES);
+		cpu->cd.ppc.fpr[2] = b;
+		cpu->cd.ppc.fpscr = i >> 1 & 3;
+		run(CODE, PPC_MSR_FP);
+		y = to_double(cpu->cd.ppc.fpr[4]);
+
+		/*  A relative error e of 1 / sqrt(x) is one of 2e of 1 / x.  */
+		error = (sqrt ? y * y : y) * x - 1;
+		CHECK(error < 1.0 / 256 && error > -1.0 / 256);
+		CHECK(y > 0);
+		CHECK_EQ(cpu->cd.ppc.fpscr & ~undefined, 0x4000 | (i >> 1 & 3));
+
+		/*  Single precision:  */
+		CHECK_EQ(cpu->cd.ppc.fpr[4] & 0x1fffffff, 0);
+
+		if (unit_n_failed != failed) {
+			printf("    ^ %s: %s 0x%" PRIx64 "\n", cpu->name,
+			    sqrt ? "frsqrte" : "fres", b);
+			break;
+		}
+	}
+}
+
+
 /*  VX and FEX, which depend on the other bits. (Table 2-4.)  */
 static uint32_t fpscr_summary(uint32_t f)
 {
@@ -2479,6 +2630,10 @@ int main(void)
 		test_arithmetic();
 		test_fp_moves();
 		test_fpscr_moves();
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_601)) {
+			test_fsel();
+			test_estimate();
+		}
 		test_single_loadstore();
 		test_fp_update();
 		test_condition_register();

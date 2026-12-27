@@ -1233,6 +1233,53 @@ FPDOT(fnmsubs)
 
 
 /*
+ *  fsel:  Floating-point Select. The FPSCR isn't changed.
+ *
+ *  arg[0] = ptr to frt
+ *  arg[1] = ptr to fra
+ *  arg[2] = copy of the instruction word
+ */
+X(fsel)
+{
+	uint32_t iw = ic->arg[2];
+	int b = (iw >> 11) & 31, c = (iw >> 6) & 31;
+	uint64_t a;
+
+	CHECK_FOR_FPU_EXCEPTION;
+
+	/*  -0 counts as 0, and a NaN isn't >= 0:  */
+	a = *(uint64_t *)ic->arg[1];
+	if (a <= 0x7ff0000000000000ULL || a == 0x8000000000000000ULL)
+		b = c;
+	*(uint64_t *)ic->arg[0] = cpu->cd.ppc.fpr[b];
+}
+FPDOT(fsel)
+
+
+/*
+ *  fres:     Floating-point Reciprocal Estimate Single
+ *  frsqrte:  Floating-point Reciprocal Square Root Estimate
+ *
+ *  arg[0] = ptr to frb
+ *  arg[1] = ptr to frt
+ */
+X(fres)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_reciprocal(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0]));
+}
+FPDOT(fres)
+X(frsqrte)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_reciprocal_sqrt(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0]));
+}
+FPDOT(frsqrte)
+
+
+/*
  *  fadd[s], fsub[s], fdiv[s]:  Various Floating-point operations
  *
  *  arg[0] = ptr to fra
@@ -2807,7 +2854,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 	struct ppc_cpu_type_def *type = &cpu->cd.ppc.cpu_type;
 	int is_601 = type->flags & PPC_601;
 	int is_405 = type->flags & PPC_NOFP;
-	int has_fp = !(type->flags & PPC_NOFP);
 	int is_64bit = type->bits == 64;
 	int xo = (iword >> 1) & 1023;
 
@@ -2885,8 +2931,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		switch (xo & 31) {
 		case 22:	/*  fsqrts  */
 			return is_64bit;
-		case 24:	/*  fres  */
-			return has_fp && !is_601;
 		}
 		return 0;
 
@@ -2894,9 +2938,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		switch (xo & 31) {
 		case 22:	/*  fsqrt  */
 			return is_64bit;
-		case 23:	/*  fsel  */
-		case 26:	/*  frsqrte  */
-			return has_fp && !is_601;
 		}
 		switch (xo) {
 		case 814:	/*  fctid  */
@@ -4164,6 +4205,13 @@ X(to_be_translated)
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rs]); /* frc */
 			break;
+		case PPC_59_FRES:
+			if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+				goto unknown;
+			ic->f = FP_INSTR(fres);
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
+			break;
 		case PPC_59_FMSUBS:
 		case PPC_59_FMADDS:
 		case PPC_59_FNMSUBS:
@@ -4217,6 +4265,21 @@ X(to_be_translated)
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rs]); /* frc */
+			break;
+		case PPC_63_FRSQRTE:
+			if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+				goto unknown;
+			ic->f = FP_INSTR(frsqrte);
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
+			break;
+		case PPC_63_FSEL:
+			if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+				goto unknown;
+			ic->f = FP_INSTR(fsel);
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
+			ic->arg[2] = iword;
 			break;
 		case PPC_63_FMSUB:
 		case PPC_63_FMADD:

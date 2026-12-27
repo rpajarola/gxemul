@@ -211,6 +211,7 @@ struct ppc_cpu {
 #define	PPC_FPSCR_VXZDZ	(1 << 21)	/*  Invalid op.: 0 / 0  */
 #define	PPC_FPSCR_VXIMZ	(1 << 20)	/*  Invalid op.: inf * 0  */
 #define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
+#define	PPC_FPSCR_VXSQRT (1 << 9)	/*  Invalid op.: square root  */
 #define	PPC_FPSCR_VXCVI	(1 << 8)	/*  Invalid op.: integer convert  */
 #define	PPC_FPSCR_VXALL	0x01f80700	/*  All the invalid op. bits  */
 #define	PPC_FPSCR_EXCEPTIONS	0x1ff80700	/*  VXALL, OX, UX, ZX, XX  */

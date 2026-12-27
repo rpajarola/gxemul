@@ -239,6 +239,7 @@
 #define	  PPC_59_FDIVS		  18
 #define	  PPC_59_FSUBS		  20
 #define	  PPC_59_FADDS		  21
+#define	  PPC_59_FRES		  24
 #define	  PPC_59_FMULS		  25
 #define	  PPC_59_FMSUBS		  28
 #define	  PPC_59_FMADDS		  29
@@ -254,7 +255,9 @@
 #define	  PPC_63_FDIV		  18
 #define	  PPC_63_FSUB		  20
 #define	  PPC_63_FADD		  21
+#define	  PPC_63_FSEL		  23
 #define	  PPC_63_FMUL		  25
+#define	  PPC_63_FRSQRTE	  26
 #define	  PPC_63_FMSUB		  28
 #define	  PPC_63_FMADD		  29
 #define	  PPC_63_FNMSUB		  30

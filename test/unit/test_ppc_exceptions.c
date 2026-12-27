@@ -1414,6 +1414,8 @@ static void test_cpu(const char *cpu_name)
 	if (is_601 || is_405) {
 		test_places("stfiwx", 0x7c0007ae, SRR1_ILLEGAL);
 		test_places("fsel", 0xfc00002e, SRR1_ILLEGAL);
+		test_places("fres", 0xec000030, SRR1_ILLEGAL);
+		test_places("frsqrte.", 0xfc000035, SRR1_ILLEGAL);
 	}
 
 	/*  The highest bit is set, which the disassembler must handle:  */
