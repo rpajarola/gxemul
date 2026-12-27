@@ -2111,7 +2111,7 @@ X(to_be_translated)
 	uint32_t addr, low_pc, iword;
 	unsigned char *page;
 	unsigned char ib[4];
-	uint32_t op26, op10, d, s1, s2, cr6, imm16;
+	uint32_t op26, op10, op8, d, s1, s2, cr6, imm16;
 	int32_t d16, d26; //, simm16;
 	int offset, shift;
 	int in_crosspage_delayslot = 0;
@@ -2557,6 +2557,15 @@ X(to_be_translated)
 		break;
 
 	case 0x3d:
+		op8 = (iword >> 8) & 0xff;
+
+		/*  The MC88100 doesn't decode bits 9 and 8 of divu, mul, div,
+		    and cmp (0x68, 0x6c, 0x78, and 0x7c). (User's Manual, 2nd
+		    ed., table 3-9.) On the MC88110, some of those are other
+		    instructions.  */
+		if (cpu->cd.m88k.cpu_type.type == 88100 && (op8 & 0xe8) == 0x68)
+			op8 &= 0xfc;
+
 		if ((iword & 0xf000) <= 0x3fff ) {
 			/*  Load, Store, xmem, and lda:  */
 			int op = 0, opsize, user = 0, wt = 0;
@@ -2661,7 +2670,7 @@ X(to_be_translated)
 				ic->f = instr(xmem_slow);
 				ic->arg[0] = iword;
 			}
-		} else switch ((iword >> 8) & 0xff) {
+		} else switch (op8) {
 		case 0x40:	/*  and    */
 		case 0x44:	/*  and.c  */
 		case 0x50:	/*  xor    */
@@ -2698,7 +2707,7 @@ X(to_be_translated)
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
 
-			switch ((iword >> 8) & 0xff) {
+			switch (op8) {
 			case 0x40: ic->f = instr(and);   break;
 			case 0x44: ic->f = instr(and_c); break;
 			case 0x50: ic->f = instr(xor);   break;
@@ -2749,7 +2758,7 @@ X(to_be_translated)
 			 *  register.
 			 */
 			if (d == M88K_ZERO_REG) {
-				int opc = (iword >> 8) & 0xff;
+				int opc = op8;
 				if (opc != 0x61 /* addu.co */ && opc != 0x63 /* addu.cio */ &&
 				    opc != 0x65 /* subu.co */ && opc != 0x67 /* subu.cio */ &&
 				    opc != 0x71 /*  add.co */ && opc != 0x73 /*  add.cio */ &&
@@ -2771,21 +2780,7 @@ X(to_be_translated)
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
 
-			/*  The MC88100 doesn't decode bits 9 and 8 of divu and
-			    mul, so there, these are just divu and mul. (MC88100
-			    User's Manual, 2nd ed., table 3-9.)  */
-			if (cpu->cd.m88k.cpu_type.type == 88100) {
-				if (((iword >> 8) & 0xff) == 0x69)
-					ic->f = instr(divu);
-				else
-					ic->f = instr(mul);
-				if (d == M88K_ZERO_REG)
-					ic->arg[0] = (size_t)
-					    &cpu->cd.m88k.zero_scratch;
-				break;
-			}
-
-			switch ((iword >> 8) & 0xff) {
+			switch (op8) {
 			case 0x69: ic->f = instr(divu_d); break;
 			case 0x6d: ic->f = instr(mulu_d); break;
 			case 0x6e: ic->f = instr(muls); break;

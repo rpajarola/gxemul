@@ -38,6 +38,7 @@
 #define	MULU_D		0x6d00
 #define	MULS		0x6e00
 #define	DIV		0x7800
+#define	CMP		0x7c00
 
 /*  With b as a 16-bit immediate operand instead of register s2:  */
 #define	IMM(op)		((op) << 16)
@@ -178,6 +179,13 @@ static const struct test tests_88110[] = {
 	{ "div SFD1", 6, 2, DIV, 4, { -7u }, 2, PSR | SFD1, 0, 1, { -3u } },
 	{ "div imm SFD1", 6, 2, DIV_IMM, 0, { -7u }, 2, PSR | SFD1, 0,
 	    1, { -3u } },
+
+	/*  Unlike on the MC88100, these bits are decoded (10-14 to 10-16,
+	    10-58, 10-59):  */
+	{ "divu 0x6a", 6, 2, 0x6a00, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "mul 0x6f", 6, 2, 0x6f00, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "div 0x79", 6, 2, 0x7900, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
+	{ "cmp 0x7d", 6, 2, 0x7d00, 4, { 7 }, 2, PSR, UNIMPL, 0, { 0 } },
 };
 
 static const struct test tests_88100[] = {
@@ -202,6 +210,24 @@ static const struct test tests_88100[] = {
 	{ "divu.d by 0", 6, 2, DIVU_D, 4, { 7, 1 }, 0, PSR, DIVIDE, 0, { 0 } },
 	{ "divu.d SFD1", 6, 2, DIVU_D, 4, { 7, 1 }, 2, PSR | SFD1, SFU1,
 	    0, { 0 } },
+
+	/*  The same for the others:  */
+	{ "divu 0x6a", 6, 2, 0x6a00, 4, { -1u }, 2, PSR, 0,
+	    1, { 0x7fffffff } },
+	{ "divu 0x6b", 7, 2, 0x6b00, 4, { -1u }, 2, PSR, 0,
+	    1, { 0x7fffffff } },
+	{ "divu 0x6b by 0", 6, 2, 0x6b00, 4, { 7 }, 0, PSR, DIVIDE, 0, { 0 } },
+	{ "mul 0x6f", 6, 2, 0x6f00, 4, { 3 }, 4, PSR, 0, 1, { 12 } },
+	{ "div 0x79", 6, 2, 0x7900, 4, { 7 }, 2, PSR, 0, 1, { 3 } },
+	{ "div 0x7a", 6, 2, 0x7a00, 4, { 7 }, 2, PSR, 0, 1, { 3 } },
+	{ "div 0x7b", 6, 2, 0x7b00, 4, { 7 }, 2, PSR, 0, 1, { 3 } },
+	{ "div 0x7b r0 by 0", 0, 2, 0x7b00, 4, { 7 }, 0, PSR, DIVIDE,
+	    0, { 0 } },
+	{ "cmp", 6, 2, CMP, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7d", 6, 2, 0x7d00, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7e", 6, 2, 0x7e00, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7f", 6, 2, 0x7f00, 4, { 7 }, 2, PSR, 0, 1, { 0x998 } },
+	{ "cmp 0x7f r0", 0, 2, 0x7f00, 4, { 7 }, 2, PSR, 0, 0, { 0 } },
 
 	/*  A negative operand of div causes an integer divide exception, so
 	    there is no overflow (MC88100 manual, 6.8.3 and page 3-42). The
