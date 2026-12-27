@@ -283,6 +283,83 @@ static void test_condition_register(void)
 }
 
 
+/*  The integer compare instructions, with each field of the CR:  */
+static void test_compare(void)
+{
+	static const struct {
+		uint64_t	a;
+		uint64_t	b;
+		int		word, word_unsigned;	/*  results  */
+		int		doubleword, doubleword_unsigned;
+	} values[] = {
+		{ 1, 2,			CR_LT, CR_LT, CR_LT, CR_LT },
+		{ 7, 7,			CR_EQ, CR_EQ, CR_EQ, CR_EQ },
+		{ 0xffffffffffffffffULL, 1, CR_LT, CR_GT, CR_LT, CR_GT },
+		{ 0x80000000, 3,	CR_LT, CR_GT, CR_GT, CR_GT },
+		{ 0x100000000ULL, 1,	CR_LT, CR_LT, CR_GT, CR_GT },
+		{ 0x8000000000000005ULL, 5, CR_EQ, CR_EQ, CR_LT, CR_GT },
+	};
+	size_t i;
+	int crf, so, logical, imm, l;
+
+	for (i = 0; i < sizeof(values) / sizeof(values[0]) * 128; i++) {
+		size_t v = i / 128;
+		int failed = unit_n_failed, shift, c;
+		uint32_t iword;
+
+		crf = i & 7;
+		so = i >> 3 & 1;
+		logical = i >> 4 & 1;
+		imm = i >> 5 & 1;
+		l = i >> 6 & 1;
+		if (l && cpu->is_32bit)
+			continue;
+
+		shift = 28 - 4 * crf;
+		c = l ? (logical ? values[v].doubleword_unsigned :
+		    values[v].doubleword) : (logical ?
+		    values[v].word_unsigned : values[v].word);
+		if (imm)
+			iword = ((logical ? 10U : 11U) << 26) | values[v].b;
+		else
+			iword = (31U << 26) | (RB << 11) | (logical << 6);
+
+		put(CODE, iword | (crf << 23) | (l << 21) | (RA << 16));
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.gpr[RA] = values[v].a;
+		cpu->cd.ppc.gpr[RB] = values[v].b;
+		cpu->cd.ppc.cr = 0x369cf05a;
+		cpu->cd.ppc.spr[SPR_XER] = so ? XER_SO : 0;
+		run(CODE, PPC_MSR_SF);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.cr, (0x369cf05a & ~(0xfU << shift)) |
+		    ((uint32_t)(c | so) << shift));
+
+		if (unit_n_failed != failed) {
+			printf("    ^ %s: cmp%s%s%s cr%i, 0x%" PRIx64 ", 0x%"
+			    PRIx64 "\n", cpu->name, logical ? "l" : "",
+			    l ? "d" : "w", imm ? "i" : "", crf, values[v].a,
+			    values[v].b);
+			return;
+		}
+	}
+
+	/*  mcrf, from each field to each field:  */
+	for (i = 0; i < 64; i++) {
+		int bf = 28 - 4 * (i >> 3), bfa = 28 - 4 * (i & 7);
+		uint32_t cr = 0x9b3c5f8e;
+
+		put(CODE, (19U << 26) | (i >> 3 << 23) | ((i & 7) << 18));
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.cr = cr;
+		run(CODE, 0);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.cr, (cr & ~(0xfU << bf)) |
+		    ((cr >> bfa & 15) << bf));
+	}
+}
+
+
 /*  Shift instructions:  */
 #define	SLW		24
 #define	SRW		536
@@ -834,6 +911,74 @@ static void test_all_loadstore(void)
 }
 
 
+/*
+ *  lmw and lswi: the high half of a 64-bit register is cleared, and so are the
+ *  low bytes of the last register which lswi doesn't fill.
+ */
+static void test_load_multiple(void)
+{
+	static const uint32_t words[] = { 0x89abcdef, 0x01234567, 0xfedcba98,
+	    0x70605040 };
+	int i, n, failed = unit_n_failed;
+
+	for (i = 0; i < 4; i++)
+		put(DATA + 4 * i, words[i]);
+
+	/*  lmw r28,4(r4)  */
+	for (i = 0; i < 32; i++)
+		cpu->cd.ppc.gpr[i] = OLD_RD;
+	run_integer((46U << 26) | (28 << 21) | (RA << 16) | 4, DATA - 4, 0, 0,
+	    PPC_MSR_SF);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.gpr[27], OLD_RD);
+	for (i = 0; i < 4; i++)
+		CHECK_EQ(cpu->cd.ppc.gpr[28 + i], words[i]);
+
+	/*  lswi r30,r4,n: the registers wrap around, to r0 and r1  */
+	for (n = 1; n <= 16; n++) {
+		for (i = 0; i < 32; i++)
+			cpu->cd.ppc.gpr[i] = OLD_RD;
+		run_integer(0x7c0004aa | (30 << 21) | (RA << 16) | (n << 11),
+		    DATA, 0, 0, PPC_MSR_SF);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		for (i = 0; i < 4; i++) {
+			int left = n - 4 * i;	/*  bytes for this register  */
+
+			CHECK_EQ(cpu->cd.ppc.gpr[(30 + i) & 31],
+			    left <= 0 ? OLD_RD : left >= 4 ? words[i] :
+			    words[i] & ~(0xffffffffU >> (8 * left)));
+		}
+		CHECK_EQ(cpu->cd.ppc.gpr[2], OLD_RD);
+		CHECK_EQ(cpu->cd.ppc.gpr[29], OLD_RD);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: lmw or lswi\n", cpu->name);
+}
+
+
+/*  mtsrin and mfsrin (only implemented for 32-bit CPUs):  */
+static void test_segment_register(void)
+{
+	int i;
+
+	for (i = 0; i < 16; i++) {
+		uint32_t b = 0x01234567 | ((uint32_t) i << 28);
+
+		cpu->cd.ppc.sr[i] = 0;
+		put(CODE, 0x7c0001e4 | (RA << 21) | (RB << 11));
+		put(CODE + 4, 0x7c000526 | (RD << 21) | (RB << 11));
+		put(CODE + 8, B_SELF);
+		cpu->cd.ppc.gpr[RA] = 0x123450 + i;
+		cpu->cd.ppc.gpr[RB] = b;
+		run(CODE, 0);
+		CHECK_EQ(cpu->pc, CODE + 8);
+		CHECK_EQ(cpu->cd.ppc.sr[i], 0x123450 + i);
+		CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], 0x123450 + i);
+	}
+}
+
+
 /*  Checks that the disassembly of iword contains text:  */
 static void test_disassemble(uint32_t iword, const char *text)
 {
@@ -897,6 +1042,7 @@ int main(void)
 		test_all_mtfsf();
 		test_all_frsp();
 		test_condition_register();
+		test_compare();
 		test_all_shifts();
 		test_rotate_word();
 		if (!cpu->is_32bit)
@@ -906,6 +1052,9 @@ int main(void)
 		test_divide_word();
 		test_divide_undefined();
 		test_all_loadstore();
+		test_load_multiple();
+		if (cpu->is_32bit)
+			test_segment_register();
 		test_all_disassemble();
 	}
 

@@ -648,6 +648,17 @@ X(cntlzw)
 
 
 /*
+ *  Helper function: sets the four bits of a condition register field.
+ *  bf_shift = 28 - 4*bf.
+ */
+static void instr(set_cr_field)(struct cpu *cpu, int bf_shift, uint32_t c)
+{
+	cpu->cd.ppc.cr &= ~((uint32_t)0xf << bf_shift);
+	cpu->cd.ppc.cr |= c << bf_shift;
+}
+
+
+/*
  *  cmpd:  Compare Doubleword
  *
  *  arg[0] = ptr to ra
@@ -666,8 +677,7 @@ X(cmpd)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 
 
@@ -690,8 +700,7 @@ X(cmpld)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 
 
@@ -714,8 +723,7 @@ X(cmpdi)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 
 
@@ -738,8 +746,7 @@ X(cmpldi)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 
 
@@ -762,8 +769,7 @@ X(cmpw)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 X(cmpw_cr0)
 {
@@ -799,8 +805,7 @@ X(cmplw)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 
 
@@ -823,8 +828,7 @@ X(cmpwi)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 X(cmpwi_cr0)
 {
@@ -860,8 +864,7 @@ X(cmplwi)
 		c = 2;
 	/*  SO bit, copied from XER  */
 	c |= ((cpu->cd.ppc.spr[SPR_XER] >> 31) & 1);
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (c << bf_shift);
+	instr(set_cr_field)(cpu, bf_shift, c);
 }
 
 
@@ -1516,7 +1519,7 @@ X(mtsrin)
 	cpu->cd.ppc.sr[sr_num] = reg(ic->arg[1]);
 
 	if (cpu->cd.ppc.sr[sr_num] != old)
-		cpu->invalidate_translation_caches(cpu, sr_num << 28,
+		cpu->invalidate_translation_caches(cpu, (uint32_t)sr_num << 28,
 		    INVALIDATE_ALL | INVALIDATE_VADDR_UPPER4);
 }
 
@@ -1734,10 +1737,8 @@ DOT1(srawi)
  */
 X(mcrf)
 {
-	int bf_shift = ic->arg[0], bfa_shift = ic->arg[1];
-	uint32_t tmp = (cpu->cd.ppc.cr >> bfa_shift) & 0xf;
-	cpu->cd.ppc.cr &= ~(0xf << bf_shift);
-	cpu->cd.ppc.cr |= (tmp << bf_shift);
+	instr(set_cr_field)(cpu, ic->arg[0],
+	    (cpu->cd.ppc.cr >> ic->arg[1]) & 0xf);
 }
 
 
@@ -2045,10 +2046,10 @@ X(lmw) {
 		}
 
 		if (cpu->byte_order == EMUL_BIG_ENDIAN)
-			cpu->cd.ppc.gpr[rs] = (d[0] << 24) + (d[1] << 16)
+			cpu->cd.ppc.gpr[rs] = ((uint32_t)d[0] << 24) + (d[1] << 16)
 			    + (d[2] << 8) + d[3];
 		else
-			cpu->cd.ppc.gpr[rs] = (d[3] << 24) + (d[2] << 16)
+			cpu->cd.ppc.gpr[rs] = ((uint32_t)d[3] << 24) + (d[2] << 16)
 			    + (d[1] << 8) + d[0];
 
 		rs ++;
@@ -2114,10 +2115,12 @@ X(lswi)
 			return;
 		}
 
-		if (cpu->cd.ppc.mode == MODE_POWER && sub == 0)
+		/*  Each register is cleared first, so the bytes which aren't
+		    filled are zero. (PowerPC Programming Environments Manual,
+		    chapter 8, lswi.)  */
+		if (sub == 0)
 			cpu->cd.ppc.gpr[rt] = 0;
-		cpu->cd.ppc.gpr[rt] &= ~(0xff << (24-8*sub));
-		cpu->cd.ppc.gpr[rt] |= (d << (24-8*sub));
+		cpu->cd.ppc.gpr[rt] |= (uint32_t)d << (24-8*sub);
 		sub ++;
 		if (sub == 4) {
 			rt = (rt + 1) & 31;

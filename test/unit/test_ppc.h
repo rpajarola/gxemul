@@ -32,7 +32,7 @@ static struct emul *emul;
 static struct cpu *cpu;
 
 
-static void put(uint64_t addr, uint32_t iword)
+static inline void put(uint64_t addr, uint32_t iword)
 {
 	unsigned char buf[4];
 
@@ -43,7 +43,7 @@ static void put(uint64_t addr, uint32_t iword)
 
 
 /*  Runs until the program has reached an endless loop.  */
-static void run(uint64_t pc, uint64_t msr)
+static inline void run(uint64_t pc, uint64_t msr)
 {
 	/*  Address translation is turned on or off?  */
 	if ((cpu->cd.ppc.msr ^ msr) & (PPC_MSR_IR | PPC_MSR_DR))
@@ -76,7 +76,7 @@ static void ppc_init(void)
 
 
 /*  Creates a new machine, whose CPU is then used. Returns 0 on failure.  */
-static int ppc_new_cpu(const char *cpu_name)
+static inline int ppc_new_cpu(const char *cpu_name)
 {
 	/*  The loaded file isn't used, but there must be one.  */
 	static char program[] = "0x1000:0:0x1000:test/FileLoader_NonsenseFile";
