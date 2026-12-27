@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.26–X.30 can run at any time
-(X.30 after X.26, which changes the same file).
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.26–X.30 and X.32 can run at any time
+(X.30 after X.26, which changes the same file, and X.32 after X.29).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -859,6 +859,30 @@ the assets.*
 - **May touch:** `src/cpus/cpu_dyntrans.c`, `test/boot.sh`, `test/`.
 - **Done when:** a test for `send` fails before the fix; `make check` passes with the
   normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.32 — 8259 interrupt controller: spurious interrupts, EOI, and priority (after X.29)
+- **Scope:** found while doing X.29, only read in the code, so confirm each one in the
+  Intel 8259A datasheet and with a test first:
+  - `apecs_iack` in `src/devices/dev_apecs.c` (AlphaStation 200) sets the in-service bit
+    for a spurious interrupt of the second PIC, as the Jensen did. Check the other
+    machines that have their own acknowledge code too.
+  - `isa_interrupt_common()` in `src/devices/bus_isa.c`: when the last request of the
+    second PIC goes away, it clears IR2 in the first PIC's `irr` and `line`, but not in
+    `latched`. First find out whether a real 8259 would keep that request.
+  - A non-specific EOI (`src/devices/dev_8259.c`) clears all in-service bits, not only
+    the highest.
+  - The acknowledge code ignores the in-service bits: a second acknowledge before the
+    EOI returns the same vector again, and an interrupt of lower priority isn't held
+    back.
+- **Not in this job:** level triggered mode, rotating priorities, special mask mode.
+- **May touch:** `src/devices/dev_8259.c`, `src/devices/bus_isa.c`, the acknowledge code
+  in `src/devices/dev_apecs.c` and `src/devices/dev_jensen.c`, `test/unit/`,
+  `test/check.sh`. Ask first if it needs a change in other machines' devices, or in
+  `struct pic8259_data`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `test/boot.sh --all` passes, with
+  `jensen-nt-3.1` three times. List the machines that use the shared code and have no
+  boot test.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
