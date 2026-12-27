@@ -331,7 +331,7 @@ static void test_exception_types(void)
 }
 
 
-/*  mtmsr sets MSR[EE], and a pending interrupt is then taken
+/*  wrteei (405) and mtmsr set MSR[EE], and a pending interrupt is then taken
     after the instruction.  */
 static void test_enable_interrupts(const char *name, uint32_t enable,
 	uint32_t disable)
@@ -469,6 +469,8 @@ static void test_cpu_exceptions(const char *cpu_name)
 
 	test_exception_types();
 	test_enable_interrupts("mtmsr", 0x7c800124, 0x7ca00124);
+	if (strcmp(cpu_name, "PPC405GP") == 0)
+		test_enable_interrupts("wrteei", 0x7c008146, 0x7c000146);
 
 	if (cpu->is_32bit) {
 		test_relocation(0);

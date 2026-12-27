@@ -1971,18 +1971,25 @@ X(mtmsr)
  *  wrteei:  Write EE immediate  (on PPC405GP)
  *
  *  arg[0] = either 0 or 0x8000
+ *  arg[1] = page offset of the next instruction
  */
 X(wrteei)
 {
 	/*  TODO: check permission!  */
+	MODE_uint_t old_pc;
 	uint64_t x;
 
 	/*  Synchronize the PC (pointing to _after_ this instruction)  */
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[1];
+	old_pc = cpu->pc;
 
 	reg_access_msr(cpu, &x, 0, 0);
 	x = (x & ~0x8000) | ic->arg[0];
 	reg_access_msr(cpu, &x, 1, 1);
+
+	/*  If there was no exception, go back again, as in mtmsr above:  */
+	if ((MODE_uint_t)cpu->pc == old_pc)
+		cpu->pc -= 4;
 }
 
 
@@ -3791,6 +3798,7 @@ X(to_be_translated)
 
 		case PPC_31_WRTEEI:
 			ic->arg[0] = iword & 0x8000;
+			ic->arg[1] = (addr & 0xfff) + 4;
 			ic->f = instr(wrteei);
 			break;
 
