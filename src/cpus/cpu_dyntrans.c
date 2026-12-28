@@ -186,6 +186,11 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 
 	cpu->wants_to_idle = false;
 
+#ifdef DYNTRANS_MIPS
+	if (cpu->cd.mips.idle_since != 0)
+		mips_idle_end(cpu);
+#endif
+
 	/*
 	 *  Interrupt assertion?  (This is _below_ the initial PC to pointer
 	 *  conversion; if the conversion caused an exception of some kind
@@ -506,6 +511,9 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 					    cpu->cd.mips.irq_compare);
 			}
 		}
+
+		if (cpu->wants_to_idle)
+			mips_idle_begin(cpu);
 	}
 #endif
 #ifdef DYNTRANS_PPC

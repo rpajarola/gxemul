@@ -86,6 +86,43 @@ void bus_pci_decompose_1(uint32_t t, int *bus, int *dev, int *func, int *reg)
 
 
 /*
+ *  pci_common_cfg_reg_write():
+ *
+ *  Writes the registers of the predefined header which work in the same way in
+ *  all devices, for devices that don't handle them. Only the command register,
+ *  the status register, and the interrupt line are writable here (PCI Local
+ *  Bus Specification, revision 2.2, pages 193, 196 and 199); a status bit is
+ *  cleared by writing a one. NetBSD's pci_configure_bus() switches a device off
+ *  before it looks for its base addresses.
+ *
+ *  TODO: Such a device still responds at its fixed address, also when its I/O
+ *  and memory space are disabled.
+ *
+ *  Returns 1 if the register was handled, 0 otherwise.
+ */
+static int pci_common_cfg_reg_write(struct pci_device *pd, int reg,
+	uint32_t value, int len)
+{
+	unsigned char *r = pd->cfg_mem + (reg & (PCI_CFG_MEM_SIZE - 4));
+	int i;
+
+	switch (reg) {
+	case PCI_COMMAND_STATUS_REG:
+		for (i = 0; i < len && i < 2; i++)
+			r[i] = value >> (8 * i);
+		if (len >= 4)
+			r[3] &= ~((value >> 24) & 0xf9);
+		return 1;
+	case PCI_INTERRUPT_REG:
+		r[0] = value;
+		return 1;
+	}
+
+	return 0;
+}
+
+
+/*
  *  bus_pci_data_access():
  *
  *  Reads from or writes to the PCI configuration registers of a device.
@@ -166,6 +203,10 @@ void bus_pci_data_access(struct cpu *cpu, struct pci_data *pci_data,
 
 		if (dev->cfg_reg_write == NULL ||
 		    dev->cfg_reg_write(dev, pci_data->cur_reg, *data) == 0) {
+			if (pci_common_cfg_reg_write(dev, pci_data->cur_reg,
+			    idata, len))
+				return;
+
 			/*  Print a warning for unhandled writes:  */
 			debugmsg(pci_subsys, "pci", VERBOSITY_WARNING,
 			    "write to PCI DATA: data = 0x%08llx"
@@ -175,15 +216,6 @@ void bus_pci_data_access(struct cpu *cpu, struct pci_data *pci_data,
 			    (long long)x, pci_data->cur_bus,
 			    pci_data->cur_device, pci_data->cur_func,
 			    dev->name, pci_data->cur_reg);
-
-			/*  Special warning, to detect if NetBSD's special
-			    detection of PCI devices fails:  */
-			if (pci_data->cur_reg == PCI_COMMAND_STATUS_REG
-			    && !((*data) & PCI_COMMAND_IO_ENABLE)) {
-				fatal_error_cpu(cpu, SUBSYS_DEVICE, "bus_pci", "\n[ NetBSD PCI detection stuff not"
-				    " yet implemented for device '%s' ]",
-				    dev->name);
-			}
 		}
 		return;
 	}
@@ -1407,12 +1439,28 @@ static int avanti_pirq_pin_a(struct pci_device *pd)
 	return pd->device == 12? 1 : pd->device == 13? 2 : 0;
 }
 
-/*  With BARs as the firmware sets them (the AlphaStation 200's DE500-BA):  */
+/*  Maps the CSRs where the BARs and the command register say:  */
+static void dec21143_update_bars(struct pci_device *pd)
+{
+	uint32_t cmd, io, mem;
+	int zero_valid = pd->bar_zero_valid;
+
+	cmd = pci_cfg32(pd, PCI_COMMAND_STATUS_REG);
+	io = pci_cfg32(pd, PCI_MAPREG_START) & ~0x7f;
+	mem = pci_cfg32(pd, PCI_MAPREG_START + 4) & ~0x7f;
+	if (pd->extra != NULL)
+		dev_dec21143_set_bars((struct dec21143_data *) pd->extra,
+		    pd->pcibus->pci_actual_io_offset + io,
+		    (cmd & PCI_COMMAND_IO_ENABLE) && (io != 0 || zero_valid),
+		    pd->pcibus->pci_actual_mem_offset + mem,
+		    (cmd & PCI_COMMAND_MEM_ENABLE) && (mem != 0 || zero_valid));
+}
+
+/*  With BARs as the firmware or the OS sets them (the AlphaStation 200's
+    DE500-BA, and PReP):  */
 static int dec21143_cfg_reg_write(struct pci_device *pd, int reg,
 	uint32_t value)
 {
-	uint32_t cmd, io, mem;
-
 	switch (reg) {
 	case PCI_ID_REG:
 	case PCI_CLASS_REG:
@@ -1439,15 +1487,7 @@ static int dec21143_cfg_reg_write(struct pci_device *pd, int reg,
 
 	PCI_SET_DATA(reg, value);
 
-	cmd = pci_cfg32(pd, PCI_COMMAND_STATUS_REG);
-	io = pci_cfg32(pd, PCI_MAPREG_START) & ~0x7f;
-	mem = pci_cfg32(pd, PCI_MAPREG_START + 4) & ~0x7f;
-	if (pd->extra != NULL)
-		dev_dec21143_set_bars((struct dec21143_data *) pd->extra,
-		    pd->pcibus->pci_actual_io_offset + io,
-		    (cmd & PCI_COMMAND_IO_ENABLE) && io != 0,
-		    pd->pcibus->pci_actual_mem_offset + mem,
-		    (cmd & PCI_COMMAND_MEM_ENABLE) && mem != 0);
+	dec21143_update_bars(pd);
 
 	return 1;
 }
@@ -1488,7 +1528,7 @@ PCIINIT(dec21040)
 PCIINIT(dec21143)
 {
 	uint64_t port, memaddr;
-	int pci_int_line = 0x101, irq = 0, isa = 0;
+	int pci_int_line = 0x101, irq = 0, ofs;
 	char irqstr[1000];
 	char tmpstr[2000];
 
@@ -1521,6 +1561,27 @@ PCIINIT(dec21143)
 		return;
 	}
 
+	if (machine->machine_type == MACHINE_PREP) {
+		/*  NetBSD/prep sets the base addresses itself, the memory one
+		    to 0:  */
+		pd->bar_zero_valid = 1;
+		allocate_device_space(pd, 0x100, 0x100, &port, &memaddr);
+		PCI_SET_DATA_SIZE(PCI_MAPREG_START, 0xffffff81);
+		PCI_SET_DATA_SIZE(PCI_MAPREG_START + 4, 0xffffff80);
+		for (ofs = PCI_MAPREG_START + 8; ofs < PCI_MAPREG_END; ofs += 4)
+			PCI_SET_DATA_SIZE(ofs, 0);
+		/*  IRQ 15 for PCI device 13, as in NetBSD 2.1's
+		    pci_intr_fixup_ibm_6050():  */
+		PCI_SET_DATA(PCI_INTERRUPT_REG, 0x2814020f);
+		snprintf(irqstr, sizeof(irqstr), "%s.isa.15",
+		    pd->pcibus->irq_path_isa);
+		pd->extra = dev_dec21143_pci_init(machine, mem, pd->pcibus,
+		    irqstr, 0);
+		pd->cfg_reg_write = dec21143_cfg_reg_write;
+		dec21143_update_bars(pd);
+		return;
+	}
+
 	switch (machine->machine_type) {
 	case MACHINE_CATS:
 		/*  CATS int 18 = PCI.  */
@@ -1531,11 +1592,6 @@ PCIINIT(dec21143)
 		/*  On Cobalt, IRQ 7 = PCI.  */
 		irq = 8 + 7;
 		pci_int_line = 0x407;
-		break;
-	case MACHINE_PREP:
-		irq = 10;
-		isa = 1;
-		pci_int_line = 0x20a;
 		break;
 	case MACHINE_MVMEPPC:
 		/*  TODO  */
@@ -1558,12 +1614,7 @@ PCIINIT(dec21143)
 
 	allocate_device_space(pd, 0x100, 0x100, &port, &memaddr);
 
-	if (isa)
-		snprintf(irqstr, sizeof(irqstr), "%s.isa.%i",
-		    pd->pcibus->irq_path_isa, irq);
-	else
-		snprintf(irqstr, sizeof(irqstr), "%s.%i",
-		    pd->pcibus->irq_path_pci, irq);
+	snprintf(irqstr, sizeof(irqstr), "%s.%i", pd->pcibus->irq_path_pci, irq);
 
 	snprintf(tmpstr, sizeof(tmpstr), "dec21143 addr=0x%llx addr2=0x%llx "
 	    "irq=%s pci_little_endian=1", (long long)port,

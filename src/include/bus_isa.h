@@ -41,8 +41,6 @@ struct bus_isa_data {
 
 	struct pic8259_data* pic1;
 	struct pic8259_data* pic2;
-	int		*ptr_to_pending_timer_interrupts;
-	int		*ptr_to_last_int;
 
 	uint64_t	isa_portbase;
 	uint64_t	isa_membase;
@@ -68,5 +66,6 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 #define	BUS_ISA_JENSEN_IRQS		1024
 #define	BUS_ISA_RTC_OWN_IRQ		2048
 #define	BUS_ISA_PIT_COUNTS		4096
+#define	BUS_ISA_NO_ELCR			8192
 
 #endif	/*  BUS_ISA_H  */

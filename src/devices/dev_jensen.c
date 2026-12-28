@@ -775,7 +775,8 @@ struct jensen_data *dev_jensen_init(struct machine *machine,
 	 *  Initialize standard PC peripherals on ISA/EISA bus:
 	 *  8259 PICs, 8254 PIT, DS1287 RTC, 8042 KBC, COM1, COM2, LPT.
 	 */
-	bus_isa_flags = BUS_ISA_LPTBASE_3BC | BUS_ISA_JENSEN_IRQS;
+	bus_isa_flags = BUS_ISA_LPTBASE_3BC | BUS_ISA_JENSEN_IRQS |
+	    BUS_ISA_NO_ELCR;
 	bus_isa_init(machine, jensen_irq_path, bus_isa_flags,
 	    JENSEN_ISA_PORTBASE, JENSEN_ISA_MEMBASE);
 

@@ -2,7 +2,8 @@
  *  Unit test of the interrupt acknowledge registers of the GT-64xxx (Malta,
  *  Cobalt), the Footbridge (CATS, NetWinder), and PReP. They all end in
  *  pic8259_acknowledge(), which test_8259.c tests; the ones of the Jensen and
- *  the AlphaStation are in test_jensen_inta.c and test_apecs_iack.c.
+ *  the AlphaStation are in test_jensen_inta.c and test_apecs_iack.c. Also of
+ *  the registers for level triggered inputs (ELCR).
  */
 
 #include <stdio.h>
@@ -38,6 +39,8 @@
 
 #define	PIC1		0x20
 #define	PIC2		0xa0
+#define	ELCR1		0x4d0
+#define	ELCR2		0x4d1
 
 #define	BASE1		0x20
 #define	BASE2		0x28
@@ -80,6 +83,14 @@ static uint8_t read_isr(int pic)
 
 	outb(pic, b);
 	memory_device_dispatch(cpu, cpu->mem, portbase + pic, &b, 1, MEM_READ);
+	return b;
+}
+
+static uint8_t inb(int port)
+{
+	uint8_t b = 0;
+
+	memory_device_dispatch(cpu, cpu->mem, portbase + port, &b, 1, MEM_READ);
 	return b;
 }
 
@@ -191,6 +202,65 @@ static void test(const char *path, uint64_t base, uint64_t addr, int len)
 	CHECK_EQ(iack(addr, len), BASE1 + 7);
 	CHECK_EQ(read_isr(PIC1), 0);
 	CHECK_EQ(read_isr(PIC2), 0);
+
+	/*  An edge triggered request ends at the acknowledge, a level
+	    triggered one when the device ends it. The ELCRs choose, and not
+	    ICW1; some inputs are always edge triggered.  */
+	CHECK_EQ(inb(ELCR1), 0);
+	CHECK_EQ(inb(ELCR2), 0);
+	outb(ELCR1, 0xff);
+	outb(ELCR2, 0xff);
+	CHECK_EQ(inb(ELCR1), 0xf8);
+	CHECK_EQ(inb(ELCR2), 0xde);
+	outb(ELCR1, 0x20);
+	outb(ELCR2, 0x04);
+	for (i = 5; i <= 10; i++) {
+		int slave = i >= 8, level = i == 5 || i == 10;
+		int vector = slave? BASE2 + i - 8 : BASE1 + i;
+
+		INTERRUPT_ASSERT(isa_irq[i]);
+		CHECK_EQ(cpu_irq, 1);
+		CHECK_EQ(iack(addr, len), vector);
+		CHECK_EQ(cpu_irq, 0);
+		if (slave)
+			outb(PIC2, EOI);
+		outb(PIC1, EOI);
+		CHECK_EQ(cpu_irq, level);
+		if (level) {
+			CHECK_EQ(iack(addr, len), vector);
+			INTERRUPT_DEASSERT(isa_irq[i]);
+			if (slave)
+				outb(PIC2, EOI);
+			outb(PIC1, EOI);
+			CHECK_EQ(cpu_irq, 0);
+		} else
+			INTERRUPT_DEASSERT(isa_irq[i]);
+	}
+
+	/*  A change is seen at once:  */
+	outb(ELCR1, 0x00);
+	outb(ELCR2, 0x00);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(iack(addr, len), BASE1 + 5);
+	outb(PIC1, EOI);
+	CHECK_EQ(cpu_irq, 0);
+	outb(ELCR1, 0x20);
+	CHECK_EQ(cpu_irq, 1);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	CHECK_EQ(cpu_irq, 0);
+	outb(ELCR1, 0x00);
+
+	/*  Level triggering in ICW1 is ignored:  */
+	outb(PIC1, 0x19);
+	outb(PIC1 + 1, BASE1);
+	outb(PIC1 + 1, 0x04);
+	outb(PIC1 + 1, 0x01);
+	outb(PIC1 + 1, 0x00);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(iack(addr, len), BASE1 + 5);
+	outb(PIC1, EOI);
+	CHECK_EQ(cpu_irq, 0);
+	INTERRUPT_DEASSERT(isa_irq[5]);
 }
 
 

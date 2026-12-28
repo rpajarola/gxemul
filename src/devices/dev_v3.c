@@ -57,7 +57,6 @@ struct v3_data {
 
 	struct pic8259_data* pic1;
 	struct pic8259_data* pic2;
-	int			*ptr_to_pending_timer_interrupts;
 
 	struct pci_data		*pci_data;
 	uint16_t		lb_map0;
@@ -66,29 +65,33 @@ struct v3_data {
 
 /*
  *  v3_isa_interrupt_common():
+ *
+ *  Sets the interrupt lines to the CPU to what the PICs' registers say now.
+ *  Those can have changed before this is called: by a register write (then it
+ *  is the PIC that calls), or by the interrupt registers in dev_algor.c.
  */
-void v3_isa_interrupt_common(struct v3_data *d, int old_isa_assert)
+static void v3_isa_interrupt_common(struct v3_data *d)
 {
-	int new_isa_assert;
+	int isa_assert;
 
 	/*  Any interrupt assertions on PIC2 go to irq 2 on PIC1  */
 	/*  (TODO: don't hardcode this here)  */
-	if (d->pic2->irr & ~d->pic2->ier)
+	if (pic8259_pending(d->pic2)) {
 		d->pic1->irr |= 0x04;
-	else
+		d->pic1->line |= 0x04;
+	} else {
 		d->pic1->irr &= ~0x04;
+		d->pic1->line &= ~0x04;
+	}
 
-	new_isa_assert = d->pic1->irr & ~d->pic1->ier;
+	isa_assert = pic8259_pending(d->pic1);
 
-	if (old_isa_assert == new_isa_assert)
-		return;
-
-	if (new_isa_assert & d->secondary_mask1)
+	if (isa_assert & d->secondary_mask1)
 		INTERRUPT_ASSERT(d->irq_local);
 	else
 		INTERRUPT_DEASSERT(d->irq_local);
 
-	if (new_isa_assert & ~d->secondary_mask1)
+	if (isa_assert & ~d->secondary_mask1)
 		INTERRUPT_ASSERT(d->irq_isa);
 	else
 		INTERRUPT_DEASSERT(d->irq_isa);
@@ -99,22 +102,23 @@ void v3_isa_interrupt_common(struct v3_data *d, int old_isa_assert)
  *  v3_isa_interrupt_assert():
  *
  *  Called whenever an ISA device asserts an interrupt (0..15).
- *  If the interrupt number is 16, then it is a re-assert.
+ *  If the interrupt number is 16, then a PIC's registers have changed.
  */
 void v3_isa_interrupt_assert(struct interrupt *interrupt)
 {
 	struct v3_data *d = (struct v3_data *) interrupt->extra;
-	int old_isa_assert, line = interrupt->line;
+	int line = interrupt->line;
 	int mask = 1 << (line & 7);
 
-	old_isa_assert = d->pic1->irr & ~d->pic1->ier;
-
-	if (line < 8)
+	if (line < 8) {
 		d->pic1->irr |= mask;
-	else if (line < 16)
+		d->pic1->line |= mask;
+	} else if (line < 16) {
 		d->pic2->irr |= mask;
+		d->pic2->line |= mask;
+	}
 
-	v3_isa_interrupt_common(d, old_isa_assert);
+	v3_isa_interrupt_common(d);
 }
 
 
@@ -122,29 +126,22 @@ void v3_isa_interrupt_assert(struct interrupt *interrupt)
  *  v3_isa_interrupt_deassert():
  *
  *  Called whenever an ISA device deasserts an interrupt (0..15).
- *  If the interrupt number is 16, then it is a re-assert.
+ *  If the interrupt number is 16, then a PIC's registers have changed.
  */
 void v3_isa_interrupt_deassert(struct interrupt *interrupt)
 {
 	struct v3_data *d = (struct v3_data *) interrupt->extra;
 	int line = interrupt->line, mask = 1 << (line & 7);
-	int old_irr1 = d->pic1->irr, old_isa_assert;
 
-	old_isa_assert = old_irr1 & ~d->pic1->ier;
-
-	if (line < 8)
+	if (line < 8) {
 		d->pic1->irr &= ~mask;
-	else if (line < 16)
+		d->pic1->line &= ~mask;
+	} else if (line < 16) {
 		d->pic2->irr &= ~mask;
+		d->pic2->line &= ~mask;
+	}
 
-	/*  If IRQ 0 has been cleared, then this is a timer interrupt.
-	    Let's ack it here:  */
-	if (old_irr1 & 1 && !(d->pic1->irr & 1) &&
-	    d->ptr_to_pending_timer_interrupts != NULL &&
-            (*d->ptr_to_pending_timer_interrupts) > 0)
-                (*d->ptr_to_pending_timer_interrupts) --;
-
-	v3_isa_interrupt_common(d, old_isa_assert);
+	v3_isa_interrupt_common(d);
 }
 
 
@@ -293,8 +290,6 @@ DEVINIT(v3)
 	    devinit->interrupt_path, (long long)(isa_port_base + 0x20));
 	d->pic1 = devinit->machine->isa_pic_data.pic1 = (struct pic8259_data *)
 	    device_add(devinit->machine, tmpstr);
-	d->ptr_to_pending_timer_interrupts =
-	    devinit->machine->isa_pic_data.pending_timer_interrupts;
 
 	snprintf(tmpstr, sizeof(tmpstr), "8259 irq=%s.v3.isa.2 addr=0x%llx",
 	    devinit->interrupt_path, (long long)(isa_port_base + 0xa0));

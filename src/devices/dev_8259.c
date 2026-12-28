@@ -298,10 +298,12 @@ static void pic8259_update(struct pic8259_data *d, int old_pending)
  */
 static void pic8259_write_icw1(struct pic8259_data *d, uint8_t icw1)
 {
-	/*  Bit 3: 0=edge, 1=level  */
-	if (icw1 & ICW1_LTIM)
-		debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_DEBUG,
-		    "[ 8259: TODO: Level triggered (MCA bus) ]\n");
+	/*
+	 *  ICW1_LTIM is not used: these are the 8259s inside a PCI to ISA (or
+	 *  EISA) bridge, which ignore it, and have the ELCR registers for each
+	 *  input instead (Intel 82371AB datasheet, 290562-001, page 75; Intel
+	 *  82378ZB/82379AB datasheet, 290571-001, pages 72 and 101).
+	 */
 
 	d->icw1 = icw1;
 	d->init_state = 2;
@@ -474,6 +476,58 @@ DEVICE_ACCESS(8259)
 	pic8259_update(d, old_pending);
 
 	return 1;
+}
+
+
+/*
+ *  The Edge/Level Control Registers of two 8259s, at I/O ports 0x4d0 and
+ *  0x4d1, choose the level triggered inputs. The timer, the keyboard, the
+ *  cascade, the RTC and the FPU are always edge triggered (Intel 82371AB
+ *  datasheet, 290562-001, page 79).
+ */
+#define	ELCR1_MASK		0xf8
+#define	ELCR2_MASK		0xde
+
+DEVICE_ACCESS(8259_elcr)
+{
+	struct machine *machine = (struct machine *) extra;
+	struct pic8259_data *d;
+	uint8_t mask;
+	size_t i;
+	int old_pending;
+
+	for (i = 0; i < len; i++) {
+		if (relative_addr + i == 0) {
+			d = machine->isa_pic_data.pic1;
+			mask = ELCR1_MASK;
+		} else {
+			d = machine->isa_pic_data.pic2;
+			mask = ELCR2_MASK;
+		}
+
+		if (writeflag == MEM_READ) {
+			data[i] = d != NULL? d->elcr & mask : 0;
+		} else if (d != NULL) {
+			old_pending = pic8259_pending(d);
+			d->elcr = (d->elcr & ~mask) | (data[i] & mask);
+			pic8259_update(d, old_pending);
+		}
+	}
+
+	return 1;
+}
+
+
+/*
+ *  dev_8259_elcr_init():
+ *
+ *  Registers the ELCRs of the machine's two ISA 8259s.
+ */
+void dev_8259_elcr_init(struct machine *machine, uint64_t isa_portbase)
+{
+	memory_device_register(machine->memory, "8259_elcr",
+	    isa_portbase + 0x4d0, 2, dev_8259_elcr_access, machine,
+	    DM_DEFAULT, NULL);
 }
 
 

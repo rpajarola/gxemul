@@ -89,11 +89,10 @@ struct pic8259_data {
 	 */
 	uint8_t		line;
 	uint8_t		elcr;
-
-	int		latch_in_service;	/*  no longer used  */
 };
 int pic8259_pending(const struct pic8259_data *pic);
 int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2);
+void dev_8259_elcr_init(struct machine *machine, uint64_t isa_portbase);
 
 /*  dev_dec_ioasic.c:  */
 #define	DEV_DEC_IOASIC_LENGTH		0xc0000

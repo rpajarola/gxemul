@@ -27,10 +27,11 @@
  *
  *  COMMENT: Intel 8253/8254 Programmable Interval Timer
  *
- *  Timer 0 causes clock interrupts at its frequency.  On machines that ask
- *  for it ("name2=counting"), counters 0 and 2 count down at 1.193182 MHz in
- *  host time, as the CPU's cycle counter does on machines that know their
- *  clock rate, so firmware that times the CPU against them finds that rate;
+ *  Timer 0 causes clock interrupts at its frequency, or one interrupt after
+ *  each load in the one-shot modes.  On machines that ask for it
+ *  ("name2=counting"), counters 0 and 2 count down at 1.193182 MHz in host
+ *  time, as the CPU's cycle counter does on machines that know their clock
+ *  rate, so firmware that times the CPU against them finds that rate;
  *  otherwise, and for counter 1 (DMA refresh), a counter reads back the
  *  value loaded (see pit_count()).  Each counter has its own access mode
  *  (LSB, MSB or both) and byte order, and the counter latch and 8254
@@ -88,13 +89,33 @@ struct pit8253_data {
 	struct timer	*timer0;
 	struct interrupt irq;
 	int		pending_interrupts_timer0;
+	int		oneshot0;	/*  counter 0 runs in a one-shot mode  */
 };
+
+
+/*  In modes 2 and 3 a counter starts again at the end of each period; in the
+    others, it gives one interrupt (Intel 8254 datasheet, 231164-005, pages 10,
+    15 and 16).  */
+#define	PERIODIC(mode)		((mode) & 4)
+
+
+/*  Microseconds since counter c was loaded:  */
+static double pit_elapsed(struct pit8253_data *d, int c)
+{
+	struct timeval now;
+
+	gettimeofday(&now, NULL);
+	return (now.tv_sec - d->load_time[c].tv_sec) * 1e6 +
+	    (now.tv_usec - d->load_time[c].tv_usec);
+}
 
 
 static void timer0_tick(struct timer *t, void *extra)
 {
 	struct pit8253_data *d = (struct pit8253_data *) extra;
-	d->pending_interrupts_timer0 ++;
+
+	if (PERIODIC(d->mode[0]))
+		d->pending_interrupts_timer0 ++;
 
 	/*  printf("%i ", d->pending_interrupts_timer0); fflush(stdout);  */
 }
@@ -103,14 +124,37 @@ static void timer0_tick(struct timer *t, void *extra)
 DEVICE_TICK(8253)
 {
 	struct pit8253_data *d = (struct pit8253_data *) extra;
+	struct pic8259_data *pic;
 
 	if (!d->in_use)
 		return;
 
-	// Generate interrupts regardless of (d->mode[0] & 0x0e)?
-	// (It seems like Linux/MALTA kernels like this.)
-	if (d->pending_interrupts_timer0 > 0)
-		INTERRUPT_ASSERT(d->irq);
+	/*  The host's timer is too slow for the few milliseconds that Linux on
+	    the Malta sets in mode 4, so this looks at the clock instead:  */
+	if (d->oneshot0 && pit_elapsed(d, 0) >= 1e6 / d->hz[0]) {
+		d->oneshot0 = 0;
+		d->pending_interrupts_timer0 = 1;
+	}
+
+	if (d->pending_interrupts_timer0 <= 0)
+		return;
+
+	/*
+	 *  One request for each period of the counter. The host's timer can
+	 *  let several periods end at once, and the 8259 remembers only one
+	 *  request (on IR0), so the next one has to wait until the CPU has
+	 *  taken the last one. If the CPU doesn't want them, they are lost,
+	 *  as on real hardware.
+	 */
+	pic = cpu->machine->isa_pic_data.pic1;
+	if (pic != NULL && (pic->irr & 1)) {
+		if (pic->ier & 1)
+			d->pending_interrupts_timer0 = 0;
+		return;
+	}
+
+	d->pending_interrupts_timer0 --;
+	INTERRUPT_ASSERT(d->irq);
 }
 
 
@@ -236,7 +280,10 @@ static void pit_load(struct pit8253_data *d, int c)
 	    d->hz[c]);
 
 	switch (c) {
-	case 0:	if (d->timer0 == NULL)
+	case 0:	d->oneshot0 = !PERIODIC(d->mode[0]);
+		if (d->oneshot0)
+			break;
+		if (d->timer0 == NULL)
 			d->timer0 = timer_add(d->hz[0], timer0_tick, d);
 		else
 			timer_update_frequency(d->timer0, d->hz[0]);
@@ -348,6 +395,8 @@ DEVICE_ACCESS(8253)
 
 		d->rw_mode[c] = idata & 0x30;
 		d->mode[c] = idata & 0x0e;
+		if (c == 0)
+			d->oneshot0 = 0;
 		d->write_msb_next[c] = d->read_msb_next[c] = 0;
 		d->latched[c] = 0;
 		debugmsg(SUBSYS_DEVICE, "dev_8253", VERBOSITY_DEBUG, "[ 8253: counter %i mode=0x%x access=0x%x ]\n", c,
@@ -392,8 +441,6 @@ DEVINIT(8253)
 	d->mode[2] = I8253_TIMER_RATEGEN;
 	d->rw_mode[0] = d->rw_mode[1] = d->rw_mode[2] = I8253_TIMER_16BIT;
 
-	devinit->machine->isa_pic_data.pending_timer_interrupts =
-	    &d->pending_interrupts_timer0;
 	devinit->machine->isa_pic_data.pit = d;
 
 	memory_device_register(devinit->machine->memory, devinit->name,

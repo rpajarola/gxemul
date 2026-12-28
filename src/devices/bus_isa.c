@@ -121,7 +121,7 @@ void isa_interrupt_deassert(struct interrupt *interrupt)
 {
 	struct bus_isa_data *d = (struct bus_isa_data *) interrupt->extra;
 	int line = interrupt->line, mask = 1 << (line & 7);
-	int old_irr1 = d->pic1->irr, old_isa_assert;
+	int old_isa_assert;
 
 	old_isa_assert = pic8259_pending(d->pic1);
 
@@ -132,13 +132,6 @@ void isa_interrupt_deassert(struct interrupt *interrupt)
 		d->pic2->irr &= ~mask;
 		d->pic2->line &= ~mask;
 	}
-
-	/*  If IRQ 0 has been cleared, then this is a timer interrupt.
-	    Let's ack it here:  */
-	if (old_irr1 & 1 && !(d->pic1->irr & 1) &&
-	    d->ptr_to_pending_timer_interrupts != NULL &&
-            (*d->ptr_to_pending_timer_interrupts) > 0)
-                (*d->ptr_to_pending_timer_interrupts) --;
 
 	isa_interrupt_common(d, old_isa_assert);
 }
@@ -163,6 +156,8 @@ void isa_interrupt_deassert(struct interrupt *interrupt)
  *				a line of its own, instead of ISA IRQ 8.
  *  BUS_ISA_PIT_COUNTS		The 8254's counters 0 and 2 count down (see
  *				dev_8253.c).
+ *  BUS_ISA_NO_ELCR		Don't include the ELCRs of the 8259s, because
+ *				dev_isadma.c does that.
  *
  *  (*1) For machines with a PCI bus, this flag should not be used. Instead, a
  *       PCI VGA card should be added to the PCI bus.
@@ -228,8 +223,6 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 		    interrupt_base_path, (long long)(isa_portbase + 0x20));
 		d->pic1 = machine->isa_pic_data.pic1 = (struct pic8259_data *)
 		    device_add(machine, tmpstr);
-		d->ptr_to_pending_timer_interrupts =
-		    machine->isa_pic_data.pending_timer_interrupts;
 
 		if (bus_isa_flags & BUS_ISA_NO_SECOND_PIC)
 			bus_isa_flags &= ~BUS_ISA_NO_SECOND_PIC;
@@ -243,6 +236,11 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 	} else {
 		bus_isa_flags &= ~BUS_ISA_EXTERNAL_PIC;
 	}
+
+	if (bus_isa_flags & BUS_ISA_NO_ELCR)
+		bus_isa_flags &= ~BUS_ISA_NO_ELCR;
+	else
+		dev_8259_elcr_init(machine, isa_portbase);
 
 	snprintf(tmpstr, sizeof(tmpstr), "8253 irq=%s.isa.%i addr=0x%llx "
 	    "in_use=0%s", interrupt_base_path, 0,

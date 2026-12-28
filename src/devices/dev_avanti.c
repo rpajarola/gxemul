@@ -549,22 +549,17 @@ struct avanti_data *dev_avanti_init(struct machine *machine,
 	/*  Behind the SIO: 8259s, 8254, RTC, keyboard, serial ports, LPT,
 	    and the DMA controllers with the floppy (IRQ 6, channel 2).  */
 	bus_isa_init(machine, sio_irq_path, BUS_ISA_LPTBASE_3BC |
-	    BUS_ISA_RTC_OWN_IRQ | BUS_ISA_PIT_COUNTS, AVANTI_IO_BASE,
-	    AVANTI_MEM_BASE);
+	    BUS_ISA_RTC_OWN_IRQ | BUS_ISA_PIT_COUNTS | BUS_ISA_NO_ELCR,
+	    AVANTI_IO_BASE, AVANTI_MEM_BASE);
 
 	/*
 	 *  The PALcode acknowledges ISA interrupts with an interrupt
-	 *  acknowledge cycle (dev_apecs.c), so requests that arrive while
-	 *  the same IRQ is in service must survive the EOI, as on a real
-	 *  8259 (Tru64's floppy driver starts the next command before the
-	 *  EOI of the last one); the cascade input is a level.
+	 *  acknowledge cycle (dev_apecs.c). The cascade input is a level (see
+	 *  also dev_isadma.c).
 	 */
 	if (machine->isa_pic_data.pic1 != NULL &&
-	    machine->isa_pic_data.pic2 != NULL) {
-		machine->isa_pic_data.pic1->latch_in_service = 1;
-		machine->isa_pic_data.pic2->latch_in_service = 1;
+	    machine->isa_pic_data.pic2 != NULL)
 		machine->isa_pic_data.pic1->elcr |= 0x04;
-	}
 
 	d->dma = dev_isadma_init(machine, mem, AVANTI_IO_BASE);
 	snprintf(fdc_irq_path, sizeof(fdc_irq_path), "%s.isa.6",
