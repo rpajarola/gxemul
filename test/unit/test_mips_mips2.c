@@ -2544,6 +2544,28 @@ static void test_special3(void)
 			test_undefined("special3", iword, 0);
 	}
 
+	/*  The rs field of these isn't decoded:  */
+	for (i = 0; i <= 1; i++) {
+		uint32_t rs = i ? 31 << 21 : 0;
+
+		gpr[5] = 0x12348680;
+		test_exceptions("wsbh", 0x7c0530a0 | rs, -1);
+		CHECK_EQ(regval(gpr[6]), 0x34128086);
+		test_exceptions("seb", 0x7c053420 | rs, -1);
+		CHECK_EQ(regval(gpr[6]), regval(sign_extend(0xffffff80)));
+		test_exceptions("seh", 0x7c053620 | rs, -1);
+		CHECK_EQ(regval(gpr[6]), regval(sign_extend(0xffff8680)));
+		test_exceptions("dsbh", 0x7c0530a4 | rs,
+		    cpu->is_32bit ? EXCEPTION_RI : -1);
+		if (!cpu->is_32bit)
+			CHECK_EQ(gpr[6], 0x34128086);
+		test_exceptions("dshd", 0x7c053164 | rs,
+		    cpu->is_32bit ? EXCEPTION_RI : -1);
+		if (!cpu->is_32bit)
+			CHECK_EQ(gpr[6], 0x8680123400000000ULL);
+	}
+	gpr[5] = gpr[6] = OLD_WORD;
+
 	/*  SYNCI_Step and CCRes, 1 and 3, aren't implemented:  */
 	test_stop("rdhwr $5,$1", 0x7c05083b, 0);
 	test_stop("rdhwr $5,$3", 0x7c05183b, 0);

@@ -5401,10 +5401,13 @@ unimplemented_cop0:
 			}
 			break;
 
+		/*  XXX guess: rs doesn't matter in these.  It "must" be 0, and
+		    the function is in sa only (MIPS64, vol. II, rev 2.50,
+		    table A-13).  */
 		case SPECIAL3_BSHFL:
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
-			switch (s10) {
+			switch (sa) {
 			case BSHFL_WSBH:
 				ic->f = instr(wsbh);
 				break;
@@ -5418,7 +5421,7 @@ unimplemented_cop0:
 			case BSHFL_BITREV:
 				if (!mips_is_allegrex(&cpu->cd.mips.cpu_type))
 					goto bad;
-				ic->f = s10 == BSHFL_WSBW ? instr(wsbw)
+				ic->f = sa == BSHFL_WSBW ? instr(wsbw)
 				    : instr(bitrev);
 				break;
 			default:goto bad;
@@ -5430,7 +5433,7 @@ unimplemented_cop0:
 		case SPECIAL3_DBSHFL:
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
-			switch (s10) {
+			switch (sa) {
 			case BSHFL_DSBH:
 				ic->f = instr(dsbh);
 				break;
