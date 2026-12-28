@@ -1930,11 +1930,13 @@ int mips_has_pref(const struct mips_cpu_type_def *type)
  *  mips_loadstore_coproc():
  *
  *  Tells which coprocessor (2 or 3) the opcode of LWC2, SWC2, LDC2, SDC2, LWC3,
- *  or SWC3 loads or stores.  It causes a Coprocessor Unusable exception if that
- *  isn't usable.  Returns 0 if the opcode is a Reserved Instruction instead.
+ *  SWC3, LDC3, or SDC3 loads or stores.  It causes a Coprocessor Unusable exception
+ *  if that isn't usable.  Returns 0 if the opcode is a Reserved Instruction, or
+ *  another one, instead.
  *
- *  LDC2 and SDC2 are not in MIPS I, and LWC3 and SWC3 only in MIPS I and II (MIPS
- *  IV Instruction Set, rev 3.2, tables A-37 to A-40, and p. A-190; MIPS32
+ *  LDC2 and SDC2 are not in MIPS I, LWC3 and SWC3 only in MIPS I and II, and LDC3
+ *  and SDC3 only in MIPS II: later, they are LD and SD (MIPS IV
+ *  Instruction Set, rev 3.2, tables A-37 to A-40, and p. A-190; MIPS32
  *  Architecture For Programmers, vol. II-A, rev 3.02, table A.2; VR4100 Series
  *  Architecture User's Manual, p. 383).  A TX39 has none of them (TX39 Family
  *  Core Architecture User's Manual, p. 71 and 196), nor has a TX79 (TX79 Core
@@ -1958,6 +1960,9 @@ int mips_loadstore_coproc(const struct mips_cpu_type_def *type, int opcode)
 	case HI6_LWC3:
 	case HI6_SWC3:
 		return type->isa_level <= 2 && !mips_is_allegrex(type) ? 3 : 0;
+	case HI6_LD:			/*  (LDC3 and SDC3)  */
+	case HI6_SD:
+		return type->isa_level == 2 && !mips_is_allegrex(type) ? 3 : 0;
 	}
 
 	return 0;
@@ -2332,7 +2337,7 @@ static int mips_has_special3_instruction(const struct mips_cpu_type_def *type,
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
  *  SPECIAL3, REGIMM, COP0 (see above), COP1, COP2, or COP3/COP1X class, a branch
- *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  If not, it
+ *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, lq, or sq.  If not, it
  *  causes an exception, as on a real CPU (Reserved Instruction, or for COP1, see
  *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
  *  If it does, but it isn't implemented, the emulation stops, which shows it to
@@ -2530,6 +2535,8 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			}
 			return 0;
 		}
+		if (is_r5900)		/*  sq  */
+			return 1;
 		return release2 && mips_has_special3_instruction(type, iword);
 
 	case HI6_LQ_MDMX:

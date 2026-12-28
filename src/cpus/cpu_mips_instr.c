@@ -5217,6 +5217,14 @@ unimplemented_cop0:
 	case HI6_SW:
 	case HI6_LD:
 	case HI6_SD:
+		/*  LDC3 and SDC3 in MIPS II:  */
+		if (mips_loadstore_coproc(&cpu->cd.mips.cpu_type,
+		    main_opcode) == 3) {
+			ic->f = instr(cpu);
+			ic->arg[0] = 3;
+			break;
+		}
+
 		size = 2; signedness = 0; store = 0;
 		switch (main_opcode) {
 		case HI6_LB:  size = 0; signedness = 1; break;
@@ -5375,7 +5383,8 @@ unimplemented_cop0:
 		goto bad;
 
 	case HI6_SQ_SPECIAL3:
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900 ||
+		    cpu->cd.mips.cpu_type.rev == MIPS_TX7900) {
 			if (!cpu->translation_readahead)
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: R5900 128-bit stores\n");
 			goto bad;

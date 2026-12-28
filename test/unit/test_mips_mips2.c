@@ -1451,7 +1451,7 @@ static void test_allegrex(void)
 		for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
 			if (tests[i].iword == 0x7c0530e0 ||
 			    tests[i].iword == 0x7c053520) {
-				if (!cpu_in(" R5900 "))
+				if (!cpu_in(" R5900 TX7901 "))
 					test_exceptions(tests[i].name,
 					    tests[i].iword, EXCEPTION_RI);
 			}
@@ -2461,7 +2461,8 @@ static void test_undefined(const char *name, uint32_t iword, int coproc)
  *  where the opcode is one (ISA, tables A-37 to A-40, and p. A-190; VR4100 Series
  *  Architecture User's Manual, p. 383; TX39 Family Core Architecture User's
  *  Manual, p. 71 and 196; TX79 Core Architecture User's Manual, p. A-141; EE Core
- *  Instruction Set Manual, p. 396). Other opcodes are reserved, such as jalx
+ *  Instruction Set Manual, p. 396). ldc3 and sdc3 are only in MIPS II; they are ld
+ *  and sd in MIPS III, and reserved in MIPS I. Others are reserved, such as jalx
  *  without MIPS16 (VR4100, p. 57), and SPECIAL2 functions in MIPS32 (vol. II-A,
  *  rev 3.02, tables A.2 and A.5), also sdbbp without EJTAG.
  */
@@ -2484,9 +2485,14 @@ static void test_undefined_opcodes(void)
 	test_undefined("sdc2", 0xf8850000, no_ldc2 ? 0 : 2);
 	test_undefined("swc3", 0xec850000, has_cop3 ? 3 : 0);
 	test_undefined("0x1d", 0x74850000, 0);
-	if (cpu_in(" R5900 TX7901 "))
+	if (cpu->is_32bit) {
+		test_undefined("ldc3", 0xdc850000, cpu_in(" R6000 ") ? 3 : 0);
+		test_undefined("sdc3", 0xfc850000, cpu_in(" R6000 ") ? 3 : 0);
+	}
+	if (cpu_in(" R5900 TX7901 ")) {
 		test_stop("lq", 0x78850000, 0);
-	else
+		test_stop("sq", 0x7c850000, 0);
+	} else
 		test_undefined("0x1e", 0x78850000, 0);
 
 	CHECK_EQ(get_mem(DATA, 8), 0x89abcdef01234567ULL);
