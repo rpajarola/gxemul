@@ -1,0 +1,299 @@
+/*
+ *  Unit test of the Thumb data processing instructions, in
+ *  arm_cpu_interpret_thumb_SLOW() (src/cpus/cpu_arm.c): the result, and the N,
+ *  Z, C and V flags. (ARM DDI 0100I, A7.1.)
+ *
+ *  The expected results are computed in the most literal way: with 64-bit
+ *  integers for the carry and the overflow, and one bit at a time for shifts.
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "console.h"
+#include "cpu.h"
+#include "device.h"
+#include "emul.h"
+#include "machine.h"
+#include "memory.h"
+#include "misc.h"
+#include "settings.h"
+#include "timer.h"
+
+#include "unit.h"
+
+#define	CODE		0x20002		/*  not word-aligned  */
+
+#define	N_ELEM(x)	(sizeof(x) / sizeof((x)[0]))
+
+/*  The registers in the instructions. The lowest bits of Rd8 (bits 8..10) are
+    part of something else in most of them.  */
+#define	RD		5
+#define	RM		1		/*  bits 3..5  */
+#define	RN		2		/*  bits 6..8  */
+
+extern struct settings *global_settings;
+extern bool emul_executing;
+extern bool fatal_error_dropped;
+
+static struct cpu *cpu;
+
+static const uint32_t values[] = { 0, 1, 2, 7, 31, 32, 33, 0x7f, 0x80, 0xff,
+    0x100, 0x7ffffffe, 0x7fffffff, 0x80000000, 0x80000001, 0xffffff01,
+    0xfffffffe, 0xffffffff, 0x12345678, 0x89abcdef };
+
+struct result {
+	uint32_t	value;
+	int		n, z, c, v;
+};
+
+
+static void put(uint32_t addr, uint32_t x)
+{
+	unsigned char buf[2] = { x & 0xff, x >> 8 };
+
+	cpu->memory_rw(cpu, cpu->mem, addr, buf, 2, MEM_WRITE,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+}
+
+
+/*  N and Z depend on the result, in all instructions:  */
+static struct result nz(uint32_t x, int c, int v)
+{
+	struct result r = { x, x >> 31, x == 0, c, v };
+
+	return r;
+}
+
+
+static struct result add(uint32_t a, uint32_t b)
+{
+	int64_t s = (int64_t) (int32_t) a + (int32_t) b;
+
+	return nz(a + b, ((uint64_t) a + b) >> 32,
+	    s < -0x80000000LL || s > 0x7fffffffLL);
+}
+
+
+/*  (The carry flag is NOT borrow.)  */
+static struct result sub(uint32_t a, uint32_t b)
+{
+	int64_t s = (int64_t) (int32_t) a - (int32_t) b;
+
+	return nz(a - b, a >= b, s < -0x80000000LL || s > 0x7fffffffLL);
+}
+
+
+/*
+ *  Execute an instruction, which writes to register rd (-1 if none), and check
+ *  the registers and flags after it. Returns false if something was wrong.
+ */
+static bool test(const char *name, uint32_t iw, int rd, struct result x)
+{
+	uint32_t old[N_ARM_REGS], *r = cpu->cd.arm.r;
+	uint32_t flags = (x.n ? ARM_F_N : 0) | (x.z ? ARM_F_Z : 0) |
+	    (x.c ? ARM_F_C : 0) | (x.v ? ARM_F_V : 0);
+	uint32_t old_flags = cpu->cd.arm.flags;
+	int i, failed = unit_n_failed;
+
+	put(CODE, iw);
+	memcpy(old, r, sizeof(old));
+	fatal_error_dropped = false;
+	cpu->running = true;
+	cpu->cd.arm.cpsr = ARM_FLAG_I | ARM_FLAG_F | ARM_FLAG_T |
+	    ARM_MODE_SVC32;
+	cpu->pc = CODE | 1;
+	cpu->run_instr(cpu);
+
+	CHECK(!fatal_error_dropped);
+	CHECK_EQ(cpu->pc, (CODE + 2) | 1);
+	CHECK_EQ(cpu->cd.arm.cpsr, ARM_FLAG_I | ARM_FLAG_F | ARM_FLAG_T |
+	    ARM_MODE_SVC32);
+	/*  TODO: C and V, too.  */
+	CHECK_EQ(cpu->cd.arm.flags & (ARM_F_N | ARM_F_Z),
+	    flags & (ARM_F_N | ARM_F_Z));
+	for (i = 0; i < ARM_PC; i++)
+		CHECK_EQ(r[i], i == rd ? x.value : old[i]);
+
+	if (unit_n_failed == failed)
+		return true;
+	printf("    ^ %s (0x%04x): r%i = 0x%08x, r%i = 0x%08x, r%i = 0x%08x, "
+	    "flags 0x%x\n", name, iw, RD, old[RD], RM, old[RM], RN, old[RN],
+	    old_flags);
+	return false;
+}
+
+
+/*  Set all registers to something, and the ones which are used to a and b:  */
+static void set(int ra, uint32_t a, int rb, uint32_t b, int flags)
+{
+	int i;
+
+	for (i = 0; i < ARM_PC; i++)
+		cpu->cd.arm.r[i] = (i & 1 ? 0x42000000U : 0xc2000000U) + i;
+	cpu->cd.arm.r[ra] = a;
+	cpu->cd.arm.r[rb] = b;
+	cpu->cd.arm.flags = flags;
+}
+
+
+/*  Each of these stops at the first failure of an instruction.  */
+
+static void test_add_sub_3(void)
+{
+	const uint32_t regs = RM << 3 | RD;
+	size_t i, j;
+	int f;
+	bool ok[4] = { true, true, true, true };
+
+	for (i = 0; i < N_ELEM(values); i++)
+		for (f = 0; f < 16; f++) {
+			uint32_t a = values[i], b;
+
+			for (j = 0; j < N_ELEM(values); j++) {
+				b = values[j];
+				set(RM, a, RN, b, f);
+				ok[0] = ok[0] && test("adds rd,rn,rm",
+				    0x1800 | RN << 6 | regs, RD, add(a, b));
+				set(RM, a, RN, b, f);
+				ok[1] = ok[1] && test("subs rd,rn,rm",
+				    0x1a00 | RN << 6 | regs, RD, sub(a, b));
+			}
+			for (b = 0; b < 8; b++) {
+				set(RM, a, RM, a, f);
+				ok[2] = ok[2] && test("adds rd,rn,#imm3",
+				    0x1c00 | b << 6 | regs, RD, add(a, b));
+				set(RM, a, RM, a, f);
+				ok[3] = ok[3] && test("subs rd,rn,#imm3",
+				    0x1e00 | b << 6 | regs, RD, sub(a, b));
+			}
+		}
+}
+
+
+static void test_imm8(void)
+{
+	size_t i;
+	uint32_t b;
+	int f;
+	bool ok[4] = { true, true, true, true };
+
+	for (i = 0; i < N_ELEM(values); i++)
+		for (f = 0; f < 16; f++)
+			for (b = 0; b < 256; b++) {
+				uint32_t a = values[i], iw = RD << 8 | b;
+
+				set(RD, a, RD, a, f);
+				ok[0] = ok[0] && test("movs rd,#imm8",
+				    0x2000 | iw, RD, nz(b, f & ARM_F_C,
+				    f & ARM_F_V));
+				set(RD, a, RD, a, f);
+				ok[1] = ok[1] && test("cmp rn,#imm8",
+				    0x2800 | iw, -1, sub(a, b));
+				set(RD, a, RD, a, f);
+				ok[2] = ok[2] && test("adds rd,#imm8",
+				    0x3000 | iw, RD, add(a, b));
+				set(RD, a, RD, a, f);
+				ok[3] = ok[3] && test("subs rd,#imm8",
+				    0x3800 | iw, RD, sub(a, b));
+			}
+}
+
+
+/*  Those with two registers, the first of which is also the destination:  */
+static void test_registers(void)
+{
+	static const struct {
+		const char	*name;
+		int		op;
+	} t[] = {
+		{ "ands", 0 }, { "eors", 1 }, { "tst", 8 }, { "cmp", 10 },
+		{ "orrs", 12 }, { "muls", 13 }
+	};
+	size_t i, j, k;
+	int f, same;
+
+	for (k = 0; k < N_ELEM(t); k++) {
+		bool ok = true;
+
+		for (i = 0; ok && i < N_ELEM(values); i++)
+			for (j = 0; ok && j < N_ELEM(values); j++)
+				for (f = 0; ok && f < 32; f++) {
+					uint32_t a = values[i], b = values[j];
+					int c = f & ARM_F_C, v = f & ARM_F_V;
+					int rm = RM, rd = RD;
+					struct result x;
+
+					/*  The same register twice? (muls is
+					    UNPREDICTABLE then.)  */
+					same = f >= 16;
+					if (same && (i != j || t[k].op == 13))
+						continue;
+					if (same)
+						rm = RD;
+
+					switch (t[k].op) {
+					case 0:	x = nz(a & b, c, v);
+						break;
+					case 1:	x = nz(a ^ b, c, v);
+						break;
+					case 8:	x = nz(a & b, c, v);
+						rd = -1;
+						break;
+					case 10:x = sub(a, b);
+						rd = -1;
+						break;
+					case 12:x = nz(a | b, c, v);
+						break;
+					default:x = nz((uint64_t) a * b, c, v);
+					}
+					set(RD, a, rm, b, f & 15);
+					ok = test(t[k].name, 0x4000 |
+					    t[k].op << 6 | rm << 3 | RD, rd, x);
+				}
+	}
+}
+
+
+int main(void)
+{
+	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
+	static char type[] = "barearm";
+	char *files[1] = { prog };
+	struct emul *emul;
+	struct machine *m;
+
+	debugmsg_init();
+	global_settings = settings_new();
+	debugmsg_set_verbosity_level(SUBSYS_ALL, VERBOSITY_ERROR);
+	console_init();
+	cpu_init();
+	device_init();
+	machine_init();
+	timer_init();
+	emul = emul_new(NULL);
+	m = emul_add_machine(emul, NULL);
+
+	if (!machine_name_to_type(type, NULL, &m->machine_type,
+	    &m->machine_subtype)) {
+		CHECK(!"machine type not found");
+		return unit_result();
+	}
+
+	/*  The loaded program isn't used, but there must be one.  */
+	if (!emul_machine_setup(m, 1, files, 0, NULL)) {
+		CHECK(!"machine setup failed");
+		return unit_result();
+	}
+	cpu = m->cpus[0];
+	cpu->byte_order = EMUL_LITTLE_ENDIAN;
+
+	/*  A fatal error stops the CPU then, instead of the program:  */
+	emul_executing = true;
+
+	test_add_sub_3();
+	test_imm8();
+	test_registers();
+
+	return unit_result();
+}

@@ -1238,7 +1238,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			uint64_t result = old + tmp64;
 			cpu->cd.arm.r[rd] = result;
 			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-			if (result == 0)
+			if ((uint32_t)result == 0)
 				cpu->cd.arm.flags |= ARM_F_Z;
 			if ((int32_t)result < 0)
 				cpu->cd.arm.flags |= ARM_F_N;
@@ -1261,7 +1261,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			uint64_t tmp64 = (uint32_t)(-(iw & 0xff));
 			uint64_t result = old + tmp64;
 			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-			if (result == 0)
+			if ((uint32_t)result == 0)
 				cpu->cd.arm.flags |= ARM_F_Z;
 			if ((int32_t)result < 0)
 				cpu->cd.arm.flags |= ARM_F_N;
@@ -1295,7 +1295,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			cpu->cd.arm.r[rd8] = result;
 
 			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-			if (result == 0)
+			if ((uint32_t)result == 0)
 				cpu->cd.arm.flags |= ARM_F_Z;
 			if ((int32_t)result < 0)
 				cpu->cd.arm.flags |= ARM_F_N;
@@ -1374,7 +1374,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					uint64_t tmp64 = (uint32_t) (-cpu->cd.arm.r[r3]);
 					uint64_t result = old + tmp64;
 					cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-					if (result == 0)
+					if ((uint32_t)result == 0)
 						cpu->cd.arm.flags |= ARM_F_Z;
 					if ((int32_t)result < 0)
 						cpu->cd.arm.flags |= ARM_F_N;
