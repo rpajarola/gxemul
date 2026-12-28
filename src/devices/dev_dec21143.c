@@ -1721,7 +1721,8 @@ struct dec21143_data *dev_dec21143_pci_init(struct machine *machine,
 	struct memory *mem, struct pci_data *pci, const char *irq_path,
 	int chip)
 {
-	struct dec21143_data *d = dec21143_create(machine, irq_path, 1, chip);
+	struct dec21143_data *d = dec21143_create(machine, irq_path,
+	    MEM_PCI_LITTLE_ENDIAN, chip);
 
 	d->pci = pci;
 	d->mem = mem;
