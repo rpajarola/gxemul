@@ -80,8 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.30 and X.35–X.38 can run at any time
-(X.35 after X.30, which changes the same files).
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.35 and X.38–X.40 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -838,6 +837,7 @@ What it found is in X.33.*
   with the normal and the sanitizer build; `jensen-nt-3.1` passes three times.
 
 ### X.30 — PowerPC: POWER instructions of the 601, and missing 64-bit ones (after X.25)
+*Done (PR #69). What it found is in X.35.*
 - **Why:** `opcode-gym` can't finish on the PPC601: it stops at `abs`.
 - **Scope:** `ppc_has_instruction()` in `src/cpus/cpu_ppc_instr.c` lists what the CPUs
   have but gxemul doesn't implement:
@@ -955,16 +955,23 @@ What it found is in X.33.*
      handled.
   6. 405: `tlbwe` is illegal, a data storage exception doesn't set DEAR and ESR, and
      there are no debug events.
-  7. The disassembler doesn't know the instructions added by X.26 and X.30.
+  7. The disassembler doesn't know the instructions added by X.26 and X.30. Opcode
+     numbers local to `cpu_ppc_instr.c` can move to `src/include/opcodes_ppc.h`.
+  8. 601: `sc` should put bits 16 to 31 of the instruction into SRR1[0-15]; `lscbx` never
+     raises an alignment exception.
+  9. `mfspr` and `mtspr` accept special registers which the CPU doesn't have (such as MQ
+     on others than the 601). `tlbiel`, `slb*`, `mtsrd` and `mtsrdin` stop the emulator on
+     64-bit CPUs.
 - **Not in this job:** 64-bit address translation, the BATs of the 601, separate
   instruction and data translation caches, and the "reboot hack" for `MSR[IP]`.
 - **May touch:** `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`,
-  `src/include/cpu_ppc.h`, `test/unit/`, `test/check.sh`.
+  `src/include/cpu_ppc.h`, `src/include/opcodes_ppc.h`, `test/unit/`, `test/check.sh`.
 - **Done when:** a unit test covers each fix, and fails before it; `make check` passes
   with the normal and the sanitizer build; `opcode-gym` still passes on `testppc` with
   `-C PPC601`, `-C PPC750` and `-C PPC970`, and on `macppc -e g4`.
 
 ### X.36 — MIPS: privilege checks, and more reserved instructions (after X.34)
+*Done (PR #68). What it found is in X.40.*
 - **Scope:** found while doing X.34, in `src/cpus/cpu_mips*.c`; most of them only read in
   the code, so confirm each one in the manuals and with a test first. In this order:
   1. `ctc0` and unknown coprocessor 0 opcodes stop the emulator, even in user mode;
@@ -987,6 +994,7 @@ What it found is in X.33.*
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ### X.37 — Small fixes: unknown CPU name, ARM shifts, and `send`
+*Done (PR #67). What it found is in X.39.*
 - **Scope:**
   - An unknown CPU name (`-C 24Kc`) crashes: `cpu_new()` in `src/cpus/cpu.c` calls
     `free()` on memory that isn't from `malloc()`. It should print an error and exit.
@@ -1028,6 +1036,46 @@ What it found is in X.33.*
   with the normal and the sanitizer build; `test/boot.sh --all` passes, with
   `jensen-nt-3.1` three times (8259); `opcode-gym` still passes on `testm88k` with
   `-C 88100` and `-C 88110` (M88K).
+
+### X.39 — ARM: big-endian accesses and `bfc`, and unknown machine names
+- **Scope:** found while doing X.37; the ARM ones were only read in the code, so confirm
+  each one in the manuals and with a test first:
+  - `src/cpus/cpu_arm_instr_loadstore.c`: a big-endian `ldrd` (near line 161) has
+    `data[1] << 6`, where `data[6] << 8` seems right; its second word looks little-endian.
+    `strd` (near line 172) stores in host byte order.
+  - `src/cpus/cpu_arm_instr.c`: `swp` (near line 1258) is always little-endian. The
+    combined NetBSD copyin and copyout sequences (near lines 2737 and 2768) copy words in
+    host byte order, so they are wrong for a big-endian CPU. `bfc` (`bfi` with Rm = 15,
+    near line 1231) inserts bits of r15 instead of zeros.
+  - `-E nosuch` prints "Sorry, multiple matches" for a machine type that doesn't exist.
+  - `run_until` with `input` (`src/debugger/control.c`, near line 1750) takes only what
+    fits into the queue, and reports that in `written`: document it.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/machines/machine.c`, `docs/`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a test covers each fix, and fails before it; `make check` passes with the
+  normal and the sanitizer build.
+
+### X.40 — MIPS: reserved opcodes, and more privilege checks (after X.36)
+- **Scope:** found while doing X.36, in `src/cpus/cpu_mips*.c`; only read in the code, so
+  confirm each one in the manuals and with a test first. In this order:
+  1. `cache` doesn't check whether coprocessor 0 is usable, so user mode can run it. It is
+     also accepted on MIPS I, where it is reserved.
+  2. Undefined SPECIAL2 functions on MIPS32/64, `lwc2`, `swc2`, `ldc2`, `sdc2`, `swc3` and
+     other undefined main opcodes stop the emulator, even in user mode. So do unknown COP3
+     opcodes on machines that set up a coprocessor 3.
+  3. `rfe` is accepted on the R4000 and later, and `eret` and `deret` on every CPU.
+  4. The coprocessor 0 function is decoded with 8 bits, but the field has 6, so `wait` with
+     a nonzero code can be taken for a reserved instruction.
+  5. `sc` and `scd` on machines with several CPUs compare virtual addresses to cancel the
+     links of other CPUs.
+  6. The VR5432's `dbreak`, `dret`, `mfdr` and `mtdr` are reserved, although it has them.
+- **Not in this job:** the TX79's EIE bit and multimedia instructions, supervisor mode, the
+  Status bit CH, and setup of the R6000 and Allegrex.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
