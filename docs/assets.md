@@ -92,6 +92,7 @@ it.
 | `decstation_5000_240/kn03_aa_5.1b.bin` | 256 KB | DECstation 5000/240 (3max+) system ROM, KN03-AA V5.1b | dump |
 | `decstation_3100/kn01_aa_7.0.bin` | 256 KB | DECstation 2100/3100 (pmax) PROM, KN01 V7.0. Docs call it `kn01-aa.v7.01.img` | own dump of the two AM27C1024 chips (`23-054E8-00`, `23-055E8-00`, both kept), interleaved per `README` |
 | `m88k_mvme187/187bug2.2.bin` | 1 MB | MVME187 187Bug EPROM | dump |
+| `m88k_tp881v/tp881v_5.04.bin` | 256 KB | Tadpole TP881V Multiprocessor Monitor V5.04 EPROM | 16-bit byte-swapped interleave of `881V_5.04H_AM27C1024@DIP40.BIN` + `881V_5.04L_AM27C1024@DIP40.BIN` (both kept) |
 | `sgi_ip6/ip6prom.BE.bin` | 512 KB | SGI Personal IRIS 4D/20 (IP6) PROM 4D1-3.1 Rev C (`doc/machine_sgi_ip6.html`) | dump |
 | `axp_dec3000_400/m400_v3_3.rom` | 512 KB | DEC 3000/400 SRM V3.3. Docs use `media/rom/m400_v3_3.rom` | `experiments/dec3000_extract_rom.py` from the firmware update kit |
 | `axp_dec3000_400/m400_v7_0.rom` | 512 KB | DEC 3000/400 SRM V7.0 (OSF/1, Digital UNIX) | `cat m400_v7_0-0-sand_sys.bin m400_v7_0-1-sand_io.bin` |
@@ -122,6 +123,9 @@ c8365f5bdc65b6858f0aca2c61791db5ad50c6952518c87b4cd1ef2be9a07d49  roms/decstatio
 911a7e6b29b910827741da7d6a1270dd0e11e199049171677265036e6a5552db  roms/decstation_3100/23-054E8-00.AM27C1024
 862711fac957d633fa21b897babdbdf9a74538f1d7c776aa7992d7cc59914f03  roms/decstation_3100/23-055E8-00.AM27C1024
 e73a594f3e8c59465ccee562784d9338909acbce09762a51e0d5039f97d77f10  roms/m88k_mvme187/187bug2.2.bin
+ef428e46de77b1541545ce5f6dfcafedceadbb6f77fef6cfa3d50f66d4507b19  roms/m88k_tp881v/tp881v_5.04.bin
+f322d2d361ed8b51879cc39c04dd688efe1de0283d383bf690256df5d1e3d257  roms/m88k_tp881v/881V_5.04H_AM27C1024@DIP40.BIN
+67e803c95bae73d37fa75ab3dae7e1021326e3d73fba43588ed569d82cf3609c  roms/m88k_tp881v/881V_5.04L_AM27C1024@DIP40.BIN
 1074f41692979c3b1ccd26b948ff64033a41eb5125b804af7ac7827c5db58db0  roms/sgi_ip6/ip6prom.BE.bin
 a18e530ebe26441e08dd139ce239ce3df2b4bb6538a52cd313d3bda9e67c3c01  roms/decstation_5000_133/kn02_ba_5.7j.bin
 12e0a9f9c15236a10fbaf927516ced75fb558fb34ffef6a1bc698bb73b55d0da  roms/decstation_5000_133/pmag_ba_5.3a.bin
@@ -237,6 +241,8 @@ Checksums for the `media/decstation/decstation_*` dirs are in their own
 | dec3000-plan | `OSF1-1.0-src.tar.bz2`, `osf1-src-v2.0.tgz` | n/a | reference only, not a boot asset |
 | mvme88k | `187bug2.2.bin` (187Bug EPROM, 1 MB) | `roms/m88k_mvme187/187bug2.2.bin` | present |
 | mvme88k | `sysv.img` (SysV/88 disk) | `disks/m88k_mvme187_sysvr3.2/`, `disks/m88k_mvme187_sysvr4/` (incl. `sysvr4_preinstalled.img`) | present |
+| tp881v | `tp881v_5.04.bin` (TP881 V5.04 EPROM, 256 KB) | `roms/m88k_tp881v/tp881v_5.04.bin` | present (`ef428e46…`) |
+| tp881v | `tpix-1.07b2.tap` (TP-IX/88K 1.07 Beta 2 SysV.3.2 tape) | `media/m88k/m88k_tpix-1.07b2/tpix-1.07b2.tap` | present (`5cc73532…`, plus `ref/TPROM-88K.pdf`) |
 | luna88k | OpenBSD 6.8 `bsd`, `bsd.rd`, `boot`, `*68.tgz` | n/a (`media/openbsd/` has 8.0/luna88k) | 6.8 missing. Mirror into `media/openbsd/` |
 | luna88k | `luna88k.MK84.tar.Z` (Mach source) | n/a | reference only |
 | sgi_o2 | `netbsd-{GENERIC,INSTALL}32_IP3x.gz` (8.0), OpenBSD 6.8 sgi sets, `bsd.IP32` | `media/netbsd-sgimips/NetBSD-{8.2,9.3}-sgimips.iso` hold the NetBSD kernels | NetBSD present (8.2/9.3, not 8.0); OpenBSD missing |

@@ -237,6 +237,23 @@ static const struct machine_preset presets[] = {
 		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 5 } ] }"
 	},
 	{
+		"tp881v", "tp881v",
+		"Tadpole Technology TP881V, an MC88100 VMEbus single-board "
+		"computer with dual MC88200 CMMUs, dual NCR 53C90A SCSI "
+		"controllers, Intel 82596 Ethernet, and Z8030 serial console. "
+		"Runs the real TPROM V5.04 EPROM (choose its image under "
+		"Firmware; there is no PROM emulation) and TP-IX/88K Release "
+		"1.07 Beta 2; see doc/machine_tp881v.html.",
+		"{ \"gxemul\": 1, \"name\": \"Tadpole TP881V\","
+		"  \"machine\": { \"type\": \"tp881v\", \"model\": \"tp881v\","
+		"                 \"memory_mb\": 32 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"tp881v_5.04.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 0 },"
+		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 2 } ] }"
+	},
+	{
 		"testalpha", "",
 		"gxemul's simple Alpha machine, for running a program of your "
 		"own (add it under Firmware, Files to load).",

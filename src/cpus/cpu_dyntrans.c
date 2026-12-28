@@ -731,7 +731,13 @@ void DYNTRANS_PC_TO_POINTERS_GENERIC(struct cpu *cpu)
 	ok = 0;
 #ifdef MODE32
 #ifdef DYNTRANS_M88K
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+	/*  Code and data CMMUs can have different SAPRs (e.g. during
+	    CMMU identification), so only reuse the data-load translation
+	    cache for instruction fetches when both CMMUs share SAPR:  */
+	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
+	    cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
+	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
 #endif
 	if (cpu->cd.DYNTRANS_ARCH.host_load[index] != NULL) {
 		physaddr = cpu->cd.DYNTRANS_ARCH.phys_addr[index];
@@ -776,6 +782,13 @@ void DYNTRANS_PC_TO_POINTERS_GENERIC(struct cpu *cpu)
 
 #ifdef MODE32
 			index = DYNTRANS_ADDR_TO_PAGENR(cached_pc);
+#ifdef DYNTRANS_M88K
+			if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
+			    cpu->cd.m88k.cmmu[0] != NULL &&
+			    cpu->cd.m88k.cmmu[1] != NULL &&
+			    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+			    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+#endif
 			if (cpu->cd.DYNTRANS_ARCH.host_load[index] != NULL) {
 				paddr = cpu->cd.DYNTRANS_ARCH.phys_addr[index];
 				ok = 1;
@@ -816,7 +829,10 @@ void DYNTRANS_PC_TO_POINTERS_GENERIC(struct cpu *cpu)
 
 #ifdef MODE32
 #ifdef DYNTRANS_M88K
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
+	    cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
+	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
 #endif
 	if (cpu->cd.DYNTRANS_ARCH.host_load[index] == NULL) {
 #else
@@ -896,7 +912,10 @@ void DYNTRANS_PC_TO_POINTERS_GENERIC(struct cpu *cpu)
 
 #ifdef MODE32
 #ifdef DYNTRANS_M88K
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
+	    cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
+	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
 #endif
 	if (cpu->cd.DYNTRANS_ARCH.host_load[index] != NULL)
 		cpu->cd.DYNTRANS_ARCH.phys_page[index] = ppp;
@@ -953,7 +972,10 @@ void DYNTRANS_PC_TO_POINTERS_FUNC(struct cpu *cpu)
 	int index;
 	index = DYNTRANS_ADDR_TO_PAGENR(cached_pc);
 #ifdef DYNTRANS_M88K
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
+	    cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
+	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
 #endif
 	ppp = cpu->cd.DYNTRANS_ARCH.phys_page[index];
 	if (ppp != NULL)

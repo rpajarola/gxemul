@@ -96,6 +96,9 @@ void net_random_mac(int machine_type, unsigned char *macbuf)
 	case MACHINE_LUNA88K:
 		oui[0] = 0x00; oui[1] = 0x00; oui[2] = 0x0a;	/*  Omron  */
 		break;
+	case MACHINE_TP881V:
+		oui[0] = 0x00; oui[1] = 0x00; oui[2] = 0x83;	/*  Tadpole  */
+		break;
 	case MACHINE_HP700RX:
 		oui[2] = 0x09;			/*  Hewlett-Packard  */
 		break;

@@ -1342,16 +1342,16 @@ int diskimage_scsicommand(struct cpu *cpu, int id, int type,
 		}
 
 		/*  Return values:  */
-		retlen = xferp->cmd[4];
-		if (retlen < 36) {
-			debugmsg(scsi_subsys, "scsi", VERBOSITY_WARNING,
-			    "WARNING: SCSI inquiry len=%i, <36!\n", retlen);
-			retlen = 36;
-		}
+		{
+			size_t req_len = xferp->cmd[4];
+			retlen = req_len < 36 ? 36 : req_len;
 
-		/*  Return data:  */
-		scsi_transfer_allocbuf(&xferp->data_in_len, &xferp->data_in,
-		    retlen, 1);
+			/*  Return data:  */
+			scsi_transfer_allocbuf(&xferp->data_in_len,
+			    &xferp->data_in, retlen, 1);
+			if (req_len > 0 && req_len < xferp->data_in_len)
+				xferp->data_in_len = req_len;
+		}
 		xferp->data_in[0] = 0x00;  /*  0x00 = Direct-access disk  */
 		xferp->data_in[1] = 0x00;  /*  0x00 = non-removable  */
 		xferp->data_in[2] = 0x02;  /*  SCSI-2  */
@@ -1992,16 +1992,16 @@ xferp->data_in[4] = 0x2c - 4;	/*  Additional length  */
 			    "WARNING: REQUEST_SENSE with cmd[1]=0x%02x not"
 			    " yet implemented\n", (int)xferp->cmd[1]);
 
-		if (retlen < 18) {
-			debugmsg(scsi_subsys, "scsi", VERBOSITY_WARNING,
-			    "WARNING: SCSI request sense len=%i, <18!\n",
-			    (int)retlen);
-			retlen = 18;
-		}
-
 		/*  Return data:  */
-		scsi_transfer_allocbuf(&xferp->data_in_len, &xferp->data_in,
-		    retlen, 1);
+		{
+			size_t req_len = retlen;
+			if (retlen < 18)
+				retlen = 18;
+			scsi_transfer_allocbuf(&xferp->data_in_len,
+			    &xferp->data_in, retlen, 1);
+			if (req_len > 0 && req_len < xferp->data_in_len)
+				xferp->data_in_len = req_len;
+		}
 
 		xferp->data_in[0] = 0x80 + 0x70;/*  0x80 = valid,
 						    0x70 = "current errors"  */

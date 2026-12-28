@@ -249,6 +249,7 @@ struct machine {
 		struct jensen_data	*jensen;
 		struct avanti_data	*avanti;
 		struct mvme187_data	*mvme187;
+		struct tp881v_data	*tp881v;
 	} md;
 
 	/*  Bus-specific interrupt data:  */
@@ -330,6 +331,7 @@ struct machine {
 #define	MACHINE_TESTM88K	7001
 #define	MACHINE_MVME88K		7002
 #define	MACHINE_LUNA88K		7003
+#define	MACHINE_TP881V		7004
 
 /*  i960:  */
 #define	MACHINE_BAREI960	8000
@@ -415,6 +417,9 @@ struct machine {
 #define MACHINE_LUNA_88K		1
 #define MACHINE_LUNA_88K2		2
 
+/*  TP881V  */
+#define MACHINE_TP881V_V		1
+
 /*  Android ARM  */
 #define MACHINE_ANDROIDARM_SONYXPERIAMINI	1
 #define MACHINE_ANDROIDARM_FINOWX5AIR		2
@@ -495,6 +500,10 @@ int avanti_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 /*  machine_mvme88k.c:  */
 int mvme187_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp);
+
+/*  machine_tp881v.c:  */
+int tp881v_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 
 void machine_entry_add_subtype(struct machine_entry *me, const char *name,

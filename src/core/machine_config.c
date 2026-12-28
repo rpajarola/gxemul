@@ -2141,7 +2141,9 @@ uint64_t machine_config_rom_address(const char *type)
  */
 bool machine_config_uses_rom(const struct machine_config *c)
 {
-	return !c->prom_emulation && machine_config_rom_address(c->type) != 0;
+	return !c->prom_emulation &&
+	    (machine_config_rom_address(c->type) != 0 ||
+	    machine_config_machine_type(c->type) == MACHINE_TP881V);
 }
 
 
@@ -2251,6 +2253,8 @@ bool machine_config_has_prom_emulation(const struct machine_config *c)
 	int t, st;
 	char *err;
 
+	if (machine_config_machine_type(c->type) == MACHINE_TP881V)
+		return false;
 	if (machine_config_rom_address(c->type) == 0)
 		return true;
 	if (!lookup_machine(c->type, c->model, &t, &st, &err)) {
@@ -3692,7 +3696,8 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		if (machine_config_machine_type(c->type) == MACHINE_DEC3000 ||
 		    machine_config_machine_type(c->type) == MACHINE_JENSEN ||
 		    machine_config_machine_type(c->type) == MACHINE_AVANTI ||
-		    machine_config_machine_type(c->type) == MACHINE_MVME88K)
+		    machine_config_machine_type(c->type) == MACHINE_MVME88K ||
+		    machine_config_machine_type(c->type) == MACHINE_TP881V)
 			/*  A firmware update file, or ROM images, which the
 			    machine's serial ROM emulation takes apart:  */
 			s = xstrdup(f);

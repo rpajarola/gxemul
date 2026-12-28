@@ -1,0 +1,66 @@
+# Guest definition: Tadpole TP881V with real TP881 Multiprocessor Monitor V5.04
+#
+# Verifies TPROM V5.04 diagnostics:
+#  - boots the 256 KB TP881V 5.04 EPROM to the interactive main menu
+#  - detects 32 MB DRAM, 1 CPU, and 2 CMMUs (Code CMMU 0 + Data CMMU 8)
+#  - passes SCC 0/1, SCSI 0/1, and Ethernet interrupt tests through Z8036 CIO0
+#  - passes SCSI 0/1 53C90A register tests, EPROM checksum (0x6cff), and 82596 LAN loopback
+NAME="Tadpole TP881V - TPROM V5.04"
+MACHINE_JSON="tp881v-tprom-5.04.json"
+
+expect "TP881 Multiprocessor Monitor V5.04" 30
+expect "CPU0 board      32 Mbytes" 30
+expect "1 CPUs" 30
+expect "2 CMMUs" 30
+expect "> " 30
+
+# Enter Test Menu and verify CPU + split I/D CMMU identification
+send "2\r"
+expect "# " 30
+send "R\r"
+expect "CMMU 0 is a code CMMU for CPU 0" 30
+expect "CMMU 8 is a data CMMU for CPU 0" 30
+expect "Code CMMU 0" 30
+expect "Data CMMU 8" 30
+expect "# " 30
+
+# Run SCC, SCSI, and Ethernet interrupt tests through Z8036 CIO0
+send "V\r"
+expect "Hit Q to exit" 30
+send "0\r"
+expect "Hit Q to exit" 30
+send "C\r"
+expect "Hit Q to exit" 30
+send "S\r"
+expect "Hit Q to exit" 30
+send "E\r"
+expect "Hit Q to exit" 30
+send "Q\r"
+expect "# " 30
+send "I\r"
+expect "Ethernet interrupt test...PASSES" 30
+expect "SCSI 0" 30
+expect "PASSES" 30
+expect "SCSI 1" 30
+expect "PASSES" 30
+expect "SCC 0" 30
+expect "PASSES" 30
+expect "SCC 1" 30
+expect "PASSES" 30
+expect "# " 30
+
+# Verify 53C90A SCSI register tests, EPROM checksum, and 82596 Ethernet loopback
+send "S\r"
+expect "SCSI Register Test" 30
+send "S\r"
+expect "SCSI 0 register test" 30
+expect "OK" 30
+expect "SCSI 1 register test" 30
+expect "OK" 30
+send "H\r"
+expect "EPROM checksum correct" 30
+expect "\\* " 30
+send "E I\r"
+expect "LAN self test" 30
+expect "Passes" 30
+expect "LAN loopback test PASSED" 30

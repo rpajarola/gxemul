@@ -257,8 +257,10 @@ struct dec_ioasic_data *dev_dec_ioasic_init(struct cpu *cpu, struct memory *mem,
 /*  dev_asc.c:  */
 #define	DEV_ASC_DEC_LENGTH		0x40000
 #define	DEV_ASC_PICA_LENGTH		0x1000
+#define	DEV_ASC_STRIDE4_LENGTH		0x40
 #define	DEV_ASC_DEC		1
 #define	DEV_ASC_PICA		2
+#define	DEV_ASC_STRIDE4		3
 int dev_asc_access(struct cpu *cpu, struct memory *mem, uint64_t relative_addr, unsigned char *data, size_t len, int writeflag, void *);
 void dev_asc_set_target_offset(void *asc, int offset);
 void dev_asc_set_real_sel_timeout(void *asc, int clock_mhz);
