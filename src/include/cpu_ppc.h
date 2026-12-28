@@ -110,9 +110,32 @@ DYNTRANS_MISC64_DECLARATIONS(ppc,PPC,uint8_t)
 
 #define	PPC_MAX_VPH_TLB_ENTRIES		128
 
+#define	PPC_SLB_ENTRIES		64
+#define	PPC_SLB_ESID		0xfffffffff0000000ULL
+#define	PPC_SLB_V		0x08000000
+
 /*  The TLBs of the 603, which are loaded by software:  */
 #define	PPC603_TLB_SETS		32
 #define	PPC603_TLB_WAYS		2
+
+/*  The TLB of the 405, in the format of tlbre and tlbwe:  */
+#define	PPC405_TLB_ENTRIES	64
+
+struct ppc405_tlb_entry {
+	uint32_t	hi;
+	uint32_t	lo;
+	uint8_t		tid;
+};
+
+#define	PPC405_TLBHI_EPN	0xfffffc00
+#define	PPC405_TLBHI_SIZE_SHIFT	7		/*  1 KB, 4 KB, ... 16 MB  */
+#define	PPC405_TLBHI_V		0x00000040
+#define	PPC405_TLBHI_MASK	0xfffffff0
+#define	PPC405_TLBLO_RPN	0xfffffc00
+#define	PPC405_TLBLO_EX		0x00000200
+#define	PPC405_TLBLO_WR		0x00000100
+#define	PPC405_TLBLO_ZSEL_SHIFT	4
+#define	PPC405_TLBLO_WIMG	0x0000000f
 
 struct ppc603_tlb_entry {
 	uint32_t	vsid;
@@ -147,12 +170,28 @@ struct ppc_cpu {
 	uint64_t	tgpr[PPC_N_TGPRS];/*Temporary gpr 0..3  */
 
 	uint32_t	sr[16];		/*  Segment registers.  */
+
+	/*  64-bit CPUs: the Segment Lookaside Buffer, in the format of slbmte.
+	    (Entries 0 to 15 are the segment registers.)  */
+	struct {
+		uint64_t	esid;
+		uint64_t	vsid;
+	} slb[PPC_SLB_ENTRIES];
+
 	uint64_t	spr[1024];
 
 	/*  603 only: [0] for data and [1] for instructions; lru is the way which
 	    is replaced next.  */
 	struct ppc603_tlb_entry	tlb603[2][PPC603_TLB_SETS][PPC603_TLB_WAYS];
 	uint8_t		tlb603_lru[2][PPC603_TLB_SETS];
+
+	struct ppc405_tlb_entry	tlb405[PPC405_TLB_ENTRIES];
+
+	/*  W, I, M, and G of the last translated data address, in the same bits
+	    as in a page table entry:  */
+	uint32_t	wimg;
+
+	uint32_t	dcr[1024];	/*  405: Device Control Registers  */
 
 	uint64_t	ll_addr;	/*  Load-linked / store-conditional  */
 	int		ll_bit;
@@ -196,6 +235,9 @@ struct ppc_cpu {
 /*  Bits which are different on the 405:  */
 #define	PPC405_MSR_AP	(1 << 25)	/*  Aux. Processor Available  */
 #define	PPC405_MSR_APE	(1 << 19)	/*  Aux. Processor Exc. Enable  */
+#define	PPC405_MSR_WE	(1 << 18)	/*  Wait State Enable  */
+#define	PPC405_MSR_CE	(1 << 17)	/*  Critical Interrupt Enable  */
+#define	PPC405_MSR_DWE	(1 << 10)	/*  Debug Wait Enable  */
 #define	PPC405_MSR_DE	(1 << 9)	/*  Debug Interrupts Enable  */
 
 /*  Floating-point Status:  */
@@ -236,17 +278,25 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */
 #define	PPC_EXCEPTION_ISI	0x4	/*  Instruction Storage Interrupt  */
 #define	PPC_EXCEPTION_EI	0x5	/*  External interrupt  */
+#define	PPC_EXCEPTION_ALI	0x6	/*  Alignment  */
 #define	PPC_EXCEPTION_PRG	0x7	/*  Program  */
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
+#define	PPC_EXCEPTION_IO_601	0xa	/*  601: I/O controller interface  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
 #define	PPC_EXCEPTION_TRACE	0xd	/*  Trace  */
+#define	PPC_EXCEPTION_DTLBMISS_405 0x11	/*  405: Data TLB miss  */
+#define	PPC_EXCEPTION_ITLBMISS_405 0x12	/*  405: Instruction TLB miss  */
 #define	PPC_EXCEPTION_ITLBMISS	0x10	/*  603: Instruction TLB miss  */
 #define	PPC_EXCEPTION_DTLBMISS_L 0x11	/*  603: Data TLB miss, load  */
 #define	PPC_EXCEPTION_DTLBMISS_S 0x12	/*  603: Data TLB miss, store  */
 #define	PPC_EXCEPTION_TRACE_601	0x20	/*  601: Run mode/trace  */
 #define	PPC_EXCEPTION_VEC	0xf20	/*  AltiVec unavailable. (This is the
 					    offset of the vector itself.)  */
+
+/*  ESR: a zone fault. (ESR_DIZ in thirdparty/ppc_spr.h is wrong; see figure 5-7 in
+    the PPC405 Core User's Manual.)  */
+#define	PPC405_ESR_DIZ		(1 << 22)
 
 /*  SRR1 bits which tell the cause of a Program exception:  */
 #define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
@@ -269,6 +319,15 @@ struct ppc_cpu {
 /*  This bit is set in the numbers of SPRs which only the supervisor can access.
     (It is the highest one of the first half of the field in the instruction.)  */
 #define	PPC_SPR_SUPERVISOR	0x10
+
+/*  Kinds of data accesses, which cause Alignment exceptions in different cases:  */
+#define	PPC_ACCESS_INT		0	/*  Integer load or store  */
+#define	PPC_ACCESS_FP		1	/*  Floating-point load or store  */
+#define	PPC_ACCESS_MULTIPLE	2	/*  lmw, stmw  */
+#define	PPC_ACCESS_STRING	3	/*  lswi, lswx, stswi, stswx  */
+#define	PPC_ACCESS_LSCBX	4
+#define	PPC_ACCESS_RESERVE	5	/*  lwarx, stwcx., ldarx, stdcx.  */
+#define	PPC_ACCESS_EXTERNAL	6	/*  eciwx, ecowx  */
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
@@ -298,5 +357,12 @@ void ppc603_tlb_load(struct cpu *cpu, uint32_t vaddr, int instr);
 void ppc603_tlb_invalidate(struct cpu *cpu, uint32_t vaddr);
 int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
+int ppc_alignment(struct cpu *cpu, uint64_t addr, int len, int access);
+void ppc_alignment_exception(struct cpu *cpu, uint64_t addr);
+int ppc_data_access(struct cpu *cpu, uint64_t addr, unsigned char *data,
+	size_t len, int writeflag);
+int ppc405_tlb_lookup(struct cpu *cpu, uint32_t vaddr);
+void ppc_dsi(struct cpu *cpu, uint64_t vaddr, uint32_t dsisr);
+int ppc_direct_store(struct cpu *cpu, uint64_t vaddr);
 
 #endif	/*  CPU_PPC_H  */

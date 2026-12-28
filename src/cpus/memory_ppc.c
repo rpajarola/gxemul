@@ -30,6 +30,18 @@
 
 
 /*
+ *  ppc601_memory_forced():
+ *
+ *  601: Tells whether a segment register with T = 1 maps the segment directly to
+ *  memory. (PowerPC 601 User's Manual, 6.10.4.)
+ */
+static int ppc601_memory_forced(uint32_t sr)
+{
+	return ((sr >> 20) & 0x1ff) == 0x07f;
+}
+
+
+/*
  *  ppc_bat():
  *
  *  BAT translation. Returns -1 if there was no BAT hit, >= 0 for a hit.
@@ -71,6 +83,9 @@ int ppc_bat(struct cpu *cpu, uint64_t vaddr, uint64_t *return_paddr, int flags,
 			continue;
 
 		*return_paddr = (vaddr & mask) | (phys & ~mask);
+		if (!(flags & FLAG_INSTR))
+			cpu->cd.ppc.wimg = cpu->cd.ppc.cpu_type.flags & PPC_601?
+			    0 : lower & PTE_WIMG;
 
 		pp = lower & BAT_PP;
 		switch (pp) {
@@ -93,10 +108,10 @@ int ppc_bat(struct cpu *cpu, uint64_t vaddr, uint64_t *return_paddr, int flags,
  *
  *  Scan a PTE group for a cmp (compare) value.
  *
- *  Returns 1 if the value was found, and *lowp is set to the low PTE word.
- *  Returns 0 if no match was found.
+ *  If the value was found, then *lowp is set to the low PTE word. Returns a
+ *  pointer to that word in the (big-endian) memory, or NULL if there is no match.
  */
-static int get_pte_low(struct cpu *cpu, uint64_t pteg_select,
+static uint32_t *get_pte_low(struct cpu *cpu, uint64_t pteg_select,
 	uint32_t *lowp, uint32_t cmp)
 {
 	unsigned char *d = memory_paddr_to_hostaddr(cpu->mem, pteg_select, 1);
@@ -112,11 +127,11 @@ static int get_pte_low(struct cpu *cpu, uint64_t pteg_select,
 			uint32_t lo = ep[1];
 			lo = BE32_TO_HOST(lo);
 			*lowp = lo;
-			return 1;
+			return &ep[1];
 		}
 	}
 
-	return 0;
+	return NULL;
 }
 
 
@@ -202,12 +217,19 @@ void ppc603_tlb_invalidate(struct cpu *cpu, uint32_t vaddr)
  *  603: The entries which the guest has loaded into the TLBs come first. If there
  *  is none, then the page table in memory is searched, which a real 603 leaves to
  *  the exception handler.
+ *
+ *  An access which is permitted sets the R bit of the page table entry, and a store
+ *  sets the C bit. (PowerPC Programming Environments Manual, 32-bit edition,
+ *  7.5.3.) Until there has been a store, the page is called read-only here, so that
+ *  the first one doesn't use a cached translation.
  */
 static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
-	int *resp, uint64_t msr, int writeflag, int instr, uint32_t *isi_cause)
+	int *resp, uint64_t msr, int flags, uint32_t *isi_cause)
 {
 	int srn = (vaddr >> 28) & 15, api = (vaddr >> 22) & PTE_API;
+	int writeflag = flags & FLAG_WRITEFLAG, instr = flags & FLAG_INSTR? 1 : 0;
 	int access, key, match, way = -1;
+	uint32_t *pte;
 	int is_603 = cpu->cd.ppc.cpu_type.flags & PPC_603;
 	uint32_t vsid = cpu->cd.ppc.sr[srn] & 0x00ffffff;
 	uint64_t sdr1 = cpu->cd.ppc.spr[SPR_SDR1], htaborg;
@@ -227,7 +249,7 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 		cpu->cd.ppc.spr[SPR_HASH1] = pteg_select;
 		cpu->cd.ppc.spr[instr? SPR_ICMP : SPR_DCMP] = cmp;
 	}
-	match = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
+	pte = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
 
 	/*  Secondary hash:  */
 	hash2 = hash1 ^ 0x7ffff;
@@ -237,10 +259,11 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	pteg_select |= (htaborg & 0x01ff0000) | (tmp << 16);
 	if (is_603)
 		cpu->cd.ppc.spr[SPR_HASH2] = pteg_select;
-	if (!match) {
+	if (pte == NULL) {
 		cmp |= PTE_HID;
-		match = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
+		pte = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
 	}
+	match = pte != NULL;
 
 	if (is_603) {
 		way = ppc603_tlb_lookup(cpu, vaddr, vsid, instr);
@@ -271,6 +294,8 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 
 	access = lower_pte & PTE_PP;
 	*return_paddr = (lower_pte & PTE_RPGN) | (vaddr & ~PTE_RPGN);
+	if (!instr)
+		cpu->cd.ppc.wimg = lower_pte & PTE_WIMG;
 
 	key = (cpu->cd.ppc.sr[srn] & SR_PRKEY && msr & PPC_MSR_PR) ||
 	    (cpu->cd.ppc.sr[srn] & SR_SUKEY && !(msr & PPC_MSR_PR));
@@ -304,7 +329,142 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 		*resp = 1;
 	}
 
+	if (way < 0 && *resp > 0) {
+		if (!(flags & FLAG_NOEXCEPTIONS)) {
+			uint32_t old = lower_pte;
+
+			lower_pte |= PTE_REF | (writeflag? PTE_CHG : 0);
+			if (lower_pte != old)
+				*pte = BE32_TO_HOST(lower_pte);
+		}
+		if (!writeflag && !(lower_pte & PTE_CHG))
+			*resp = 1;
+	}
+
 	return 1;
+}
+
+
+/*
+ *  ppc405_tlb_lookup():
+ *
+ *  Returns the number of the valid TLB entry which translates an address for the
+ *  current process, or -1. TID = 0 is for all processes. (PPC405 Core User's Manual,
+ *  7.3.2.1.)
+ */
+int ppc405_tlb_lookup(struct cpu *cpu, uint32_t vaddr)
+{
+	int i;
+
+	for (i = 0; i < PPC405_TLB_ENTRIES; i++) {
+		struct ppc405_tlb_entry *e = &cpu->cd.ppc.tlb405[i];
+		int size = (e->hi >> PPC405_TLBHI_SIZE_SHIFT) & 7;
+		uint32_t offset_mask = (0x400U << (2 * size)) - 1;
+
+		if (e->hi & PPC405_TLBHI_V && !((e->hi ^ vaddr) & ~offset_mask)
+		    && (e->tid == 0 ||
+		    e->tid == (cpu->cd.ppc.spr[SPR_PID] & 0xff)))
+			return i;
+	}
+	return -1;
+}
+
+
+/*
+ *  ppc405_translate():
+ *
+ *  Address translation on the 405, which has no segments, BATs, or page table: the
+ *  exception handlers load the TLB. (PPC405 Core User's Manual, 7.2 to 7.7, 5.8,
+ *  5.9, 5.19, and 5.20.)
+ *
+ *  The return value is that of ppc_translate_v2p().
+ *
+ *  TODO: Instruction fetches from 1 KB pages. dyntrans has only one physical
+ *  address for each 4 KB, so this works only if the other 1 KB pages within the
+ *  same 4 KB are mapped in the same way.
+ */
+static int ppc405_translate(struct cpu *cpu, uint32_t vaddr,
+	uint64_t *return_paddr, int flags, int user)
+{
+	int instr = flags & FLAG_INSTR, writeflag = flags & FLAG_WRITEFLAG;
+	int i = ppc405_tlb_lookup(cpu, vaddr), zone, size, ok;
+	uint32_t esr = 0, lo, offset_mask;
+
+	if (i < 0) {
+		if (flags & FLAG_NOEXCEPTIONS)
+			return 0;
+		if (!instr) {
+			/*  An instruction TLB miss doesn't change ESR.  */
+			cpu->cd.ppc.spr[SPR_DEAR] = vaddr;
+			cpu->cd.ppc.spr[SPR_ESR] &= ESR_MCI;
+			if (writeflag)
+				cpu->cd.ppc.spr[SPR_ESR] |= ESR_DST;
+		}
+		ppc_exception(cpu, instr? PPC_EXCEPTION_ITLBMISS_405 :
+		    PPC_EXCEPTION_DTLBMISS_405);
+		return 0;
+	}
+
+	lo = cpu->cd.ppc.tlb405[i].lo;
+	size = (cpu->cd.ppc.tlb405[i].hi >> PPC405_TLBHI_SIZE_SHIFT) & 7;
+	offset_mask = (0x400U << (2 * size)) - 1;
+	*return_paddr = (lo & PPC405_TLBLO_RPN & ~offset_mask) |
+	    (vaddr & offset_mask);
+
+	/*
+	 *  The zone field in ZPR: 0 = no access in user mode, 3 = all access, and
+	 *  otherwise EX and WR tell. 2 is also all access for the supervisor.
+	 *  (7.7.1.4.)
+	 */
+	zone = (cpu->cd.ppc.spr[SPR_ZPR] >> (30 - 2 * ((lo >>
+	    PPC405_TLBLO_ZSEL_SHIFT) & 15))) & 3;
+	ok = 2;
+	if (user && zone == 0) {
+		ok = 0;
+		esr = PPC405_ESR_DIZ;
+	} else if (zone != 3 && !(zone == 2 && !user)) {
+		if (instr && !(lo & PPC405_TLBLO_EX))
+			ok = 0;
+		if (!instr && !(lo & PPC405_TLBLO_WR))
+			ok = writeflag? 0 : 1;
+	}
+
+	/*  WIMG is in the same order as in a PTE:  */
+	if (!instr)
+		cpu->cd.ppc.wimg = (lo & PPC405_TLBLO_WIMG) * PTE_G;
+	else if ((lo & PPC405_TLBLO_WIMG) * PTE_G & PTE_G)
+		ok = 0;		/*  Guarded  */
+
+	if (ok > 0)
+		return size == 0? ok | MEMORY_NOT_FULL_PAGE : ok;
+	if (flags & FLAG_NOEXCEPTIONS)
+		return 0;
+
+	if (writeflag)
+		esr |= ESR_DST;
+	if (!instr)
+		cpu->cd.ppc.spr[SPR_DEAR] = vaddr;
+	cpu->cd.ppc.spr[SPR_ESR] = (cpu->cd.ppc.spr[SPR_ESR] & ESR_MCI) | esr;
+	ppc_exception(cpu, instr? PPC_EXCEPTION_ISI : PPC_EXCEPTION_DSI);
+	return 0;
+}
+
+
+/*
+ *  ppc_real_mode_wimg():
+ *
+ *  The storage attributes for data accesses without address translation. On the
+ *  405, a register has one bit for each 128 MB. (PPC405 Core User's Manual, 7.8.1.)
+ *  G isn't returned.
+ */
+static uint32_t ppc_real_mode_wimg(struct cpu *cpu, uint32_t addr)
+{
+	uint32_t bit = 0x80000000U >> (addr >> 27);
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+		return PTE_M;
+	return (cpu->cd.ppc.spr[SPR_DCCR] & bit? 0 : PTE_I) |
+	    (cpu->cd.ppc.spr[SPR_DCWR] & bit? PTE_W : 0);
 }
 
 
@@ -330,10 +490,42 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	if (cpu->cd.ppc.bits == 32)
 		vaddr &= 0xffffffff;
 
+	/*
+	 *  601: Segments with T = 1 are used even if data address translation is
+	 *  off, and have priority over the BATs. (PowerPC 601 User's Manual,
+	 *  6.5.2.1, 6.7.2, and 6.10.) An error which the I/O controller reports
+	 *  causes an exception after the instruction. (5.4.10.)  XXX guess: there
+	 *  is no controller, so all accesses are such errors, and do nothing.
+	 */
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601 && (!instr || msr & PPC_MSR_IR)
+	    && cpu->cd.ppc.sr[(vaddr >> 28) & 15] & SR_TYPE) {
+		uint32_t sr = cpu->cd.ppc.sr[(vaddr >> 28) & 15];
+
+		if (ppc601_memory_forced(sr)) {
+			*return_paddr = (sr & 0xf) << 28 | (vaddr & 0x0fffffff);
+			if (!instr)
+				cpu->cd.ppc.wimg = PTE_I | PTE_G;
+			return 2;
+		}
+		if (!instr) {
+			if (flags & FLAG_NOEXCEPTIONS)
+				return 0;
+			cpu->cd.ppc.spr[SPR_DAR] = vaddr;
+			cpu->pc += sizeof(uint32_t);
+			ppc_exception(cpu, PPC_EXCEPTION_IO_601);
+			return 0;
+		}
+	}
+
 	if ((instr && !(msr & PPC_MSR_IR)) || (!instr && !(msr & PPC_MSR_DR))) {
 		*return_paddr = vaddr;
+		if (!instr)
+			cpu->cd.ppc.wimg = ppc_real_mode_wimg(cpu, vaddr);
 		return 2;
 	}
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		return ppc405_translate(cpu, vaddr, return_paddr, flags, user);
 
 	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
 		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "ppc_translate_v2p(): TODO: 601\n");
@@ -346,6 +538,17 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 			return res;
 	}
 
+	/*  Direct-store segments: XXX guess: no CPU supports them, except for the
+	    601. Then all accesses cause a DSI. (PowerPC Programming Environments
+	    Manual, 32-bit edition, 7.7; MPC750 manual, 5.1.3.)  */
+	if (res < 0 && !instr && cpu->cd.ppc.bits == 32 &&
+	    cpu->cd.ppc.sr[(vaddr >> 28) & 15] & SR_TYPE) {
+		if (!(flags & FLAG_NOEXCEPTIONS))
+			ppc_dsi(cpu, vaddr, DSISR_INVRX |
+			    (writeflag? DSISR_STORE : 0));
+		return 0;
+	}
+
 	/*
 	 *  Virtual to physical translation. The page table isn't used for an
 	 *  address which is in a BAT area, even if that denies the access.
@@ -355,7 +558,7 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 		match = 1;
 	else if (cpu->cd.ppc.bits == 32) {
 		match = ppc_vtp32(cpu, vaddr, return_paddr, &res, msr,
-		    writeflag, instr, &isi_cause);
+		    flags, &isi_cause);
 		if (match && res > 0)
 			return res;
 	} else {
@@ -424,5 +627,223 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	}
 
 	return 0;
+}
+
+
+/*
+ *  ppc_effective_address():
+ *
+ *  A 64-bit CPU uses only the low 32 bits in 32-bit mode.
+ */
+static uint64_t ppc_effective_address(struct cpu *cpu, uint64_t addr)
+{
+	if (cpu->is_32bit || !(cpu->cd.ppc.msr & PPC_MSR_SF))
+		addr &= 0xffffffff;
+	return addr;
+}
+
+
+/*
+ *  ppc_data_access():
+ *
+ *  A load or store of len bytes, which may cross a page boundary. (memory_rw
+ *  can't do that. The smallest page is 1 KB on the 405.) The PC must be that of the instruction.
+ *
+ *  Returns 1, or 0 if there was an exception. Then nothing has been stored, and
+ *  DAR is the first address which can't be accessed.
+ */
+int ppc_data_access(struct cpu *cpu, uint64_t addr, unsigned char *data,
+	size_t len, int writeflag)
+{
+	size_t page = cpu->cd.ppc.cpu_type.flags & PPC_NOFP? 0x400 : 0x1000;
+	size_t first = page - (addr & (page - 1));
+	uint64_t addr2, paddr;
+
+	addr = ppc_effective_address(cpu, addr);
+	if (len <= first)
+		return cpu->memory_rw(cpu, cpu->mem, addr, data, len, writeflag,
+		    CACHE_DATA) == MEMORY_ACCESS_OK;
+
+	addr2 = ppc_effective_address(cpu, addr + first);
+	if (writeflag == MEM_WRITE &&
+	    (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_WRITEFLAG) ||
+	    !cpu->translate_v2p(cpu, addr2, &paddr, FLAG_WRITEFLAG)))
+		return 0;
+
+	return cpu->memory_rw(cpu, cpu->mem, addr, data, first, writeflag,
+	    CACHE_DATA) == MEMORY_ACCESS_OK &&
+	    cpu->memory_rw(cpu, cpu->mem, addr2, data + first, len - first,
+	    writeflag, CACHE_DATA) == MEMORY_ACCESS_OK;
+}
+
+
+/*
+ *  ppc_dsi():
+ *
+ *  Data Storage Interrupt, for a reason which ppc_translate_v2p() doesn't know.
+ */
+void ppc_dsi(struct cpu *cpu, uint64_t vaddr, uint32_t dsisr)
+{
+	cpu->cd.ppc.spr[SPR_DAR] = vaddr;
+	cpu->cd.ppc.spr[SPR_DSISR] = dsisr;
+	ppc_exception(cpu, PPC_EXCEPTION_DSI);
+}
+
+
+/*
+ *  ppc_alignment_exception():
+ *
+ *  The PC must be that of the instruction. Bits 12-31 of DSISR tell the handler
+ *  which instruction it is: the opcode, rD, and rA. (PowerPC Programming
+ *  Environments Manual, table 6-12 in the 32-bit edition, and 6.4.8 in the 64-bit
+ *  one.) The 405 doesn't have this. (PPC405 Core User's Manual, table 5-11.)
+ */
+void ppc_alignment_exception(struct cpu *cpu, uint64_t addr)
+{
+	uint32_t iword = ppc_iword_at_pc(cpu), dsisr = (iword >> 16) & 0x3ff;
+
+	ppc_exception(cpu, PPC_EXCEPTION_ALI);
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		cpu->cd.ppc.spr[SPR_DEAR] = addr;
+		return;
+	}
+
+	switch (iword >> 26) {
+	case PPC_HI6_31:
+		dsisr |= ((iword >> 1) & 3) << 15;
+		dsisr |= ((iword >> 6) & 1) << 14;
+		dsisr |= ((iword >> 7) & 15) << 10;
+		break;
+	case PPC_HI6_LD:
+	case PPC_HI6_STD:
+		dsisr |= (iword & 3) << 18;
+		/*  FALLTHROUGH  */
+	default:
+		dsisr |= ((iword >> 26) & 1) << 14;
+		dsisr |= ((iword >> 27) & 15) << 10;
+	}
+
+	cpu->cd.ppc.spr[SPR_DAR] = addr;
+	cpu->cd.ppc.spr[SPR_DSISR] = dsisr;
+}
+
+
+/*
+ *  ppc601_alignment():
+ *
+ *  Tells whether an access causes an Alignment exception on the 601. (PowerPC 601
+ *  RISC Microprocessor User's Manual, 5.4.6.1 and tables 5-14 and 5-15.)
+ *
+ *  Its data paths can handle any alignment, but one translation is used for the
+ *  whole access. Multiples and strings use another one for each page, if they are
+ *  word-aligned.
+ */
+static int ppc601_alignment(struct cpu *cpu, uint32_t addr, int len, int access)
+{
+	uint32_t sr = cpu->cd.ppc.sr[addr >> 28], last = addr + len - 1;
+	int crosses_page = (addr ^ last) >> 12 != 0;
+	int crosses_segment = (addr ^ last) >> 28 != 0;
+	uint64_t paddr;
+
+	if (sr & SR_TYPE) {
+		/*  T = 1: an I/O controller interface segment, or one which is
+		    "memory-forced".  */
+		if (ppc601_memory_forced(sr))
+			return crosses_segment;
+		return access == PPC_ACCESS_FP;
+	}
+
+	if (!(cpu->cd.ppc.msr & PPC_MSR_DR))
+		return crosses_segment;
+	if (!crosses_page || ppc_bat(cpu, addr, &paddr, FLAG_NOEXCEPTIONS,
+	    cpu->cd.ppc.msr & PPC_MSR_PR) >= 0)
+		return 0;
+
+	if ((access == PPC_ACCESS_MULTIPLE || access == PPC_ACCESS_STRING) &&
+	    !(addr & 3))
+		return crosses_segment;
+	return 1;
+}
+
+
+/*
+ *  ppc_alignment():
+ *
+ *  Causes an Alignment exception, if an access should do that. The PC must be that
+ *  of the instruction. Returns 1 if there was an exception.
+ *
+ *  Which accesses do it is different on each CPU:
+ *
+ *	405: Only lwarx and stwcx. which aren't word-aligned. (PPC405 Core User's
+ *	Manual, table 5-10.)
+ *
+ *	601: See above. All misaligned accesses, multiples, and strings in little-
+ *	endian mode. eciwx and ecowx which aren't word-aligned.
+ *
+ *	750: Floating-point, multiple, reservation, and external control accesses
+ *	which aren't word-aligned; multiples and strings in little-endian mode;
+ *	strings which cross a page and aren't word-aligned, or which cross a
+ *	segment. All other accesses are handled by the hardware. (MPC750 RISC
+ *	Microprocessor Family User's Manual, 4.5.6, 2.3.4.3.8, and table 4-3.)
+ *
+ *	XXX guess: the other 32-bit CPUs are like the 750. On 64-bit CPUs, the
+ *	hardware handles everything except for misaligned reservations, and
+ *	multiples and strings in little-endian mode.
+ */
+int ppc_alignment(struct cpu *cpu, uint64_t addr, int len, int access)
+{
+	const int flags = cpu->cd.ppc.cpu_type.flags;
+	const int little_endian = cpu->byte_order != EMUL_BIG_ENDIAN;
+	const int many = access == PPC_ACCESS_MULTIPLE ||
+	    access == PPC_ACCESS_STRING || access == PPC_ACCESS_LSCBX;
+	uint64_t last = addr + len - 1;
+	int cause = 0;
+
+	if (len == 0)
+		return 0;
+
+	if (flags & PPC_NOFP)
+		cause = access == PPC_ACCESS_RESERVE && addr & 3;
+	else if (flags & PPC_601)
+		cause = ppc601_alignment(cpu, addr, len, access) ||
+		    (little_endian && (many || addr & (len - 1))) ||
+		    (access == PPC_ACCESS_EXTERNAL && addr & 3);
+	else if (many && little_endian)
+		cause = 1;
+	else if (cpu->cd.ppc.bits == 64)
+		cause = (access == PPC_ACCESS_RESERVE && addr & (len - 1)) ||
+		    (access == PPC_ACCESS_EXTERNAL && addr & 3);
+	else if (access == PPC_ACCESS_STRING)
+		cause = (addr ^ last) >> (addr & 3? 12 : 28) != 0;
+	else if (access != PPC_ACCESS_INT)
+		cause = addr & 3;
+
+	if (cause)
+		ppc_alignment_exception(cpu, addr);
+	return cause != 0;
+}
+
+
+/*
+ *  ppc_direct_store():
+ *
+ *  Tells whether a data access would be to a direct-store segment, which is one
+ *  whose segment register has T = 1. ("I/O controller interface segment" in the
+ *  601 manual.) A BAT has priority, except on the 601, which uses these segments
+ *  even if address translation is off. (PowerPC Programming Environments Manual,
+ *  32-bit edition, 7.4.2; PowerPC 601 User's Manual, 6.5.2.1 and 6.7.2.)
+ */
+int ppc_direct_store(struct cpu *cpu, uint64_t vaddr)
+{
+	uint64_t paddr;
+
+	if (cpu->cd.ppc.bits != 32 || cpu->cd.ppc.cpu_type.flags & PPC_NOFP ||
+	    !(cpu->cd.ppc.sr[(vaddr >> 28) & 15] & SR_TYPE))
+		return 0;
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+		return 1;
+	return cpu->cd.ppc.msr & PPC_MSR_DR && ppc_bat(cpu, vaddr & 0xffffffff,
+	    &paddr, FLAG_NOEXCEPTIONS, cpu->cd.ppc.msr & PPC_MSR_PR) < 0;
 }
 

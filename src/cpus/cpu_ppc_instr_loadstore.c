@@ -35,6 +35,11 @@
  *
  *  arg[2] = offset (as an int32_t)
  *	     (or, for Indexed load/stores: pointer to index register)
+ *
+ *
+ *  A load with update where both registers are the same is an invalid form. The 601
+ *  loads the register, and doesn't update it. (PowerPC 601 User's Manual, 3.5.2.)
+ *  XXX guess: the others do so too.
  */
 
 
@@ -66,18 +71,13 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
 
 #ifndef LS_B
-	if ((addr & 0xfff) + LS_SIZE-1 > 0xfff) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "ppc",
-		    "PPC LOAD/STORE misalignment across page boundary: TODO"
-		    " (addr=0x%08x, LS_SIZE=%i)", (int)addr, LS_SIZE);
-		cpu->cd.ppc.next_ic = &nothing_call;
+	if (addr & (LS_SIZE-1) &&
+	    ppc_alignment(cpu, addr, LS_SIZE, PPC_ACCESS_INT))
 		return;
-	}
 #endif
 
 #ifdef LS_LOAD
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, sizeof(data),
-	    MEM_READ, CACHE_DATA)) {
+	if (!ppc_data_access(cpu, addr, data, sizeof(data), MEM_READ)) {
 		/*  Exception.  */
 		if (!cpu->running)
 			cpu->cd.ppc.next_ic = &nothing_call;
@@ -162,8 +162,7 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 	data[6] = x >> 8;
 	data[7] = x; }
 #endif
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, sizeof(data),
-	    MEM_WRITE, CACHE_DATA)) {
+	if (!ppc_data_access(cpu, addr, data, sizeof(data), MEM_WRITE)) {
 		/*  Exception.  */
 		if (!cpu->running)
 			cpu->cd.ppc.next_ic = &nothing_call;
@@ -172,7 +171,10 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #endif
 
 #ifdef LS_UPDATE
-	reg(ic->arg[1]) = new_addr;
+#ifdef LS_LOAD
+	if (ic->arg[0] != ic->arg[1])
+#endif
+		reg(ic->arg[1]) = new_addr;
 #endif
 }
 #endif
@@ -316,7 +318,10 @@ void LS_N(struct cpu *cpu, struct ppc_instr_call *ic)
 	}
 
 #ifdef LS_UPDATE
-	reg(ic->arg[1]) = new_addr;
+#ifdef LS_LOAD
+	if (ic->arg[0] != ic->arg[1])
+#endif
+		reg(ic->arg[1]) = new_addr;
 #endif
 }
 

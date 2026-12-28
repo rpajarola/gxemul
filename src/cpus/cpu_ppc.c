@@ -301,12 +301,134 @@ static void switch_tgpr(struct cpu *cpu, uint64_t old_msr)
 
 
 /*
+ *  ppc405_debug_events():
+ *
+ *  Returns DBCR0 if debug events cause debug interrupts, or 0 otherwise.
+ *
+ *  TODO: Without "internal debug mode", debug events should still be recorded in
+ *  DBSR; and there is an external debug mode, where the CPU is stopped. (PPC405
+ *  Core User's Manual, 8.5.6.) If MSR[DE] is 0 in internal debug mode, then
+ *  DBSR[IDE] should be set by some of them. DAC, DVC, and unconditional events
+ *  aren't implemented.
+ */
+static uint32_t ppc405_debug_events(struct cpu *cpu)
+{
+	uint32_t dbcr0 = cpu->cd.ppc.spr[SPR_DBCR0];
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP) || !(dbcr0 & DBCR0_IDM) ||
+	    !(cpu->cd.ppc.msr & PPC405_MSR_DE))
+		return 0;
+	return dbcr0;
+}
+
+
+/*
+ *  ppc405_debug_interrupt():
+ *
+ *  Critical interrupts use SRR2 and SRR3, and clear CE and DE too. (PPC405 Core
+ *  User's Manual, 5.21 and table 5-23.) SRR2 is the PC. dbsr are the bits which
+ *  tell the cause.
+ */
+static void ppc405_debug_interrupt(struct cpu *cpu, uint32_t dbsr)
+{
+	uint64_t old_msr = cpu->cd.ppc.msr;
+
+	cpu->cd.ppc.exception_taken = 1;
+	cpu->cd.ppc.spr[SPR_DBSR] |= dbsr;
+	cpu->cd.ppc.spr[SPR_SRR2] = cpu->pc;
+	cpu->cd.ppc.spr[SPR_SRR3] = old_msr;
+	cpu->cd.ppc.msr &= ~(uint64_t)(PPC405_MSR_AP | PPC405_MSR_APE |
+	    PPC405_MSR_WE | PPC405_MSR_CE | PPC405_MSR_DWE | PPC405_MSR_DE |
+	    PPC_MSR_EE | PPC_MSR_PR | PPC_MSR_FP | PPC_MSR_FE0 | PPC_MSR_FE1 |
+	    PPC_MSR_IR | PPC_MSR_DR);
+	invalidate_if_relocation_changed(cpu, old_msr);
+
+	cpu->pc = (cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000) + 0x2000;
+	ppc32_pc_to_pointers(cpu);
+}
+
+
+/*
+ *  ppc405_iac_match():
+ *
+ *  Instruction address compare: returns the DBSR bits for one pair of registers.
+ *  Range compares can be inverted after each match. (PPC405 Core User's Manual,
+ *  8.5.12.)
+ *
+ *  XXX guess: the bit which selects range compares is IA12 or IA34, as in 8.5.12.2.
+ *  8.5.12.1 names IA12X (and IA23X) instead.
+ */
+static uint32_t ppc405_iac_match(struct cpu *cpu, uint32_t enabled, int spr,
+	uint32_t range, uint32_t exclusive, uint32_t toggle, uint32_t dbsr1,
+	uint32_t dbsr2)
+{
+	uint32_t pc = cpu->pc, a = cpu->cd.ppc.spr[spr] & ~3U;
+	uint32_t b = cpu->cd.ppc.spr[spr + 1] & ~3U;
+	uint32_t dbcr0 = cpu->cd.ppc.spr[SPR_DBCR0];
+	int inside = a <= pc && pc < b;
+
+	if (!(dbcr0 & range))
+		return enabled & ((pc == a? dbsr1 : 0) | (pc == b? dbsr2 : 0));
+	if (enabled == 0 || inside == !!(dbcr0 & exclusive))
+		return 0;
+	if (dbcr0 & toggle)
+		cpu->cd.ppc.spr[SPR_DBCR0] ^= exclusive;
+	return enabled;
+}
+
+
+/*
+ *  ppc405_debug_before():
+ *
+ *  Debug events which occur before the instruction at the PC, which is iword: a
+ *  match of its address, and a branch which will be taken. Returns 1 if there was
+ *  an interrupt. (PPC405 Core User's Manual, table 8-1.)
+ */
+static int ppc405_debug_before(struct cpu *cpu, uint32_t iword)
+{
+	uint32_t dbcr0 = ppc405_debug_events(cpu), dbsr;
+	int main_opcode = iword >> 26, xo = (iword >> 1) & 1023;
+	int bo = (iword >> 21) & 31, bi = (iword >> 16) & 31, taken = 0;
+
+	if (dbcr0 == 0)
+		return 0;
+
+	dbsr = ppc405_iac_match(cpu, (dbcr0 & DBCR0_IA1? DBSR_IA1 : 0) |
+	    (dbcr0 & DBCR0_IA2? DBSR_IA2 : 0), SPR_IAC1, DBCR0_IA12,
+	    DBCR0_IA12X, DBCR0_IA12T, DBSR_IA1, DBSR_IA2) |
+	    ppc405_iac_match(cpu, (dbcr0 & DBCR0_IA3? DBSR_IA3 : 0) |
+	    (dbcr0 & DBCR0_IA4? DBSR_IA4 : 0), SPR_IAC3, DBCR0_IA34,
+	    DBCR0_IA34X, DBCR0_IA34T, DBSR_IA3, DBSR_IA4);
+
+	if (dbcr0 & DBCR0_BT) {
+		if (main_opcode == PPC_HI6_B)
+			taken = 1;
+		else if (main_opcode == PPC_HI6_BC || (main_opcode == PPC_HI6_19
+		    && (xo == PPC_19_BCLR || xo == PPC_19_BCCTR))) {
+			uint32_t ctr = cpu->cd.ppc.spr[SPR_CTR] - 1;
+			int cond = (cpu->cd.ppc.cr >> (31 - bi)) & 1;
+
+			taken = (bo & 16 || cond == ((bo >> 3) & 1)) &&
+			    (bo & 4 || (ctr != 0) == !(bo & 2));
+		}
+		if (taken)
+			dbsr |= DBSR_BT;
+	}
+
+	if (dbsr == 0)
+		return 0;
+	ppc405_debug_interrupt(cpu, dbsr);
+	return 1;
+}
+
+
+/*
  *  ppc_trace_bits():
  *
  *  Returns the bits of the MSR which are set and which turn on the Trace
  *  exception: SE for all instructions, and BE for branches. The 601 doesn't have
- *  BE. (PowerPC 601 User's Manual, 2.3.1.) The 405 has other bits there, and
- *  debug events instead.
+ *  BE. (PowerPC 601 User's Manual, 2.3.1.) The 405 has debug events instead, so
+ *  these are bits of DBCR0 there.
  *
  *  The Trace exception is optional. XXX guess: all other CPUs have it.
  */
@@ -315,7 +437,8 @@ static uint64_t ppc_trace_bits(struct cpu *cpu)
 	int flags = cpu->cd.ppc.cpu_type.flags;
 
 	if (flags & PPC_NOFP)
-		return 0;
+		return ppc405_debug_events(cpu) & (DBCR0_IC | DBCR0_BT |
+		    DBCR0_IA1 | DBCR0_IA2 | DBCR0_IA3 | DBCR0_IA4);
 	return cpu->cd.ppc.msr & (flags & PPC_601 ? PPC_MSR_SE :
 	    PPC_MSR_SE | PPC_MSR_BE);
 }
@@ -345,6 +468,14 @@ static void ppc_trace_exception(struct cpu *cpu, uint32_t iword,
 	    xo == PPC_19_BCCTR));
 
 	trace_bits &= ppc_trace_bits(cpu);
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		/*  "Instruction complete" (PPC405 manual, 8.5.7):  */
+		if (trace_bits & DBCR0_IC)
+			ppc405_debug_interrupt(cpu, DBSR_IC);
+		return;
+	}
+
 	if (!(trace_bits & PPC_MSR_SE) && !(trace_bits & PPC_MSR_BE && branch))
 		return;
 
@@ -498,6 +629,13 @@ void ppc_exception(struct cpu *cpu, int exception_nr)
 		cpu->pc += cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000;
 	else if (cpu->cd.ppc.msr & PPC_MSR_IP)
 		cpu->pc += 0xfff00000ULL;
+
+	/*  The debug event "exception taken", for the noncritical ones. SRR2 is
+	    the address of the vector. (PPC405 manual, 8.5.9 and table 5-22.)  */
+	if (ppc405_debug_events(cpu) & DBCR0_EDE) {
+		ppc405_debug_interrupt(cpu, DBSR_EDE);
+		return;
+	}
 
 	if (cpu->is_32bit)
 		ppc32_pc_to_pointers(cpu);
@@ -746,6 +884,226 @@ void ppc_irq_interrupt_deassert(struct interrupt *interrupt)
 
 
 /*
+ *  Instructions which the disassembler finds in a table.
+ *
+ *  mask selects the bits of the extended opcode (0 if there is none). The letters of
+ *  the format are the operands, in the order of the assembly language:
+ *
+ *	t a b		r-register in bits 6-10 (also rS), 11-15, 16-20
+ *	T A B C		f-register in bits 6-10, 11-15, 16-20, 21-25
+ *	v		v-register in bits 6-10
+ *	o		signed offset(ra)
+ *	s		signed 16-bit immediate
+ *	n		number in bits 6-10 (TO, or an FPSCR bit)
+ *	N		number in bits 16-20 (NB, SH, or WS)
+ *	S		6-bit shift count of the instructions for 64-bit CPUs
+ *	M		6-bit mask begin (or end)
+ *	m e		5-bit mask begin and end
+ *	f F		CR or FPSCR fields in bits 6-8 and 11-13
+ *	i		4-bit immediate in bits 16-19
+ *	r		segment register number in bits 12-15
+ *	d		device control register number
+ *	D		data stream number in bits 9-10
+ *
+ *  A question mark at the end of the mnemonic means that the lowest bit of the
+ *  instruction is Rc.
+ */
+static const struct ppc_disassembly {
+	uint8_t		hi6;
+	uint16_t	mask;
+	uint16_t	xo;
+	const char	*mnemonic;
+	const char	*format;
+} ppc_disassembly_table[] = {
+	{ PPC_HI6_TDI,	0, 0, "tdi", "nas" },
+	{ PPC_HI6_TWI,	0, 0, "twi", "nas" },
+	{ PPC_HI6_DOZI,	0, 0, "dozi", "tas" },
+	{ PPC_HI6_RLMI,	0, 0, "rlmi?", "atbme" },
+	{ PPC_HI6_LFSU,	0, 0, "lfsu", "To" },
+	{ PPC_HI6_LFDU,	0, 0, "lfdu", "To" },
+	{ PPC_HI6_STFSU, 0, 0, "stfsu", "To" },
+	{ PPC_HI6_STFDU, 0, 0, "stfdu", "To" },
+
+	{ PPC_HI6_19,	1023, PPC_19_RFCI, "rfci", "" },
+
+	{ PPC_HI6_30,	14, PPC_30_RLDIC << 1, "rldic?", "atSM" },
+	{ PPC_HI6_30,	15, PPC_30_RLDCL_RLDCR << 1, "rldcl?", "atbM" },
+	{ PPC_HI6_30,	15, (PPC_30_RLDCL_RLDCR << 1) + 1, "rldcr?", "atbM" },
+
+#define	XO31(xo, mnemonic, format)	{ PPC_HI6_31, 1023, xo, mnemonic, format }
+	XO31(PPC_31_LVSL,	"lvsl", "vab"),
+	XO31(PPC_31_LVEBX,	"lvebx", "vab"),
+	XO31(PPC_31_MULHDU,	"mulhdu?", "tab"),
+	XO31(PPC_31_LDX,	"ldx", "tab"),
+	XO31(PPC_31_MASKG,	"maskg?", "atb"),
+	XO31(PPC_31_LVSR,	"lvsr", "vab"),
+	XO31(PPC_31_LVEHX,	"lvehx", "vab"),
+	XO31(PPC_31_LDUX,	"ldux", "tab"),
+	XO31(PPC_31_CNTLZD,	"cntlzd?", "at"),
+	XO31(PPC_31_LVEWX,	"lvewx", "vab"),
+	XO31(PPC_31_MULHD,	"mulhd?", "tab"),
+	XO31(PPC_31_MTSRD,	"mtsrd", "rt"),
+	XO31(PPC_31_MUL,	"mul?", "tab"),
+	XO31(PPC_31_MTSRDIN,	"mtsrdin", "tb"),
+	XO31(PPC_31_WRTEE,	"wrtee", "t"),
+	XO31(PPC_31_STVEBX,	"stvebx", "vab"),
+	XO31(PPC_31_SLQ,	"slq?", "atb"),
+	XO31(PPC_31_SLE,	"sle?", "atb"),
+	XO31(PPC_31_STVEHX,	"stvehx", "vab"),
+	XO31(PPC_31_SLIQ,	"sliq?", "atN"),
+	XO31(PPC_31_STVEWX,	"stvewx", "vab"),
+	XO31(PPC_31_SLLQ,	"sllq?", "atb"),
+	XO31(PPC_31_SLEQ,	"sleq?", "atb"),
+	XO31(PPC_31_MULLD,	"mulld?", "tab"),
+	XO31(PPC_31_SLLIQ,	"slliq?", "atN"),
+	XO31(PPC_31_ICBT,	"icbt", "ab"),
+	XO31(PPC_31_DOZ,	"doz?", "tab"),
+	XO31(PPC_31_TLBIEL,	"tlbiel", "b"),
+	XO31(PPC_31_LSCBX,	"lscbx?", "tab"),
+	XO31(PPC_31_ECIWX,	"eciwx", "tab"),
+	XO31(PPC_31_MFDCR,	"mfdcr", "td"),
+	XO31(PPC_31_DIV,	"div?", "tab"),
+	XO31(PPC_31_LWAX,	"lwax", "tab"),
+	XO31(PPC_31_DST,	"dst", "abD"),
+	XO31(PPC_31_ABS,	"abs?", "ta"),
+	XO31(PPC_31_DIVS,	"divs?", "tab"),
+	XO31(PPC_31_LWAUX,	"lwaux", "tab"),
+	XO31(PPC_31_DSTST,	"dstst", "abD"),
+	XO31(PPC_31_SLBMTE,	"slbmte", "tb"),
+	XO31(PPC_31_SLBIE,	"slbie", "b"),
+	XO31(PPC_31_ECOWX,	"ecowx", "tab"),
+	XO31(PPC_31_MTDCR,	"mtdcr", "dt"),
+	XO31(PPC_31_DIVDU,	"divdu?", "tab"),
+	XO31(PPC_31_DCREAD,	"dcread", "tab"),
+	XO31(PPC_31_NABS,	"nabs?", "ta"),
+	XO31(PPC_31_DIVD,	"divd?", "tab"),
+	XO31(PPC_31_MCRXR,	"mcrxr", "f"),
+	XO31(PPC_31_CLCS,	"clcs", "ta"),
+	XO31(PPC_31_LSWX,	"lswx", "tab"),
+	XO31(PPC_31_RRIB,	"rrib?", "atb"),
+	XO31(PPC_31_SRD,	"srd?", "atb"),
+	XO31(PPC_31_MASKIR,	"maskir?", "atb"),
+	XO31(PPC_31_LFSUX,	"lfsux", "Tab"),
+	XO31(PPC_31_MULO,	"mulo?", "tab"),
+	XO31(PPC_31_LFDUX,	"lfdux", "Tab"),
+	XO31(PPC_31_STSWX,	"stswx", "tab"),
+	XO31(PPC_31_SRQ,	"srq?", "atb"),
+	XO31(PPC_31_SRE,	"sre?", "atb"),
+	XO31(PPC_31_STFSUX,	"stfsux", "Tab"),
+	XO31(PPC_31_SRIQ,	"sriq?", "atN"),
+	XO31(PPC_31_SRLQ,	"srlq?", "atb"),
+	XO31(PPC_31_SREQ,	"sreq?", "atb"),
+	XO31(PPC_31_MULLDO,	"mulldo?", "tab"),
+	XO31(PPC_31_DCBA,	"dcba", "ab"),
+	XO31(PPC_31_STFDUX,	"stfdux", "Tab"),
+	XO31(PPC_31_SRLIQ,	"srliq?", "atN"),
+	XO31(PPC_31_DOZO,	"dozo?", "tab"),
+	XO31(PPC_31_SRAD,	"srad?", "atb"),
+	{ PPC_HI6_31, 1022, PPC_31_SRADI, "sradi?", "atS" },
+	XO31(PPC_31_DIVO,	"divo?", "tab"),
+	XO31(PPC_31_SLBMFEV,	"slbmfev", "tb"),
+	XO31(PPC_31_ABSO,	"abso?", "ta"),
+	XO31(PPC_31_DIVSO,	"divso?", "tab"),
+	XO31(PPC_31_SLBMFEE,	"slbmfee", "tb"),
+	XO31(PPC_31_SRAQ,	"sraq?", "atb"),
+	XO31(PPC_31_SREA,	"srea?", "atb"),
+	XO31(PPC_31_TLBSX_DOT,	"tlbsx?", "tab"),
+	XO31(PPC_31_TLBRE,	"tlbre", "taN"),
+	XO31(PPC_31_SRAIQ,	"sraiq?", "atN"),
+	XO31(PPC_31_DIVDUO,	"divduo?", "tab"),
+	XO31(PPC_31_STFIWX,	"stfiwx", "Tab"),
+	XO31(PPC_31_ICREAD,	"icread", "ab"),
+	XO31(PPC_31_NABSO,	"nabso?", "ta"),
+	XO31(PPC_31_DIVDO,	"divdo?", "tab"),
+#undef	XO31
+
+	{ PPC_HI6_59,	31, PPC_59_FSQRTS, "fsqrts?", "TB" },
+	{ PPC_HI6_59,	31, PPC_59_FRES, "fres?", "TB" },
+	{ PPC_HI6_59,	31, PPC_59_FMSUBS, "fmsubs?", "TACB" },
+	{ PPC_HI6_59,	31, PPC_59_FNMSUBS, "fnmsubs?", "TACB" },
+	{ PPC_HI6_59,	31, PPC_59_FNMADDS, "fnmadds?", "TACB" },
+
+	{ PPC_HI6_63,	1023, PPC_63_FCTIW, "fctiw?", "TB" },
+	{ PPC_HI6_63,	1023, PPC_63_FCMPO, "fcmpo", "fAB" },
+	{ PPC_HI6_63,	1023, PPC_63_MTFSB1, "mtfsb1?", "n" },
+	{ PPC_HI6_63,	1023, PPC_63_MCRFS, "mcrfs", "fF" },
+	{ PPC_HI6_63,	1023, PPC_63_MTFSB0, "mtfsb0?", "n" },
+	{ PPC_HI6_63,	1023, PPC_63_MTFSFI, "mtfsfi?", "fi" },
+	{ PPC_HI6_63,	1023, PPC_63_FCTID, "fctid?", "TB" },
+	{ PPC_HI6_63,	1023, PPC_63_FCTIDZ, "fctidz?", "TB" },
+	{ PPC_HI6_63,	1023, PPC_63_FCFID, "fcfid?", "TB" },
+	{ PPC_HI6_63,	31, PPC_63_FSQRT, "fsqrt?", "TB" },
+	{ PPC_HI6_63,	31, PPC_63_FSEL, "fsel?", "TACB" },
+	{ PPC_HI6_63,	31, PPC_63_FRSQRTE, "frsqrte?", "TB" },
+	{ PPC_HI6_63,	31, PPC_63_FNMSUB, "fnmsub?", "TACB" },
+	{ PPC_HI6_63,	31, PPC_63_FNMADD, "fnmadd?", "TACB" },
+	{ 0, 0, 0, NULL, NULL }
+};
+
+
+/*
+ *  ppc_disassemble_from_table():
+ *
+ *  Returns 1 if the instruction was found, and has been printed.
+ */
+static int ppc_disassemble_from_table(struct cpu *cpu, uint32_t iword)
+{
+	const struct ppc_disassembly *d = ppc_disassembly_table;
+	const struct ppc_disassembly tlbwe = { PPC_HI6_31, 1023, PPC_31_TLBLD,
+	    "tlbwe", "taN" };
+	const int f6 = (iword >> 21) & 31, f11 = (iword >> 16) & 31;
+	const int f16 = (iword >> 11) & 31, f21 = (iword >> 6) & 31;
+	const char *c;
+	int len;
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP && iword >> 26 == PPC_HI6_31 &&
+	    ((iword >> 1) & 1023) == PPC_31_TLBLD)
+		d = &tlbwe;
+	else
+		while (d->mnemonic != NULL && (d->hi6 != iword >> 26 ||
+		    ((iword >> 1) & d->mask) != d->xo))
+			d ++;
+	if (d->mnemonic == NULL)
+		return 0;
+
+	len = strlen(d->mnemonic);
+	if (d->mnemonic[len - 1] == '?')
+		printf("%.*s%s", len - 1, d->mnemonic, iword & 1? "." : "");
+	else
+		printf("%s", d->mnemonic);
+
+	for (c = d->format; *c != '\0'; c++) {
+		printf("%s", c == d->format? "\t" : ",");
+		switch (*c) {
+		case 't': printf("r%i", f6); break;
+		case 'a': printf("r%i", f11); break;
+		case 'b': printf("r%i", f16); break;
+		case 'T': printf("f%i", f6); break;
+		case 'A': printf("f%i", f11); break;
+		case 'B': printf("f%i", f16); break;
+		case 'C': printf("f%i", f21); break;
+		case 'v': printf("v%i", f6); break;
+		case 'o': printf("%i(r%i)", (int16_t)iword, f11); break;
+		case 's': printf("%i", (int16_t)iword); break;
+		case 'n': printf("%i", f6); break;
+		case 'N': printf("%i", f16); break;
+		case 'S': printf("%i", f16 | (iword & 2) << 4); break;
+		case 'M': printf("%i", f21 | (iword & 0x20)); break;
+		case 'm': printf("%i", f21); break;
+		case 'e': printf("%i", (iword >> 1) & 31); break;
+		case 'f': printf("cr%i", f6 >> 2); break;
+		case 'F': printf("cr%i", f11 >> 2); break;
+		case 'i': printf("%i", f16 >> 1); break;
+		case 'r': printf("%i", f11 & 15); break;
+		case 'd': printf("dcr%i", f16 << 5 | f11); break;
+		case 'D': printf("%i", f6 & 3); break;
+		}
+	}
+	return 1;
+}
+
+
+/*
  *  ppc_cpu_disassemble_instr():
  *
  *  Convert an instruction word into human readable format, for instruction
@@ -798,6 +1156,11 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 	 */
 
 	hi6 = iword >> 26;
+
+	if (ppc_disassemble_from_table(cpu, iword)) {
+		printf("\n");
+		return sizeof(iword);
+	}
 
 	switch (hi6) {
 	case 0x4:
@@ -1356,9 +1719,13 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 			case PPC_31_SUBFEO:
 				mnem = power? "sfeo" : "subfeo"; break;
 			case PPC_31_SUBFME:
-				mnem = power? "sfme" : "subfme"; break;
+				mnem = power? "sfme" : "subfme";
+				no_rb = 1;
+				break;
 			case PPC_31_SUBFMEO:
-				mnem = power? "sfmeo" : "subfmeo"; break;
+				mnem = power? "sfmeo" : "subfmeo";
+				no_rb = 1;
+				break;
 			case PPC_31_SUBFZE:
 				mnem = power? "sfze" : "subfze";
 				no_rb = 1;
@@ -1414,12 +1781,6 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 				printf("tlbi\tr%i,r%i", ra, rb);
 			else
 				printf("tlbie\tr%i", rb);
-			break;
-		case PPC_31_TLBSX_DOT:
-			rs = (iword >> 21) & 31;
-			ra = (iword >> 16) & 31;
-			rb = (iword >> 11) & 31;
-			printf("tlbsx.\tr%i,r%i,r%i", rs, ra, rb);
 			break;
 		case PPC_31_TLBSYNC:
 			printf("tlbsync");
@@ -1840,6 +2201,7 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 			case PPC_63_FMUL:
 				printf("f%i,f%i,f%i", rt, ra, rs);
 				break;
+			case PPC_63_FMSUB:
 			case PPC_63_FMADD:
 				printf("f%i,f%i,f%i,f%i", rt, ra, rs, rb);
 				break;
@@ -2029,6 +2391,7 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 		/*  "run" executes only one instruction now:  */
 		iword = ppc_iword_at_pc(cpu);
 		cpu->cd.ppc.exception_taken = 0;
+		ppc405_debug_before(cpu, iword);
 		n = run(cpu);
 		if (!cpu->cd.ppc.exception_taken && cpu->running)
 			ppc_trace_exception(cpu, iword, trace_bits);

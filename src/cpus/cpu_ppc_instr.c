@@ -35,71 +35,8 @@
 
 
 
-/*  Opcodes which aren't in opcodes_ppc.h:  */
-#define	PPC_HI6_TWI		0x03
-#define	PPC_63_FCMPO		32
-#define	PPC_63_FSQRT		22
-#define	PPC_63_FCTID		814
-#define	PPC_63_FCTIDZ		815
-#define	PPC_63_FCFID		846
-#define	PPC_59_FSQRTS		22
-
-/*  64-bit CPUs only:  */
-#define	PPC_HI6_TDI		0x02
-#define	PPC_30_RLDIC		0x2
-#define	PPC_30_RLDCL_RLDCR	0x4	/*  the next bit tells which one  */
-#define	PPC_31_MULHDU		9
-#define	PPC_31_LDX		21
-#define	PPC_31_LDUX		53
-#define	PPC_31_CNTLZD		58
-#define	PPC_31_MULHD		73
-#define	PPC_31_MULLD		233
-#define	PPC_31_LWAX		341
-#define	PPC_31_LWAUX		373
-#define	PPC_31_DIVDU		457
-#define	PPC_31_DIVD		489
-#define	PPC_31_SRD		539
-#define	PPC_31_MULLDO		745
-#define	PPC_31_SRAD		794
-#define	PPC_31_SRADI		826	/*  or 827, with sh >= 32  */
-#define	PPC_31_DIVDUO		969
-#define	PPC_31_DIVDO		1001
-
-/*  POWER instructions, which only the 601 has:  */
-#define	PPC_HI6_DOZI		0x09
-#define	PPC_HI6_RLMI		0x16
-#define	PPC_31_MASKG		29
-#define	PPC_31_MUL		107
-#define	PPC_31_SLQ		152
-#define	PPC_31_SLE		153
-#define	PPC_31_SLIQ		184
-#define	PPC_31_SLLQ		216
-#define	PPC_31_SLEQ		217
-#define	PPC_31_SLLIQ		248
-#define	PPC_31_DOZ		264
-#define	PPC_31_LSCBX		277
-#define	PPC_31_DIV		331
-#define	PPC_31_ABS		360
-#define	PPC_31_DIVS		363
-#define	PPC_31_NABS		488
-#define	PPC_31_CLCS		531
-#define	PPC_31_RRIB		537
-#define	PPC_31_MASKIR		541
-#define	PPC_31_MULO		619
-#define	PPC_31_SRQ		664
-#define	PPC_31_SRE		665
-#define	PPC_31_SRIQ		696
-#define	PPC_31_SRLQ		728
-#define	PPC_31_SREQ		729
-#define	PPC_31_SRLIQ		760
-#define	PPC_31_DOZO		776
-#define	PPC_31_DIVO		843
-#define	PPC_31_ABSO		872
-#define	PPC_31_DIVSO		875
-#define	PPC_31_SRAQ		920
-#define	PPC_31_SREA		921
-#define	PPC_31_SRAIQ		952
-#define	PPC_31_NABSO		1000
+/*  vxor v19,v19,v19, which is the only one that is implemented:  */
+#define	VXOR_V19		0x12739cc4
 
 
 #define DOT0(n) X(n ## _dot) { instr(n)(cpu,ic); \
@@ -276,8 +213,16 @@ static void instr(trap_if)(struct cpu *cpu, struct ppc_instr_call *ic,
 	if ((to & 0x10 && a < b) || (to & 0x08 && a > b) ||
 	    (to & 0x04 && a == b) ||
 	    (to & 0x02 && (uint64_t)a < (uint64_t)b) ||
-	    (to & 0x01 && (uint64_t)a > (uint64_t)b))
+	    (to & 0x01 && (uint64_t)a > (uint64_t)b)) {
+		/*  405: The debug event replaces the exception. (PPC405 Core
+		    User's Manual, 8.5.10.)  */
+		if (ppc405_debug_events(cpu) & DBCR0_TDE) {
+			instr(sync_pc)(cpu, ic);
+			ppc405_debug_interrupt(cpu, DBSR_TIE);
+			return;
+		}
 		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_TRAP);
+	}
 }
 X(tw)
 {
@@ -621,6 +566,70 @@ X(bcl)
 
 
 /*
+ *  bca, bcla:  Branch Conditional Absolute
+ *
+ *  arg[0] = the address (as an int32_t)
+ *  arg[1] = bo
+ *  arg[2] = 31-bi
+ */
+static int instr(branch_condition)(struct cpu *cpu, int bo, int bi31m)
+{
+	int ctr_ok = (bo >> 2) & 1, cond_ok = (bo >> 4) & 1;
+
+	if (!ctr_ok) {
+		cpu->cd.ppc.spr[SPR_CTR] --;
+		ctr_ok = (EA(cpu->cd.ppc.spr[SPR_CTR]) == 0) ==
+		    ((bo >> 1) & 1);
+	}
+	cond_ok |= ((bo >> 3) & 1) == ((cpu->cd.ppc.cr >> bi31m) & 1);
+	return ctr_ok && cond_ok;
+}
+X(bca)
+{
+	if (instr(branch_condition)(cpu, ic->arg[1], ic->arg[2]))
+		instr(ba)(cpu, ic);
+}
+X(bcla)
+{
+	instr(sync_pc)(cpu, ic);
+	cpu->cd.ppc.spr[SPR_LR] = EA(cpu->pc + 4);
+
+	if (instr(branch_condition)(cpu, ic->arg[1], ic->arg[2]))
+		instr(ba)(cpu, ic);
+}
+
+
+/*
+ *  bcctr[l], where BO tells that CTR should be decremented. This is an invalid
+ *  form. The 601 and the 405 test the new value of CTR. The 601 uses the old value
+ *  as the address, and the 405 the new one. (PowerPC 601 User's Manual, 3.6.5 and
+ *  page 10-23; PPC405 Core User's Manual, page 9-26.)
+ *
+ *  XXX guess: the others are like the 601.
+ *
+ *  arg[0] = bo
+ *  arg[1] = 31 - bi
+ *  arg[2] = lk bit
+ */
+X(bcctr_decrement)
+{
+	uint64_t target = cpu->cd.ppc.spr[SPR_CTR];
+	int taken = instr(branch_condition)(cpu, ic->arg[0], ic->arg[1]);
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		target = cpu->cd.ppc.spr[SPR_CTR];
+
+	instr(sync_pc)(cpu, ic);
+	if (ic->arg[2])
+		cpu->cd.ppc.spr[SPR_LR] = EA(cpu->pc + 4);
+	if (taken) {
+		cpu->pc = EA(target) & ~(uint64_t)3;
+		quick_pc_to_pointers(cpu);
+	}
+}
+
+
+/*
  *  b_samepage:  Branch (to within the same translated page)
  *
  *  arg[0] = pointer to new ppc_instr_call
@@ -810,6 +819,7 @@ X(cntlzw)
 	}
 	reg(ic->arg[1]) = i;
 }
+DOT1(cntlzw)
 
 
 /*
@@ -1036,6 +1046,15 @@ X(cmplwi)
 /*
  *  dcbz:  Data-Cache Block Zero
  *
+ *  This causes an Alignment exception if the page is write-through or caching-
+ *  inhibited. Nothing is done in a direct-store segment. (PowerPC Programming
+ *  Environments Manual, 32-bit edition, 6.4.6 and 7.7.5; PPC405 Core User's Manual,
+ *  table 5-10.)
+ *
+ *  TODO: The 750, and probably others, also do so if the data cache is turned off
+ *  in HID0. (MPC750 manual, table 2-53.) No cache is emulated, and programs which
+ *  run without firmware may not have turned it on.
+ *
  *  arg[0] = ptr to ra (or zero)
  *  arg[1] = ptr to rb
  */
@@ -1048,6 +1067,20 @@ X(dcbz)
 
 	/*  Synchronize the PC first:  */
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[2];
+
+	if (ppc_direct_store(cpu, addr))
+		return;
+	if (cpu->cd.ppc.msr & PPC_MSR_DR ||
+	    cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		uint64_t paddr;
+
+		if (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_WRITEFLAG))
+			return;
+		if (cpu->cd.ppc.wimg & (PTE_W | PTE_I)) {
+			ppc_alignment_exception(cpu, addr);
+			return;
+		}
+	}
 
 	addr &= ~(cacheline_size - 1);
 	memset(cacheline, 0, sizeof(cacheline));
@@ -1070,6 +1103,72 @@ X(dcbz)
 		cleared += to_clear;
 		addr += to_clear;
 	}
+}
+
+
+/*
+ *  dcbi:  Data Cache Block Invalidate
+ *
+ *  There is no cache, but this is a store for the address translation, except in
+ *  a direct-store segment, where nothing is done. (PowerPC 601 User's Manual,
+ *  3.8.1; MPC750 manual, 2.3.6.3.1.)
+ *
+ *  arg[0] = ptr to ra (or zero)
+ *  arg[1] = ptr to rb
+ */
+X(dcbi)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[0]) + reg(ic->arg[1]));
+	uint64_t paddr;
+
+	CHECK_PRIVILEGE;
+	instr(sync_pc)(cpu, ic);
+	if (!ppc_direct_store(cpu, addr))
+		cpu->translate_v2p(cpu, addr, &paddr, FLAG_WRITEFLAG);
+}
+
+
+/*
+ *  eciwx, ecowx:  External Control In/Out Word Indexed
+ *
+ *  These access a device which is selected by EAR, without an address on its bus.
+ *  If EAR[E] is 0, then there is an exception. (PowerPC Programming Environments
+ *  Manual, 32-bit edition, table 6-9 and chapter 8.)
+ *
+ *  In a direct-store segment, there is an exception on the 750 (its manual, table
+ *  5-4), and the result is undefined on the 601 (6.10.5); nothing is done then.
+ *
+ *  XXX guess: if there is no such device, and none is emulated, then zero is read,
+ *  and what is written is ignored.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(external_control)
+{
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31;
+	int store = ((iw >> 1) & 1023) == PPC_31_ECOWX;
+	uint32_t store_bit = store? DSISR_STORE : 0;
+	MODE_uint_t addr = EA((ra == 0? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb]);
+	uint64_t paddr;
+
+	instr(sync_pc)(cpu, ic);
+
+	if (!(cpu->cd.ppc.spr[SPR_EAR] & 0x80000000)) {
+		ppc_dsi(cpu, addr, DSISR_EAR | store_bit);
+		return;
+	}
+	if (ppc_alignment(cpu, addr, 4, PPC_ACCESS_EXTERNAL))
+		return;
+	if (ppc_direct_store(cpu, addr)) {
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
+			ppc_dsi(cpu, addr, DSISR_INVRX | store_bit);
+		return;
+	}
+	if (cpu->translate_v2p(cpu, addr, &paddr, store? FLAG_WRITEFLAG : 0) &&
+	    !store)
+		cpu->cd.ppc.gpr[rt] = 0;
 }
 
 
@@ -1466,12 +1565,18 @@ FPDOT(fdivs)
 /*
  *  llsc: Load-linked and store conditional
  *
+ *  Direct-store segments aren't supported. (PowerPC Programming Environments
+ *  Manual, 32-bit edition, 7.7.4.)
+ *
+ *  XXX guess: The lowest bit of the instruction word, which has only one valid
+ *  value, is ignored.
+ *
  *  arg[0] = copy of the instruction word.
  */
 X(llsc)
 {
 	int iw = ic->arg[0], len = 4, load = 0, xo = (iw >> 1) & 1023;
-	int i, rc = iw & 1, rt, ra, rb;
+	int i, rt, ra, rb;
 	MODE_uint_t addr = 0;
 	uint64_t value;
 	unsigned char d[8];
@@ -1499,10 +1604,14 @@ X(llsc)
 		addr = cpu->cd.ppc.gpr[ra];
 	addr = EA(addr + cpu->cd.ppc.gpr[rb]);
 
+	if (ppc_direct_store(cpu, addr)) {
+		ppc_dsi(cpu, addr, DSISR_INVRX | (load? 0 : DSISR_STORE));
+		return;
+	}
+	if (ppc_alignment(cpu, addr, len, PPC_ACCESS_RESERVE))
+		return;
+
 	if (load) {
-		if (rc) {
-			fatal_error(SUBSYS_CPU, "cpu", "ll: rc-bit set?\n");
-		}
 		if (cpu->memory_rw(cpu, cpu->mem, addr, d, len,
 		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
 			/*  Exception. There is no new reservation.  */
@@ -1525,10 +1634,6 @@ X(llsc)
 		cpu->cd.ppc.ll_bit = 1;
 	} else {
 		uint32_t old_so = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_SO;
-		if (!rc) {
-			fatal_error(SUBSYS_CPU, "cpu", "sc: rc-bit not set?\n");
-		}
-
 		value = cpu->cd.ppc.gpr[rt];
 
 		/*  "If the store is performed, bits 0-2 of Condition
@@ -1577,7 +1682,7 @@ X(llsc)
  *  arg[0] = sr number, or for indirect mode: ptr to rb
  *  arg[1] = ptr to rt
  *
- *  TODO: These only work for 32-bit mode!
+ *  (32-bit CPUs only. See slb below for the others.)
  */
 X(mtsr)
 {
@@ -1614,17 +1719,92 @@ X(mtsrin)
 X(mfsr)
 {
 	CHECK_PRIVILEGE;
-	/*  TODO: This only works for 32-bit mode  */
 	reg(ic->arg[1]) = cpu->cd.ppc.sr[ic->arg[0]];
 }
 X(mfsrin)
 {
-	/*  TODO: This only works for 32-bit mode  */
 	uint32_t sr_num = reg(ic->arg[0]) >> 28;
 
 	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) = cpu->cd.ppc.sr[sr_num];
 }
+
+
+#ifndef MODE32
+/*
+ *  slb:  Instructions which access the Segment Lookaside Buffer
+ *
+ *  slbmte, slbmfev, slbmfee, slbie, slbia; and those of the "64-bit bridge", where
+ *  the first 16 entries are the segment registers: mtsr, mtsrin, mfsr, mfsrin,
+ *  mtsrd, mtsrdin. (PowerPC Programming Environments Manual, 64-bit edition,
+ *  7.4.2.1, 7.6.2, and chapter 8.) That edition has removed mtsrd and mtsrdin. XXX
+ *  guess: they are the opposite of mfsr, which moves the whole VSID.
+ *
+ *  XXX guess: the 620 has them too, and 64 entries. Only the low bits of an entry
+ *  number matter.
+ *
+ *  TODO: The address translation of 64-bit CPUs isn't implemented, so nothing uses
+ *  the entries yet.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(slb)
+{
+	uint32_t iw = ic->arg[0];
+	uint64_t *rt = &cpu->cd.ppc.gpr[(iw >> 21) & 31], x = *rt;
+	uint64_t b = cpu->cd.ppc.gpr[(iw >> 11) & 31];
+	int nr = b & (PPC_SLB_ENTRIES - 1), sr = (iw >> 16) & 15, i;
+
+	CHECK_PRIVILEGE;
+
+	switch ((iw >> 1) & 1023) {
+	case PPC_31_SLBMFEV:
+		*rt = cpu->cd.ppc.slb[nr].vsid;
+		return;
+	case PPC_31_SLBMFEE:
+		*rt = cpu->cd.ppc.slb[nr].esid;
+		return;
+	case PPC_31_MFSRIN:
+		sr = (b >> 28) & 15;
+		/*  FALLTHROUGH  */
+	case PPC_31_MFSR:
+		/*  The high 25 bits of the VSID; Ks, Kp, N, and L; and the low 27
+		    bits of the VSID. (Table 7-16.)  */
+		x = cpu->cd.ppc.slb[sr].vsid;
+		*rt = ((x >> 39) & 0x1ffffff) << 32 | (x & 0xf00) << 19 |
+		    ((x >> 12) & 0x7ffffff);
+		return;
+
+	case PPC_31_SLBMTE:
+		cpu->cd.ppc.slb[nr].esid = b & (PPC_SLB_ESID | PPC_SLB_V);
+		cpu->cd.ppc.slb[nr].vsid = x & ~(uint64_t)0x7f;
+		break;
+	case PPC_31_SLBIE:
+		for (i = 0; i < PPC_SLB_ENTRIES; i++)
+			if (((cpu->cd.ppc.slb[i].esid ^ b) & PPC_SLB_ESID) == 0)
+				cpu->cd.ppc.slb[i].esid &= ~(uint64_t)PPC_SLB_V;
+		break;
+	case PPC_31_SLBIA:	/*  Entry 0 isn't changed.  */
+		for (i = 1; i < PPC_SLB_ENTRIES; i++)
+			cpu->cd.ppc.slb[i].esid &= ~(uint64_t)PPC_SLB_V;
+		break;
+
+	case PPC_31_MTSRIN:
+	case PPC_31_MTSRDIN:
+		sr = (b >> 28) & 15;
+		/*  FALLTHROUGH  */
+	default:/*  mtsr, mtsrd  */
+		cpu->cd.ppc.slb[sr].esid = (uint64_t)sr << 28 | PPC_SLB_V;
+		cpu->cd.ppc.slb[sr].vsid = (x & 0x7ffffff) << 12 |
+		    ((x >> 19) & 0xf00);
+		i = (iw >> 1) & 1023;
+		if (i == PPC_31_MTSRD || i == PPC_31_MTSRDIN)
+			cpu->cd.ppc.slb[sr].vsid |= ((x >> 32) & 0x1ffffff) << 39;
+	}
+
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+#endif
 
 
 /*
@@ -1980,6 +2160,28 @@ X(crxor) {
 
 
 /*
+ *  spr_nop, spr_illegal:  mfspr or mtspr of an SPR which the CPU doesn't have, or
+ *                         can't write
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(spr_nop)
+{
+	if (cpu->cd.ppc.msr & PPC_MSR_PR &&
+	    ic->arg[0] & (PPC_SPR_SUPERVISOR << 16))
+		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
+}
+X(spr_illegal)
+{
+	if (cpu->cd.ppc.msr & PPC_MSR_PR &&
+	    ic->arg[0] & (PPC_SPR_SUPERVISOR << 16))
+		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
+	else
+		instr(illegal)(cpu, ic);
+}
+
+
+/*
  *  mfspr: Move from SPR
  *
  *  arg[0] = pointer to destination register
@@ -2035,6 +2237,20 @@ X(mtspr_sprg2) {
 		reg(ic->arg[1]) = reg(ic->arg[0]);
 	}
 }
+X(mtspr_translation) {
+	/*  A register which is used by the address translation:  */
+	CHECK_PRIVILEGE;
+	if (reg(ic->arg[1]) != reg(ic->arg[0])) {
+		reg(ic->arg[1]) = reg(ic->arg[0]);
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	}
+}
+X(mtspr_clear_bits) {
+	/*  A status register, whose bits are cleared by writing ones. (PPC405
+	    Core User's Manual, 5.18 and 8.5.2.)  */
+	CHECK_PRIVILEGE;
+	reg(ic->arg[1]) &= ~reg(ic->arg[0]);
+}
 X(mtlr) {
 	cpu->cd.ppc.spr[SPR_LR] = reg(ic->arg[0]);
 }
@@ -2065,6 +2281,8 @@ X(trace)
 		return;
 
 	iword = ppc_iword_at_pc(cpu);
+	if (ppc405_debug_before(cpu, iword))
+		return;
 	ic = cpu->cd.ppc.next_ic ++;
 	ic->f(cpu, ic);
 	if (cpu->cd.ppc.exception_taken || !cpu->running)
@@ -2105,7 +2323,8 @@ X(trace)
  *  cleared; the same bit in SRR1 is something else. (MPC603e & EC603e RISC
  *  Microprocessors User's Manual, tables 2-1 and 4-4.)
  */
-static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask)
+static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask,
+	uint64_t pc, uint64_t srr1)
 {
 	uint64_t tmp, old_msr = cpu->cd.ppc.msr;
 
@@ -2114,12 +2333,12 @@ static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask)
 
 	reg_access_msr(cpu, &tmp, 0, 0);
 	tmp &= ~mask;
-	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
+	tmp |= srr1 & mask;
 	if (cpu->cd.ppc.cpu_type.flags & PPC_603)
 		tmp &= ~(uint64_t)PPC_MSR_TGPR;
 	reg_access_msr(cpu, &tmp, 1, 0);
 
-	cpu->pc = EA(cpu->cd.ppc.spr[SPR_SRR0]) &
+	cpu->pc = EA(pc) &
 	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 	if (ppc_fp_msr_changed(cpu, old_msr))
 		return;
@@ -2138,12 +2357,21 @@ X(rfi)
 		mask = 0xffffffff;
 	if (!cpu->is_32bit)
 		mask |= PPC_MSR_SF;
-	instr(return_from_interrupt)(cpu, mask);
+	instr(return_from_interrupt)(cpu, mask, cpu->cd.ppc.spr[SPR_SRR0],
+	    cpu->cd.ppc.spr[SPR_SRR1]);
 }
 X(rfid)
 {
 	CHECK_PRIVILEGE;
-	instr(return_from_interrupt)(cpu, 0x800000000000ff73ULL);
+	instr(return_from_interrupt)(cpu, 0x800000000000ff73ULL,
+	    cpu->cd.ppc.spr[SPR_SRR0], cpu->cd.ppc.spr[SPR_SRR1]);
+}
+X(rfci)
+{
+	/*  405: the return from a critical interrupt.  */
+	CHECK_PRIVILEGE;
+	instr(return_from_interrupt)(cpu, 0xffffffff,
+	    cpu->cd.ppc.spr[SPR_SRR2], cpu->cd.ppc.spr[SPR_SRR3]);
 }
 
 
@@ -2175,7 +2403,8 @@ X(mfmsr)
  *
  *  arg[0] = pointer to source register
  *  arg[1] = page offset of the next instruction
- *  arg[2] = 0 for 32-bit (mtmsr), 1 for 64-bit (mtmsrd)
+ *  arg[2] = 0 for 32-bit (mtmsr), 1 for 64-bit (mtmsrd), or 2 for only EE and RI
+ *           (64-bit CPUs, with the L bit set)
  */
 X(mtmsr)
 {
@@ -2189,10 +2418,11 @@ X(mtmsr)
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[1];
 	old_pc = cpu->pc;
 
-	if (!ic->arg[2]) {
-		uint64_t y;
+	if (ic->arg[2] != 1) {
+		uint64_t y, mask = ic->arg[2] == 0? 0xffffffff :
+		    PPC_MSR_EE | PPC_MSR_RI;
 		reg_access_msr(cpu, &y, 0, 0);
-		x = (y & 0xffffffff00000000ULL) | (x & 0xffffffffULL);
+		x = (y & ~mask) | (x & mask);
 	}
 
 	/*  If this mtmsr is traced, then that comes before an interrupt.
@@ -2217,12 +2447,13 @@ X(mtmsr)
 
 
 /*
- *  wrteei:  Write EE immediate  (on PPC405GP)
+ *  wrtee, wrteei:  Write EE [Immediate]  (on PPC405GP)
  *
- *  arg[0] = either 0 or 0x8000
+ *  arg[0] = pointer to source register, or for wrteei: either 0 or 0x8000
  *  arg[1] = page offset of the next instruction
  */
-X(wrteei)
+static void instr(write_ee)(struct cpu *cpu, struct ppc_instr_call *ic,
+	uint32_t ee)
 {
 	MODE_uint_t old_pc;
 	uint64_t x;
@@ -2234,12 +2465,41 @@ X(wrteei)
 	old_pc = cpu->pc;
 
 	reg_access_msr(cpu, &x, 0, 0);
-	x = (x & ~0x8000) | ic->arg[0];
+	x = (x & ~(uint64_t)PPC_MSR_EE) | (ee & PPC_MSR_EE);
 	reg_access_msr(cpu, &x, 1, 1);
 
 	/*  If there was no exception, go back again, as in mtmsr above:  */
 	if ((MODE_uint_t)cpu->pc == old_pc)
 		cpu->pc -= 4;
+}
+X(wrtee)
+{
+	instr(write_ee)(cpu, ic, reg(ic->arg[0]));
+}
+X(wrteei)
+{
+	instr(write_ee)(cpu, ic, ic->arg[0]);
+}
+
+
+/*
+ *  mtspr DBCR0:  (405 only)
+ *
+ *  This may turn on debug events, so it is similar to mtmsr.
+ *
+ *  arg[0] = pointer to source register
+ *  arg[2] = page offset of the next instruction
+ */
+X(mtspr_dbcr0)
+{
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_DBCR0] = (uint32_t)reg(ic->arg[0]);
+
+	/*  (If it is traced already, then instr(trace) does this.)  */
+	if (ppc_trace_bits(cpu) != 0) {
+		cpu->pc = (cpu->pc & ~0xfff) + ic->arg[2];
+		cpu->cd.ppc.next_ic = &instr(trace_call);
+	}
 }
 
 
@@ -2272,49 +2532,57 @@ X(mulli)
 /*
  *  Load/Store Multiple:
  *
+ *  If there is an exception, then lmw changes no registers, so that it can be
+ *  executed again.
+ *
+ *  If ra is one of the registers to be loaded, then this is an invalid form. The
+ *  601 doesn't load it, and the 405 only does so if it is r31. (PowerPC 601 User's
+ *  Manual, 3.5.5; PPC405 Core User's Manual, page 9-84.) XXX guess: the others are
+ *  like the 601.
+ *
  *  arg[0] = rs  (or rt for loads)  NOTE: not a pointer
  *  arg[1] = ptr to ra
  *  arg[2] = int32_t immediate offset
  */
-X(lmw) {
-	MODE_uint_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
-	unsigned char d[4];
-	int rs = ic->arg[0];
+X(lmw)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + (int32_t)ic->arg[2]);
+	unsigned char data[128], *d = data;
+	int rt = ic->arg[0], len = 4 * (32 - rt), i;
 
-	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
-	    / sizeof(struct ppc_instr_call);
-	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1)
-	    << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc |= (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, addr, len, PPC_ACCESS_MULTIPLE))
+		return;
 
-	while (rs <= 31) {
-		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), d, sizeof(d),
-		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
+	for (i = 0; i < len; i += 4)
+		if (!ppc_data_access(cpu, addr + i, data + i, 4, MEM_READ)) {
 			/*  exception  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
 			return;
 		}
 
+	for (; rt <= 31; rt++, d += 4) {
+		if (ic->arg[1] == (size_t)(&cpu->cd.ppc.gpr[rt]) &&
+		    (rt != 31 || !(cpu->cd.ppc.cpu_type.flags & PPC_NOFP)))
+			continue;
 		if (cpu->byte_order == EMUL_BIG_ENDIAN)
-			cpu->cd.ppc.gpr[rs] = ((uint32_t)d[0] << 24) + (d[1] << 16)
-			    + (d[2] << 8) + d[3];
+			cpu->cd.ppc.gpr[rt] = ((uint32_t)d[0] << 24) +
+			    (d[1] << 16) + (d[2] << 8) + d[3];
 		else
-			cpu->cd.ppc.gpr[rs] = ((uint32_t)d[3] << 24) + (d[2] << 16)
-			    + (d[1] << 8) + d[0];
-
-		rs ++;
-		addr += sizeof(uint32_t);
+			cpu->cd.ppc.gpr[rt] = ((uint32_t)d[3] << 24) +
+			    (d[2] << 16) + (d[1] << 8) + d[0];
 	}
 }
-X(stmw) {
-	MODE_uint_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
+X(stmw)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + (int32_t)ic->arg[2]);
 	unsigned char d[4];
 	int rs = ic->arg[0];
 
-	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
-	    / sizeof(struct ppc_instr_call);
-	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1)
-	    << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, addr, 4 * (32 - rs), PPC_ACCESS_MULTIPLE))
+		return;
 
 	while (rs <= 31) {
 		uint32_t tmp = cpu->cd.ppc.gpr[rs];
@@ -2325,9 +2593,10 @@ X(stmw) {
 			d[0] = tmp; d[1] = tmp >> 8;
 			d[2] = tmp >> 16; d[3] = tmp >> 24;
 		}
-		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), d, sizeof(d),
-		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
+		if (!ppc_data_access(cpu, addr, d, sizeof(d), MEM_WRITE)) {
 			/*  exception  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
 			return;
 		}
 
@@ -2372,6 +2641,8 @@ static void instr(load_string)(struct cpu *cpu, struct ppc_instr_call *ic,
 	int i;
 
 	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, EA(addr), nb, PPC_ACCESS_STRING))
+		return;
 
 	for (i = 0; i < nb; i++)
 		if (cpu->memory_rw(cpu, cpu->mem, EA(addr + i), &d[i], 1,
@@ -2390,6 +2661,8 @@ static void instr(store_string)(struct cpu *cpu, struct ppc_instr_call *ic,
 	int i;
 
 	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, EA(addr), nb, PPC_ACCESS_STRING))
+		return;
 
 	for (i = 0; i < nb; i++) {
 		unsigned char d = cpu->cd.ppc.gpr[(rs + i/4) & 31] >>
@@ -2481,6 +2754,12 @@ X(lscbx)
 	unsigned char d[128];
 
 	instr(sync_pc)(cpu, ic);
+	if (nb > 0 && ppc_direct_store(cpu, addr)) {
+		ppc_dsi(cpu, addr, DSISR_INVRX);
+		return;
+	}
+	if (ppc_alignment(cpu, addr, nb, PPC_ACCESS_LSCBX))
+		return;
 
 	while (n < nb && !match) {
 		if (cpu->memory_rw(cpu, cpu->mem, EA(addr + n), &d[n], 1,
@@ -3273,9 +3552,24 @@ X(xori) { reg(ic->arg[2]) = reg(ic->arg[0]) ^ (uint32_t)ic->arg[1]; }
  *
  *  f does the access. If it fails, then neither the target register nor the base
  *  register is changed.
+ *
+ *  offset is what is added to the base register.
  */
+static int instr(fp_alignment)(struct cpu *cpu, struct ppc_instr_call *ic,
+	MODE_uint_t offset, int len)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + offset);
+
+	/*  Quick check. An aligned access only causes an exception in a segment
+	    with T = 1 on the 601.  */
+	if (!(addr & 3) && !(cpu->cd.ppc.cpu_type.flags & PPC_601))
+		return 0;
+
+	instr(sync_pc)(cpu, ic);
+	return ppc_alignment(cpu, addr, len, PPC_ACCESS_FP);
+}
 static void instr(load_single)(struct cpu *cpu, struct ppc_instr_call *ic,
-	void (*f)(struct cpu *, struct ppc_instr_call *))
+	void (*f)(struct cpu *, struct ppc_instr_call *), MODE_uint_t offset)
 {
 	/*  Sync. PC in case of an exception, and remember it:  */
 	uint64_t old_pc, low_pc = ((size_t)ic - (size_t)
@@ -3286,6 +3580,8 @@ static void instr(load_single)(struct cpu *cpu, struct ppc_instr_call *ic,
 		ppc_exception(cpu, PPC_EXCEPTION_FPU);
 		return;
 	}
+	if (instr(fp_alignment)(cpu, ic, offset, 4))
+		return;
 
 	/*  Perform a 32-bit load:  */
 	f(cpu, ic);
@@ -3297,12 +3593,14 @@ static void instr(load_single)(struct cpu *cpu, struct ppc_instr_call *ic,
 	}
 }
 static void instr(store_single)(struct cpu *cpu, struct ppc_instr_call *ic,
-	void (*f)(struct cpu *, struct ppc_instr_call *))
+	void (*f)(struct cpu *, struct ppc_instr_call *), MODE_uint_t offset)
 {
 	uint64_t *old_arg0 = (uint64_t *) ic->arg[0];
 	uint64_t tmp_val;
 
 	CHECK_FOR_FPU_EXCEPTION;
+	if (instr(fp_alignment)(cpu, ic, offset, 4))
+		return;
 
 	tmp_val = ppc_fp_double_to_single(*old_arg0);
 
@@ -3314,28 +3612,37 @@ static void instr(store_single)(struct cpu *cpu, struct ppc_instr_call *ic,
 	ic->arg[0] = (size_t)old_arg0;
 }
 static void instr(loadstore_double)(struct cpu *cpu, struct ppc_instr_call *ic,
-	void (*f)(struct cpu *, struct ppc_instr_call *))
+	void (*f)(struct cpu *, struct ppc_instr_call *), MODE_uint_t offset)
 {
 	CHECK_FOR_FPU_EXCEPTION;
+	if (instr(fp_alignment)(cpu, ic, offset, 8))
+		return;
 	f(cpu, ic);
 }
-X(lfs)    { instr(load_single)(cpu, ic, LOADSTORE[2 + 4 + 8]); }
-X(lfsu)   { instr(load_single)(cpu, ic, LOADSTORE[2 + 4 + 8 + 32]); }
-X(lfsx)   { instr(load_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 8]); }
-X(lfsux)  { instr(load_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 8 + 16]); }
-X(lfd)    { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 8]); }
-X(lfdu)   { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 8 + 32]); }
-X(lfdx)   { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 8]); }
-X(lfdux)  { instr(loadstore_double)(cpu, ic,
-		LOADSTORE_INDEXED[3 + 4 + 8 + 16]); }
-X(stfs)   { instr(store_single)(cpu, ic, LOADSTORE[2 + 4]); }
-X(stfsu)  { instr(store_single)(cpu, ic, LOADSTORE[2 + 4 + 32]); }
-X(stfsx)  { instr(store_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4]); }
-X(stfsux) { instr(store_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 16]); }
-X(stfd)   { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4]); }
-X(stfdu)  { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 32]); }
-X(stfdx)  { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4]); }
-X(stfdux) { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 16]); }
+#undef	FP_IMM
+#undef	FP_INDEXED
+#define	FP_IMM(name, kind, nr)						\
+	X(name) { instr(kind)(cpu, ic, LOADSTORE[nr],			\
+	    (int32_t)ic->arg[2]); }
+#define	FP_INDEXED(name, kind, nr)					\
+	X(name) { instr(kind)(cpu, ic, LOADSTORE_INDEXED[nr],		\
+	    reg(ic->arg[2])); }
+FP_IMM(lfs, load_single, 2 + 4 + 8)
+FP_IMM(lfsu, load_single, 2 + 4 + 8 + 32)
+FP_INDEXED(lfsx, load_single, 2 + 4 + 8)
+FP_INDEXED(lfsux, load_single, 2 + 4 + 8 + 16)
+FP_IMM(lfd, loadstore_double, 3 + 4 + 8)
+FP_IMM(lfdu, loadstore_double, 3 + 4 + 8 + 32)
+FP_INDEXED(lfdx, loadstore_double, 3 + 4 + 8)
+FP_INDEXED(lfdux, loadstore_double, 3 + 4 + 8 + 16)
+FP_IMM(stfs, store_single, 2 + 4)
+FP_IMM(stfsu, store_single, 2 + 4 + 32)
+FP_INDEXED(stfsx, store_single, 2 + 4)
+FP_INDEXED(stfsux, store_single, 2 + 4 + 16)
+FP_IMM(stfd, loadstore_double, 3 + 4)
+FP_IMM(stfdu, loadstore_double, 3 + 4 + 32)
+FP_INDEXED(stfdx, loadstore_double, 3 + 4)
+FP_INDEXED(stfdux, loadstore_double, 3 + 4 + 16)
 
 
 /*
@@ -3346,6 +3653,8 @@ X(stfdux) { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 16]); }
 X(stfiwx)
 {
 	CHECK_FOR_FPU_EXCEPTION;
+	if (instr(fp_alignment)(cpu, ic, reg(ic->arg[2]), 4))
+		return;
 	LOADSTORE_INDEXED[2 + 4](cpu, ic);
 }
 
@@ -3456,12 +3765,19 @@ X(tlbia)
 {
 	CHECK_PRIVILEGE;
 	debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbia ]\n");
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		int i;
+
+		/*  405: only the V bits are changed. (Its manual, 7.5.3.)  */
+		for (i = 0; i < PPC405_TLB_ENTRIES; i++)
+			cpu->cd.ppc.tlb405[i].hi &= ~PPC405_TLBHI_V;
+	}
 	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 }
 
 
 /*
- *  tlbsync, mtdcr:  Nothing is done, except for the check
+ *  tlbsync etc.:  Nothing is done, except for the check
  */
 X(nop_supervisor)
 {
@@ -3470,7 +3786,32 @@ X(nop_supervisor)
 
 
 /*
+ *  mfdcr, mtdcr:  Move From/To Device Control Register  (405 only)
+ *
+ *  These registers are not in the core, but in the devices of a system on a chip,
+ *  so what they do depends on that. (PPC405 Core User's Manual, 2.3.6.) No such
+ *  devices are emulated. XXX guess: a register is just what was written to it.
+ *
+ *  arg[0] = pointer to the general purpose register
+ *  arg[1] = number of the DCR
+ */
+X(mfdcr)
+{
+	CHECK_PRIVILEGE;
+	reg(ic->arg[0]) = cpu->cd.ppc.dcr[ic->arg[1]];
+}
+X(mtdcr)
+{
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.dcr[ic->arg[1]] = reg(ic->arg[0]);
+}
+
+
+/*
  *  tlbie:  TLB invalidate
+ *
+ *  On a 32-bit CPU, the TLB entries are selected by EA[4-19], so the segment doesn't
+ *  matter. (PowerPC Programming Environments Manual, 32-bit edition, page 8-213.)
  */
 X(tlbie)
 {
@@ -3478,8 +3819,18 @@ X(tlbie)
 	/*  debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbie ]\n");  */
 	if (cpu->cd.ppc.cpu_type.flags & PPC_603)
 		ppc603_tlb_invalidate(cpu, reg(ic->arg[0]));
+#ifdef MODE32
+	{
+		uint32_t i, addr = reg(ic->arg[0]) & 0x0ffff000;
+
+		for (i = 0; i < 16; i++)
+			cpu->invalidate_translation_caches(cpu, i << 28 | addr,
+			    INVALIDATE_VADDR);
+	}
+#else
 	cpu->invalidate_translation_caches(cpu, EA(reg(ic->arg[0])),
 	    INVALIDATE_VADDR);
+#endif
 }
 
 
@@ -3492,6 +3843,16 @@ X(sc)
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[1];
 
 	ppc_exception(cpu, PPC_EXCEPTION_SC);
+
+	/*  601: The low half of the instruction is in the high half of SRR1. The
+	    LK bit works as in a branch. (PowerPC 601 User's Manual, 5.4.11, and
+	    the instruction's description in chapter 10.)  */
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
+		cpu->cd.ppc.spr[SPR_SRR1] &= 0xffff;
+		cpu->cd.ppc.spr[SPR_SRR1] |= (uint32_t)ic->arg[2] << 16;
+		if (ic->arg[2] & 1)
+			cpu->cd.ppc.spr[SPR_LR] = cpu->cd.ppc.spr[SPR_SRR0];
+	}
 
 	/*  This caused an update to the PC register, so there is no need
 	    to worry about the next instruction being an end_of_page.  */
@@ -3519,15 +3880,94 @@ X(openfirmware)
 
 
 /*
- *  tlbsx_dot: TLB scan
+ *  tlbsx[.]:  TLB Search Indexed  (405 only)
+ *  tlbre:  TLB Read Entry
+ *  tlbwe:  TLB Write Entry
+ *
+ *  The WS field, where other instructions have rb, selects the high (0) or low
+ *  (1) half of the entry. TID is in the PID register. (PPC405 Core User's Manual,
+ *  7.5 and pages 9-184 to 9-189.)
+ *
+ *  XXX guess: only the lowest bit of WS matters. If tlbsx finds nothing, then rt
+ *  isn't changed.
+ *
+ *  arg[0] = copy of the instruction word
  */
-X(tlbsx_dot)
+X(tlbsx)
 {
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31, i;
+
 	CHECK_PRIVILEGE;
-	/*  TODO  */
-	cpu->cd.ppc.cr &= ~(0xf0000000);
-	cpu->cd.ppc.cr |= 0x20000000;
-	cpu->cd.ppc.cr |= ((cpu->cd.ppc.spr[SPR_XER] >> 3) & 0x10000000);
+	i = ppc405_tlb_lookup(cpu, (ra == 0? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb]);
+	if (i >= 0)
+		cpu->cd.ppc.gpr[rt] = i;
+	if (iw & 1) {
+		cpu->cd.ppc.cr &= 0x0fffffff;
+		if (i >= 0)
+			cpu->cd.ppc.cr |= 0x20000000;
+		if (cpu->cd.ppc.spr[SPR_XER] & PPC_XER_SO)
+			cpu->cd.ppc.cr |= 0x10000000;
+	}
+}
+X(tlbre)
+{
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31;
+	struct ppc405_tlb_entry *e;
+
+	CHECK_PRIVILEGE;
+	e = &cpu->cd.ppc.tlb405[cpu->cd.ppc.gpr[ra] & (PPC405_TLB_ENTRIES-1)];
+	if (iw & 0x800) {
+		cpu->cd.ppc.gpr[rt] = e->lo;
+		return;
+	}
+	cpu->cd.ppc.gpr[rt] = e->hi;
+	if (cpu->cd.ppc.spr[SPR_PID] != e->tid) {
+		cpu->cd.ppc.spr[SPR_PID] = e->tid;
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	}
+}
+X(tlbwe)
+{
+	uint32_t iw = ic->arg[0];
+	int rs = (iw >> 21) & 31, ra = (iw >> 16) & 31;
+	struct ppc405_tlb_entry *e;
+
+	CHECK_PRIVILEGE;
+	e = &cpu->cd.ppc.tlb405[cpu->cd.ppc.gpr[ra] & (PPC405_TLB_ENTRIES-1)];
+	if (iw & 0x800)
+		e->lo = cpu->cd.ppc.gpr[rs];
+	else {
+		e->hi = cpu->cd.ppc.gpr[rs] & PPC405_TLBHI_MASK;
+		e->tid = cpu->cd.ppc.spr[SPR_PID];
+	}
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*
+ *  dcread:  Data Cache Read  (405 only)
+ *
+ *  The address must be word-aligned. (PPC405 Core User's Manual, table 5-10.)
+ *  There is no cache. XXX guess: rt is 0.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(dcread)
+{
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31;
+	uint32_t addr = (ra == 0? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb];
+
+	CHECK_PRIVILEGE;
+	instr(sync_pc)(cpu, ic);
+	if (addr & 3)
+		ppc_alignment_exception(cpu, addr);
+	else
+		cpu->cd.ppc.gpr[rt] = 0;
 }
 
 
@@ -3588,15 +4028,12 @@ X(end_of_page)
  *	(instructions which it doesn't have).
  *	PowerPC 405 Embedded Processor Core User's Manual, table A-2.
  *
- *  XXX guess: the 603, 604, 7400 and G4e are like the 750 here, and the 620 and
- *  970 have everything in the 64-bit manual. In doubt, this returns 1.
+ *  In doubt, this returns 1.
  */
 static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 {
 	struct ppc_cpu_type_def *type = &cpu->cd.ppc.cpu_type;
-	int is_601 = type->flags & PPC_601;
 	int is_405 = type->flags & PPC_NOFP;
-	int is_64bit = type->bits == 64;
 	int xo = (iword >> 1) & 1023;
 
 	switch (iword >> 26) {
@@ -3604,37 +4041,13 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 	case 4:			/*  AltiVec, or the 405's multiply-add  */
 		return type->altivec || is_405;
 
-	case 19:
-		return xo == 51 && is_405;	/*  rfci  */
-
 	case 31:
 		switch (xo) {
 
-		case PPC_31_DCBI:
-			return 1;
-
-		case 758:	/*  dcba  */
-			return !is_601;
-		case 310:	/*  eciwx  */
-		case 438:	/*  ecowx  */
-			return !is_405;
-
-		/*  tlbiel, slbmte, slbie, slbia, slbmfev, slbmfee, and
-		    (optional) mtsrd, mtsrdin  */
-		case 82: case 114: case 274: case 402: case 434: case 498:
-		case 851: case 915:
-			return is_64bit;
-
-		/*  lvsl, lvebx, lvsr, lvehx, lvewx, stvebx, stvehx, stvewx,
-		    dst, dstst  */
-		case 6: case 7: case 38: case 39: case 71:
-		case 135: case 167: case 199: case 342: case 374:
+		case PPC_31_LVSL: case PPC_31_LVEBX: case PPC_31_LVSR:
+		case PPC_31_LVEHX: case PPC_31_LVEWX: case PPC_31_STVEBX:
+		case PPC_31_STVEHX: case PPC_31_STVEWX:
 			return type->altivec;
-
-		/*  wrtee, icbt, mfdcr, dccci, dcread, tlbre, iccci, icread  */
-		case 131: case 262: case 323: case 454: case 486:
-		case 946: case 966: case 998:
-			return is_405;
 		}
 		return 0;
 	}
@@ -3644,44 +4057,133 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 
 
 /*
- *  ppc_unimplemented_supervisor_instr():
+ *  ppc_unimplemented_altivec_instr():
  *
- *  Returns 1 for supervisor instructions which the emulated CPU has, but which
- *  aren't implemented (or not always), so that they can cause the exception in
- *  user mode. (Same sources as above; 405 manual, table 2-9.)
+ *  Returns 1 for AltiVec instructions which aren't implemented. They should still
+ *  cause the exception if MSR[VEC] is 0, so that an operating system can turn it
+ *  on, or start without it. (AltiVec Technology Programming Environments Manual,
+ *  5.4.)
+ *
+ *  XXX guess: undefined instructions with primary opcode 4 are included.
  */
-static int ppc_unimplemented_supervisor_instr(struct cpu *cpu, uint32_t iword)
+static int ppc_unimplemented_altivec_instr(struct cpu *cpu, uint32_t iword)
 {
-	int is_405 = cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
-	int is_64bit = cpu->cd.ppc.cpu_type.bits == 64;
-
-	if (iword >> 26 == PPC_HI6_19)
-		return ((iword >> 1) & 1023) == 51 && is_405;	/*  rfci  */
+	if (!cpu->cd.ppc.cpu_type.altivec)
+		return 0;
+	if (iword >> 26 == 4)
+		return 1;
 	if (iword >> 26 != PPC_HI6_31)
 		return 0;
 
 	switch ((iword >> 1) & 1023) {
-
-	case PPC_31_DCBI:
-	case PPC_31_MTMSR:	/*  with the L bit  */
+	case PPC_31_LVSL: case PPC_31_LVEBX: case PPC_31_LVSR:
+	case PPC_31_LVEHX: case PPC_31_LVEWX: case PPC_31_STVEBX:
+	case PPC_31_STVEHX: case PPC_31_STVEWX:
 		return 1;
-
-	case PPC_31_MTMSRD:
-	case PPC_31_MFSR:
-	case PPC_31_MFSRIN:
-	case PPC_31_MTSR:
-	case PPC_31_MTSRIN:
-	/*  mtsrd, mtsrdin, tlbiel, slbmte, slbie, slbia, slbmfev, slbmfee  */
-	case 82: case 114: case 274: case 402: case 434: case 498: case 851:
-	case 915:
-		return is_64bit;
-
-	/*  wrtee, mfdcr, dccci, dcread, tlbre, iccci, icread  */
-	case 131: case 323: case 454: case 486: case 946: case 966: case 998:
-		return is_405;
 	}
-
 	return 0;
+}
+
+
+/*
+ *  ppc_spr_access():
+ *
+ *  Tells what an mfspr, or mtspr if write is true, does with an SPR number on the
+ *  emulated CPU. The sources are:
+ *
+ *	405: PPC405 Core User's Manual, table 2-1. Other numbers are invalid forms,
+ *	which are executed, with an undefined result. (9.2.) XXX guess: they do
+ *	nothing.
+ *
+ *	601: PowerPC 601 User's Manual, page 10-125 (mfspr) and 10-136 (mtspr).
+ *	Other numbers do nothing.
+ *
+ *	750: MPC750 User's Manual, tables 2-48 and 2-49. Other numbers are illegal.
+ *	(2.3.2.4.3.)
+ *
+ *	XXX guess: All others have everything, except for the registers which only
+ *	the 601 has, which are illegal.
+ *
+ *  Numbers which the CPU doesn't have still cause a privileged instruction
+ *  exception in user mode, if they are in the range for the supervisor.
+ */
+#define	SPR_ACCESS_OK		0
+#define	SPR_ACCESS_NOP		1
+#define	SPR_ACCESS_ILLEGAL	2
+static int ppc_spr_access(struct cpu *cpu, int spr, int write)
+{
+	static const struct { int16_t first, last; } sprs_405[] = {
+		{ 1, 1 }, { 8, 9 }, { 26, 27 }, { 0x100, 0x100 },
+		{ 0x104, 0x107 }, { 0x110, 0x117 }, { 0x11c, 0x11d },
+		{ 0x11f, 0x11f }, { 0x3b0, 0x3bd }, { 0x3d3, 0x3df },
+		{ 0x3f0, 0x3f0 }, { 0x3f2, 0x3f2 }, { 0x3f4, 0x3f7 },
+		{ 0x3fa, 0x3fb }, { -1, -1 }
+	}, sprs_601[] = {
+		{ 0, 1 }, { 4, 6 }, { 8, 9 }, { 18, 22 }, { 25, 27 },
+		{ 272, 275 }, { 282, 282 }, { 287, 287 }, { 528, 535 },
+		{ 1008, 1010 }, { 1013, 1013 }, { 1023, 1023 }, { -1, -1 }
+	}, sprs_750[] = {
+		{ 1, 1 }, { 8, 9 }, { 18, 19 }, { 22, 22 }, { 25, 27 },
+		{ 268, 269 }, { 272, 275 }, { 282, 282 }, { 284, 285 },
+		{ 287, 287 }, { 528, 543 }, { 936, 942 }, { 952, 958 },
+		{ 1008, 1010 }, { 1013, 1013 }, { 1017, 1017 },
+		{ 1019, 1022 }, { -1, -1 }
+	}, *sprs;
+	struct ppc_cpu_type_def *type = &cpu->cd.ppc.cpu_type;
+	int i, otherwise = SPR_ACCESS_NOP;
+
+	/*  PVR is read-only:  */
+	if (write && spr == SPR_PVR)
+		return SPR_ACCESS_NOP;
+
+	if (type->flags & PPC_NOFP) {
+		/*  USPRG1.. (as the user reads SPRG4 to SPRG7):  */
+		if (write && spr >= 0x104 && spr <= 0x107)
+			return SPR_ACCESS_NOP;
+		sprs = sprs_405;
+	} else if (type->flags & PPC_601) {
+		/*  RTCU, RTCL, and DEC are written with 20 to 22:  */
+		if (write && spr >= 4 && spr <= 6)
+			return SPR_ACCESS_NOP;
+		sprs = sprs_601;
+	} else if (type->pvr >> 16 == 0x0008) {
+		/*  UMMCR0 etc. are read-only copies. HID1 is read-only too.  */
+		if (write && spr >= 936 && spr <= 942)
+			return SPR_ACCESS_ILLEGAL;
+		if (write && spr == 1009)
+			return SPR_ACCESS_NOP;
+		sprs = sprs_750;
+		otherwise = SPR_ACCESS_ILLEGAL;
+	} else
+		return spr == 0 || (spr >= 4 && spr <= 6) || spr == 20 ||
+		    spr == 21? SPR_ACCESS_ILLEGAL : SPR_ACCESS_OK;
+
+	for (i = 0; sprs[i].first >= 0; i++)
+		if (spr >= sprs[i].first && spr <= sprs[i].last)
+			return SPR_ACCESS_OK;
+	return otherwise;
+}
+
+
+/*
+ *  ppc_spr_storage():
+ *
+ *  The number of the register that an SPR number means, since some registers have
+ *  a second number for reading in user mode, or for writing the time base.
+ */
+static int ppc_spr_storage(struct cpu *cpu, int spr)
+{
+	int flags = cpu->cd.ppc.cpu_type.flags;
+
+	if (flags & PPC_601 && spr >= 4 && spr <= 6)
+		return spr + 16;	/*  RTCU, RTCL, DEC  */
+	if (flags & PPC_NOFP && spr >= 0x104 && spr <= 0x107)
+		return spr + 16;	/*  SPRG4 to SPRG7  */
+	if (spr == TBR_TBL || spr == TBR_TBU)
+		return spr + 16;
+	if (cpu->cd.ppc.cpu_type.pvr >> 16 == 0x0008 && spr >= 936 && spr <= 942)
+		return spr + 16;	/*  UMMCR0 etc.  */
+	return spr;
 }
 #endif
 
@@ -3700,6 +4202,9 @@ X(to_be_translated)
 	uint32_t iword, mask;
 	unsigned char *page;
 	unsigned char ib[4];
+	const int is_405 = cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
+	const int is_601 = cpu->cd.ppc.cpu_type.flags & PPC_601;
+	const int is_750 = cpu->cd.ppc.cpu_type.pvr >> 16 == 0x0008;
 	int main_opcode, rt, rs, ra, rb, rc, aa_bit, l_bit, lk_bit, spr, sh,
 	    xo, imm, load, size, update, zero, bf, bo, bi, bh,
 	    bfa, fp, byterev, nb, mb, me;
@@ -3763,16 +4268,16 @@ X(to_be_translated)
 
 	main_opcode = iword >> 26;
 
-	if (cpu->cd.ppc.msr & PPC_MSR_PR && !cpu->translation_readahead &&
-	    ppc_unimplemented_supervisor_instr(cpu, iword)) {
-		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
+	if (!(cpu->cd.ppc.msr & PPC_MSR_VEC) && !cpu->translation_readahead &&
+	    ppc_unimplemented_altivec_instr(cpu, iword) && iword != VXOR_V19) {
+		ppc_exception(cpu, PPC_EXCEPTION_VEC);
 		return;
 	}
 
 	switch (main_opcode) {
 
 	case 0x04:
-		if (iword == 0x12739cc4 && cpu->cd.ppc.cpu_type.altivec) {
+		if (iword == VXOR_V19 && cpu->cd.ppc.cpu_type.altivec) {
 			/*  vxor v19,v19,v19  */
 			ic->f = instr(vxor);
 			ic->arg[0] = 19;
@@ -3955,6 +4460,13 @@ X(to_be_translated)
 		imm = (int16_t)iword;
 		load = 0; zero = 1; size = 0; update = 0; fp = 0;
 		ic->f = NULL;
+
+		/*  With update, rA = 0 is an invalid form. The 601 executes it,
+		    and doesn't change r0. (PowerPC 601 User's Manual, 3.5.2 and
+		    3.5.3.) XXX guess: the others do so too.  */
+		if (ra == 0 && main_opcode & 1)
+			main_opcode &= ~1;
+
 		switch (main_opcode) {
 		case PPC_HI6_LBZ:  load=1; break;
 		case PPC_HI6_LBZU: load=1; update=1; break;
@@ -3973,7 +4485,7 @@ X(to_be_translated)
 			load = 1;
 			switch (iword & 3) {
 			case 0:	/*  ld  */  size = 3; break;
-			case 1:	/*  ldu  */ size = 3; update = 1; break;
+			case 1:	/*  ldu  */ size = 3; update = ra != 0; break;
 			case 2:	/*  lwa  */ size = 2; zero = 0; break;
 			default:goto unknown;
 			}
@@ -3997,7 +4509,7 @@ X(to_be_translated)
 			size = 3;
 			switch (iword & 3) {
 			case 0:	/*  std  */  break;
-			case 1:	/*  stdu  */ update = 1; break;
+			case 1:	/*  stdu  */ update = ra != 0; break;
 			default:goto unknown;
 			}
 			break;
@@ -4017,11 +4529,6 @@ X(to_be_translated)
 #endif
 			    [size + 4*zero + 8*load + (imm==0? 16 : 0)
 			    + 32*update];
-		}
-		if (ra == 0 && update) {
-			if (!cpu->translation_readahead)
-				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: ra=0 && update?\n");
-			goto bad;
 		}
 		if (fp && cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
 			goto unknown;
@@ -4043,9 +4550,11 @@ X(to_be_translated)
 		bi = (iword >> 16) & 31;
 		tmp_addr = (int64_t)(int16_t)(iword & 0xfffc);
 		if (aa_bit) {
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "aa_bit: NOT YET\n");
-			goto bad;
+			ic->f = lk_bit? instr(bcla) : instr(bca);
+			ic->arg[0] = (ssize_t)tmp_addr;
+			ic->arg[1] = bo;
+			ic->arg[2] = 31-bi;
+			break;
 		}
 		if (lk_bit) {
 			ic->f = instr(bcl);
@@ -4082,6 +4591,7 @@ X(to_be_translated)
 	case PPC_HI6_SC:
 		ic->arg[0] = (iword >> 5) & 0x7f;
 		ic->arg[1] = (addr & 0xfff) + 4;
+		ic->arg[2] = iword & 0xffff;
 		if (iword == 0x44ee0002) {
 			/*  Special case/magic hack for OpenFirmware emul:  */
 			ic->f = instr(openfirmware);
@@ -4158,10 +4668,11 @@ X(to_be_translated)
 				}
 			} else {
 				if (!(bo & 4)) {
-					if (!cpu->translation_readahead)
-						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: bclr/bcctr "
-						    "bo bit 2 clear!\n");
-					goto bad;
+					ic->f = instr(bcctr_decrement);
+					ic->arg[0] = bo;
+					ic->arg[1] = 31 - bi;
+					ic->arg[2] = lk_bit;
+					break;
 				}
 				if (lk_bit)
 					ic->f = instr(bcctr_l);
@@ -4180,6 +4691,12 @@ X(to_be_translated)
 
 		case PPC_19_RFI:
 			ic->f = instr(rfi);
+			break;
+
+		case PPC_19_RFCI:
+			if (!is_405)
+				goto unknown;
+			ic->f = instr(rfci);
 			break;
 
 		case PPC_19_RFID:
@@ -4373,39 +4890,56 @@ X(to_be_translated)
 			rs = (iword >> 21) & 31;
 			ra = (iword >> 16) & 31;
 			rc = iword & 1;
-			if (rc) {
-				if (!cpu->translation_readahead)
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: rc\n");
-				goto bad;
-			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[ra]);
-			ic->f = instr(cntlzw);
+			ic->f = RC_INSTR(cntlzw);
 			break;
 
 		case PPC_31_MFSPR:
+mfspr:
 			rt = (iword >> 21) & 31;
 			spr = ((iword >> 6) & 0x3e0) + ((iword >> 16) & 31);
+			if (ppc_spr_access(cpu, spr, 0) != SPR_ACCESS_OK) {
+				ic->arg[0] = iword;
+				ic->f = ppc_spr_access(cpu, spr, 0) ==
+				    SPR_ACCESS_NOP? instr(spr_nop) :
+				    instr(spr_illegal);
+				break;
+			}
 			debug_spr_usage(cpu->pc, spr);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rt]);
-			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[spr]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[
+			    ppc_spr_storage(cpu, spr)]);
+			ic->f = spr & PPC_SPR_SUPERVISOR?
+			    instr(mfspr_supervisor) : instr(mfspr);
 			switch (spr) {
 			// Reuse SPR_TB* for TBR_TB*:
 			case TBR_TBL: ic->f = instr(mftb); break;
 			case TBR_TBU: ic->f = instr(mftbu); break;
-			case SPR_PMC1:	ic->f = instr(mfspr_pmc1); break;
-			default:	ic->f = spr & PPC_SPR_SUPERVISOR?
-					    instr(mfspr_supervisor) :
-					    instr(mfspr);
+			case SPR_PMC1:
+				/*  (The same number is SGR on the 405.)  */
+				if (!is_405)
+					ic->f = instr(mfspr_pmc1);
+				break;
 			}
 			break;
 
 		case PPC_31_MTSPR:
 			rs = (iword >> 21) & 31;
 			spr = ((iword >> 6) & 0x3e0) + ((iword >> 16) & 31);
+			if (ppc_spr_access(cpu, spr, 1) != SPR_ACCESS_OK) {
+				ic->arg[0] = iword;
+				ic->f = ppc_spr_access(cpu, spr, 1) ==
+				    SPR_ACCESS_NOP? instr(spr_nop) :
+				    instr(spr_illegal);
+				break;
+			}
 			debug_spr_usage(cpu->pc, spr);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
-			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[spr]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[
+			    ppc_spr_storage(cpu, spr)]);
+			ic->f = spr & PPC_SPR_SUPERVISOR?
+			    instr(mtspr_supervisor) : instr(mtspr);
 			switch (spr) {
 			case SPR_LR:
 				ic->f = instr(mtlr);
@@ -4422,8 +4956,27 @@ X(to_be_translated)
 				    manual, table 2-48.)  */
 				ic->f = instr(mtspr_supervisor);
 				break;
-			default:ic->f = spr & PPC_SPR_SUPERVISOR?
-				    instr(mtspr_supervisor) : instr(mtspr);
+			case SPR_SDR1:
+				ic->f = instr(mtspr_translation);
+				break;
+			case SPR_PID:
+			case SPR_ZPR:
+				if (is_405)
+					ic->f = instr(mtspr_translation);
+				break;
+			case SPR_DBSR:
+			case SPR_TSR:
+				if (is_405)
+					ic->f = instr(mtspr_clear_bits);
+				break;
+			case SPR_DBCR0:
+				if (is_405) {
+					ic->f = instr(mtspr_dbcr0);
+					ic->arg[2] = (addr & 0xfff) + 4;
+				}
+				break;
+			default:if (spr >= SPR_IBAT0U && spr <= SPR_DBAT3L)
+					ic->f = instr(mtspr_translation);
 			}
 			break;
 
@@ -4444,15 +4997,12 @@ X(to_be_translated)
 			if (xo == PPC_31_MTMSRD && cpu->cd.ppc.bits == 32)
 				goto unknown;
 			rs = (iword >> 21) & 31;
-			l_bit = (iword >> 16) & 1;
-			if (l_bit) {
-				if (!cpu->translation_readahead)
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: mtmsr l-bit\n");
-				goto bad;
-			}
+			/*  L is a reserved bit on 32-bit CPUs, which is ignored.
+			    XXX guess: mtmsr has it too on 64-bit ones.  */
+			l_bit = (iword >> 16) & 1 && cpu->cd.ppc.bits == 64;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
 			ic->arg[1] = (addr & 0xfff) + 4;
-			ic->arg[2] = xo == PPC_31_MTMSRD;
+			ic->arg[2] = l_bit? 2 : xo == PPC_31_MTMSRD;
 			ic->f = instr(mtmsr);
 			break;
 
@@ -4483,6 +5033,8 @@ X(to_be_translated)
 
 		case PPC_31_MFSRIN:
 		case PPC_31_MTSRIN:
+			if (is_405)
+				goto unknown;	/*  405 manual, table A-2  */
 			rt = (iword >> 21) & 31;
 			rb = (iword >> 11) & 31;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
@@ -4491,15 +5043,16 @@ X(to_be_translated)
 			case PPC_31_MFSRIN: ic->f = instr(mfsrin); break;
 			case PPC_31_MTSRIN: ic->f = instr(mtsrin); break;
 			}
-			if (cpu->cd.ppc.bits == 64) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Not yet for 64-bit mode\n");
-				goto bad;
-			}
+#ifndef MODE32
+			ic->arg[0] = iword;
+			ic->f = instr(slb);
+#endif
 			break;
 
 		case PPC_31_MFSR:
 		case PPC_31_MTSR:
+			if (is_405)
+				goto unknown;
 			rt = (iword >> 21) & 31;
 			ic->arg[0] = (iword >> 16) & 15;
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rt]);
@@ -4507,12 +5060,31 @@ X(to_be_translated)
 			case PPC_31_MFSR:   ic->f = instr(mfsr); break;
 			case PPC_31_MTSR:   ic->f = instr(mtsr); break;
 			}
-			if (cpu->cd.ppc.bits == 64) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Not yet for 64-bit mode\n");
-				goto bad;
-			}
+#ifndef MODE32
+			ic->arg[0] = iword;
+			ic->f = instr(slb);
+#endif
 			break;
+
+#ifndef MODE32
+		case PPC_31_MTSRD:
+		case PPC_31_MTSRDIN:
+		case PPC_31_SLBMTE:
+		case PPC_31_SLBIE:
+		case PPC_31_SLBIA:
+		case PPC_31_SLBMFEV:
+		case PPC_31_SLBMFEE:
+			ic->arg[0] = iword;
+			ic->f = instr(slb);
+			break;
+
+		case PPC_31_TLBIEL:
+			/*  Only on this CPU, which is no difference here.  */
+			rb = (iword >> 11) & 31;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->f = instr(tlbie);
+			break;
+#endif
 
 		case PPC_31_SRAWI:
 			rs = (iword >> 21) & 31;
@@ -4551,11 +5123,61 @@ X(to_be_translated)
 			ic->f = instr(dcbz);
 			break;
 
+		case PPC_31_DCBI:
+		case PPC_31_DCCCI:
+			/*  dccci, which only the 405 has, is a store too, even
+			    though it isn't address-specific. (405 manual,
+			    7.7.2)  */
+			if (xo == PPC_31_DCCCI && !is_405)
+				goto unknown;
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			ic->arg[0] = ra == 0? (size_t)(&cpu->cd.ppc.zero) :
+			    (size_t)(&cpu->cd.ppc.gpr[ra]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->f = instr(dcbi);
+			break;
+
+		case PPC_31_DCBA:
+			/*  This is only a hint. The 601 and the 750 don't have
+			    it. (601 manual, table 10-6; 750 manual, 2.3.6.) XXX
+			    guess: the 603 and 604 don't either; the others do. */
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP) &&
+			    !cpu->cd.ppc.cpu_type.altivec &&
+			    cpu->cd.ppc.bits == 32)
+				goto unknown;
+			ic->f = instr(nop);
+			break;
+
+		case PPC_31_ECIWX:
+		case PPC_31_ECOWX:
+			if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(external_control);
+			break;
+
+		case PPC_31_DST:
+		case PPC_31_DSTST:
+			/*  Only hints, which don't cause an AltiVec Unavailable
+			    exception. (AltiVec manual, 5.4.)  */
+			if (!cpu->cd.ppc.cpu_type.altivec)
+				goto unknown;
+			ic->f = instr(nop);
+			break;
+
 		case PPC_31_TLBIA:
+			/*  Optional. The 601, 750 and others don't have it. (601
+			    manual, table 10-6; 750 manual, 2.3.6.3.3.) XXX
+			    guess: 64-bit CPUs do.  */
+			if (cpu->cd.ppc.bits == 32 && !is_405)
+				goto unknown;
 			ic->f = instr(tlbia);
 			break;
 
 		case PPC_31_TLBSYNC:
+			if (is_601)
+				goto unknown;	/*  601 manual, table 10-6  */
 			/*  According to IBM, "Ensures that a tlbie and
 			    tlbia instruction executed by one processor has
 			    completed on all other processors.", which in
@@ -4564,6 +5186,8 @@ X(to_be_translated)
 			break;
 
 		case PPC_31_TLBIE:
+			if (is_405)
+				goto unknown;	/*  405 manual, table A-2  */
 			/*  TODO: POWER also uses ra?  */
 			rb = (iword >> 11) & 31;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
@@ -4571,6 +5195,12 @@ X(to_be_translated)
 			break;
 
 		case PPC_31_TLBLD:	/*  takes an arg  */
+			if (is_405) {
+				/*  The same opcode is tlbwe there.  */
+				ic->arg[0] = iword;
+				ic->f = instr(tlbwe);
+				break;
+			}
 			if (!(cpu->cd.ppc.cpu_type.flags & PPC_603))
 				goto unknown;
 			rb = (iword >> 11) & 31;
@@ -4587,20 +5217,39 @@ X(to_be_translated)
 			break;
 
 		case PPC_31_TLBSX_DOT:
-			/*  TODO  */
-			ic->f = instr(tlbsx_dot);
+			if (!is_405)
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(tlbsx);
+			break;
+
+		case PPC_31_TLBRE:
+			if (!is_405)
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(tlbre);
 			break;
 
 		case PPC_31_MFTB:
+			if (is_601)
+				goto unknown;	/*  601 manual, table 10-6  */
+			/*  The 750 doesn't distinguish this from mfspr. (Its
+			    manual, 2.3.5.1.)  */
+			if (is_750)
+				goto mfspr;
 			rt = (iword >> 21) & 31;
 			spr = ((iword >> 6) & 0x3e0) + ((iword >> 16) & 31);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rt]);
 			switch (spr) {
 			case 268: ic->f = instr(mftb); break;
 			case 269: ic->f = instr(mftbu); break;
-			default:if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "mftb spr=%i?", spr);
-				goto bad;
+			default:/*  An invalid form, which the 405 executes. (Its
+				    manual, 9.2.) XXX guess: nothing happens
+				    there, and the others are like the 750, where
+				    it is illegal. (2.3.2.4.3)  */
+				if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+					goto unknown;
+				ic->f = instr(nop);
 			}
 			break;
 
@@ -4651,6 +5300,33 @@ X(to_be_translated)
 			ic->f = xo == PPC_31_LSWX? instr(lswx) : instr(stswx);
 			break;
 
+		case PPC_31_DCREAD:
+			if (!is_405)
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(dcread);
+			break;
+
+		case PPC_31_ICBT:
+		case PPC_31_ICCCI:
+		case PPC_31_ICREAD:
+			/*  No cache is emulated. XXX guess: the TLB miss which
+			    iccci can cause doesn't matter. (405 manual, 7.7.2) */
+			if (!is_405)
+				goto unknown;
+			ic->f = xo == PPC_31_ICBT? instr(nop) :
+			    instr(nop_supervisor);
+			break;
+
+		case PPC_31_WRTEE:
+			if (!is_405)
+				goto unknown;
+			rs = (iword >> 21) & 31;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
+			ic->arg[1] = (addr & 0xfff) + 4;
+			ic->f = instr(wrtee);
+			break;
+
 		case PPC_31_WRTEEI:
 			if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
 				goto unknown;	/*  Only the 405 has it.  */
@@ -4659,9 +5335,15 @@ X(to_be_translated)
 			ic->f = instr(wrteei);
 			break;
 
-		case 0x1c3:
-			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ mtdcr: TODO ]\n");
-			ic->f = instr(nop_supervisor);
+		case PPC_31_MFDCR:
+		case PPC_31_MTDCR:
+			if (!is_405)
+				goto unknown;
+			rt = (iword >> 21) & 31;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rt]);
+			ic->arg[1] = ((iword >> 6) & 0x3e0) +
+			    ((iword >> 16) & 31);
+			ic->f = xo == PPC_31_MFDCR? instr(mfdcr) : instr(mtdcr);
 			break;
 
 		case PPC_31_LBZX:
@@ -4713,6 +5395,11 @@ X(to_be_translated)
 			load = 0; zero = 1; size = 0; update = 0;
 			byterev = 0; fp = 0;
 			ic->f = NULL;
+
+			/*  rA = 0: without update, as above  */
+			if (ra == 0)
+				xo &= ~(PPC_31_LBZUX - PPC_31_LBZX);
+
 			switch (xo) {
 			case PPC_31_LBZX:  load = 1; break;
 			case PPC_31_LBZUX: load=update=1; break;
@@ -4779,11 +5466,6 @@ X(to_be_translated)
 				    ppc_loadstore_indexed
 #endif
 				    [size + 4*zero + 8*load + 16*update];
-			}
-			if (ra == 0 && update) {
-				if (!cpu->translation_readahead)
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: ra=0 && update?\n");
-				goto bad;
 			}
 			break;
 

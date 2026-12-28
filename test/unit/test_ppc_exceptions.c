@@ -155,13 +155,13 @@ static void test_trap_word(int32_t a, int32_t b)
  *  An instruction which the CPU has, but not the emulator: the emulation stops
  *  there, with a message, and the guest doesn't get an exception.
  */
-static void test_unimplemented(const char *name, uint32_t iword)
+static void test_unimplemented(const char *name, uint32_t iword, uint64_t msr)
 {
 	int failed = unit_n_failed;
 
 	put(CODE, iword);
 	put(CODE + 4, B_SELF);
-	run(CODE, PPC_MSR_FP);
+	run(CODE, PPC_MSR_FP | msr);
 	CHECK_EQ(cpu->running, 0);
 	CHECK_EQ(cpu->pc, CODE);
 
@@ -191,6 +191,40 @@ static void test_unimplemented(const char *name, uint32_t iword)
 #define	ISI_NOTFOUND	0x40000000
 #define	ISI_NOEXEC	0x10000000
 #define	ISI_PROTECT	0x08000000
+
+
+/*  The exception which is caused by an access to an address that isn't mapped: the
+    vector of a TLB miss on the 405, and the number otherwise.  */
+#define	FETCH	0
+#define	LOAD	1
+#define	STORE	2
+static int miss_nr(int access)
+{
+	if (strncmp(cpu->name, "PPC603", 6) == 0)
+		return 0x10 + access;
+	if (strcmp(cpu->name, "PPC405GP") == 0)
+		return access == FETCH ? 0x1200 : 0x1100;
+	return access == FETCH ? PPC_EXCEPTION_ISI : PPC_EXCEPTION_DSI;
+}
+
+
+/*  What such an exception tells about a data access to UNMAPPED. (405 manual, tables
+    5-7 and 5-20; the 603 is tested elsewhere.)  */
+static void check_miss(int access)
+{
+	uint64_t *spr = cpu->cd.ppc.spr;
+
+	if (strncmp(cpu->name, "PPC603", 6) == 0)
+		return;
+	if (strcmp(cpu->name, "PPC405GP") == 0) {
+		CHECK_EQ(spr[SPR_DEAR], UNMAPPED);
+		CHECK_EQ(spr[SPR_ESR] & 0x7fffffff, access == STORE ?
+		    0x00800000 : 0);
+		return;
+	}
+	CHECK_EQ(spr[SPR_DAR], UNMAPPED);
+	CHECK_EQ(spr[SPR_DSISR], access == STORE ? 0x42000000 : 0x40000000);
+}
 
 
 /*  The bits of the MSR which the CPU has, except for IP and LE:  */
@@ -236,7 +270,8 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 	uint64_t *spr = cpu->cd.ppc.spr;
 	uint64_t gpr6 = cpu->cd.ppc.gpr[6];
 	uint32_t vector = nr < 0x100 ? nr * 0x100 : nr;
-	int i, is_miss = nr >= 0x10 && nr <= 0x12, failed = unit_n_failed;
+	int i, is_miss = nr >= 0x10 && nr <= 0x12;
+	int failed = unit_n_failed;
 
 	if (!cpu->is_32bit)
 		new_msr |= PPC_MSR_SF;
@@ -313,24 +348,21 @@ static void test_exception(const char *name, int nr, uint32_t iword,
     reservation stay as they were.  */
 static void test_reserved_access(uint64_t msr)
 {
-	int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
 	int i, n = cpu->is_32bit ? 1 : 2;
 
 	for (i = 0; i < n; i++) {
 		cpu->cd.ppc.ll_bit = 0;
-		test_exception("lwarx or ldarx", is_603 ? 0x11 :
-		    PPC_EXCEPTION_DSI, i ? LDARX : LWARX, msr, 0, 0);
+		test_exception("lwarx or ldarx", miss_nr(LOAD),
+		    i ? LDARX : LWARX, msr, 0, 0);
 		CHECK_EQ(cpu->cd.ppc.ll_bit, 0);
-		if (!is_603)
-			CHECK_EQ(cpu->cd.ppc.spr[SPR_DSISR], 0x40000000);
+		check_miss(LOAD);
 
 		cpu->cd.ppc.ll_bit = 1;
 		cpu->cd.ppc.ll_addr = UNMAPPED;
-		test_exception("stwcx. or stdcx.", is_603 ? 0x12 :
-		    PPC_EXCEPTION_DSI, i ? STDCX : STWCX, msr, 0, 0);
+		test_exception("stwcx. or stdcx.", miss_nr(STORE),
+		    i ? STDCX : STWCX, msr, 0, 0);
 		CHECK_EQ(cpu->cd.ppc.ll_bit, 1);
-		if (!is_603)
-			CHECK_EQ(cpu->cd.ppc.spr[SPR_DSISR], 0x42000000);
+		check_miss(STORE);
 	}
 }
 
@@ -344,7 +376,8 @@ static void test_exception_types(void)
 	const uint64_t ir = PPC_MSR_IR, dr = PPC_MSR_DR;
 	const uint64_t no_trace = ~(ee | PPC_MSR_SE | PPC_MSR_BE);
 	uint64_t *spr = cpu->cd.ppc.spr;
-	int bit, inv, is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
+	int bit, inv, is_405 = strcmp(cpu->name, "PPC405GP") == 0;
+	int is_601 = strcmp(cpu->name, "PPC601") == 0;
 
 	/*  Translation is on in user mode too. 64-bit CPUs have no BATs, and the
 	    emulator can't translate anything there, so an instruction can only
@@ -353,6 +386,11 @@ static void test_exception_types(void)
 
 	spr[SPR_IBAT0U] |= 1;
 	spr[SPR_DBAT0U] |= 1;
+	if (is_405) {
+		/*  16 MB, V; EX, WR; zone 0 is accessible in user mode:  */
+		write_tlb_405(0, 0x000003c0, 0x00000300, 0);
+		spr[SPR_ZPR] = 0x40000000;
+	}
 
 	for (bit = -1; bit < 64; bit++)
 	    for (inv = 0; inv <= 1; inv++) {
@@ -367,7 +405,10 @@ static void test_exception_types(void)
 		cpu->cd.ppc.gpr[5] = 0;
 		cpu->cd.ppc.gpr[6] = 0x1234;
 
-		test_exception("sc", PPC_EXCEPTION_SC, SC, m, 0, 4);
+		/*  The 601 has the low half of the instruction in SRR1.
+		    (5.4.11 in its manual.)  */
+		test_exception("sc", PPC_EXCEPTION_SC, SC, m,
+		    is_601 ? 0x00020000 : 0, 4);
 		test_exception("trap", PPC_EXCEPTION_PRG, TRAP, m, SRR1_TRAP,
 		    0);
 		test_exception("illegal", PPC_EXCEPTION_PRG, 0, m, SRR1_ILLEGAL,
@@ -393,16 +434,10 @@ static void test_exception_types(void)
 			CHECK_EQ(cpu->cd.ppc.dec_intr_pending, 0);
 		}
 
-		test_exception("load", is_603 ? 0x11 : PPC_EXCEPTION_DSI, LWZ,
-		    m | dr, 0, 0);
-		if (!is_603) {
-			CHECK_EQ(spr[SPR_DAR], UNMAPPED);
-			CHECK_EQ(spr[SPR_DSISR], 0x40000000);
-		}
-		test_exception("store", is_603 ? 0x12 : PPC_EXCEPTION_DSI, STW,
-		    m | dr, 0, 0);
-		if (!is_603)
-			CHECK_EQ(spr[SPR_DSISR], 0x42000000);
+		test_exception("load", miss_nr(LOAD), LWZ, m | dr, 0, 0);
+		check_miss(LOAD);
+		test_exception("store", miss_nr(STORE), STW, m | dr, 0, 0);
+		check_miss(STORE);
 
 		test_reserved_access(m | dr);
 
@@ -412,17 +447,16 @@ static void test_exception_types(void)
 		test_one("lswx, 0 bytes", 0x7cc42c2a, CODE, (m | dr) & no_trace, 0);
 		test_one("stswx, 0 bytes", 0x7cc42d2a, CODE, (m | dr) & no_trace, 0);
 		spr[SPR_XER] = 1;
-		test_exception("lswx, 1 byte", is_603 ? 0x11 :
-		    PPC_EXCEPTION_DSI, 0x7cc42c2a, m | dr, 0, 0);
-		test_exception("stswx, 1 byte", is_603 ? 0x12 :
-		    PPC_EXCEPTION_DSI, 0x7cc42d2a, m | dr, 0, 0);
+		test_exception("lswx, 1 byte", miss_nr(LOAD), 0x7cc42c2a,
+		    m | dr, 0, 0);
+		test_exception("stswx, 1 byte", miss_nr(STORE), 0x7cc42d2a,
+		    m | dr, 0, 0);
 
 		/*  A jump to an unmapped address:  */
 		spr[SPR_LR] = UNMAPPED;
 		if (cpu->is_32bit)
-			test_exception("fetch", is_603 ? 0x10 :
-			    PPC_EXCEPTION_ISI, BLR, m | ir, ISI_NOTFOUND,
-			    UNMAPPED - CODE);
+			test_exception("fetch", miss_nr(FETCH), BLR, m | ir,
+			    is_405 ? 0 : ISI_NOTFOUND, UNMAPPED - CODE);
 		else
 			test_exception("fetch", PPC_EXCEPTION_ISI, NOP,
 			    msr | ir, ISI_NOTFOUND, 0);
@@ -490,6 +524,8 @@ static void test_relocation(int with_mtmsr)
 	spr[SPR_IBAT0U] = spr[SPR_DBAT0U] = 0x00000003;
 	spr[SPR_IBAT0L] = spr[SPR_DBAT0L] = phys | 2;
 	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	if (strcmp(cpu->name, "PPC405GP") == 0)		/*  64 KB  */
+		write_tlb_405(0, 0x000001c0, phys | 0x300, 0);
 
 	put(0, 0x11111111);
 	put(phys, 0x22222222);
@@ -779,7 +815,7 @@ static void test_string_exception(void)
  */
 static void test_lscbx_exception(void)
 {
-	const uint32_t data = PAGE_PHYS + 0xff8;
+	const uint32_t data = PAGE_PHYS;
 	uint64_t *spr = cpu->cd.ppc.spr;
 	int match, i, failed = unit_n_failed;
 
@@ -795,8 +831,10 @@ static void test_lscbx_exception(void)
 
 		for (i = 0; i < 4; i++)
 			cpu->cd.ppc.gpr[6 + i] = 0x20212223 + i;
-		cpu->cd.ppc.gpr[4] = UNMAPPED;
-		cpu->cd.ppc.gpr[5] = 0xff8;
+		/*  An access which crosses a page causes an Alignment exception
+		    instead; see test_ppc_storage.c.  */
+		cpu->cd.ppc.gpr[4] = UNMAPPED + (match ? 0 : 0x1000);
+		cpu->cd.ppc.gpr[5] = 0;
 		cpu->cd.ppc.cr = 0xa5a5a5a5;
 		spr[SPR_XER] = xer;
 		spr[SPR_DSISR] = 0;
@@ -1374,7 +1412,8 @@ static void test_altivec(void)
 #define	MTSPR(n, rs)	(MFSPR(rs, n) | 0x100)
 static void test_privileged(void)
 {
-	enum { ALL, BITS32, BITS64, ONLY_603, ONLY_405, NOT_405 };
+	enum { ALL, BITS64, ONLY_603, ONLY_405, NOT_405, NOT_601,
+	    BITS64_AND_405, ONLY_405_AND_603 };
 	static const struct {
 		const char	*name;
 		uint32_t	iword;
@@ -1384,14 +1423,15 @@ static void test_privileged(void)
 		{ "mtmsr",	0x7cc00124, ALL },
 		{ "rfi",	0x4c000064, ALL },
 		{ "tlbie",	0x7c003264, NOT_405 },
-		{ "tlbsync",	0x7c00046c, ALL },
-		{ "tlbia",	0x7c0002e4, ALL },
+		{ "tlbsync",	0x7c00046c, NOT_601 },
+		{ "tlbia",	0x7c0002e4, BITS64_AND_405 },
 		{ "dcbi",	0x7c0033ac, ALL },
-		{ "mfsr",	0x7cc504a6, BITS32 },
-		{ "mfsrin",	0x7cc03526, BITS32 },
-		{ "mtsr",	0x7cc501a4, BITS32 },
-		{ "mtsrin",	0x7cc031e4, BITS32 },
-		{ "tlbld",	0x7c0037a4, ONLY_603 },
+		{ "mfsr",	0x7cc504a6, NOT_405 },
+		{ "mfsrin",	0x7cc03526, NOT_405 },
+		{ "mtsr",	0x7cc501a4, NOT_405 },
+		{ "mtsrin",	0x7cc031e4, NOT_405 },
+		{ "tlbld or tlbwe", 0x7c0037a4, ONLY_405_AND_603 },
+		{ "tlbsx",	0x7cc03724, ONLY_405 },
 		{ "tlbli",	0x7c0037e4, ONLY_603 },
 		{ "mtmsrd",	0x7cc00164, BITS64 },
 		{ "mtmsrd, L",	0x7cc10164, BITS64 },
@@ -1405,17 +1445,19 @@ static void test_privileged(void)
 		{ "wrtee",	0x7cc00106, ONLY_405 },
 		{ "rfci",	0x4c000066, ONLY_405 },
 		{ "mfdcr",	0x7cc00286, ONLY_405 },
+		{ "mtdcr",	0x7cc00386, ONLY_405 },
 		{ "dccci",	0x7c00338c, ONLY_405 },
 		{ "dcread",	0x7cc033cc, ONLY_405 },
 		{ "iccci",	0x7c00378c, ONLY_405 },
 		{ "icread",	0x7c0037cc, ONLY_405 },
 		{ "tlbre",	0x7cc03764, ONLY_405 },
 	};
-	/*  XER, LR, CTR, then the 405's USPRG0 (also VRSAVE elsewhere):  */
-	static const int user_sprs[] = { 1, 8, 9, 256 };
+	/*  XER, LR, CTR:  */
+	static const int user_sprs[] = { 1, 8, 9 };
 	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
 	const uint64_t user = sf | PPC_MSR_ME | PPC_MSR_PR;
 	const int is_405 = strcmp(cpu->name, "PPC405GP") == 0;
+	const int is_601 = strcmp(cpu->name, "PPC601") == 0;
 	const int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
 	uint64_t *spr = cpu->cd.ppc.spr;
 	size_t i;
@@ -1423,18 +1465,12 @@ static void test_privileged(void)
 
 	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
 		int c = ops[i].cpus;
-		int has = c == ALL || (c == BITS32 && cpu->is_32bit) ||
+		int has = c == ALL || (c == NOT_601 && !is_601) ||
+		    (c == BITS64_AND_405 && (is_405 || !cpu->is_32bit)) ||
 		    (c == BITS64 && !cpu->is_32bit) || (c == ONLY_603 && is_603)
+		    || (c == ONLY_405_AND_603 && (is_405 || is_603))
 		    || (c == ONLY_405 && is_405) || (c == NOT_405 && !is_405);
 		uint32_t cr = cpu->cd.ppc.cr;
-
-		/*  The emulator has segment registers, and tlbie, on the 405,
-		    and can't execute mfsr etc. on 64-bit CPUs. Neither is
-		    tested here.  */
-		if (!has && (c == NOT_405 || c == BITS32))
-			continue;
-		if (c == BITS32 && is_405)
-			continue;
 
 		failed = unit_n_failed;
 		cpu->cd.ppc.gpr[6] = 0x12345678;
@@ -1485,10 +1521,12 @@ static void test_privileged(void)
 
 	/*  The time base is written with other numbers than those for mftb, except
 	    on the 750, which also has these (MPC750 manual, table 2-48):  */
-	test_one("mtspr 268", MTSPR(268, 6), CODE, user, SRR1_PRIV);
-	test_one("mtspr 269", MTSPR(269, 6), CODE, user, SRR1_PRIV);
-	test_one("mftb", 0x7ccc42e6, CODE, user, 0);
-	test_one("mftbu", 0x7ccd42e6, CODE, user, 0);
+	if (!is_601) {
+		test_one("mtspr 268", MTSPR(268, 6), CODE, user, SRR1_PRIV);
+		test_one("mtspr 269", MTSPR(269, 6), CODE, user, SRR1_PRIV);
+		test_one("mftb", 0x7ccc42e6, CODE, user, 0);
+		test_one("mftbu", 0x7ccd42e6, CODE, user, 0);
+	}
 
 	for (i = 0; i < sizeof(user_sprs) / sizeof(user_sprs[0]); i++) {
 		cpu->cd.ppc.gpr[6] = 0x12340 + 4 * i;
@@ -1748,9 +1786,10 @@ static void test_cpu_exceptions(const char *cpu_name)
 	if (cpu->is_32bit) {
 		test_relocation(0);
 		test_relocation(1);
+		if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+			return;		/*  See test_ppc_405.c.  */
 		test_access_rights();
-		if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
-			test_string_exception();
+		test_string_exception();
 		if (cpu->cd.ppc.cpu_type.flags & PPC_601)
 			test_lscbx_exception();
 		test_user_mode();
@@ -1886,7 +1925,6 @@ static void test_cpu(const char *cpu_name)
 		test_trap_doubleword(0x100000005LL, 6);
 		test_trap_doubleword(-0x100000000LL, 0);
 		test_trap_doubleword(INT64_MIN, INT64_MAX);
-		test_unimplemented("slbia", 0x7c0003e4);
 	}
 
 	/*  These share their primary opcode with ld and std:  */
@@ -1895,7 +1933,7 @@ static void test_cpu(const char *cpu_name)
 	test_places("opcode 62/3", (62U << 26) | 3, SRR1_ILLEGAL);
 
 	if (cpu->cd.ppc.cpu_type.altivec)
-		test_unimplemented("vaddubm", 0x10000000);
+		test_unimplemented("vaddubm", 0x10000000, PPC_MSR_VEC);
 	else if (!is_405)
 		test_places("vaddubm", 0x10000000, SRR1_ILLEGAL);
 
@@ -1906,8 +1944,9 @@ static void test_cpu(const char *cpu_name)
 			test_places("vxor", VXOR, SRR1_ILLEGAL);
 	}
 
-	/*  Only the 603 loads its TLB with these:  */
-	test_places("tlbld", 0x7c0007a4, SRR1_ILLEGAL);
+	/*  Only the 603 loads its TLB with these. (tlbld is tlbwe on the 405.)  */
+	if (!is_405)
+		test_places("tlbld", 0x7c0007a4, SRR1_ILLEGAL);
 	test_places("tlbli", 0x7c0007e4, SRR1_ILLEGAL);
 
 	/*  POWER instructions, which only the 601 has:  */
@@ -1928,10 +1967,26 @@ static void test_cpu(const char *cpu_name)
 		test_places("wrteei 0", 0x7c000146, SRR1_ILLEGAL);
 		test_places("wrteei 1", 0x7c008146, SRR1_ILLEGAL);
 	}
-	if (is_405)
-		test_unimplemented("mfdcr", 0x7c000286);
-	else
+	if (!is_405) {
 		test_places("mfdcr", 0x7c000286, SRR1_ILLEGAL);
+		test_places("mtdcr", 0x7c000386, SRR1_ILLEGAL);
+		test_places("tlbsx", 0x7c000724, SRR1_ILLEGAL);
+		test_places("tlbsx.", 0x7c000725, SRR1_ILLEGAL);
+	}
+	if (is_405) {
+		test_places("tlbie", 0x7c003264, SRR1_ILLEGAL);
+		test_places("mfsr", 0x7cc504a6, SRR1_ILLEGAL);
+		test_places("mfsrin", 0x7cc03526, SRR1_ILLEGAL);
+		test_places("mtsr", 0x7cc501a4, SRR1_ILLEGAL);
+		test_places("mtsrin", 0x7cc031e4, SRR1_ILLEGAL);
+	}
+	if (cpu->is_32bit && !is_405)
+		test_places("tlbia", 0x7c0002e4, SRR1_ILLEGAL);
+	if (is_601) {
+		test_places("tlbsync", 0x7c00046c, SRR1_ILLEGAL);
+		test_places("mftb", 0x7ccc42e6, SRR1_ILLEGAL);
+		test_places("mftbu", 0x7ccd42e6, SRR1_ILLEGAL);
+	}
 
 	/*  mulhw and mulhwu have no OE bit:  */
 	test_places("mulhw, OE", 0x7c000496, SRR1_ILLEGAL);

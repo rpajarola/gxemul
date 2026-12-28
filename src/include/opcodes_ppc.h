@@ -34,8 +34,11 @@
  *  differ.
  */
 
+#define	PPC_HI6_TDI		0x02	/*  64-bit  */
+#define	PPC_HI6_TWI		0x03
 #define	PPC_HI6_MULLI		0x07
 #define	PPC_HI6_SUBFIC		0x08
+#define	PPC_HI6_DOZI		0x09	/*  601  */
 
 #define	PPC_HI6_CMPLI		0x0a
 #define	PPC_HI6_CMPI		0x0b
@@ -52,6 +55,7 @@
 #define	  PPC_19_RFID		  18
 #define	  PPC_19_CRNOR		  33
 #define	  PPC_19_RFI		  50
+#define	  PPC_19_RFCI		  51	/*  405  */
 #define	  PPC_19_RFSVC		  82
 #define	  PPC_19_CRANDC		  129
 #define	  PPC_19_ISYNC		  150
@@ -64,6 +68,7 @@
 #define	  PPC_19_BCCTR		  528
 #define	PPC_HI6_RLWIMI		0x14
 #define	PPC_HI6_RLWINM		0x15
+#define	PPC_HI6_RLMI		0x16	/*  601  */
 
 #define	PPC_HI6_RLWNM		0x17
 #define	PPC_HI6_ORI		0x18
@@ -75,36 +80,54 @@
 #define	PPC_HI6_30		0x1e
 #define	  PPC_30_RLDICL		  0x0
 #define	  PPC_30_RLDICR		  0x1
+#define	  PPC_30_RLDIC		  0x2	/*  64-bit  */
 #define	  PPC_30_RLDIMI		  0x3
+#define	  PPC_30_RLDCL_RLDCR	  0x4	/*  the next bit tells which one  */
 #define	PPC_HI6_31		0x1f
 #define	  PPC_31_CMP		  0
 #define	  PPC_31_TW		  4
+#define	  PPC_31_LVSL		  6
+#define	  PPC_31_LVEBX		  7
 #define	  PPC_31_SUBFC		  8
+#define	  PPC_31_MULHDU		  9	/*  64-bit  */
 #define	  PPC_31_ADDC		  10
 #define	  PPC_31_MULHWU		  11
 #define	  PPC_31_MFCR		  19
 #define	  PPC_31_LWARX		  20
+#define	  PPC_31_LDX		  21	/*  64-bit  */
 #define	  PPC_31_LWZX		  23
 #define	  PPC_31_SLW		  24
 #define	  PPC_31_CNTLZW		  26
 #define	  PPC_31_SLD		  27
 #define	  PPC_31_AND		  28
+#define	  PPC_31_MASKG		  29	/*  601  */
 #define	  PPC_31_CMPL		  32
+#define	  PPC_31_LVSR		  38
+#define	  PPC_31_LVEHX		  39
 #define	  PPC_31_SUBF		  40
+#define	  PPC_31_LDUX		  53	/*  64-bit  */
 #define	  PPC_31_DCBST		  54
 #define	  PPC_31_LWZUX		  55
+#define	  PPC_31_CNTLZD		  58	/*  64-bit  */
 #define	  PPC_31_ANDC		  60
 #define	  PPC_31_TD		  68
+#define	  PPC_31_LVEWX		  71
+#define	  PPC_31_MULHD		  73	/*  64-bit  */
 #define	  PPC_31_MULHW		  75
+#define	  PPC_31_MTSRD		  82	/*  64-bit  */
 #define	  PPC_31_MFMSR		  83
 #define	  PPC_31_LDARX		  84
 #define	  PPC_31_DCBF		  86
 #define	  PPC_31_LBZX		  87
 #define	  PPC_31_LVX		  103
 #define	  PPC_31_NEG		  104
+#define	  PPC_31_MUL		  107	/*  601  */
+#define	  PPC_31_MTSRDIN	  114	/*  64-bit  */
 #define	  PPC_31_CLF		  118
 #define	  PPC_31_LBZUX		  119
 #define	  PPC_31_NOR		  124
+#define	  PPC_31_WRTEE		  131	/*  405  */
+#define	  PPC_31_STVEBX		  135
 #define	  PPC_31_SUBFE		  136
 #define	  PPC_31_ADDE		  138
 #define	  PPC_31_MTCRF		  144
@@ -112,30 +135,47 @@
 #define	  PPC_31_STDX		  149
 #define	  PPC_31_STWCX_DOT	  150
 #define	  PPC_31_STWX		  151
+#define	  PPC_31_SLQ		  152	/*  601  */
+#define	  PPC_31_SLE		  153	/*  601  */
 #define	  PPC_31_WRTEEI		  163
+#define	  PPC_31_STVEHX		  167
 #define	  PPC_31_MTMSRD		  178
 #define	  PPC_31_STDUX		  181
 #define	  PPC_31_STWUX		  183
+#define	  PPC_31_SLIQ		  184	/*  601  */
+#define	  PPC_31_STVEWX		  199
 #define	  PPC_31_SUBFZE		  200
 #define	  PPC_31_ADDZE		  202
 #define	  PPC_31_MTSR		  210
 #define	  PPC_31_STDCX_DOT	  214
 #define	  PPC_31_STBX		  215
+#define	  PPC_31_SLLQ		  216	/*  601  */
+#define	  PPC_31_SLEQ		  217	/*  601  */
 #define	  PPC_31_STVX		  231
 #define	  PPC_31_SUBFME		  232
+#define	  PPC_31_MULLD		  233	/*  64-bit  */
 #define	  PPC_31_ADDME		  234
 #define	  PPC_31_MULLW		  235
 #define	  PPC_31_MTSRIN		  242
 #define	  PPC_31_DCBTST		  246
 #define	  PPC_31_STBUX		  247
+#define	  PPC_31_SLLIQ		  248	/*  601  */
+#define	  PPC_31_ICBT		  262	/*  405  */
+#define	  PPC_31_DOZ		  264	/*  601  */
 #define	  PPC_31_ADD		  266
+#define	  PPC_31_TLBIEL		  274	/*  64-bit  */
+#define	  PPC_31_LSCBX		  277	/*  601  */
 #define	  PPC_31_DCBT		  278
 #define	  PPC_31_LHZX		  279
 #define	  PPC_31_EQV		  284
 #define	  PPC_31_TLBIE		  306
+#define	  PPC_31_MFDCR		  323	/*  405  */
+#define	  PPC_31_ECIWX		  310
 #define	  PPC_31_LHZUX		  311
 #define	  PPC_31_XOR		  316
+#define	  PPC_31_DIV		  331	/*  601  */
 #define	  PPC_31_MFSPR		  339
+#define	  PPC_31_LWAX		  341	/*  64-bit  */
 #define	  PPC_31_LHAX		  343
 #define	  PPC_31_LVXL		  359
 #define	  PPC_31_TLBIA		  370
@@ -144,24 +184,40 @@
 #define	  PPC_31_STHX		  407
 #define	  PPC_31_ORC		  412
 #define	  PPC_31_SLBIE		  434
+#define	  PPC_31_DST		  342
+#define	  PPC_31_ABS		  360	/*  601  */
+#define	  PPC_31_DIVS		  363	/*  601  */
+#define	  PPC_31_LWAUX		  373	/*  64-bit  */
+#define	  PPC_31_DSTST		  374
+#define	  PPC_31_SLBMTE		  402	/*  64-bit  */
+#define	  PPC_31_MTDCR		  451	/*  405  */
+#define	  PPC_31_ECOWX		  438
 #define	  PPC_31_STHUX		  439
 #define	  PPC_31_OR		  444
 #define	  PPC_31_DCCCI		  454
+#define	  PPC_31_DIVDU		  457	/*  64-bit  */
 #define	  PPC_31_DIVWU		  459
 #define	  PPC_31_MTSPR		  467
 #define	  PPC_31_DCBI		  470
 #define	  PPC_31_NAND		  476
+#define	  PPC_31_DCREAD		  486	/*  405  */
 #define	  PPC_31_STVXL		  487
+#define	  PPC_31_NABS		  488	/*  601  */
+#define	  PPC_31_DIVD		  489	/*  64-bit  */
 #define	  PPC_31_DIVW		  491
 #define	  PPC_31_SLBIA		  498
 #define	  PPC_31_CLI		  502
 #define	  PPC_31_MCRXR		  512
 #define	  PPC_31_SUBFCO		  520
 #define	  PPC_31_ADDCO		  522
+#define	  PPC_31_CLCS		  531	/*  601  */
 #define	  PPC_31_LSWX		  533
 #define	  PPC_31_LWBRX		  534
 #define	  PPC_31_LFSX		  535
 #define	  PPC_31_SRW		  536
+#define	  PPC_31_RRIB		  537	/*  601  */
+#define	  PPC_31_SRD		  539	/*  64-bit  */
+#define	  PPC_31_MASKIR		  541	/*  601  */
 #define	  PPC_31_SUBFO		  552
 #define	  PPC_31_TLBSYNC	  566
 #define	  PPC_31_LFSUX		  567
@@ -170,6 +226,7 @@
 #define	  PPC_31_SYNC		  598
 #define	  PPC_31_LFDX		  599
 #define	  PPC_31_NEGO		  616
+#define	  PPC_31_MULO		  619	/*  601  */
 #define	  PPC_31_DCLST		  630
 #define	  PPC_31_LFDUX		  631
 #define	  PPC_31_SUBFEO		  648
@@ -178,31 +235,55 @@
 #define	  PPC_31_STSWX		  661
 #define	  PPC_31_STWBRX		  662
 #define	  PPC_31_STFSX		  663
+#define	  PPC_31_SRQ		  664	/*  601  */
+#define	  PPC_31_SRE		  665	/*  601  */
 #define	  PPC_31_STFSUX		  695
+#define	  PPC_31_SRIQ		  696	/*  601  */
 #define	  PPC_31_SUBFZEO	  712
 #define	  PPC_31_ADDZEO		  714
 #define	  PPC_31_STSWI		  725
 #define	  PPC_31_STFDX		  727
+#define	  PPC_31_SRLQ		  728	/*  601  */
+#define	  PPC_31_SREQ		  729	/*  601  */
 #define	  PPC_31_SUBFMEO	  744
+#define	  PPC_31_MULLDO		  745	/*  64-bit  */
 #define	  PPC_31_ADDMEO		  746
 #define	  PPC_31_MULLWO		  747
+#define	  PPC_31_DCBA		  758
 #define	  PPC_31_STFDUX		  759
+#define	  PPC_31_SRLIQ		  760	/*  601  */
+#define	  PPC_31_DOZO		  776	/*  601  */
 #define	  PPC_31_ADDO		  778
 #define	  PPC_31_LHBRX		  790
 #define	  PPC_31_SRAW		  792
+#define	  PPC_31_SRAD		  794	/*  64-bit  */
 #define	  PPC_31_DSSALL		  822
 #define	  PPC_31_SRAWI		  824
+#define	  PPC_31_SRADI		  826	/*  or 827, with sh >= 32  */
+#define	  PPC_31_DIVO		  843	/*  601  */
+#define	  PPC_31_SLBMFEV	  851	/*  64-bit  */
 #define	  PPC_31_EIEIO		  854
+#define	  PPC_31_ABSO		  872	/*  601  */
+#define	  PPC_31_DIVSO		  875	/*  601  */
 #define	  PPC_31_TLBSX_DOT	  914
+#define	  PPC_31_SLBMFEE	  915	/*  64-bit  */
 #define	  PPC_31_STHBRX		  918
+#define	  PPC_31_SRAQ		  920	/*  601  */
+#define	  PPC_31_SREA		  921	/*  601  */
 #define	  PPC_31_EXTSH		  922
+#define	  PPC_31_TLBRE		  946	/*  405  */
+#define	  PPC_31_SRAIQ		  952	/*  601  */
 #define	  PPC_31_EXTSB		  954
 #define	  PPC_31_ICCCI		  966
+#define	  PPC_31_DIVDUO		  969	/*  64-bit  */
 #define	  PPC_31_DIVWUO		  971
 #define	  PPC_31_TLBLD		  978
 #define	  PPC_31_ICBI		  982
 #define	  PPC_31_STFIWX		  983
 #define	  PPC_31_EXTSW		  986
+#define	  PPC_31_ICREAD		  998	/*  405  */
+#define	  PPC_31_NABSO		  1000	/*  601  */
+#define	  PPC_31_DIVDO		  1001	/*  64-bit  */
 #define	  PPC_31_DIVWO		  1003
 #define	  PPC_31_TLBLI		  1010
 #define	  PPC_31_DCBZ		  1014
@@ -239,6 +320,7 @@
 #define	  PPC_59_FDIVS		  18
 #define	  PPC_59_FSUBS		  20
 #define	  PPC_59_FADDS		  21
+#define	  PPC_59_FSQRTS		  22
 #define	  PPC_59_FRES		  24
 #define	  PPC_59_FMULS		  25
 #define	  PPC_59_FMSUBS		  28
@@ -255,6 +337,7 @@
 #define	  PPC_63_FDIV		  18
 #define	  PPC_63_FSUB		  20
 #define	  PPC_63_FADD		  21
+#define	  PPC_63_FSQRT		  22
 #define	  PPC_63_FSEL		  23
 #define	  PPC_63_FMUL		  25
 #define	  PPC_63_FRSQRTE	  26
@@ -262,6 +345,7 @@
 #define	  PPC_63_FMADD		  29
 #define	  PPC_63_FNMSUB		  30
 #define	  PPC_63_FNMADD		  31
+#define	  PPC_63_FCMPO		  32
 #define	  PPC_63_MTFSB1		  38
 #define	  PPC_63_FNEG		  40
 #define	  PPC_63_MCRFS		  64
@@ -272,5 +356,8 @@
 #define	  PPC_63_FABS		  264
 #define	  PPC_63_MFFS		  583
 #define	  PPC_63_MTFSF		  711
+#define	  PPC_63_FCTID		  814
+#define	  PPC_63_FCTIDZ		  815
+#define	  PPC_63_FCFID		  846
 
 #endif	/*  OPCODES_PPC_H  */
