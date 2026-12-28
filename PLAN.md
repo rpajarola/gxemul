@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.35 and X.38–X.40 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.39–X.43 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -938,6 +938,7 @@ What it found is in X.33.*
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ### X.35 — PowerPC: exceptions, MMU, and other CPU bugs (after X.30)
+*Done (PR #72). What it found is in X.41.*
 - **Scope:** found while doing X.26, in `src/cpus/cpu_ppc*.c` and
   `src/cpus/memory_ppc.c`; most of them only read in the code, so confirm each one in
   the manuals and with a test first. In this order:
@@ -1010,6 +1011,8 @@ What it found is in X.33.*
   `test/boot.sh --all` passes.
 
 ### X.38 — 8259 and M88K: what X.32 and X.33 left
+*Done (PR #73 for the 8259, PR #71 for M88K). 0x0c is the poll command after all. What
+they found is in X.39, X.42 and X.43.*
 - **Scope:** two independent parts, which can be two jobs. Most of it was only read in
   the code, so confirm each one in the manuals and with a test first.
   - **8259** (`src/devices/dev_8259.c`): commands 0x21 to 0x27 are handled as a specific
@@ -1047,11 +1050,13 @@ What it found is in X.33.*
     combined NetBSD copyin and copyout sequences (near lines 2737 and 2768) copy words in
     host byte order, so they are wrong for a big-endian CPU. `bfc` (`bfi` with Rm = 15,
     near line 1231) inserts bits of r15 instead of zeros.
+  - `src/cpus/memory_arm.c` (near line 259): every memory fault is a `fatal_error_cpu()`,
+    so OpenBSD and NetBSD on CATS stop at the first page fault.
   - `-E nosuch` prints "Sorry, multiple matches" for a machine type that doesn't exist.
   - `run_until` with `input` (`src/debugger/control.c`, near line 1750) takes only what
     fits into the queue, and reports that in `written`: document it.
-- **May touch:** `src/cpus/cpu_arm*.c`, `src/machines/machine.c`, `docs/`, `test/unit/`,
-  `test/check.sh`.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`,
+  `src/machines/machine.c`, `docs/`, `test/unit/`, `test/check.sh`.
 - **Done when:** a test covers each fix, and fails before it; `make check` passes with the
   normal and the sanitizer build.
 
@@ -1076,6 +1081,70 @@ What it found is in X.33.*
 - **Done when:** a unit test covers each fix, and fails before it; `make check` passes
   with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.41 — PowerPC: BATs and RTC of the 601, timers of the 405
+- **Scope:** found while doing X.35; most of it only read in the code, so confirm each one
+  in the manuals and with a test first. In this order:
+  1. 601: its BATs are unified (SPRs 528 to 535) and have another format. They aren't
+     implemented, and writes to SPRs 536 to 543, which it doesn't have, are ignored now,
+     so a 601 guest can't set a data BAT at all.
+  2. 601: the real-time clock (RTCU and RTCL) doesn't count.
+  3. 405: the PIT, FIT and watchdog timers don't exist.
+  4. `ESR_DIZ` in `src/include/thirdparty/ppc_spr.h` (near line 296) is 0x00800000, but
+     should be 0x00400000; `cpu_ppc.h` has its own `PPC405_ESR_DIZ` for now.
+  5. `debug_spr_usage()` in `src/cpus/cpu_ppc.c` seems to index its bitmap wrongly.
+  6. `LS_GENERIC_N` in `src/cpus/cpu_ppc_instr_loadstore.c` ignores the byte order. This is
+     harmless as long as little-endian mode can't be turned on.
+- **Not in this job:** 64-bit address translation; data address compare events and
+  the external debug mode of the 405.
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`,
+  `src/include/cpu_ppc.h`, `src/include/thirdparty/ppc_spr.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testppc` with
+  `-C PPC601`, `-C PPC750` and `-C PPC970`, and on `macppc -e g4`.
+
+### X.42 — M88K: what X.38 left
+- **Scope:** only read in the code, so confirm each one in the manuals and with a test
+  first. In this order:
+  1. `m88k_stcr()` in `src/cpus/cpu_m88k.c`: writing PID (cr0, read-only) stops the
+     emulator. On the MC88100, so do writes to DMD0 to DMD2 and DMA0 to DMA2, and any
+     access to cr21 to cr63.
+  2. MC88100: PSR bits 9 to 4 should always read as one (TODO in `m88k_psr_value()`).
+  3. MC88110: the PSR's value after a reset lacks SER, SRM, SFD2, SFD1, MXM and EFRZ. PSR
+     bit 23 (TRACE) is writable, but reserved in the 1991 manual.
+  4. MC88110: an access to memory that doesn't exist reads as zero instead of causing a
+     bus error (`src/cpus/memory_rw.c`, near line 460: only with a CMMU).
+  5. MC88110: remove the special case for cr6 and cr10 in `m88k_cr_exception()`.
+     `opcode-gym` must be changed first (`rt/m88k/rt_gxemul.S`, lines 212 and 235).
+- **Not in this job:** address translation and data breakpoints of the MC88110.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `src/cpus/memory_rw.c`,
+  `src/include/cpu_m88k.h`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k` with
+  `-C 88100` and `-C 88110`; `test/boot.sh --all` passes.
+
+### X.43 — ISA and PCI: what the 8259 job found
+- **Scope:** 1 and 6 were seen with guests, the others only read in the code, so confirm
+  each one first. In this order:
+  1. `src/devices/bus_pci.c` (near line 183): NetBSD/prep stops with "NetBSD PCI detection
+     stuff not yet implemented" (for dec21143 and s3_virge).
+  2. `bus_isa_init()` in `src/devices/bus_isa.c` copies the pointer to the pending timer
+     interrupts before the 8253 exists, so it is always NULL, and IRQ 0 comes at every
+     device tick instead of at the programmed rate.
+  3. `v3_isa_interrupt_common()` in `src/devices/dev_v3.c`: for line 16, the old and the new
+     state are always the same, so changes of a PIC's registers don't reach the CPU.
+  4. 8259: level triggering through ICW1 (LTIM), and the ELCR registers on machines without
+     `dev_isadma.c`.
+  5. Unused now: `latch_in_service` (set in `dev_avanti.c`), `last_int` in `machine.h`, and
+     `ptr_to_last_int` in `bus_isa.h`.
+  6. Cobalt: NetBSD hangs after the IDE probe with one disk, and at "Terminal type?" with
+     two.
+- **May touch:** `src/devices/`, `src/include/`, `src/machines/`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix where that is possible, and fails before it;
+  `make check` passes with the normal and the sanitizer build; `test/boot.sh --all`
+  passes, with `jensen-nt-3.1` three times.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
