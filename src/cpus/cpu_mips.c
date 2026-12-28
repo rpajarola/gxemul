@@ -2390,6 +2390,12 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			if (mips_has_mad(type))
 				return 1;
 			break;
+		case VR5432_DBREAK:
+			/*  mfdr, mtdr, and dret are only for Debug mode
+			    (vol. 2, p. 744), which isn't implemented.  */
+			if (type->rev == MIPS_R5400)
+				return 1;
+			break;
 		}
 		if (level < 32)
 			return type->rev == MIPS_R5900;

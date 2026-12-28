@@ -26,6 +26,7 @@
  *  o)  cache.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
+ *  o)  The VR5432's debug instructions.
  *  o)  lwc3 and lwu.
  *  o)  ext, dext, dextm, and dextu.
  *  o)  LLAddr, and TLB exceptions of an sc or scd that fails.
@@ -2519,6 +2520,36 @@ static void test_cop3(void)
 
 
 /*
+ *  The VR5432's dbreak is reserved unless DME is set in Status, and then enters
+ *  Debug mode, which isn't implemented. mfdr, mtdr, and dret are reserved outside
+ *  of Debug mode (User's Manual, vol. 2, p. 393, 744, 745, and 747).
+ */
+static void test_vr5432_debug(void)
+{
+	static const uint32_t dbreak = 0x7000003f;
+	static const uint32_t iwords[] = {
+	    0x7005083d, 0x7085083d, 0x7000003e };	/*  mfdr, mtdr, dret  */
+	uint32_t dme = 0x01000000;
+	size_t i;
+
+	if (!cpu_in(" VR5432 "))
+		return;
+
+	map_user_code();
+	cpu->cd.mips.gpr[5] = OLD_WORD;
+
+	test_undefined("dbreak", dbreak, 0);
+	test_stop("dbreak", dbreak, dme);
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++) {
+		test_undefined("mfdr, mtdr, dret", iwords[i], 0);
+		test_exception("mfdr, mtdr, dret", iwords[i], CODE, 0, dme,
+		    EXCEPTION_RI);
+	}
+	CHECK_EQ(cpu->cd.mips.gpr[5], OLD_WORD);
+}
+
+
+/*
  *  lwu is a 64-bit instruction (ISA, p. A-104, and table A-41).
  */
 static void test_lwu(void)
@@ -2921,6 +2952,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_cache();
 	test_undefined_opcodes();
 	test_cop3();
+	test_vr5432_debug();
 	test_lwu();
 	test_ext();
 	test_sc_tlb();

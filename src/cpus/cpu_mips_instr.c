@@ -2405,6 +2405,24 @@ X(cop3)
 
 
 /*
+ *  dbreak:  VR5432 debug break.  It is a Reserved Instruction unless DME is set
+ *  in the Status register (VR5432 User's Manual, vol. 2, p. 393 and 747).
+ *
+ *  TODO: Implement Debug mode.  mfdr, mtdr, and dret are Reserved Instructions
+ *  outside of it (p. 744).
+ *
+ *  arg[0] = the instruction word
+ */
+X(dbreak)
+{
+	if (cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & VR5432_STATUS_DME)
+		instr(unimplemented)(cpu, ic);
+	else
+		instr(reserved)(cpu, ic);
+}
+
+
+/*
  *  syscall, break:  Synchronize the PC and cause an exception.
  */
 X(syscall)
@@ -5025,6 +5043,11 @@ unimplemented_cop0:
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
 			if (rd == MIPS_GPR_ZERO)
 				ic->f = instr(nop);
+			break;
+
+		case VR5432_DBREAK:
+			ic->f = instr(dbreak);
+			ic->arg[0] = iword;
 			break;
 
 		default:goto bad;

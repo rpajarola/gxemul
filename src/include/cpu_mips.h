@@ -335,6 +335,10 @@ struct mips_cpu {
 #define	BSHFL_WSBW		0x003
 #define	BSHFL_BITREV		0x014
 
+/*  The VR5432's debug break, in SPECIAL2, and the Status bit that enables it:  */
+#define	VR5432_DBREAK		0x3f
+#define	VR5432_STATUS_DME	0x01000000
+
 
 /*  cpu_mips.c:  */
 void mips_cpu_interrupt_assert(struct interrupt *interrupt);
