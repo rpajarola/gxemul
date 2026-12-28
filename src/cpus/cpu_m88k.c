@@ -429,6 +429,17 @@ void m88k_ldcr(struct cpu *cpu, uint32_t *r32ptr, int cr)
 {
 	uint32_t retval = cpu->cd.m88k.cr[cr];
 
+	/*  This is DMA2 of the MC88100, but a storage register of the
+	    MC88110:  */
+	if (cr == M88K_CR_SRX && cpu->cd.m88k.cpu_type.type == 88110) {
+		*r32ptr = retval;
+		return;
+	}
+
+	/*  TODO: On the MC88110, cr3, cr6, cr8 to cr13, and others are
+	    unimplemented: accessing them should cause an unimplemented opcode
+	    exception. (User's Manual, 2.2.4.1.)  */
+
 	switch (cr) {
 
 	case M88K_CR_PID:
@@ -549,7 +560,20 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 
 	case M88K_CR_SXIP:
 	case M88K_CR_SNIP:
+		/*  On the MC88110, these are EXIP and ENIP. Their reserved bits
+		    are ignored. (User's Manual, figures 7-5 and 7-6.)  */
+		if (cpu->cd.m88k.cpu_type.type == 88110)
+			value &= ~(cr == M88K_CR_EXIP ? 2 : 3);
+		cpu->cd.m88k.cr[cr] = value;
+		break;
+
 	case M88K_CR_SFIP:
+		cpu->cd.m88k.cr[cr] = value;
+		break;
+
+	case M88K_CR_SRX:	/*  MC88110: storage register (or DMA2)  */
+		if (cpu->cd.m88k.cpu_type.type != 88110)
+			goto unimplemented;
 		cpu->cd.m88k.cr[cr] = value;
 		break;
 
@@ -584,7 +608,9 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		cpu->cd.m88k.cr[cr] = value;
 		break;
 
-	default:fatal_error_cpu(cpu, SUBSYS_CPU, "m88k",
+	default:
+unimplemented:
+		fatal_error_cpu(cpu, SUBSYS_CPU, "m88k",
 		    "stcr: UNIMPLEMENTED cr = 0x%02x (%s)",
 		    cr, m88k_cr_name(cpu, cr));
 		return;
@@ -607,10 +633,12 @@ void m88k_fstcr(struct cpu *cpu, uint32_t value, int fcr)
 		value &= 0xc01f;
 		break;
 	default:
-		if (fcr > 8) {
-			/*  Not implemented by the 88100.  */
-			value = 0;
-		}
+		/*  On the MC88100, fcr1 to fcr8 are read-only, and fcr9 to
+		    fcr61, which are read as zero, are not implemented: writing
+		    any of them does nothing. (User's Manual, 2nd ed., pages
+		    3-59 and 3-61.)  */
+		if (fcr != M88K_FPCR_FPECR)
+			return;
 	}
 
 	cpu->cd.m88k.fcr[fcr] = value;
@@ -656,11 +684,6 @@ static void m88k_memory_transaction_debug_dump(struct cpu *cpu, int n)
 }
 
 
-/*
- *  m88k_exception():
- *
- *  Cause an exception.
- */
 /*  Exception names, for watches on the control socket:  */
 static const char *m88k_exception_name(int vector)
 {
@@ -678,8 +701,102 @@ static const char *m88k_exception_name(int vector)
 	return "trap";
 }
 
+
+/*
+ *  MC88100: save the instruction pointers in SXIP, SNIP, and SFIP, when an
+ *  exception is taken.
+ */
+static void m88100_save_pointers(struct cpu *cpu, int vector, int is_trap)
+{
+	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
+
+	/*
+	 *  SNIP and SFIP are the next two instructions, which rte
+	 *  returns to. For a precise exception, SXIP is the instruction
+	 *  which caused it, so if that is in a delay slot, they are the
+	 *  branch target and the instruction after it. (MC88100 User's
+	 *  Manual, 2nd ed., 6.4.3.1.2 to 6.4.3.1.4.) A handler which
+	 *  wants to run the instruction again backs up from SXIP.
+	 *
+	 *  The same goes for instruction access exceptions, where SXIP
+	 *  is the instruction which couldn't be fetched. (6.7.1.)
+	 */
+	uint32_t xip = cpu->pc, nip = cpu->pc + 4, fip;
+
+	if (cpu->delay_slot)
+		nip = cpu->cd.m88k.delay_target;
+	fip = nip + 4;
+
+	if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap) {
+		/*  The instruction at cpu->pc has not been executed
+		    yet, so it is the next one:  */
+		fip = nip;
+		nip = xip;
+
+		/*  SXIP is the last instruction which was executed, on
+		    the MC88100. (6.4.3.1.4.) That is also the previous
+		    one if it is a branch with a delay slot.
+		    XXX guess: if cpu->pc is the target of a branch, the
+		    address of the last instruction isn't known here, and
+		    this is the one before the target.  */
+		xip -= 4;
+	}
+
+	cpu->cd.m88k.cr[M88K_CR_SXIP] = xip | M88K_XIP_V;
+	cpu->cd.m88k.cr[M88K_CR_SNIP] = nip | M88K_NIP_V;
+	cpu->cd.m88k.cr[M88K_CR_SFIP] = fip | M88K_FIP_V;
+
+	if (vector == M88K_EXCEPTION_INSTRUCTION_ACCESS && !is_trap)
+		cpu->cd.m88k.cr[M88K_CR_SXIP] |= M88K_XIP_E;
+
+	/*
+	 *  The instruction which rte returned to caused this exception, and the
+	 *  E bit was set for the one after it. That is now the next one, so the
+	 *  bit moves to SNIP. (6.4.3.1.3.) But a trap instruction clears the V
+	 *  bit, and then the E bit is ignored. (6.7.2.)
+	 */
+	if (cpu->cd.m88k.sfip_e) {
+		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap)
+			cpu->cd.m88k.cr[M88K_CR_SFIP] |= M88K_FIP_E;
+		else if (!is_trap &&
+		    vector != M88K_EXCEPTION_BOUNDS_CHECK_VIOLATION)
+			cpu->cd.m88k.cr[M88K_CR_SNIP] |= M88K_NIP_E;
+	}
+}
+
+
+/*
+ *  MC88110: save the instruction pointers in EXIP and ENIP, when an exception is
+ *  taken.
+ *
+ *  EXIP is the address of the instruction, for all exceptions: also for traps, for
+ *  one which couldn't be fetched, and for an interrupt, where it is the first one
+ *  which has not been executed. If it is in the delay slot of a branch, bit 0 (D) is
+ *  set, and ENIP is the address of the next instruction. Otherwise, ENIP isn't
+ *  written. (User's Manual, 7.3.1.2, 7.3.2, 7.5.2, and 7.5.3.)
+ *
+ *  XXX guess: a branch which isn't taken also has a delay slot, with .n.
+ */
+static void m88110_save_pointers(struct cpu *cpu)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+
+	cr[M88K_CR_EXIP] = cpu->pc;
+	if (cpu->delay_slot) {
+		cr[M88K_CR_EXIP] |= M88K_EXIP_D;
+		cr[M88K_CR_ENIP] = cpu->cd.m88k.delay_target;
+	}
+}
+
+
+/*
+ *  m88k_exception():
+ *
+ *  Cause an exception.
+ */
 void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 {
+	bool is_88110 = cpu->cd.m88k.cpu_type.type == 88110;
 	bool update_shadow_regs = true;
 	uint32_t from_pc = cpu->pc;
 
@@ -713,9 +830,10 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFRZ) {
 		/*
 		 *  Non-trap exceptions when the shadow freeze bit is already
-		 *  set result in an Error exception:
+		 *  set result in an Error exception. On the MC88110, so do
+		 *  traps. (User's Manual, 7.3 and 7.5.6.)
 		 */
-		if (!is_trap) {
+		if (!is_trap || is_88110) {
 			vector = M88K_EXCEPTION_ERROR;
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ SFRZ already set in PSR => ERROR ]\n");
 		}
@@ -730,54 +848,18 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 	    | M88K_PSR_SFRZ	/*  Freeze shadow registers,          */
 	    | M88K_PSR_IND	/*  disable interrupts,               */
 	    | M88K_PSR_SFD1	/*  disable the floating point unit,  */
+	    | (is_88110 ? M88K_PSR_SFD2 : 0)	/*  and the graphics unit
+				    (MC88110 User's Manual, page 2-10),  */
 	    | M88K_PSR_MODE,	/*  and switch to supervisor mode.    */
 	    M88K_CR_PSR, 0);
 
 	if (update_shadow_regs) {
-		cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
-
-		/*
-		 *  SNIP and SFIP are the next two instructions, which rte
-		 *  returns to. For a precise exception, SXIP is the instruction
-		 *  which caused it, so if that is in a delay slot, they are the
-		 *  branch target and the instruction after it. (MC88100 User's
-		 *  Manual, 2nd ed., 6.4.3.1.2 to 6.4.3.1.4.) A handler which
-		 *  wants to run the instruction again backs up from SXIP.
-		 *
-		 *  The same goes for instruction access exceptions, where SXIP
-		 *  is the instruction which couldn't be fetched. (6.7.1.)
-		 */
-		uint32_t xip = cpu->pc, nip = cpu->pc + 4, fip;
-
-		if (cpu->delay_slot)
-			nip = cpu->cd.m88k.delay_target;
-		fip = nip + 4;
-
-		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap) {
-			/*  The instruction at cpu->pc has not been executed
-			    yet, so it is the next one:  */
-			fip = nip;
-			nip = xip;
-
-			/*  SXIP is the last instruction which was executed, on
-			    the MC88100. (6.4.3.1.4.) That is also the previous
-			    one if it is a branch with a delay slot. On the
-			    MC88110, EXIP is the instruction to return to. (MC88110
-			    User's Manual, 7.3.1.2 and 7.3.4.)
-			    XXX guess: if cpu->pc is the target of a branch, the
-			    address of the last instruction isn't known here, and
-			    this is the one before the target.  */
-			if (cpu->cd.m88k.cpu_type.type == 88100)
-				xip -= 4;
-		}
-
-		cpu->cd.m88k.cr[M88K_CR_SXIP] = xip | M88K_XIP_V;
-		cpu->cd.m88k.cr[M88K_CR_SNIP] = nip | M88K_NIP_V;
-		cpu->cd.m88k.cr[M88K_CR_SFIP] = fip | M88K_FIP_V;
-
-		if (vector == M88K_EXCEPTION_INSTRUCTION_ACCESS && !is_trap)
-			cpu->cd.m88k.cr[M88K_CR_SXIP] |= M88K_XIP_E;
+		if (is_88110)
+			m88110_save_pointers(cpu);
+		else
+			m88100_save_pointers(cpu, vector, is_trap);
 	}
+	cpu->cd.m88k.sfip_e = false;
 
 	cpu->pc = cpu->cd.m88k.cr[M88K_CR_VBR] + 8 * vector;
 
@@ -786,16 +868,19 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 	else
 		cpu->delay_slot = NOT_DELAYED;
 
-	/*  Default to no memory transactions:  */
-	cpu->cd.m88k.cr[M88K_CR_DMT0] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMD0] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMA0] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMT1] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMD1] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMA1] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMT2] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMD2] = 0;
-	cpu->cd.m88k.cr[M88K_CR_DMA2] = 0;
+	/*  Default to no memory transactions. (The MC88110 doesn't have these
+	    registers: cr16 is a storage register.)  */
+	if (!is_88110) {
+		cpu->cd.m88k.cr[M88K_CR_DMT0] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMD0] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMA0] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMT1] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMD1] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMA1] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMT2] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMD2] = 0;
+		cpu->cd.m88k.cr[M88K_CR_DMA2] = 0;
+	}
 
 	/*  Vector-specific handling:  */
 	if (vector < M88K_EXCEPTION_USER_TRAPS_START) {
@@ -808,6 +893,11 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 			break;
 
 		case M88K_EXCEPTION_DATA_ACCESS:
+			/*  TODO: DSR, DLAR, and DPAR of the MC88110 (and ISR
+			    etc.), when its MMUs are implemented.  */
+			if (is_88110)
+				break;
+
 			/*  Update the memory transaction registers:  */
 			cpu->cd.m88k.cr[M88K_CR_DMT0] = cpu->cd.m88k.dmt[0];
 			cpu->cd.m88k.cr[M88K_CR_DMD0] = cpu->cd.m88k.dmd[0];
@@ -856,7 +946,7 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 	if (control_watch_exceptions && control_exception(cpu,
 	    m88k_exception_name(vector), vector, from_pc,
 	    vector == M88K_EXCEPTION_DATA_ACCESS ?
-	    cpu->cd.m88k.cr[M88K_CR_DMA0] : 0))
+	    cpu->cd.m88k.dma[0] : 0))
 		cpu->cd.m88k.next_ic = &nothing_call;
 }
 
@@ -877,6 +967,7 @@ void m88k_cpu_reset(struct cpu *cpu)
 		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_BO;
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
+	cpu->cd.m88k.sfip_e = false;
 	cpu->delay_slot = NOT_DELAYED;
 
 	for (i = 0; i < MAX_M8820X_CMMUS; i++) {

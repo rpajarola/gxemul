@@ -478,6 +478,277 @@ static void test_instruction_access(void)
 }
 
 
+/*
+ *  The E bits of SNIP and SFIP: if rte is executed with one of them set, then the
+ *  instruction that it belongs to isn't executed, but causes an instruction access
+ *  exception (6.4.3.1.2, 6.4.3.1.3, and 6.7.2).
+ */
+static void rte_e(uint32_t psr, uint32_t snip, uint32_t sfip)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+
+	set_registers(SUPER, CODE + 0x800);
+	cr[M88K_CR_EPSR] = psr;
+	cr[M88K_CR_SNIP] = snip;
+	cr[M88K_CR_SFIP] = sfip;
+	run(RTE_CODE);
+}
+
+
+static void check_e(uint32_t psr, uint32_t sxip, uint32_t snip, uint32_t sfip,
+	int n_executed)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INSTRUCTION_ACCESS);
+	CHECK_EQ(cr[M88K_CR_EPSR], psr);
+	CHECK_EQ(cr[M88K_CR_SXIP], sxip | V | E);
+	CHECK_EQ(cr[M88K_CR_SNIP], snip);
+	CHECK_EQ(cr[M88K_CR_SFIP], sfip);
+	CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD + n_executed);
+}
+
+
+static void test_e_bits(uint32_t pc)
+{
+	static const struct {
+		uint32_t	branch;		/*  to pc + 0x800  */
+		int		taken;
+	} branches[] = {
+		{ 0xc0000000 | 0x200, 1 },			/*  br  */
+		{ 0xc8000000 | 0x200, 1 },			/*  bsr  */
+		{ IMM(0x34, 0, RONE, 0x200), 0 },		/*  bb0  */
+		{ IMM(0x36, 0, RONE, 0x200), 1 },		/*  bb1  */
+		{ IMM(0x3a, 2, 0, 0x200), 1 },			/*  bcnd eq0  */
+		{ IMM(0x3a, 13, 0, 0x200), 0 },			/*  bcnd ne0  */
+		{ IMM(0x3a, 9, 0, 0x200), 0 },
+		{ REG(0, 0, 0xc000, RJ), 1 },			/*  jmp  */
+		{ REG(0, 0, 0xc800, RJ), 1 },			/*  jsr  */
+	};
+	const uint32_t inc = IMM(0x18, RD, RD, 1), target = CODE + 0x800;
+	const uint32_t psr = USER;
+	uint32_t *cr = cpu->cd.m88k.cr, *r = cpu->cd.m88k.r;
+	size_t i;
+	int failed = unit_n_failed, translated;
+
+	put(pc, inc);
+	put(pc + 4, inc);
+	put(pc + 8, inc);
+	put(pc + 12, BR_SELF);
+	put(target, inc);
+	put(target + 4, BR_SELF);
+
+	/*  SNIP: that instruction isn't executed. If SFIP isn't the next one, SNIP
+	    is in a delay slot.  */
+	rte_e(psr, pc | V | E, (pc + 4) | V);
+	check_e(psr, pc, (pc + 4) | V, (pc + 8) | V, 0);
+	rte_e(psr, pc | V | E, target | V);
+	check_e(psr, pc, target | V, (target + 4) | V, 0);
+
+	/*  Both: SFIP's E bit moves to SNIP with its instruction.  */
+	rte_e(psr, pc | V | E, (pc + 4) | V | E);
+	check_e(psr, pc, (pc + 4) | V | E, (pc + 8) | V, 0);
+
+	/*  SFIP: the instruction at SNIP is executed first, if it is valid.  */
+	rte_e(psr, pc | V, (pc + 4) | V | E);
+	check_e(psr, pc + 4, (pc + 8) | V, (pc + 12) | V, 1);
+	rte_e(psr, pc | V, target | V | E);
+	check_e(psr, target, (target + 4) | V, (target + 8) | V, 1);
+	rte_e(psr, pc, (pc + 4) | V | E);
+	check_e(psr, pc + 4, (pc + 8) | V, (pc + 12) | V, 0);
+
+	/*  An E bit without the V bit is ignored:  */
+	rte_e(psr, pc | V, (pc + 4) | V);
+	CHECK_EQ((uint32_t) cpu->pc, pc + 12);
+	rte_e(psr, pc | E, (pc + 4) | V);
+	CHECK_EQ((uint32_t) cpu->pc, pc + 12);
+	CHECK_EQ(r[RD], OLD_RD + 2);
+
+	/*  Tracing, as in 6.7.2: one instruction at a time.  */
+	rte_e(psr, pc | V, (pc + 4) | V | E);
+	for (i = 1; i < 3; i++) {
+		check_e(psr, pc + 4 * i, (pc + 4 * i + 4) | V,
+		    (pc + 4 * i + 8) | V, i);
+		cr[M88K_CR_SFIP] = cr[M88K_CR_SNIP] | E;
+		cr[M88K_CR_SNIP] = cr[M88K_CR_SXIP] & ~E;
+		run(RTE_CODE);
+	}
+	check_e(psr, pc + 12, (pc + 16) | V, (pc + 20) | V, 3);
+
+	/*  While the shadow registers are frozen, it is an error exception:  */
+	rte_e(SUPER | M88K_PSR_SFRZ, pc | V, (pc + 4) | V | E);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_ERROR);
+	CHECK_EQ(cr[M88K_CR_SNIP], pc | V);
+	CHECK_EQ(r[RD], OLD_RD + 1);
+
+	/*  If the instruction at SNIP causes an exception, then SFIP's E bit has
+	    moved to SNIP (6.4.3.1.3), except after a trap instruction, which clears
+	    the V bit (6.7.2).  */
+	put(pc, IMM(0x1c, RD, RMAX, 1));		/*  integer overflow  */
+	rte_e(psr, pc | V, (pc + 4) | V | E);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INTEGER_OVERFLOW);
+	CHECK_EQ(cr[M88K_CR_SXIP], pc | V);
+	CHECK_EQ(cr[M88K_CR_SNIP], (pc + 4) | V | E);
+	CHECK_EQ(cr[M88K_CR_SFIP], (pc + 8) | V);
+	run(RTE_CODE);
+	check_e(psr, pc + 4, (pc + 8) | V, (pc + 12) | V, 0);
+	put(pc, TRAP(0, 0, TB0, 128));
+	rte_e(psr, pc | V, (pc + 4) | V | E);
+	check_exception(128, psr, pc, pc + 4, pc + 8);
+	run(RTE_CODE);
+	CHECK_EQ((uint32_t) cpu->pc, pc + 12);
+
+	/*  tb0 also takes pending interrupts. It is not executed then:  */
+	set_registers(SUPER, 0);
+	cr[M88K_CR_EPSR] = M88K_PSR_MODE;
+	cr[M88K_CR_SNIP] = pc | V;
+	cr[M88K_CR_SFIP] = (pc + 4) | V | E;
+	cpu->cd.m88k.irq_asserted = true;
+	run(RTE_CODE);
+	cpu->cd.m88k.irq_asserted = false;
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INTERRUPT);
+	CHECK_EQ(cr[M88K_CR_SNIP], pc | V);
+	CHECK_EQ(cr[M88K_CR_SFIP], (pc + 4) | V | E);
+
+	/*  If it is a branch without a delay slot, which is taken, then the
+	    instruction at SFIP isn't executed, and its E bit is ignored.
+	    Otherwise, that instruction may be in a delay slot.  */
+	for (i = 0; i < 2 * sizeof(branches) / sizeof(branches[0]); i++) {
+		uint32_t branch = branches[i / 2].branch;
+		int taken = branches[i / 2].taken, n = i & 1;
+		int is_jmp = branch >> 26 == 0x3d;
+		uint32_t to = is_jmp ? target : pc + 0x800;
+
+		if (n)
+			branch |= is_jmp ? 0x400 : 0x04000000;
+		put(pc, branch);
+		put(to, inc);
+		put(to + 4, BR_SELF);
+
+		/*  Also when the code has already been translated:  */
+		for (translated = 0; translated <= 1; translated++) {
+			rte_e(psr, pc | V, (pc + 4) | V | E);
+			if (translated) {
+				set_registers(SUPER, target);
+				cr[M88K_CR_EPSR] = psr;
+				cr[M88K_CR_SNIP] = pc | V;
+				cr[M88K_CR_SFIP] = (pc + 4) | V | E;
+				cpu->pc = RTE_CODE;
+				cpu->run_instr(cpu);
+			}
+
+			if (n && taken)
+				check_e(psr, pc + 4, to | V, (to + 4) | V, 0);
+			else if (!taken)
+				check_e(psr, pc + 4, (pc + 8) | V, (pc + 12) | V,
+				    0);
+			else {
+				CHECK_EQ((uint32_t) cpu->pc, to + 4);
+				CHECK_EQ(r[RD], OLD_RD + 1);
+				CHECK_EQ(cr[M88K_CR_PSR], psr);
+			}
+		}
+
+		/*  The program still works afterwards:  */
+		cr[M88K_CR_PSR] = psr;
+		r[RD] = OLD_RD;
+		cpu->pc = pc;
+		cpu->delay_slot = 0;
+		cpu->run_instr(cpu);
+		CHECK_EQ((uint32_t) cpu->pc, taken ? to + 4 : pc + 12);
+		CHECK_EQ(r[RD], OLD_RD + (taken ? 1 + n : 2));
+
+		if (unit_n_failed != failed) {
+			printf("    ^ E bits, pc 0x%x, branch 0x%x\n", (int) pc,
+			    (int) branch);
+			break;
+		}
+	}
+}
+
+
+/*
+ *  The emulator combines the instructions of idle loops. With the E bit of SFIP set,
+ *  only the first one may be executed.
+ */
+static void test_e_bit_idle(uint32_t pc)
+{
+	int i;
+
+	for (i = 0; i <= 1; i++) {
+		/*  A loop, with (i = 1) or without a tb1:  */
+		uint32_t ld = pc + 4 * i;
+		int round;
+
+		put(pc, TRAP(1, 0, TB1, 0xff));
+		put(ld, IMM(0x05, RD, RA, 0));
+		put(ld + 4, IMM(0x3a, 2, RD, -1 - i));	/*  bcnd eq0  */
+		put(ld + 8, BR_SELF);
+
+		for (round = 0; round < 3; round++) {
+			/*  Run the loop, so that it is translated:  */
+			put(DATA, round & 1);
+			set_registers(SUPER, 0);
+			if (round == 0)
+				cpu->invalidate_code_translation(cpu, 0,
+				    INVALIDATE_ALL);
+			cpu->pc = pc;
+			cpu->delay_slot = 0;
+			cpu->run_instr(cpu);
+			CHECK_EQ((uint32_t) cpu->pc, round & 1 ? ld + 8 : pc);
+
+			set_registers(SUPER, 0);
+			cpu->cd.m88k.cr[M88K_CR_EPSR] = SUPER;
+			cpu->cd.m88k.cr[M88K_CR_SNIP] = pc | V;
+			cpu->cd.m88k.cr[M88K_CR_SFIP] = (pc + 4) | V | E;
+			cpu->pc = RTE_CODE;
+			cpu->run_instr(cpu);
+			CHECK_EQ((uint32_t) cpu->pc, VBR + 8 *
+			    M88K_EXCEPTION_INSTRUCTION_ACCESS);
+			CHECK_EQ(cpu->cd.m88k.cr[M88K_CR_SXIP], (pc + 4) | V | E);
+			CHECK_EQ(cpu->cd.m88k.r[RD], i == 0 ? round & 1 : OLD_RD);
+		}
+	}
+}
+
+
+/*
+ *  The instruction in the delay slot of a branch, and the ones after that, are
+ *  executed once, whether the branch is taken or not.
+ */
+static void test_delay_slots(uint32_t pc)
+{
+	uint32_t condition, value;
+	int taken, i;
+
+	for (condition = 0; condition < 16; condition++)
+		for (value = 0; value < 4; value++) {
+			/*  Which bit of the condition is it for this number?
+			    (Page 3-36.)  */
+			static const uint32_t numbers[] = { 5, 0, -5u, 0x80000000 };
+			int failed = unit_n_failed;
+
+			taken = (condition >> value) & 1;
+			put(pc, IMM(0x3b, condition, RJ, 0x40 / 4));
+			for (i = 1; i <= 2; i++) {
+				put(pc + 4 * i, IMM(0x18, RD, RD, i));
+				put(pc + 0x40 + 4 * (i - 1),
+				    IMM(0x18, RD, RD, 0x10 * i));
+			}
+			put(pc + 12, BR_SELF);
+			put(pc + 0x48, BR_SELF);
+			set_registers(SUPER, numbers[value]);
+			run(pc);
+			CHECK_EQ((uint32_t) cpu->pc, pc + (taken ? 0x48 : 12));
+			CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD + (taken ? 0x31 : 3));
+
+			if (unit_n_failed != failed)
+				printf("    ^ bcnd.n 0x%x of 0x%x at 0x%x\n",
+				    (int) condition, (int) numbers[value], (int) pc);
+		}
+}
+
+
 /*  xcr with r0 as the destination only writes the control register.  */
 static void test_xcr_r0(void)
 {
@@ -557,12 +828,17 @@ int main(void)
 	put(RTE_CODE, RTE);
 
 	test_xcr_r0();
+	test_delay_slots(CODE + 0x100);
+	test_delay_slots(CODE + 0xffc);
 	for (i = 0; i < N_TESTS; i++)
 		test_all(&tests[i]);
 	test_all(NULL);
 	test_memory_access();
 	test_instruction_access();
 	test_frozen_trap();
+	test_e_bits(CODE + 0x100);
+	test_e_bits(CODE + 0xffc);
+	test_e_bit_idle(CODE + 0x100);
 
 	return unit_result();
 }

@@ -120,6 +120,7 @@ struct m88k_cpu_type_def {
 	"CR60", "CR61", "CR62", "CR63"		/*  60 .. 63  */	}
 
 #define M88K_CR_EXIP    4
+#define M88K_EXIP_D	1		/*  in a delay slot  */
 #define M88K_CR_ENIP    5
 #define M88K_CR_SRX     16
 #define M88K_CR_ICMD    25
@@ -238,8 +239,8 @@ struct m88k_cpu {
 	 *  General-Purpose Registers:
 	 *
 	 *  32 (N_M88K_REGS) registers, plus one which is always zero. (This
-	 *  is to support st.d with d = r31. ld.d with d=r31 is converted to
-	 *  just ld. TODO)
+	 *  is to support st.d with d = r31, where the second register is r0.
+	 *  For ld.d with d = r31, see ld_d_r0 in cpu_m88k_instr.c.)
 	 */
 	uint32_t		r[N_M88K_REGS+1];
 
@@ -265,6 +266,10 @@ struct m88k_cpu {
 
 	/*  Delayed-branch target (for exception handling):  */
 	uint32_t	delay_target;
+
+	/*  MC88100: rte is executing the instruction at SNIP, and the E bit was
+	    set in SFIP (see m88k_rte_e()). An exception clears this.  */
+	bool		sfip_e;
 
 	/*  Spin (idle) loops: the closing branch's own function, and the
 	    loop's first instruction (see m88k_spin_loop()).  */
