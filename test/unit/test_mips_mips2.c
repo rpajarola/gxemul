@@ -22,6 +22,7 @@
  *  o)  mfc0, dmfc0, cfc0, mtc0, and dmtc0 in user mode, and the reads to $0.
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
+ *  o)  cache.
  *  o)  lwc3 and lwu.
  *  o)  ext, dext, dextm, and dextu.
  *  o)  LLAddr, and TLB exceptions of an sc or scd that fails.
@@ -2291,6 +2292,41 @@ static void test_bc0(void)
 
 
 /*
+ *  cache is Coprocessor Unusable in user mode (VR5000/VR10000 Instruction manual,
+ *  p. 72; TX39 Family Core Architecture User's Manual, p. 133). It is reserved in
+ *  MIPS I (ISA, table A-37), but not on the TX39 (p. 196). When it does nothing,
+ *  it doesn't break the link of an ll, either.
+ */
+static void test_cache(void)
+{
+	static const uint32_t iwords[] = { 0xbc800000, 0xbc810000, 0xbc950010 };
+	int bd, has_cache = !cpu_in(" R3000 ");
+	size_t i;
+
+	map_user_code();
+	cpu->cd.mips.gpr[RS] = DATA;
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
+	for (bd = 0; bd <= 1; bd++) {
+		cpu->cd.mips.rmw = 1;
+		if (has_cache)
+			test_user_mode("cache", iwords[i], bd, 0);
+		else
+			test_exception_at("cache", iwords[i], CODE, USER_CODE,
+			    bd, user_mode(), EXCEPTION_RI);
+		CHECK_EQ(cpu->cd.mips.rmw, 1);
+
+		test_exception("cache", iwords[i], CODE, bd, 0,
+		    has_cache ? -1 : EXCEPTION_RI);
+		CHECK_EQ(cpu->cd.mips.rmw, !has_cache);
+		test_exception_at("cache", iwords[i], CODE, USER_CODE, bd,
+		    user_mode() | CU0, has_cache ? -1 : EXCEPTION_RI);
+	}
+	cpu->cd.mips.rmw = 0;
+}
+
+
+/*
  *  lwu is a 64-bit instruction (ISA, p. A-104, and table A-41).
  */
 static void test_lwu(void)
@@ -2605,6 +2641,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_cop0_opcodes();
 	test_ei_di();
 	test_bc0();
+	test_cache();
 	test_lwu();
 	test_ext();
 	test_sc_tlb();

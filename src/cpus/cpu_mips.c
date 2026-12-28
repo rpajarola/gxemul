@@ -2184,7 +2184,7 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
  *  SPECIAL3, REGIMM, COP0 (without bit 25), COP1, or COP1X class, a branch
- *  likely, ll, sc, lld, scd, ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3 of
+ *  likely, ll, sc, lld, scd, ldc1, sdc1, or cache.  (For SPECIAL2 and SPECIAL3 of
  *  MIPS32/64 and the R5900: whether it has the class.)  If not, it causes an
  *  exception, as on a real CPU (Reserved Instruction, or for COP1, see
  *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
@@ -2371,6 +2371,9 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	case HI6_SC:
 	case HI6_SCD:
 		return level >= 2 && !is_r5900 && type->rev != MIPS_R4100;
+
+	case HI6_CACHE:
+		return level >= 2 || is_tx39;
 
 	case HI6_COP0:
 		return mips_has_cop0_instruction(type, iword);

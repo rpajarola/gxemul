@@ -1212,10 +1212,14 @@ X(jal_trace)
 
 
 /*
- *  cache:  Cache operation.
+ *  cache:  Cache operation.  It needs coprocessor 0 (VR5000/VR10000 Instruction
+ *  manual, p. 72; TX39 Family Core Architecture User's Manual, p. 133).
  */
 X(cache)
 {
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
 	/*  TODO: Implement cache operations.  */
 
 	/*  Make sure the rmw bit is cleared:  */
@@ -5419,6 +5423,11 @@ unimplemented_cop0:
 		break;
 
 	case HI6_CACHE:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		/*  TODO: rt and op etc...  */
 		ic->f = instr(cache);
 		break;
