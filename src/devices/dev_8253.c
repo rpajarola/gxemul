@@ -29,8 +29,9 @@
  *
  *  Timer 0 causes clock interrupts at its frequency, or one interrupt after
  *  each load in the one-shot modes.  On machines that ask for it
- *  ("name2=counting"), counters 0 and 2 count down at 1.193182 MHz in host time, as the CPU's cycle counter does on machines that know their
- *  clock rate, so firmware that times the CPU against them finds that rate;
+ *  ("name2=counting"), counters 0 and 2 count down at 1.193182 MHz in host
+ *  time, as the CPU's cycle counter does on machines that know their clock
+ *  rate, so firmware that times the CPU against them finds that rate;
  *  otherwise, and for counter 1 (DMA refresh), a counter reads back the
  *  value loaded (see pit_count()).  Each counter has its own access mode
  *  (LSB, MSB or both) and byte order, and the counter latch and 8254
