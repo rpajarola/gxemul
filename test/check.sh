@@ -562,6 +562,9 @@ run "unknown machine type (-E)" 'emulation "nosuch" is unknown' \
 run "unknown machine type and subtype (-E -e)" \
     'emulation "nosuch" (subtype "nosuch2") is unknown' \
     -q -A -E nosuch -e nosuch2 -V $ELF
+run "unknown machine type with a known subtype (-E -e)" \
+    'emulation "nosuch" (subtype "5000/200") is unknown' \
+    -q -A -E nosuch -e 5000/200 -V $ELF
 run "machine subtype without a type (-e)" "GXemul> quit" \
     -q -A -e 3max -V $ELF
 run "long assignment (-c)" 0xffffffff80011234 \

@@ -399,9 +399,10 @@ int machine_name_to_type(char *stype, char *ssubtype,
 		me = me->next;
 	}
 
-	/*  Not found? Then just check ssubtype, if there is one. (An empty
-	    alias only marks the default subtype of a type.)  */
-	me = ssubtype != NULL && ssubtype[0] != '\0'? first_machine_entry : NULL;
+	/*  No type? Then just check ssubtype, if there is one. (An empty alias
+	    only marks the default subtype of a type.)  */
+	me = stype[0] == '\0' && ssubtype != NULL && ssubtype[0] != '\0' ?
+	    first_machine_entry : NULL;
 	while (me != NULL) {
 		if (me->n_subtypes == 0) {
 			me = me->next;
