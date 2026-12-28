@@ -104,20 +104,24 @@ int ppc_cpu_new(struct cpu *cpu, struct memory *mem, struct machine *machine,
 	/*  cpu->cd.ppc.msr = PPC_MSR_IR | PPC_MSR_DR |
 	    PPC_MSR_SF | PPC_MSR_FP;  */
 
-	cpu->cd.ppc.spr[SPR_IBAT0U] = 0x00001ffc | BAT_Vs;
-	cpu->cd.ppc.spr[SPR_IBAT0L] = 0x00000000 | BAT_PP_RW;
-	cpu->cd.ppc.spr[SPR_IBAT1U] = 0xc0001ffc | BAT_Vs;
-	cpu->cd.ppc.spr[SPR_IBAT1L] = 0x00000000 | BAT_PP_RW;
-	cpu->cd.ppc.spr[SPR_IBAT3U] = 0xf0001ffc | BAT_Vs;
-	cpu->cd.ppc.spr[SPR_IBAT3L] = 0xf0000000 | BAT_PP_RW;
-	cpu->cd.ppc.spr[SPR_DBAT0U] = 0x00001ffc | BAT_Vs;
-	cpu->cd.ppc.spr[SPR_DBAT0L] = 0x00000000 | BAT_PP_RW;
-	cpu->cd.ppc.spr[SPR_DBAT1U] = 0xc0001ffc | BAT_Vs;
-	cpu->cd.ppc.spr[SPR_DBAT1L] = 0x00000000 | BAT_PP_RW;
-	cpu->cd.ppc.spr[SPR_DBAT2U] = 0xe0001ffc | BAT_Vs;
-	cpu->cd.ppc.spr[SPR_DBAT2L] = 0xe0000000 | BAT_PP_RW;
-	cpu->cd.ppc.spr[SPR_DBAT3U] = 0xf0001ffc | BAT_Vs;
-	cpu->cd.ppc.spr[SPR_DBAT3L] = 0xf0000000 | BAT_PP_RW;
+	/*  The BATs of the 601 have another format, and are cleared by a reset.
+	    (PowerPC 601 User's Manual, table 2-36.)  */
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_601)) {
+		cpu->cd.ppc.spr[SPR_IBAT0U] = 0x00001ffc | BAT_Vs;
+		cpu->cd.ppc.spr[SPR_IBAT0L] = 0x00000000 | BAT_PP_RW;
+		cpu->cd.ppc.spr[SPR_IBAT1U] = 0xc0001ffc | BAT_Vs;
+		cpu->cd.ppc.spr[SPR_IBAT1L] = 0x00000000 | BAT_PP_RW;
+		cpu->cd.ppc.spr[SPR_IBAT3U] = 0xf0001ffc | BAT_Vs;
+		cpu->cd.ppc.spr[SPR_IBAT3L] = 0xf0000000 | BAT_PP_RW;
+		cpu->cd.ppc.spr[SPR_DBAT0U] = 0x00001ffc | BAT_Vs;
+		cpu->cd.ppc.spr[SPR_DBAT0L] = 0x00000000 | BAT_PP_RW;
+		cpu->cd.ppc.spr[SPR_DBAT1U] = 0xc0001ffc | BAT_Vs;
+		cpu->cd.ppc.spr[SPR_DBAT1L] = 0x00000000 | BAT_PP_RW;
+		cpu->cd.ppc.spr[SPR_DBAT2U] = 0xe0001ffc | BAT_Vs;
+		cpu->cd.ppc.spr[SPR_DBAT2L] = 0xe0000000 | BAT_PP_RW;
+		cpu->cd.ppc.spr[SPR_DBAT3U] = 0xf0001ffc | BAT_Vs;
+		cpu->cd.ppc.spr[SPR_DBAT3L] = 0xf0000000 | BAT_PP_RW;
+	}
 
 	cpu->is_32bit = (cpu->cd.ppc.bits == 32)? 1 : 0;
 
@@ -773,9 +777,28 @@ void ppc_cpu_register_dump(struct cpu *cpu, int gprs, int coprocs)
 	if (coprocs & 2) {
 		printf("cpu%i:  sdr1 = 0x%" PRIx64"\n", x,
 		    (uint64_t) cpu->cd.ppc.spr[SPR_SDR1]);
-		if (cpu->cd.ppc.cpu_type.flags & PPC_601)
-			printf("cpu%i:  PPC601-style, TODO!\n", x);
-		else {
+		if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
+			for (i=0; i<4; i++) {
+				int spr = SPR_IBAT0U + i*2;
+				uint32_t upper = cpu->cd.ppc.spr[spr];
+				uint32_t lower = cpu->cd.ppc.spr[spr+1];
+
+				printf("cpu%i:  bat%i: u=0x%08" PRIx32
+				    " l=0x%08" PRIx32" ", x, i, upper, lower);
+				if (lower & BAT601_V)
+					printf(" (%i KB, Ks=%i, Ku=%i, PP=%i%s%s"
+					    "%s)\n", 128 * (int)((lower &
+					    BAT601_BSM) + 1),
+					    upper & BAT601_Ks? 1 : 0,
+					    upper & BAT601_Ku? 1 : 0,
+					    (int)(upper & BAT_PP),
+					    upper & BAT_W? ", W" : "",
+					    upper & BAT_I? ", I" : "",
+					    upper & BAT_M? ", M" : "");
+				else
+					printf(" (not valid)\n");
+			}
+		} else {
 			for (i=0; i<8; i++) {
 				int spr = SPR_IBAT0U + i*2;
 				uint32_t upper = cpu->cd.ppc.spr[spr];

@@ -1,7 +1,7 @@
 /*
  *  Unit test of PowerPC data accesses: Alignment exceptions, accesses which cross
  *  a page, the R and C bits of the page table, changes of the registers which the
- *  address translation uses, and direct-store segments
+ *  address translation uses, direct-store segments, and the BATs of the 601
  *  (src/cpus/memory_ppc.c, src/cpus/cpu_ppc_instr*.c).
  *
  *  Manuals which are referred to: 601 = PowerPC 601 RISC Microprocessor User's
@@ -256,12 +256,9 @@ static void test_alignment_601(void)
 	access_at("lscbx", LSCBX, p - 16, DR, 0);
 
 	/*  No exception with a BAT, or without address translation:  */
-	spr[SPR_DBAT1U] = VIRT | 3;
-	spr[SPR_DBAT1L] = 2;
-	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	set_bat(2, VIRT, 0, 0x1ffff, 2);
 	access_at("lhz, BAT", LHZ, p - 1, DR, 0);
-	spr[SPR_DBAT1U] = 0;
-	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	clear_bat(2);
 	access_at("lhz, real", LHZ, DATA + 0xfff, 0, 0);
 	access_at("lhz, real", LHZ, 0x0fffffff, 0, DSISR(0, 0, 4, RT));
 	access_at("lmw, real", LMW, 0x0ffffff8, 0, DSISR(0, 0, 7, 28));
@@ -361,13 +358,10 @@ static void test_dcbz(void)
 		run(CODE, DR);
 		CHECK_EQ(cpu->pc, wimg & 0x60 ? 0x600 : CODE + 8);
 
-		if (is_601)
-			continue;	/*  Its BATs are different.  */
-		spr[SPR_DBAT1U] = VIRT | 3;
-		spr[SPR_DBAT1L] = CODE | wimg | 2;	/*  128 KB  */
-		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		set_bat(2, VIRT, CODE, 0x1ffff, 2);
+		spr[is_601 ? SPR_IBAT2U : SPR_DBAT2L] |= wimg;
 		access_at("dcbz, BAT", DCBZ, VIRT + DATA - CODE, DR, wimg & 0x60 ? dsisr : 0);
-		spr[SPR_DBAT1U] = 0;
+		clear_bat(2);
 	}
 	access_at("dcbz, real", DCBZ, DATA, 0, 0);
 }
@@ -516,6 +510,131 @@ static void test_translation_registers(void)
 
 
 /*
+ *  The BATs of the 601: four, for instructions and data, which are used by programs
+ *  with mtspr. (601, 6.7, and tables 6-7, 6-8, 6-11, and 6-12.)
+ */
+static void test_bats_601(void)
+{
+	static const uint32_t sizes[] = { 0, 1, 3, 7, 0xf, 0x1f, 0x3f };
+	const uint32_t ok = 0x20000000;		/*  (not a value of DSISR)  */
+	int nr, user, key, pp, i;
+	size_t n;
+
+	/*  The registers are zero after a reset:  */
+	new_cpu("PPC601");
+	for (i = SPR_IBAT0U; i <= SPR_DBAT3L; i++)
+		CHECK_EQ(spr[i], 0);
+
+	init_translation();
+
+	/*  Each BAT, written by a program:  */
+	put(DATA, 0x12345678);
+	for (nr = 2; nr < 4; nr++) {
+		put(CODE, MTSPR(SPR_IBAT0U + 2 * nr, 7));
+		put(CODE + 4, MTSPR(SPR_IBAT0L + 2 * nr, 8));
+		put(CODE + 8, LWZ);
+		put(CODE + 12, STW + 4);
+		put(CODE + 16, B_SELF);
+		gpr[7] = VIRT | 2;
+		gpr[8] = CODE | 0x40;
+		gpr[RA] = VIRT + DATA - CODE;
+		gpr[RT] = 0;
+		put(DATA + 4, 0);
+		run(CODE, DR);
+		CHECK_EQ(cpu->pc, CODE + 16);
+		CHECK_EQ(gpr[RT], 0x12345678);
+		CHECK_EQ(get(DATA + 4), 0x12345678);
+
+		/*  Not valid:  */
+		gpr[8] = CODE;
+		run(CODE, DR);
+		CHECK_EQ(cpu->pc, 0x300);
+		CHECK_EQ(spr[SPR_SRR0], CODE + 8);
+		CHECK_EQ(spr[SPR_DSISR], 0x40000000);
+		clear_bat(nr);
+	}
+
+	/*  mtspr to a DBAT, which the 601 doesn't have, does nothing:  */
+	gpr[7] = VIRT | 3;
+	run_ok("mtspr DBAT2U", MTSPR(SPR_DBAT2U, 7), 0);
+	gpr[7] = CODE | 2;
+	run_ok("mtspr DBAT2L", MTSPR(SPR_DBAT2L, 7), 0);
+	gpr[RA] = VIRT;
+	run_exception("lwz, DBAT", LWZ, DR, 3, 0);
+
+	/*  The block sizes: the last word of the block, and the next one.  */
+	for (n = 0; n < sizeof(sizes) / sizeof(sizes[0]); n++) {
+		uint32_t mask = sizes[n] << 17 | 0x1ffff;
+
+		set_bat(2, VIRT + mask + 1, 0x800000, mask, 2);
+		put(0x800000 + mask - 3, 0x55550000 + n);
+		gpr[RA] = VIRT + 2 * mask + 1 - 3;
+		run_ok("lwz, last word", LWZ, DR);
+		CHECK_EQ(gpr[RT], 0x55550000U + n);
+		gpr[RA] = VIRT + 2 * mask + 2;
+		run_exception("lwz, after the block", LWZ, DR, 3, 0);
+		gpr[RA] = VIRT + mask - 3;
+		run_exception("lwz, before the block", LWZ, DR, 3, 0);
+	}
+
+	/*  Access rights. The other key has the opposite value:  */
+	for (user = 0; user <= 1; user++)
+	    for (key = 0; key <= 1; key++)
+		for (pp = 0; pp < 4; pp++) {
+			uint64_t msr = PPC_MSR_ME | (user ? PPC_MSR_PR : 0);
+			uint32_t load = key && pp == 0 ? 0x08000000 : ok;
+			uint32_t store = pp == 3 || (key && pp != 2) ?
+			    0x0a000000 : ok;
+			int failed = unit_n_failed;
+
+			spr[SPR_IBAT2U] = VIRT | (key == user ? 4 : 8) | pp;
+			spr[SPR_IBAT2L] = CODE | 0x40;
+			cpu->invalidate_translation_caches(cpu, 0,
+			    INVALIDATE_ALL);
+			put(DATA, B_SELF);
+			gpr[RA] = VIRT + DATA - CODE;
+
+			for (i = 0; i <= 1; i++) {
+				uint32_t dsisr = i ? store : load;
+
+				spr[SPR_DSISR] = ok;
+				if (dsisr == ok)
+					run_ok("access", i ? STW : LWZ,
+					    msr | DR);
+				else
+					run_exception("access", i ? STW : LWZ,
+					    msr | DR, 3, 0);
+				CHECK_EQ(spr[SPR_DSISR], dsisr);
+			}
+
+			put(DATA, B_SELF);
+			run(VIRT + DATA - CODE, msr | PPC_MSR_IR);
+			CHECK_EQ(cpu->pc, load == ok ? VIRT + DATA - CODE :
+			    0x400);
+			if (load != ok)
+				CHECK_EQ(spr[SPR_SRR1], msr | PPC_MSR_IR |
+				    0x08000000);
+			if (unit_n_failed != failed)
+				printf("    ^ user %i, key %i, PP %i\n", user,
+				    key, pp);
+		}
+
+	/*  A segment register with T = 1 has priority: (6.7.2, table 6-10)  */
+	set_bat(2, VIRT, CODE, 0x1ffff, 2);
+	cpu->cd.ppc.sr[VIRT >> 28] |= 0x80000000;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	put(DATA, B_SELF);
+	run(VIRT + DATA - CODE, PPC_MSR_IR);
+	CHECK_EQ(cpu->pc, 0x400);
+	gpr[RA] = VIRT + DATA - CODE;
+	run_one(LWZ, DR);
+	CHECK_EQ(cpu->pc, 0xa00);
+
+	init_translation();
+}
+
+
+/*
  *  Direct-store segments: T = 1 in the segment register. The 750 doesn't support
  *  them. (7.7.4, 7.7.5, and table 6-9; 750, 4.5.3 and 5.1.3.) XXX guess: nor do
  *  the others, except for the 601.
@@ -593,9 +712,7 @@ static void test_direct_store(void)
 	if (!is_601) {
 		/*  A BAT, or no translation, has priority:  */
 		run_ok("lwz, real", LWZ, 0);
-		spr[SPR_DBAT1U] = VIRT | 3;
-		spr[SPR_DBAT1L] = CODE | 2;
-		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		set_bat(2, VIRT, CODE, 0x1ffff, 2);
 		gpr[RA] = VIRT + DATA - CODE;
 		run_ok("lwz, BAT", LWZ, DR);
 		CHECK_EQ(gpr[RT], 0x1234);
@@ -631,8 +748,10 @@ int main(void)
 		new_cpu(cpus[i]);
 		test_alignment();
 		test_little_endian();
-		if (is_601)
+		if (is_601) {
 			test_alignment_601();
+			test_bats_601();
+		}
 		if (cpu->is_32bit && !is_405) {
 			test_crossing_fault();
 			test_rc_bits();

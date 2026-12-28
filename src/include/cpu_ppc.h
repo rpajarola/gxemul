@@ -329,6 +329,13 @@ struct ppc_cpu {
 #define	PPC_ACCESS_RESERVE	5	/*  lwarx, stwcx., ldarx, stdcx.  */
 #define	PPC_ACCESS_EXTERNAL	6	/*  eciwx, ecowx  */
 
+/*  The BATs of the 601: V and the size are in the lower register, and WIM, the keys,
+    and PP in the upper one.  */
+#define	BAT601_V		0x00000040
+#define	BAT601_BSM		0x0000003f	/*  Block size mask  */
+#define	BAT601_Ks		0x00000008	/*  Key: supervisor  */
+#define	BAT601_Ku		0x00000004	/*  Key: user  */
+
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
 #define	PPC_XER_OV	(1 << 30)	/*  Overflow  */
