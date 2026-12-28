@@ -252,6 +252,7 @@ struct mips_cpu {
 	struct interrupt irq_compare;
 
 	/*  Count follows the host's clock (see mips_count_update()):  */
+	bool		count_half_speed; /*  half of emulated_hz  */
 	int64_t		count_updated;	/*  host time in us, or 0  */
 	uint32_t	count_remainder; /*  less than one count  */
 	uint32_t	count_ahead;	/*  added by reads, before their time  */

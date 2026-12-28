@@ -446,7 +446,9 @@ void mips_count_update(struct cpu *cpu, bool read)
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
 	uint32_t old = cop0[COP0_COUNT];
 	uint32_t left = (uint32_t) cop0[COP0_COMPARE] - old;
-	uint32_t hz = cpu->machine->emulated_hz, n = 0;
+	uint32_t hz = cpu->machine->emulated_hz >>
+	    cpu->cd.mips.count_half_speed;
+	uint32_t n = 0;
 	int64_t now = host_time_us(), us = now - cpu->cd.mips.count_updated;
 
 	cpu->cd.mips.count_updated = now;
