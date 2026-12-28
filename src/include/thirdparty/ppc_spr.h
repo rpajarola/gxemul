@@ -293,7 +293,7 @@
 #define	  ESR_PPR		  0x04000000 /* Program interrupt - privileged */
 #define	  ESR_PTR		  0x02000000 /* Program interrupt - trap */
 #define	  ESR_DST		  0x00800000 /* Data storage interrupt - store fault */
-#define	  ESR_DIZ		  0x00800000 /* Data/instruction storage interrupt - zone fault */
+#define	  ESR_DIZ		  0x00400000 /* Data/instruction storage interrupt - zone fault */
 #define	  ESR_U0F		  0x00008000 /* Data storage interrupt - U0 fault */
 #define	SPR_IMISS		0x3d4	/* .68 Instruction TLB Miss Address Register */
 #define	SPR_TLBMISS		0x3d4	/* .6. TLB Miss Address Register */

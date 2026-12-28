@@ -302,10 +302,6 @@ struct ppc_cpu {
 #define	PPC405_VECTOR_WATCHDOG	0x1020
 #define	PPC405_VECTOR_DEBUG	0x2000
 
-/*  ESR: a zone fault. (ESR_DIZ in thirdparty/ppc_spr.h is wrong; see figure 5-7 in
-    the PPC405 Core User's Manual.)  */
-#define	PPC405_ESR_DIZ		(1 << 22)
-
 /*  SRR1 bits which tell the cause of a Program exception:  */
 #define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
 #define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */

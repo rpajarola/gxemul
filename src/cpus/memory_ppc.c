@@ -461,7 +461,7 @@ static int ppc405_translate(struct cpu *cpu, uint32_t vaddr,
 	ok = 2;
 	if (user && zone == 0) {
 		ok = 0;
-		esr = PPC405_ESR_DIZ;
+		esr = ESR_DIZ;
 	} else if (zone != 3 && !(zone == 2 && !user)) {
 		if (instr && !(lo & PPC405_TLBLO_EX))
 			ok = 0;

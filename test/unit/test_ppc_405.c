@@ -203,6 +203,10 @@ static void test_access_rights(void)
 {
 	int bits, zone, user, g;
 
+	/*  The names of the ESR bits: (figure 5-7)  */
+	CHECK_EQ(ESR_DST, DST);
+	CHECK_EQ(ESR_DIZ, DIZ);
+
 	init_tlb();
 	for (bits = 0; bits < 4; bits++)
 	    for (zone = 0; zone < 4; zone++)
