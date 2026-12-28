@@ -111,7 +111,7 @@ struct cpu *cpu_new(struct memory *mem, struct machine *machine,
 	if (fp == NULL) {
 		debugmsg(SUBSYS_CPU, "", VERBOSITY_ERROR,
 		    "unknown cpu type '%s'", cpu_type_name);
-		free(cpu);
+		cpu_destroy(cpu);
 		return NULL;
 	}
 
@@ -120,7 +120,7 @@ struct cpu *cpu_new(struct memory *mem, struct machine *machine,
 	if (cpu->memory_rw == NULL) {
 		debugmsg_cpu(cpu, SUBSYS_CPU, "", VERBOSITY_ERROR,
 		    "memory_rw == NULL");
-		free(cpu);
+		cpu_destroy(cpu);
 		return NULL;
 	}
 
@@ -129,7 +129,7 @@ struct cpu *cpu_new(struct memory *mem, struct machine *machine,
 	if (cpu->byte_order == EMUL_UNDEFINED_ENDIAN) {
 		debugmsg_cpu(cpu, SUBSYS_CPU, "endianness", VERBOSITY_ERROR,
 		    "Internal bug: Endianness not set!");
-		free(cpu);
+		cpu_destroy(cpu);
 		return NULL;
 	}
 	

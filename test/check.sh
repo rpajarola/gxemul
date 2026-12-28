@@ -523,6 +523,17 @@ run "long boot file name (pmax -j)" "name is too long" \
     -q -A -E decstation -e 3max -V -o "" -j $(printf %01993d 0) $ELF
 run "long socket path (--ctl)" "path is too long" --ctl unix:/$Z status
 
+#  An unknown CPU:
+echo quit | $TIMEOUT $GXEMUL -q -A -E testmips -C 24Kc $ELF > $OUT/log 2>&1
+rc=$?
+if [ $rc = 1 ] &&
+    grep -F "unknown cpu type '24Kc'" $OUT/log > /dev/null; then
+	pass "unknown CPU (-C)"
+else
+	echo "(exit code $rc)" >> $OUT/log
+	fail "unknown CPU (-C)" $OUT/log
+fi
+
 #  Statistics with many fields:
 V=0xffffffff800100f8
 printf 'step 1\nquit\n' | $TIMEOUT $GXEMUL $TESTMIPS \
