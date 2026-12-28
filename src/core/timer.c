@@ -300,8 +300,15 @@ void timer_stop(void)
 
 	setitimer(ITIMER_REAL, &val, NULL);
 
+	/*
+	 *  A SIGALRM that was on its way when the timer was disarmed can
+	 *  still arrive after this.  With the default action it ended the
+	 *  emulator without a word (seen on macOS, about once in some
+	 *  thousand stops: each pause of the machine stops the timer).
+	 *  So it is ignored, not reset.
+	 */
 	memset(&saction, 0, sizeof(saction));
-	saction.sa_handler = NULL;
+	saction.sa_handler = SIG_IGN;
 
 	sigaction(SIGALRM, &saction, NULL);
 #endif
