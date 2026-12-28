@@ -703,6 +703,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	uint64_t addr, offset;
 	uint32_t instrword;
 	unsigned char instr[4];
+	const char *name;
 	char *symbol;
 
 	if (running)
@@ -943,9 +944,18 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 			rs = ((instr[3] & 3) << 3) + ((instr[2] >> 5) & 7);
 			rt = instr[2] & 31;
 			rd = (instr[1] >> 3) & 31;
+			instrword = ((uint32_t) instr[3] << 24) +
+			    (instr[2] << 16) + (instr[1] << 8) + instr[0];
+			name = mips_vr5432_mult_name(&cpu->cd.mips.cpu_type,
+			    instrword);
+			if (name != NULL) {
+				printf("%s\t%s,%s,%s", name, regnames[rd],
+				    regnames[rs], regnames[rt]);
+				break;
+			}
 			printf("%s\t", special_names[special6]);
 			if (rd != 0) {
-				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+				if (mips_has_mult_rd(&cpu->cd.mips.cpu_type)) {
 					if (special6 == SPECIAL_MULT ||
 					    special6 == SPECIAL_MULTU)
 						printf("%s,", regnames[rd]);
@@ -1223,9 +1233,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		symbol = get_symbol_name(&cpu->machine->symbol_context,
 		    cpu->cd.mips.gpr[rs] + imm, &offset);
 
-		/*  LWC3 is PREF in the newer ISA levels:  */
-		/*  TODO: Which ISAs? IV? V? 32? 64?  */
-		if (cpu->cd.mips.cpu_type.isa_level >= 4 && hi6 == HI6_LWC3) {
+		if (hi6 == HI6_LWC3 && mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			printf("pref\t0x%x,%i(%s)",
 			    rt, imm, regnames[rs]);
 
@@ -1875,6 +1883,77 @@ int mips_has_cop1x(const struct mips_cpu_type_def *type)
 
 
 /*
+ *  mips_is_tx39():
+ *
+ *  Returns 1 for a CPU of Toshiba's TX39 family.  (The R4650 has the same
+ *  implementation number.)
+ */
+static int mips_is_tx39(const struct mips_cpu_type_def *type)
+{
+	return type->rev == MIPS_TX3900 && type->isa_level == 1;
+}
+
+
+/*
+ *  mips_has_mult_rd():
+ *
+ *  Returns 1 if mult and multu also write the low half of the product to rd:
+ *  on the R5900 and TX79 (TX79 Core Architecture User's Manual, p. B-23 and
+ *  B-25), and the TX39 (TX39 Family Core Architecture User's Manual, p. 166 and
+ *  167).
+ */
+int mips_has_mult_rd(const struct mips_cpu_type_def *type)
+{
+	return type->rev == MIPS_R5900 || type->rev == MIPS_TX7900 ||
+	    mips_is_tx39(type);
+}
+
+
+/*
+ *  mips_has_pref():
+ *
+ *  Returns 1 if the opcode of LWC3 is PREF:  in MIPS IV and later, and on the
+ *  R5900 and TX79 (EE Core Instruction Set Manual, p. 96 and 396; TX79 Core
+ *  Architecture User's Manual, p. A-91 and A-141).
+ */
+int mips_has_pref(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level >= 4 || type->rev == MIPS_R5900 ||
+	    type->rev == MIPS_TX7900;
+}
+
+
+/*
+ *  mips_vr5432_mult_name():
+ *
+ *  The VR5432 has other multiplications in the place of mult and multu, with a
+ *  nonzero value in bits 10..6 (User's Manual, vol. 2, p. 459 to 462, 473 to
+ *  476, 484 to 490, and 497).  Returns the name if iword is one of them, or
+ *  NULL.
+ */
+const char *mips_vr5432_mult_name(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	static const char *names[8][2] = {
+		{ "mul", "mulu" }, { "muls", "mulsu" },
+		{ "macc", "maccu" }, { "msac", "msacu" },
+		{ "mulhi", "mulhiu" }, { "mulshi", "mulshiu" },
+		{ "macchi", "macchiu" }, { "msachi", "msachiu" } };
+	int function = iword & 0x3f, sa = (iword >> 6) & 0x1f;
+
+	if (type->rev != MIPS_R5400 || (iword >> 26) != HI6_SPECIAL ||
+	    (function != SPECIAL_MULT && function != SPECIAL_MULTU))
+		return NULL;
+
+	/*  XXX guess: the other values are a plain mult or multu.  */
+	if (!(sa & 1) || sa >= 16)
+		return NULL;
+
+	return names[sa >> 1][function == SPECIAL_MULTU];
+}
+
+
+/*
  *  mips_has_cop1_instruction():
  *
  *  Helper for mips_has_instruction(), which see.
@@ -1886,6 +1965,13 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 	int release2 = level >= 32 && type->isa_revision >= 2;
 	int is_r5900 = type->rev == MIPS_R5900;
 	int fmt = (iword >> 21) & 0x1f, function = iword & 0x3f;
+
+	/*
+	 *  The condition code of c.cond.  It must be 0 before MIPS IV (MIPS IV
+	 *  Instruction Set, rev 3.2, p. B-40).  XXX guess: another one is
+	 *  reserved, as for a branch.
+	 */
+	int cc = (iword >> 8) & 7;
 
 	/*  64-bit fixed-point, and paired-single:  */
 	int has_l = level == 3 || level == 4 || level == 64 || release2;
@@ -1938,9 +2024,10 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 			case 0x1e: case 0x1f:		/*  madda, msuba  */
 			case 0x24:			/*  cvt.w  */
 			case 0x28: case 0x29:		/*  max, min  */
+				return 1;
 			case 0x30: case 0x32:		/*  c.f, c.eq  */
 			case 0x34: case 0x36:		/*  c.lt, c.le  */
-				return 1;
+				return cc == 0;
 			}
 			return 0;
 		}
@@ -1969,7 +2056,8 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 		case 0x26:				/*  cvt.ps  */
 			return fmt == COP1_FMT_S && has_ps;
 		}
-		return function >= 0x30;		/*  c.cond  */
+		return function >= 0x30 &&		/*  c.cond  */
+		    (level >= 4 || cc == 0);
 
 	case COP1_FMT_W:
 	case COP1_FMT_L:
@@ -2007,9 +2095,10 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
  *  SPECIAL3, REGIMM, COP1, or COP1X class, a branch likely, ll, sc, lld, scd,
- *  ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3: whether it has the class, except
- *  on the Allegrex.)  If not, it causes an exception, as on a real CPU (Reserved
- *  Instruction, or for COP1, see coproc_cop1_reserved()).  If it does, but it
+ *  ldc1, sdc1, dmfc0, or dmtc0.  (For SPECIAL2 and SPECIAL3: whether it has the
+ *  class, except on the Allegrex.)  If not, it causes an exception, as on a real
+ *  CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved(), and for
+ *  COP0, cop0_reserved in cpu_mips_instr.c).  If it does, but it
  *  isn't implemented, the emulation stops, which shows it to the user.
  *
  *  64-bit instructions aren't checked here; see x64 in to_be_translated.
@@ -2020,12 +2109,16 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *	B-23 to B-27.
  *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3,
  *	A.4, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
- *	VR4100 Series Architecture User's Manual, p. 383.
+ *	VR4100 Series Architecture User's Manual, p. 33 and 383; VR4100 User's
+ *	Manual, 3rd ed., p. 433 and 442; VR4102 User's Manual, 2nd ed., p. 115
+ *	and 674.
  *	VR5432 User's Manual, vol. 2: p. 565, and table 16-7, p. 332 (MIPS IV
  *	instructions which are not in the figure on p. 565).
  *	TX39 Family Core Architecture User's Manual, p. 196.
- *	TX79 Core Architecture User's Manual, p. A-141, A-142, D-40, D-41.
- *	EE Core Instruction Set Manual, p. 396 to 398, and 406 to 408 (R5900).
+ *	TX79 Core Architecture User's Manual, p. A-141, A-142, C-41, D-40,
+ *	D-41.
+ *	EE Core Instruction Set Manual, p. 396 to 398, 404, and 406 to 408
+ *	(R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
  *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
  *	VR5432 User's Manual, vol. 2, p. 337, 406 to 408, 502, 503 (rotates).
@@ -2043,7 +2136,7 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	int level = type->isa_level;
 	int release2 = level >= 32 && type->isa_revision >= 2;
 	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
-	int is_tx39 = type->rev == MIPS_TX3900 && level == 1;  /*  not R4650  */
+	int is_tx39 = mips_is_tx39(type);
 	int is_allegrex = mips_is_allegrex(type);
 	int has_rotate = release2 || type->rev == MIPS_R5400 || is_allegrex;
 
@@ -2172,7 +2265,14 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	case HI6_LLD:
 	case HI6_SC:
 	case HI6_SCD:
-		return level >= 2 && !is_r5900;
+		return level >= 2 && !is_r5900 && type->rev != MIPS_R4100;
+
+	case HI6_COP0:
+		switch ((iword >> 21) & 0x1f) {
+		case COPz_DMFCz:	case COPz_DMTCz:
+			return !is_r5900;
+		}
+		return 1;		/*  (The others aren't checked.)  */
 
 	case HI6_LDC1:
 	case HI6_SDC1:			/*  (the TX79 has them)  */

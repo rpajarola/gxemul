@@ -15,6 +15,11 @@
  *  o)  Instructions that the R5900 and TX79 don't have.
  *  o)  Moves from a coprocessor to $0.
  *  o)  Rotates, and the Allegrex's own instructions.
+ *  o)  ll, sc, lld, and scd.
+ *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
+ *  o)  64-bit instructions on 32-bit CPUs, and others that a CPU doesn't have.
+ *  o)  pref, dins, dinsm, and dinsu.
+ *  o)  mfc0, dmfc0, cfc0, mtc0, and dmtc0 in user mode, and the reads to $0.
  *  o)  div and ddiv of the lowest number by -1.
  *
  *  Small programs are run on emulated CPUs. Each program, and the exception
@@ -52,7 +57,8 @@
 
 #define	RS		4
 
-#define	CU1		0x20000000	/*  in the Status register  */
+#define	CU0		0x10000000	/*  in the Status register  */
+#define	CU1		0x20000000
 
 extern struct settings *global_settings;
 extern bool emul_executing;
@@ -122,10 +128,11 @@ static void run(uint64_t pc, uint32_t status)
 
 /*
  *  Runs an instruction at addr, or in the delay slot of a branch there, and
- *  checks that it causes an exception, or none if exccode is -1.
+ *  checks that it causes an exception, or none if exccode is -1. pc is another
+ *  virtual address for addr, or addr itself.
  */
-static void test_exception(const char *name, uint32_t iword, uint64_t addr,
-	int bd, uint32_t status, int exccode)
+static void test_exception_at(const char *name, uint32_t iword, uint64_t addr,
+	uint64_t pc, int bd, uint32_t status, int exccode)
 {
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
 	uint64_t handler = KSEG0 +
@@ -136,7 +143,7 @@ static void test_exception(const char *name, uint32_t iword, uint64_t addr,
 	put(addr + 4, bd ? iword : NOP);
 	put_loop(addr + 8);
 	put_loop(addr + 16);
-	run(addr, status);
+	run(pc, status);
 
 	CHECK(cpu->running);
 	if (exccode >= 0) {
@@ -144,9 +151,9 @@ static void test_exception(const char *name, uint32_t iword, uint64_t addr,
 		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK)
 		    >> CAUSE_EXCCODE_SHIFT, exccode);
 		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_BD) != 0, bd);
-		CHECK_EQ(regval(cop0[COP0_EPC]), regval(addr));
+		CHECK_EQ(regval(cop0[COP0_EPC]), regval(pc));
 	} else {
-		CHECK(in_loop(addr + (bd ? 16 : 8)));
+		CHECK(in_loop(pc + (bd ? 16 : 8)));
 		CHECK_EQ(cop0[COP0_CAUSE] & (CAUSE_EXCCODE_MASK | CAUSE_BD), 0);
 		CHECK_EQ(cop0[COP0_EPC], 0);
 	}
@@ -155,6 +162,13 @@ static void test_exception(const char *name, uint32_t iword, uint64_t addr,
 		printf("    ^ %s: %s (0x%08" PRIx32 "), rs = 0x%" PRIx64
 		    ", delay slot: %i\n", cpu->cd.mips.cpu_type.name, name,
 		    iword, cpu->cd.mips.gpr[RS], bd);
+}
+
+
+static void test_exception(const char *name, uint32_t iword, uint64_t addr,
+	int bd, uint32_t status, int exccode)
+{
+	test_exception_at(name, iword, addr, addr, bd, status, exccode);
 }
 
 
@@ -1120,10 +1134,22 @@ static void test_cop1_unimplemented(void)
 		for (i = 0; i < sizeof(needs_fr) / sizeof(needs_fr[0]); i++)
 			test_cop1_reserved("without FR", needs_fr[i], 1);
 
-	/*  bc1f and bc1t with condition code 1 are MIPS IV:  */
+	/*  bc1f, bc1t, and c.cond with condition code 1 are MIPS IV (ISA, p.
+	    B-40):  */
 	if (level < 4) {
+		test_cop1_reserved("c.eq.s 1", 0x46082132, 0);
+		test_cop1_reserved("c.lt.s 7", 0x4608273c, 0);
+		if (!cpu_in(" R5900 "))
+			test_cop1_reserved("c.eq.d 1", 0x46282132, 0);
 		test_cop1_reserved("bc1f 1", 0x45040003, 1);
 		test_cop1_reserved("bc1t 7", 0x451d0003, 1);
+	} else {
+		uint64_t *fcr = cpu->cd.mips.coproc[1]->fcr;
+
+		/*  c.eq.s with equal registers:  */
+		fcr[MIPS_FPU_FCSR] = 0;
+		test_exception("c.eq.s 1", 0x46042132, CODE, 0, CU1, -1);
+		CHECK_EQ(fcr[MIPS_FPU_FCSR], 1 << MIPS_FCSR_FCC1_SHIFT);
 	}
 }
 
@@ -1258,6 +1284,7 @@ static uint64_t result_of(const char *name, uint32_t iword, uint64_t r4,
 	gpr[6] = OLD_WORD;
 	test_exception(name, iword, CODE, 0, 0, -1);
 	CHECK_EQ(gpr[0], 0);
+	gpr[0] = 0;
 	return regval(gpr[6]);
 }
 
@@ -1324,6 +1351,12 @@ static void test_rotates(void)
 	/*  Not a rotate:  */
 	CHECK_EQ(result_of("srl", 0x00043102, word, 0), 0x089abcde);
 	CHECK_EQ(result_of("srlv", 0x00a43006, word, 36), 0x089abcde);
+	if (!cpu->is_32bit) {
+		CHECK_EQ(result_of("dsll", 0x00043138, 0x89abcdef01234567ULL,
+		    0), 0x9abcdef012345670ULL);
+		CHECK_EQ(result_of("dsll32", 0x0004313c, 0x89abcdef01234567ULL,
+		    0), 0x1234567000000000ULL);
+	}
 }
 
 
@@ -1468,7 +1501,8 @@ static void test_moves_to_zero(void)
 		int failed = unit_n_failed;
 		uint32_t iword = tests[i].iword;
 
-		if (tests[i].is_64bit && (cpu->is_32bit || cpu_in(" R5900 ")))
+		if (tests[i].is_64bit && (cpu->is_32bit ||
+		    cpu_in(" R5900 TX7901 ")))
 			continue;
 
 		if (tests[i].cop == 1) {
@@ -1501,6 +1535,548 @@ static void test_moves_to_zero(void)
 			printf("    ^ %s: %s to $0, delay slot: %i\n",
 			    cpu->cd.mips.cpu_type.name, tests[i].name, bd);
 	}
+}
+
+
+/*  Physical memory at addr (in kseg0), as one value of len bytes.  */
+static uint64_t get_mem(uint64_t addr, int len)
+{
+	unsigned char buf[8];
+
+	cpu->memory_rw(cpu, cpu->mem, addr - KSEG0, buf, len, MEM_READ,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+	return memory_readmax64(cpu, buf, len);
+}
+
+
+static void put_mem(uint64_t addr, int len, uint64_t value)
+{
+	unsigned char buf[8];
+
+	memory_writemax64(cpu, buf, len, value);
+	cpu->memory_rw(cpu, cpu->mem, addr - KSEG0, buf, len, MEM_WRITE,
+	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+}
+
+
+/*
+ *  Load linked and store conditional (ISA, p. A-89 to A-92, and A-120 to A-125).
+ *  $0 stays 0, also if it is the register which sc writes its result to.
+ */
+static void test_ll_sc(void)
+{
+	static const uint64_t v = 0x89abcdef01234567ULL;
+	static const uint64_t old = 0x5555555566666666ULL;
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	uint64_t addr = KSEG0 + 0x30010;
+	int is_64bit, bd, ofs, linked;
+
+	/*  The VR4100 series doesn't have them (VR4100 Series Architecture User's
+	    Manual, p. 33 and 383), like the R5900 and TX79:  */
+	if (cpu->cd.mips.cpu_type.isa_level < 2 ||
+	    cpu_in(" R5900 TX7901 VR4121 VR4181 ")) {
+		static const uint32_t iwords[] = {
+			0xc0850000, 0xd0850000, 0xe0850000, 0xf0850000 };
+		size_t i;
+
+		gpr[RS] = addr;
+		gpr[5] = OLD_WORD;
+		put_mem(addr, 8, v);
+		for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
+			test_exceptions("ll, lld, sc, scd", iwords[i],
+			    EXCEPTION_RI);
+		CHECK_EQ(gpr[5], OLD_WORD);
+		CHECK_EQ(get_mem(addr, 8), v);
+		return;
+	}
+
+	for (is_64bit = 0; is_64bit <= !cpu->is_32bit; is_64bit++) {
+		const char *ll_name = is_64bit ? "lld" : "ll";
+		const char *sc_name = is_64bit ? "scd" : "sc";
+		/*  ll $5,0(rs) and sc $5,0(rs):  */
+		uint32_t ll = (is_64bit ? 0xd0050000 : 0xc0050000) | (RS << 21);
+		uint32_t sc = (is_64bit ? 0xf0050000 : 0xe0050000) | (RS << 21);
+		uint32_t to_zero = ~(5 << 16);
+		int len = is_64bit ? 8 : 4, failed = unit_n_failed;
+		uint64_t mem = is_64bit ? v : (uint32_t) v;
+		uint64_t mem_old = is_64bit ? old : (uint32_t) old;
+
+		gpr[RS] = addr;
+		put_mem(addr, len, mem);
+		gpr[5] = 0;
+		test_exception(ll_name, ll, CODE, 0, 0, -1);
+		CHECK_EQ(regval(gpr[5]), regval(mem));
+
+		/*  A store which succeeds, and one without an ll:  */
+		gpr[5] = old;
+		test_exception(sc_name, sc, CODE, 0, 0, -1);
+		CHECK_EQ(regval(gpr[5]), 1);
+		CHECK_EQ(get_mem(addr, len), mem_old);
+		gpr[5] = v;
+		test_exception(sc_name, sc, CODE, 0, 0, -1);
+		CHECK_EQ(regval(gpr[5]), 0);
+		CHECK_EQ(get_mem(addr, len), mem_old);
+
+		/*  ll to $0 is an ll, too, and sc $0 stores 0:  */
+		for (bd = 0; bd <= 1; bd++) {
+			put_mem(addr, len, mem);
+			test_exception(ll_name, ll & to_zero, CODE, bd, 0, -1);
+			CHECK_EQ(gpr[0], 0);
+			gpr[0] = 0;
+			gpr[5] = old;
+			test_exception(sc_name, sc, CODE, bd, 0, -1);
+			CHECK_EQ(regval(gpr[5]), 1);
+			CHECK_EQ(get_mem(addr, len), mem_old);
+
+			test_exception(ll_name, ll, CODE, bd, 0, -1);
+			test_exception(sc_name, sc & to_zero, CODE, bd, 0, -1);
+			CHECK_EQ(gpr[0], 0);
+			gpr[0] = 0;
+			CHECK_EQ(get_mem(addr, len), 0);
+		}
+
+		/*  Unaligned addresses:  */
+		for (linked = 0; linked <= 1; linked++)
+		for (ofs = 1; ofs < len; ofs++)
+		for (bd = 0; bd <= 1; bd++) {
+			gpr[RS] = addr;
+			put_mem(addr, 8, v);
+			put_mem(addr + 8, 8, v);
+			if (linked)
+				test_exception(ll_name, ll, CODE, 0, 0, -1);
+			else
+				cpu->cd.mips.rmw = 0;
+
+			gpr[RS] = addr + ofs;
+			gpr[5] = OLD_WORD;
+			cop0[COP0_BADVADDR] = 0;
+			test_exception(sc_name, sc, CODE, bd, 0,
+			    EXCEPTION_ADES);
+			CHECK_EQ(regval(cop0[COP0_BADVADDR]),
+			    regval(addr + ofs));
+			CHECK_EQ(gpr[5], OLD_WORD);
+
+			cop0[COP0_BADVADDR] = 0;
+			test_exception(ll_name, ll, CODE, bd, 0,
+			    EXCEPTION_ADEL);
+			CHECK_EQ(regval(cop0[COP0_BADVADDR]),
+			    regval(addr + ofs));
+			CHECK_EQ(gpr[5], OLD_WORD);
+			CHECK_EQ(get_mem(addr, 8), v);
+			CHECK_EQ(get_mem(addr + 8, 8), v);
+		}
+		cpu->cd.mips.rmw = 0;
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s and %s\n",
+			    cpu->cd.mips.cpu_type.name, ll_name, sc_name);
+	}
+}
+
+
+/*
+ *  mult and multu with a nonzero rd also write lo to it on the R5900 and TX79
+ *  (TX79 Core Architecture User's Manual, p. B-23, B-25) and the TX39 (TX39
+ *  Family Core Architecture User's Manual, p. 166, 167). The VR5432 has other
+ *  instructions in the same place (User's Manual, vol. 2, p. 459 to 462, 473 to
+ *  476, 484 to 490, and 497). All are op $6,$4,$5 here.
+ */
+static void test_mult_rd(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		vr5432;
+		int		hi;		/*  rd is hi, not lo  */
+		uint64_t	expected;	/*  hi and lo  */
+	} tests[] = {
+		/*  -2 * 3, or 0xfffffffe * 3; hi and lo are 1:00000005  */
+		{ "mult",	0x00853018, 0, 0, 0xfffffffffffffffaULL },
+		{ "multu",	0x00853019, 0, 0, 0x00000002fffffffaULL },
+		{ "mul",	0x00853058, 1, 0, 0xfffffffffffffffaULL },
+		{ "mulu",	0x00853059, 1, 0, 0x00000002fffffffaULL },
+		{ "mulhi",	0x00853258, 1, 1, 0xfffffffffffffffaULL },
+		{ "mulhiu",	0x00853259, 1, 1, 0x00000002fffffffaULL },
+		{ "muls",	0x008530d8, 1, 0, 0x0000000000000006ULL },
+		{ "mulsu",	0x008530d9, 1, 0, 0xfffffffd00000006ULL },
+		{ "mulshi",	0x008532d8, 1, 1, 0x0000000000000006ULL },
+		{ "mulshiu",	0x008532d9, 1, 1, 0xfffffffd00000006ULL },
+		{ "macc",	0x00853158, 1, 0, 0x00000000ffffffffULL },
+		{ "maccu",	0x00853159, 1, 0, 0x00000003ffffffffULL },
+		{ "macchi",	0x00853358, 1, 1, 0x00000000ffffffffULL },
+		{ "macchiu",	0x00853359, 1, 1, 0x00000003ffffffffULL },
+		{ "msac",	0x008531d8, 1, 0, 0x000000010000000bULL },
+		{ "msacu",	0x008531d9, 1, 0, 0xfffffffe0000000bULL },
+		{ "msachi",	0x008533d8, 1, 1, 0x000000010000000bULL },
+		{ "msachiu",	0x008533d9, 1, 1, 0xfffffffe0000000bULL },
+	};
+	uint64_t *lo = &cpu->cd.mips.lo, *hi = &cpu->cd.mips.hi;
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		uint64_t e_lo = sign_extend(tests[i].expected);
+		uint64_t e_hi = sign_extend(tests[i].expected >> 32);
+		int failed = unit_n_failed;
+		uint64_t rd;
+
+		if (!cpu_in(tests[i].vr5432 ? " VR5432 " :
+		    " R5900 TX7901 TX3920 "))
+			continue;
+
+		*hi = 1;
+		*lo = 5;
+		rd = result_of(tests[i].name, tests[i].iword, -2, 3);
+		CHECK_EQ(rd, regval(tests[i].hi ? e_hi : e_lo));
+		CHECK_EQ(regval(*hi), regval(e_hi));
+		CHECK_EQ(regval(*lo), regval(e_lo));
+
+		/*  To $0:  */
+		*hi = 1;
+		*lo = 5;
+		result_of(tests[i].name, tests[i].iword & ~0xf800, -2, 3);
+		CHECK_EQ(regval(*hi), regval(e_hi));
+		CHECK_EQ(regval(*lo), regval(e_lo));
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->cd.mips.cpu_type.name,
+			    tests[i].name);
+	}
+
+	/*  The accumulator is only the low halves of hi and lo:  */
+	if (cpu_in(" VR5432 ")) {
+		*hi = 0x1234567800000001ULL;
+		*lo = 0x9abcdef0ffffffffULL;
+		CHECK_EQ(result_of("macchi", 0x00853358, 1, 1), 2);
+		CHECK_EQ(*hi, 2);
+		CHECK_EQ(*lo, 0);
+	}
+
+	/*  Without rd:  */
+	result_of("mult", 0x00850018, -2, 3);
+	CHECK_EQ(regval(*lo), regval(-6));
+	CHECK_EQ(regval(*hi), regval(-1));
+}
+
+
+/*
+ *  Instructions which are only for 64-bit registers: in release 2 of MIPS64, but
+ *  not of MIPS32, dext, dextm, dextu, dsbh, and dshd (MIPS32, vol. II-A, rev
+ *  3.02, table A.6), and in MIPS64, dclz and dclo (table A.5).
+ */
+static void test_64bit_only(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;	/*  to $6; $4 and $5 are the same  */
+		int		release2;
+		uint64_t	value;
+		uint64_t	expected;
+	} tests[] = {
+		/*  $6,$4,pos,size:  4,8;  4,40;  36,8:  */
+		{ "dext",	0x7c863903, 1, 0x0123456789abcdefULL, 0xde },
+		{ "dextm",	0x7c863901, 1, 0x0123456789abcdefULL,
+		    0x56789abcdeULL },
+		{ "dextu",	0x7c863902, 1, 0x0123456789abcdefULL, 0x56 },
+		{ "dsbh",	0x7c0530a4, 1, 0x0123456789abcdefULL,
+		    0x23016745ab89efcdULL },
+		{ "dshd",	0x7c053164, 1, 0x0123456789abcdefULL,
+		    0xcdef89ab45670123ULL },
+		{ "dclz",	0x70863024, 0, 0x0000000100000000ULL, 31 },
+		{ "dclo",	0x70863025, 0, 0xfffffffe00000000ULL, 31 },
+	};
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	size_t i;
+
+	if (level < 32)
+		return;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		int failed = unit_n_failed;
+		/*  (The register is rt for dext, etc.)  */
+		int is_ext = (tests[i].iword >> 26) == 0x1f &&
+		    (tests[i].iword & 0x3f) < 0x20;
+		uint32_t to_zero = tests[i].iword &
+		    ~(is_ext ? 0x1f0000 : 0xf800);
+
+		if (level == 32 || (tests[i].release2 && !is_release2())) {
+			cpu->cd.mips.gpr[6] = OLD_WORD;
+			test_exceptions(tests[i].name, tests[i].iword,
+			    EXCEPTION_RI);
+			test_exceptions(tests[i].name, to_zero, EXCEPTION_RI);
+			CHECK_EQ(cpu->cd.mips.gpr[6], OLD_WORD);
+		} else {
+			CHECK_EQ(result_of(tests[i].name, tests[i].iword,
+			    tests[i].value, tests[i].value),
+			    tests[i].expected);
+			result_of(tests[i].name, to_zero, tests[i].value,
+			    tests[i].value);
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->cd.mips.cpu_type.name,
+			    tests[i].name);
+	}
+}
+
+
+/*
+ *  dmfc0 and dmtc0 aren't on the R5900 and TX79 (EE Core Instruction Set Manual,
+ *  p. 404; TX79 Core Architecture User's Manual, p. C-41), nor on 32-bit CPUs
+ *  (MIPS32, vol. II-A, rev 3.02, table A.11).
+ */
+static void test_dmfc0(void)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int reserved = cpu->is_32bit || cpu_in(" R5900 TX7901 ");
+	int i, failed = unit_n_failed;
+
+	for (i = 0; i <= 1; i++) {
+		/*  dmtc0 $5,context and dmfc0 $5,context, and also to $0:  */
+		uint32_t dmfc0 = 0x40202000 | (i ? 0 : 5 << 16);
+
+		gpr[5] = 0;
+		cop0[COP0_CONTEXT] = 0;
+		test_exceptions("dmtc0", 0x40a52000, reserved ?
+		    EXCEPTION_RI : -1);
+		gpr[5] = 0xffffffffff800000ULL;
+		test_exceptions("dmtc0", 0x40a52000, reserved ?
+		    EXCEPTION_RI : -1);
+		CHECK_EQ(cop0[COP0_CONTEXT] != 0, !reserved);
+
+		gpr[5] = OLD_WORD;
+		cop0[COP0_CONTEXT] = 0xffffffffff800000ULL;
+		test_exceptions("dmfc0", dmfc0, reserved ? EXCEPTION_RI : -1);
+		CHECK_EQ(gpr[5], reserved || i ? OLD_WORD :
+		    0xffffffffff800000ULL);
+		CHECK_EQ(gpr[0], 0);
+		cop0[COP0_CONTEXT] = 0;
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: dmfc0 and dmtc0\n",
+		    cpu->cd.mips.cpu_type.name);
+}
+
+
+/*
+ *  pref: MIPS IV, and on the R5900 and TX79 (EE Core Instruction Set Manual, p.
+ *  96; TX79 Core Architecture User's Manual, p. A-91). It does nothing here, and
+ *  causes no exception for any address.
+ */
+static void test_pref(void)
+{
+	static const uint64_t addrs[] = { KSEG0 + 0x30000, KSEG0 + 0x30001,
+	    0x1234 };
+	size_t i;
+
+	if (cpu->cd.mips.cpu_type.isa_level < 4 && !cpu_in(" R5900 TX7901 "))
+		return;
+
+	for (i = 0; i < sizeof(addrs) / sizeof(addrs[0]); i++) {
+		cpu->cd.mips.gpr[RS] = addrs[i];
+		cpu->cd.mips.gpr[5] = OLD_WORD;
+		test_exceptions("pref", 0xcc850000, -1);
+		CHECK_EQ(cpu->cd.mips.gpr[5], OLD_WORD);
+	}
+}
+
+
+/*
+ *  dins, dinsm, and dinsu, for all bit fields (MIPS64 Architecture For
+ *  Programmers, vol. II, rev 2.50, p. 140 to 145).
+ */
+static void test_dins(void)
+{
+	static const uint64_t rs = 0x0123456789abcdefULL;
+	static const uint64_t rt = 0xfedcba9876543210ULL;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int msb, lsb, i;
+
+	if (level < 32)
+		return;
+
+	if (level == 32 || !is_release2()) {
+		gpr[6] = OLD_WORD;
+		test_exceptions("dinsm", 0x7c863905, EXCEPTION_RI);
+		test_exceptions("dinsu", 0x7c863906, EXCEPTION_RI);
+		test_exceptions("dins", 0x7c863907, EXCEPTION_RI);
+		CHECK_EQ(gpr[6], OLD_WORD);
+		return;
+	}
+
+	for (msb = 0; msb < 64; msb++)
+		for (lsb = 0; lsb <= msb; lsb++) {
+			/*  dins $6,$4,...  */
+			uint32_t iword = 0x7c860000 | (msb & 31) << 11 |
+			    (lsb & 31) << 6 | (msb < 32 ? 7 : lsb < 32 ? 5 : 6);
+			uint64_t expected = rt;
+
+			for (i = lsb; i <= msb; i++) {
+				expected &= ~(1ULL << i);
+				expected |= ((rs >> (i - lsb)) & 1) << i;
+			}
+
+			gpr[RS] = rs;
+			gpr[6] = rt;
+			test_exception("dins", iword, CODE, 0, 0, -1);
+			CHECK_EQ(gpr[6], expected);
+		}
+
+	/*  To $0, and lsb > msb, which is "unpredictable":  */
+	test_exception("dins", 0x7c803907, CODE, 0, 0, -1);
+	test_exception("dins", 0x7c860fc7, CODE, 0, 0, -1);
+	test_exception("dinsu", 0x7c8607c6, CODE, 0, 0, -1);
+	CHECK_EQ(gpr[0], 0);
+}
+
+
+/*  Maps the page of CODE at USER_CODE.  */
+#define	USER_CODE	0x400000
+
+static void map_user_code(void)
+{
+	struct mips_coproc *cp0 = cpu->cd.mips.coproc[0];
+	uint64_t paddr = CODE - KSEG0;
+
+	/*  (An invalid entry; run() removes the old translations.)  */
+	memset(cp0->tlbs, 0, cp0->nr_of_tlbs * sizeof(cp0->tlbs[0]));
+
+	cp0->tlbs[1].hi = USER_CODE;
+	if (cpu->cd.mips.cpu_type.mmu_model == MMU3K)
+		cp0->tlbs[1].lo0 = paddr | R2K3K_ENTRYLO_V | R2K3K_ENTRYLO_G;
+	else if (cpu->cd.mips.cpu_type.rev == MIPS_R4100) {
+		/*  4 KB pages; the PFN is for 1 KB:  */
+		cp0->tlbs[1].mask = 0x1800;
+		cp0->tlbs[1].lo0 = (paddr >> 10) << 6 | ENTRYLO_V | ENTRYLO_G;
+		cp0->tlbs[1].lo1 = cp0->tlbs[1].lo0;
+	} else {
+		cp0->tlbs[1].hi |= TLB_G;
+		cp0->tlbs[1].lo0 = (paddr >> 12) << 6 | ENTRYLO_V;
+		cp0->tlbs[1].lo1 = cp0->tlbs[1].lo0;
+	}
+}
+
+
+/*
+ *  Coprocessor 0 is usable in kernel mode, or if CU0 is set in Status (R4000, p.
+ *  140, A-61, and A-109; IDT R30xx Family Software Reference Manual, p. 3-5 and
+ *  3-6). A read to $0 does everything but the write to the register.
+ */
+static void test_cop0_usable(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		is_64bit;
+	} tests[] = {
+		{ "mfc0 $5,status",	0x40056000, 0 },
+		{ "mfc0 $5,count",	0x40054800, 0 },
+		{ "mfc0 $5,random",	0x40050800, 0 },
+		{ "mfc0 $5,config,1",	0x40058001, 0 },
+		{ "dmfc0 $5,status",	0x40256000, 1 },
+		{ "dmfc0 $5,count",	0x40254800, 1 },
+		{ "dmfc0 $5,config,1",	0x40258001, 1 },
+		{ "cfc0 $5,$12",	0x40456000, 0 },
+		{ "mtc0 $5,context",	0x40852000, 0 },
+		{ "dmtc0 $5,context",	0x40a52000, 1 },
+	};
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int is_r3k = cpu->cd.mips.cpu_type.exc_model == EXC3K;
+	uint32_t user = is_r3k ? MIPS1_SR_KU_CUR :
+	    KSU_USER << STATUS_KSU_SHIFT;
+	int no_dmfc0 = cpu->is_32bit || cpu_in(" R5900 TX7901 ");
+	uint64_t old;
+	size_t i;
+	int bd, to_zero;
+
+	map_user_code();
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (to_zero = 0; to_zero <= 1; to_zero++)
+	for (bd = 0; bd <= 1; bd++) {
+		const char *name = tests[i].name;
+		uint32_t iword = tests[i].iword;
+		int ok = tests[i].is_64bit && no_dmfc0 ? EXCEPTION_RI : -1;
+
+		if (to_zero)
+			iword &= ~0x1f0000;
+
+		/*  User mode:  */
+		gpr[5] = OLD_WORD;
+		cop0[COP0_CONTEXT] = 0;
+		cpu->cd.mips.count_register_read_count = 0;
+		test_exception_at(name, iword, CODE, USER_CODE, bd, user | CU1,
+		    EXCEPTION_CPU);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
+		    0);
+		CHECK_EQ(gpr[5], OLD_WORD);
+		CHECK_EQ(cop0[COP0_CONTEXT], 0);
+		CHECK_EQ(cpu->cd.mips.count_register_read_count, 0);
+
+		/*  User mode with CU0:  */
+		test_exception_at(name, iword, CODE, USER_CODE, bd, user | CU0,
+		    ok);
+
+		/*  Kernel mode, also with a program in kuseg:  */
+		test_exception(name, iword, CODE, bd, 0, ok);
+		test_exception_at(name, iword, CODE, USER_CODE, bd, 0, ok);
+
+		/*  KSU is user, but it is kernel mode because of EXL:  */
+		if (!is_r3k && ok == -1) {
+			put(CODE, iword);
+			put_loop(CODE + 4);
+			run(CODE, user | STATUS_EXL);
+			CHECK(cpu->running);
+			CHECK(in_loop(CODE + 4));
+		}
+
+		CHECK_EQ(gpr[0], 0);
+		gpr[0] = 0;
+	}
+
+	/*  Reads with a side effect in the emulator:  (On the others, run_instr()
+	    sets Count itself.)  */
+	if (is_r3k) {
+		cpu->cd.mips.count_register_read_count = 0;
+		test_exception("mfc0 $0,count", 0x40004800, CODE, 0, 0, -1);
+		CHECK_EQ(cpu->cd.mips.count_register_read_count, 1);
+
+		old = cop0[COP0_RANDOM];
+		test_exception("mfc0 $0,random", 0x40000800, CODE, 0, 0, -1);
+		CHECK(cop0[COP0_RANDOM] != old);
+	}
+
+	/*  Registers that the emulator doesn't have, to $0:  */
+	test_exception("mfc0 $0,$7", 0x40003800, CODE, 0, 0, -1);
+	test_exception("mfc0 $0,$31,7", 0x4000f807, CODE, 0, 0, -1);
+	test_exception("mfc0 $0,config,5", 0x40008005, CODE, 0, 0, -1);
+}
+
+
+/*
+ *  ll and lld write the address to LLAddr (R4000, p. 93), but not on the R10000,
+ *  where it is a scratch register (VR10000 Series User's Manual, p. 231).
+ */
+static void test_lladdr(void)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t addr = KSEG0 + 0x30000;
+
+	if (!cpu_in(" R4400 R10000 "))
+		return;
+
+	cpu->cd.mips.gpr[RS] = addr;
+	cop0[COP0_LLADDR] = 0x1234;
+	test_exception("ll", 0xc0850000, CODE, 0, 0, -1);
+	CHECK_EQ(cop0[COP0_LLADDR] != 0x1234, !cpu_in(" R10000 "));
+
+	cop0[COP0_LLADDR] = 0x1234;
+	test_exception("lld", 0xd0850000, CODE, 0, 0, -1);
+	CHECK_EQ(cop0[COP0_LLADDR] != 0x1234, !cpu_in(" R10000 "));
 }
 
 
@@ -1547,6 +2123,14 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_unimplemented();
 	test_divide_overflow();
 	test_moves_to_zero();
+	test_ll_sc();
+	test_lladdr();
+	test_mult_rd();
+	test_64bit_only();
+	test_dmfc0();
+	test_pref();
+	test_dins();
+	test_cop0_usable();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)

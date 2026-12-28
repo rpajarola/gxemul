@@ -64,7 +64,9 @@
  *  we are currently running in usermode, and the coprocessor available bit
  *  for coprocessor 0 is not set.
  *
- *  Returns 1 if ok (i.e. if the coprocessor was usable), 0 on exceptions.
+ *  Returns 1 if ok (i.e. if the coprocessor was usable), 0 on exceptions, with
+ *  the PC synchronized.  (R4000 Microprocessor User's Manual, 2nd ed., p. 140;
+ *  IDT R30xx Family Software Reference Manual, p. 3-5 and 3-6.)
  */
 int cop0_availability_check(struct cpu *cpu, struct mips_instr_call *ic)
 {
@@ -74,13 +76,13 @@ int cop0_availability_check(struct cpu *cpu, struct mips_instr_call *ic)
 	switch (cpu->cd.mips.cpu_type.exc_model) {
 	case EXC3K:
 		/*
-		 *  NOTE: If the KU bit is checked, Linux crashes.
-		 *  It is the PC that counts.
+		 *  NOTE: If only the KU bit is checked, Linux crashes.
+		 *  The PC counts, too.
 		 *
 		 *  TODO: Check whether this is true or not for R4000 as well.
 		 */
-		/*  TODO: if (cp0->reg[COP0_STATUS] & MIPS1_SR_KU_CUR)  */
-		if (cpu->pc <= 0x7fffffff)
+		if (cp0->reg[COP0_STATUS] & MIPS1_SR_KU_CUR &&
+		    cpu->pc <= 0x7fffffff)
 			in_usermode = 1;
 		break;
 	default:
@@ -1353,6 +1355,25 @@ X(dext)
 
 
 /*
+ *  dins:  Insert bitfield (64-bit).
+ *
+ *  arg[0] = pointer to rt
+ *  arg[1] = pointer to rs
+ *  arg[2] = (msb << 6) + lsb
+ */
+X(dins)
+{
+	int msb = ic->arg[2] >> 6, lsb = ic->arg[2] & 0x3f;
+	uint64_t rt = reg(ic->arg[0]), rs = reg(ic->arg[1]);
+
+	/*  (If lsb > msb, which is "unpredictable", rt isn't changed.)  */
+	uint64_t mask = (~(uint64_t)0 << lsb) & (~(uint64_t)0 >> (63 - msb));
+
+	reg(ic->arg[0]) = (rt & ~mask) | ((rs << lsb) & mask);
+}
+
+
+/*
  *  dsbh:  Doubleword swap bytes within half-word
  *  dshd:  Doubleword swap half-words within double-word
  *  wsbh:  Word swap bytes within half-word
@@ -1483,9 +1504,9 @@ X(mult)
 	cpu->cd.mips.lo = (int32_t)res;
 	cpu->cd.mips.hi = (int32_t)(res >> 32);
 }
-X(mult_r5900)
+X(mult_rd)
 {
-	/*  C790/TX79/R5900 multiplication, stores result in
+	/*  R5900, TX79/C790, and TX39 multiplication, stores result in
 	    hi, lo, and a third register  */
 	int32_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	int64_t res = (int64_t)a * (int64_t)b;
@@ -1500,9 +1521,9 @@ X(multu)
 	cpu->cd.mips.lo = (int32_t)res;
 	cpu->cd.mips.hi = (int32_t)(res >> 32);
 }
-X(multu_r5900)
+X(multu_rd)
 {
-	/*  C790/TX79/R5900 multiplication, stores result in
+	/*  R5900, TX79/C790, and TX39 multiplication, stores result in
 	    hi, lo, and a third register  */
 	uint32_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	uint64_t res = (uint64_t)a * (uint64_t)b;
@@ -1510,6 +1531,58 @@ X(multu_r5900)
 	cpu->cd.mips.hi = (int32_t)(res >> 32);
 	reg(ic->arg[2]) = (int32_t)res;
 }
+
+/*
+ *  The VR5432's multiplications (User's Manual, vol. 2, p. 459 to 490, 497):
+ *  the product is copied to hi and lo, or is added to or subtracted from them,
+ *  and the new hi or lo is also written to a third register.
+ *
+ *  arg[0] = ptr to rs
+ *  arg[1] = ptr to rt
+ *  arg[2] = ptr to rd
+ */
+#define	VR5432_MULT(name,type,op,old_hilo,to_rd)			\
+X(name)									\
+{									\
+	uint64_t product = (int64_t)(type)reg(ic->arg[0]) *		\
+	    (int64_t)(type)reg(ic->arg[1]);				\
+	uint64_t hilo = (old_hilo) op product;				\
+	cpu->cd.mips.lo = (int32_t)hilo;				\
+	cpu->cd.mips.hi = (int32_t)(hilo >> 32);			\
+	reg(ic->arg[2]) = cpu->cd.mips.to_rd;				\
+}
+#define	HILO	((cpu->cd.mips.hi << 32) | (uint32_t)cpu->cd.mips.lo)
+VR5432_MULT(vr5432_mul,     int32_t,  +, 0,    lo)
+VR5432_MULT(vr5432_mulu,    uint32_t, +, 0,    lo)
+VR5432_MULT(vr5432_muls,    int32_t,  -, 0,    lo)
+VR5432_MULT(vr5432_mulsu,   uint32_t, -, 0,    lo)
+VR5432_MULT(vr5432_macc,    int32_t,  +, HILO, lo)
+VR5432_MULT(vr5432_maccu,   uint32_t, +, HILO, lo)
+VR5432_MULT(vr5432_msac,    int32_t,  -, HILO, lo)
+VR5432_MULT(vr5432_msacu,   uint32_t, -, HILO, lo)
+VR5432_MULT(vr5432_mulhi,   int32_t,  +, 0,    hi)
+VR5432_MULT(vr5432_mulhiu,  uint32_t, +, 0,    hi)
+VR5432_MULT(vr5432_mulshi,  int32_t,  -, 0,    hi)
+VR5432_MULT(vr5432_mulshiu, uint32_t, -, 0,    hi)
+VR5432_MULT(vr5432_macchi,  int32_t,  +, HILO, hi)
+VR5432_MULT(vr5432_macchiu, uint32_t, +, HILO, hi)
+VR5432_MULT(vr5432_msachi,  int32_t,  -, HILO, hi)
+VR5432_MULT(vr5432_msachiu, uint32_t, -, HILO, hi)
+#undef	HILO
+#undef	VR5432_MULT
+
+/*  In bits 10..6 there is 2 * the index + 1.  The second one is for multu.  */
+static void (*instr(vr5432_mults)[8][2])(struct cpu *,
+	struct mips_instr_call *) = {
+	{ instr(vr5432_mul),	instr(vr5432_mulu) },
+	{ instr(vr5432_muls),	instr(vr5432_mulsu) },
+	{ instr(vr5432_macc),	instr(vr5432_maccu) },
+	{ instr(vr5432_msac),	instr(vr5432_msacu) },
+	{ instr(vr5432_mulhi),	instr(vr5432_mulhiu) },
+	{ instr(vr5432_mulshi),	instr(vr5432_mulshiu) },
+	{ instr(vr5432_macchi),	instr(vr5432_macchiu) },
+	{ instr(vr5432_msachi),	instr(vr5432_msachiu) } };
+
 X(dmult)
 {
 	uint64_t a = reg(ic->arg[0]), b = reg(ic->arg[1]), c = 0;
@@ -1721,7 +1794,7 @@ X(srlv){ int32_t sa = reg(ic->arg[1]) & 31;
 X(sra) { reg(ic->arg[2]) = (int32_t)((int32_t)reg(ic->arg[0]) >> ic->arg[1]); }
 X(srav){ int32_t sa = reg(ic->arg[1]) & 31;
 	 reg(ic->arg[2]) = (int32_t)((int32_t)reg(ic->arg[0]) >> sa); }
-X(dsll) { reg(ic->arg[2]) = (int64_t)reg(ic->arg[0]) << (int64_t)ic->arg[1]; }
+X(dsll) { reg(ic->arg[2]) = (uint64_t)reg(ic->arg[0]) << ic->arg[1]; }
 X(dsllv){ int64_t sa = reg(ic->arg[1]) & 63;
 	 reg(ic->arg[2]) = reg(ic->arg[0]) << sa; }
 X(dsrl) { reg(ic->arg[2]) = (int64_t)((uint64_t)reg(ic->arg[0]) >>
@@ -2025,31 +2098,34 @@ X(set)
 X(cfc0)
 {
 	int fs = ic->arg[1] & 31;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	reg(ic->arg[0]) = (int32_t)cpu->cd.mips.coproc[0]->fcr[fs];
 }
 X(mfc0)
 {
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
 	uint64_t tmp;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	coproc_register_read(cpu, cpu->cd.mips.coproc[0], rd, &tmp, select);
 	reg(ic->arg[0]) = (int32_t)tmp;
+}
+X(cop0_nop)
+{
+	/*  Only checks whether coprocessor 0 is usable.  */
+	cop0_availability_check(cpu, ic);
 }
 X(mfc0_select0)
 {
 	/*  Fast int32_t read, with no side effects:  */
 	int rd = ic->arg[1] & 31;
-#if 0
-	uint64_t tmp;
-	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
-#endif
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	reg(ic->arg[0]) = (int32_t)cpu->cd.mips.coproc[0]->reg[rd];
 }
 X(mtc0)
@@ -2057,10 +2133,12 @@ X(mtc0)
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
 	uint64_t tmp = (int32_t) reg(ic->arg[0]);
 
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
 
-	/*  TODO: cause exception if necessary  */
 	coproc_register_write(cpu, cpu->cd.mips.coproc[0], rd, &tmp, 0, select);
 
 	/*
@@ -2089,9 +2167,10 @@ X(mtc0)
 X(dmfc0)
 {
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	coproc_register_read(cpu, cpu->cd.mips.coproc[0], rd,
 	    (uint64_t *)ic->arg[0], select);
 }
@@ -2099,20 +2178,17 @@ X(dmfc0_select0)
 {
 	/*  Fast int64_t read, with no side effects:  */
 	int rd = ic->arg[1] & 31;
-#if 0
-	uint64_t tmp;
-	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
-#endif
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	reg(ic->arg[0]) = cpu->cd.mips.coproc[0]->reg[rd];
 }
 X(dmtc0)
 {
 	int rd = ic->arg[1] & 31, select = ic->arg[1] >> 5;
+	if (!cop0_availability_check(cpu, ic))
+		return;
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)<<MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc |= ic->arg[2];
-	/*  TODO: cause exception if necessary  */
 	coproc_register_write(cpu, cpu->cd.mips.coproc[0], rd,
 	    (uint64_t *)ic->arg[0], 1, select);
 }
@@ -2570,6 +2646,24 @@ X(rdhwr_cc)
 
 
 /*
+ *  Helper for ll, etc.:  An unaligned address causes the same exception as for
+ *  the ordinary load or store of 1 << size bytes, which has the same arguments.
+ */
+static void instr(linked_unaligned)(struct cpu *cpu,
+	struct mips_instr_call *ic, int size, int store)
+{
+#ifdef MODE32
+	mips32_loadstore
+#else
+	mips_loadstore
+#endif
+	    [ (cpu->byte_order == EMUL_LITTLE_ENDIAN? 0 : 16) +
+	    store * 8 + size * 2 + !store]
+	    (cpu, ic);
+}
+
+
+/*
  *  Load linked / store conditional:
  *
  *  A Load-linked instruction initiates a RMW (read-modify-write) sequence.
@@ -2578,7 +2672,11 @@ X(rdhwr_cc)
  *
  *  A Store-conditional instruction ends the sequence.
  *
- *  arg[0] = ptr to rt
+ *  An unaligned address causes an exception, with or without a sequence (MIPS IV
+ *  Instruction Set, rev 3.2, p. A-89 and A-121).
+ *
+ *  arg[0] = ptr to rt (for sc and scd: also if it is $0, which is what they
+ *           store then. They set it to 0 again after writing the result.)
  *  arg[1] = ptr to rs
  *  arg[2] = int32_t imm
  */
@@ -2596,7 +2694,8 @@ X(ll)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: load linked unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 2, 0);
+		return;
 	}
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, word,
@@ -2608,16 +2707,18 @@ X(ll)
 	cpu->cd.mips.rmw = 1;
 	cpu->cd.mips.rmw_addr = addr;
 	cpu->cd.mips.rmw_len = sizeof(word);
-	if (cpu->cd.mips.cpu_type.exc_model != MMU10K)
+	/*  (An R10000 doesn't change the register: VR10000 Series User's
+	    Manual, p. 231.)  */
+	if (cpu->cd.mips.cpu_type.mmu_model != MMU10K)
 		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] =
 		    (addr >> 4) & 0xffffffffULL;
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 		reg(ic->arg[0]) = (int32_t) (word[0] + (word[1] << 8)
-		    + (word[2] << 16) + (word[3] << 24));
+		    + (word[2] << 16) + ((uint32_t)word[3] << 24));
 	else
 		reg(ic->arg[0]) = (int32_t) (word[3] + (word[2] << 8)
-		    + (word[1] << 16) + (word[0] << 24));
+		    + (word[1] << 16) + ((uint32_t)word[0] << 24));
 }
 X(lld)
 {
@@ -2633,7 +2734,8 @@ X(lld)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: load linked unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 3, 0);
+		return;
 	}
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, word,
@@ -2645,7 +2747,7 @@ X(lld)
 	cpu->cd.mips.rmw = 1;
 	cpu->cd.mips.rmw_addr = addr;
 	cpu->cd.mips.rmw_len = sizeof(word);
-	if (cpu->cd.mips.cpu_type.exc_model != MMU10K)
+	if (cpu->cd.mips.cpu_type.mmu_model != MMU10K)
 		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] =
 		    (addr >> 4) & 0xffffffffULL;
 
@@ -2675,7 +2777,8 @@ X(sc)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: sc unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 2, 1);
+		return;
 	}
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
@@ -2689,6 +2792,7 @@ X(sc)
 	if (cpu->cd.mips.rmw == 0 || (MODE_int_t)cpu->cd.mips.rmw_addr != addr
 	    || cpu->cd.mips.rmw_len != sizeof(word)) {
 		reg(ic->arg[0]) = 0;
+		cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 		cpu->cd.mips.rmw = 0;
 		return;
 	}
@@ -2715,6 +2819,7 @@ X(sc)
 	}
 
 	reg(ic->arg[0]) = 1;
+	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 	cpu->cd.mips.rmw = 0;
 }
 X(scd)
@@ -2732,7 +2837,8 @@ X(scd)
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: sc unaligned access: exception\n");
+		instr(linked_unaligned)(cpu, ic, 3, 1);
+		return;
 	}
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
@@ -2748,6 +2854,7 @@ X(scd)
 	if (cpu->cd.mips.rmw == 0 || (MODE_int_t)cpu->cd.mips.rmw_addr != addr
 	    || cpu->cd.mips.rmw_len != sizeof(word)) {
 		reg(ic->arg[0]) = 0;
+		cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 		cpu->cd.mips.rmw = 0;
 		return;
 	}
@@ -2774,6 +2881,7 @@ X(scd)
 	}
 
 	reg(ic->arg[0]) = 1;
+	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 	cpu->cd.mips.rmw = 0;
 }
 
@@ -4134,21 +4242,28 @@ X(to_be_translated)
 			case SPECIAL_MULTU:
 			case SPECIAL_DMULT:
 			case SPECIAL_DMULTU:
-				if (s6 == SPECIAL_MULT && rd != MIPS_GPR_ZERO) {
-					if (cpu->cd.mips.cpu_type.rev ==
-					    MIPS_R5900) {
-						ic->f = instr(mult_r5900);
-						break;
-					}
+				if ((s6 == SPECIAL_MULT ||
+				    s6 == SPECIAL_MULTU) &&
+				    mips_vr5432_mult_name(
+				    &cpu->cd.mips.cpu_type, iword) != NULL) {
+					ic->f = instr(vr5432_mults)[sa >> 1]
+					    [s6 == SPECIAL_MULTU];
+					if (rd == MIPS_GPR_ZERO)
+						ic->arg[2] = (size_t)
+						    &cpu->cd.mips.scratch;
 					break;
 				}
-				if (s6 == SPECIAL_MULTU && rd!=MIPS_GPR_ZERO) {
-					if (cpu->cd.mips.cpu_type.rev ==
-					    MIPS_R5900) {
-						ic->f = instr(multu_r5900);
-						break;
-					}
+				if ((s6 == SPECIAL_MULT ||
+				    s6 == SPECIAL_MULTU) &&
+				    rd != MIPS_GPR_ZERO &&
+				    mips_has_mult_rd(&cpu->cd.mips.cpu_type)) {
+					ic->f = s6 == SPECIAL_MULT ?
+					    instr(mult_rd) : instr(multu_rd);
+					break;
 				}
+				/*  XXX guess: mult ignores rd elsewhere.  */
+				if (s6 == SPECIAL_MULT)
+					break;
 				if (rd != MIPS_GPR_ZERO) {
 					if (!cpu->translation_readahead)
 						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: rd NON-zero\n");
@@ -4500,6 +4615,12 @@ X(to_be_translated)
 			break;
 		}
 
+		if (!mips_has_instruction(cpu, iword) || (cpu->is_32bit &&
+		    (rs == COPz_DMFCz || rs == COPz_DMTCz))) {
+			ic->f = instr(cop0_reserved);
+			break;
+		}
+
 		/*  rs contains the coprocessor opcode!  */
 		switch (rs) {
 		case COPz_CFCz:
@@ -4508,7 +4629,7 @@ X(to_be_translated)
 			ic->arg[2] = addr & 0xffc;
 			ic->f = instr(cfc0);
 			if (rt == MIPS_GPR_ZERO)
-				ic->f = instr(nop);
+				ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
 			break;
 		case COPz_MFCz:
 		case COPz_DMFCz:
@@ -4525,8 +4646,13 @@ X(to_be_translated)
 			if (rs == COPz_DMFCz && (iword & 7) == 0 &&
 			    rd != COP0_COUNT)
 				ic->f = instr(dmfc0_select0);
-			if (rt == MIPS_GPR_ZERO)
-				ic->f = instr(nop);
+			if (rt == MIPS_GPR_ZERO) {
+				ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
+				/*  Don't stop because of an unimplemented
+				    register, when the value isn't used:  */
+				if ((iword & 7) != 0)
+					ic->f = instr(cop0_nop);
+			}
 			break;
 		case COPz_MTCz:
 		case COPz_DMTCz:
@@ -4809,8 +4935,8 @@ X(to_be_translated)
 			switch (s6) {
 			case SPECIAL2_CLZ:  ic->f = instr(clz); break;
 			case SPECIAL2_CLO:  ic->f = instr(clo); break;
-			case SPECIAL2_DCLZ: ic->f = instr(dclz); break;
-			case SPECIAL2_DCLO: ic->f = instr(dclo); break;
+			case SPECIAL2_DCLZ: ic->f = instr(dclz); x64=1; break;
+			case SPECIAL2_DCLO: ic->f = instr(dclo); x64=1; break;
 			}
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
@@ -4987,11 +5113,10 @@ X(to_be_translated)
 		ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
 		ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
 		ic->arg[2] = (int32_t)imm;
-		if (!store && rt == MIPS_GPR_ZERO) {
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "HM... unusual load linked\n");
-			goto bad;
-		}
+
+		/*  Load into the dummy scratch register, if rt = zero  */
+		if (!store && rt == MIPS_GPR_ZERO)
+			ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
 		break;
 
 	case HI6_LWL:
@@ -5053,8 +5178,8 @@ X(to_be_translated)
 		break;
 
 	case HI6_LWC3:
-		/*  PREF (prefetch) on ISA IV and MIPS32/64:  */
-		if (cpu->cd.mips.cpu_type.isa_level >= 4) {
+		/*  PREF (prefetch) on ISA IV and MIPS32/64, and some others:  */
+		if (mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			/*  Treat as nop for now:  */
 			ic->f = instr(nop);
 		} else {
@@ -5125,6 +5250,7 @@ X(to_be_translated)
 				ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
 				ic->arg[2] = (msbd << 6) + lsb;
 				ic->f = instr(dext);
+				x64 = 1;
 				if (rt == MIPS_GPR_ZERO)
 					ic->f = instr(nop);
 			}
@@ -5137,6 +5263,25 @@ X(to_be_translated)
 				ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
 				ic->arg[2] = (msb << 5) + lsb;
 				ic->f = instr(ins);
+				if (rt == MIPS_GPR_ZERO)
+					ic->f = instr(nop);
+			}
+			break;
+
+		case SPECIAL3_DINS:
+		case SPECIAL3_DINSM:
+		case SPECIAL3_DINSU:
+			{
+				int msb = rd, lsb = (iword >> 6) & 0x1f;
+				if (s6 != SPECIAL3_DINS)
+					msb += 32;
+				if (s6 == SPECIAL3_DINSU)
+					lsb += 32;
+				ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
+				ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
+				ic->arg[2] = (msb << 6) + lsb;
+				ic->f = instr(dins);
+				x64 = 1;
 				if (rt == MIPS_GPR_ZERO)
 					ic->f = instr(nop);
 			}
@@ -5180,6 +5325,9 @@ X(to_be_translated)
 				break;
 			default:goto bad;
 			}
+			x64 = 1;
+			if (rd == MIPS_GPR_ZERO)
+				ic->f = instr(nop);
 			break;
 
 		case SPECIAL3_RDHWR:
