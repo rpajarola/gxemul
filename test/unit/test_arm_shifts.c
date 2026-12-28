@@ -133,14 +133,14 @@ static void test_loads(uint32_t w)
 	run_one(0xe1945f9f);
 	CHECK_EQ(r[5], w);
 
-	/*  TODO: ldrd and swp with a big endian CPU.  */
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
-		/*  ldrd r6,[r4]  */
-		r[6] = r[7] = 0x42;
-		run_one(0xe1c460d0);
-		CHECK_EQ(r[6], w);
-		CHECK_EQ(r[7], ~w);
+	/*  ldrd r6,[r4]  */
+	r[6] = r[7] = 0x42;
+	run_one(0xe1c460d0);
+	CHECK_EQ(r[6], w);
+	CHECK_EQ(r[7], ~w);
 
+	/*  TODO: swp with a big endian CPU.  */
+	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
 		/*  swp r5,r6,[r4]  */
 		r[5] = 0x42;
 		r[6] = ~w;
