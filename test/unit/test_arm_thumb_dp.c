@@ -304,7 +304,7 @@ static void test_shift_register(void)
 }
 
 
-/*  Shifts by a constant. lsr by 32 is encoded as 0.  */
+/*  Shifts by a constant. lsr and asr by 32 are encoded as 0.  */
 static void test_shift_constant(void)
 {
 	static const struct {
@@ -324,10 +324,6 @@ static void test_shift_constant(void)
 		for (i = 0; ok && i < N_ELEM(values); i++)
 			for (n = 0; ok && n < 32; n++)
 				for (f = 0; ok && f < 16; f++) {
-					/*  TODO: asr by 32.  */
-					if (n == 0 && t[k].type == ASR)
-						continue;
-
 					int m = n == 0 && t[k].type != LSL ?
 					    32 : n;
 

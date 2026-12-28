@@ -1238,23 +1238,20 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 
 	case 0x1:
 		if (!(iw & 0x0800)) {
-			// asr
-			tmp = cpu->cd.arm.r[r3];
-			if (imm6 > 1)
-				tmp = (int32_t)tmp >> (imm6 - 1);
-			cpu->cd.arm.r[rd] = (int32_t)cpu->cd.arm.r[r3] >> imm6;
+			// asr; a shift by 32 is encoded as 0 (ARM DDI 0100I, A7.1.11)
+			if (imm6 == 0)
+				imm6 = 32;
+			tmp = (int32_t)cpu->cd.arm.r[r3] >> (imm6 - 1);
+			cpu->cd.arm.r[rd] = (int32_t)tmp >> 1;
 			tmp &= 1;
-			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N);
+			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C);
 			if (cpu->cd.arm.r[rd] == 0)
 				cpu->cd.arm.flags |= ARM_F_Z;
 			if ((int32_t)cpu->cd.arm.r[rd] < 0)
 				cpu->cd.arm.flags |= ARM_F_N;
-			if (imm6 != 0) {
-				// tmp is "last bit shifted out"
-				cpu->cd.arm.flags &= ~ARM_F_C;
-				if (tmp)
-					cpu->cd.arm.flags |= ARM_F_C;
-			}
+			// tmp is "last bit shifted out"
+			if (tmp)
+				cpu->cd.arm.flags |= ARM_F_C;
 		} else {
 			// add or sub
 			int isSub = iw & 0x0200;
