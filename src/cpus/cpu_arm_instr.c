@@ -2040,14 +2040,30 @@ X(netbsd_memcpy)
  *  f015f890:  e2511020     subs    r1,r1,#0x20
  *  f015f894:  1afffffc     bne     0xf015f88c
  *  f015f898:  ee070f9a     mcr     15,0,r0,cr7,cr10,4
+ *
+ *  This skips all iterations which load from the same page, except the last one.
+ *  That one is executed as usual, so that r2, the flags, and memory faults are
+ *  those of the real loop.
  */
 X(netbsd_cacheclean)
 {
-	uint32_t r1 = cpu->cd.arm.r[1];
-	cpu->n_translated_instrs += ((r1 >> 5) * 3);
-	cpu->cd.arm.r[0] += r1;
-	cpu->cd.arm.r[1] = 0;
-	cpu->cd.arm.next_ic = &ic[4];
+	uint32_t addr = cpu->cd.arm.r[0], n = cpu->cd.arm.r[1] >> 5;
+	uint32_t n_page = (0x1000 - (addr & 0xfff) + 31) >> 5;
+
+	if (n > n_page)
+		n = n_page;
+
+	/*  (Without a page translation, or if the address isn't aligned, any
+	    load could cause an exception.)  */
+	if (n > 1 && (addr & 3) == 0 &&
+	    cpu->cd.arm.host_load[addr >> 12] != NULL) {
+		n --;
+		cpu->cd.arm.r[0] += n * 32;
+		cpu->cd.arm.r[1] -= n * 32;
+		cpu->n_translated_instrs += n * 3;
+	}
+
+	instr(load_w0_word_u1_p0_imm)(cpu, ic);
 }
 
 
@@ -2061,11 +2077,23 @@ X(netbsd_cacheclean)
  *  f015f944:  e2800020     add     r0,r0,#0x20
  *  f015f948:  e2511020     subs    r1,r1,#0x20
  *  f015f94c:  8afffffa     bhi     0xf015f93c
+ *
+ *  The cache isn't emulated, so all iterations except the last one can be
+ *  skipped; that one gives the right flags. (At most 128 iterations, i.e. 4 KB,
+ *  are skipped at a time, to not delay interrupts too much.)
  */
 X(netbsd_cacheclean2)
 {
-	cpu->n_translated_instrs += ((cpu->cd.arm.r[1] >> 5) * 5) - 1;
-	cpu->cd.arm.next_ic = &ic[5];
+	uint32_t r1 = cpu->cd.arm.r[1], n = r1 == 0 ? 0 : (r1 - 1) >> 5;
+
+	if (n > 128)
+		n = 128;
+
+	cpu->cd.arm.r[0] += n * 32;
+	cpu->cd.arm.r[1] -= n * 32;
+	cpu->n_translated_instrs += n * 5;
+
+	instr(mcr_mrc)(cpu, ic);
 }
 
 
@@ -2728,7 +2756,11 @@ void COMBINE(netbsd_cacheclean)(struct cpu *cpu,
 
 	if (n_back >= 3) {
 		if (ic[-3].f==instr(load_w0_word_u1_p0_imm) &&
+		    ic[-3].arg[0] == (size_t)(&cpu->cd.arm.r[0]) &&
+		    ic[-3].arg[1] == 0x20 &&
+		    ic[-3].arg[2] == (size_t)(&cpu->cd.arm.r[2]) &&
 		    ic[-2].f == instr(subs) &&
+		    ic[-2].arg[0] == (size_t)(&cpu->cd.arm.r[1]) &&
 		    ic[-2].arg[0]==ic[-2].arg[2] && ic[-2].arg[1] == 0x20 &&
 		    ic[-1].f == instr(b_samepage__ne) &&
 		    ic[-1].arg[0] == (size_t)&ic[-3]) {
@@ -2753,8 +2785,10 @@ void COMBINE(netbsd_cacheclean2)(struct cpu *cpu,
 		if (ic[-4].f == instr(mcr_mrc) && ic[-4].arg[0] == 0xee070f3a &&
 		    ic[-3].f == instr(mcr_mrc) && ic[-3].arg[0] == 0xee070f36 &&
 		    ic[-2].f == instr(add) &&
+		    ic[-2].arg[0] == (size_t)(&cpu->cd.arm.r[0]) &&
 		    ic[-2].arg[0]==ic[-2].arg[2] && ic[-2].arg[1] == 0x20 &&
 		    ic[-1].f == instr(subs) &&
+		    ic[-1].arg[0] == (size_t)(&cpu->cd.arm.r[1]) &&
 		    ic[-1].arg[0]==ic[-1].arg[2] && ic[-1].arg[1] == 0x20) {
 			ic[-4].f = instr(netbsd_cacheclean2);
 		}
