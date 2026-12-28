@@ -304,6 +304,37 @@ static void test_shift_register(void)
 }
 
 
+/*  Shifts by a constant. lsr by 32 is encoded as 0.  */
+static void test_shift_constant(void)
+{
+	static const struct {
+		const char	*name;
+		int		op;
+		enum shift	type;
+	} t[] = {
+		{ "lsls rd,rm,#imm5", 0, LSL }, { "lsrs rd,rm,#imm5", 1, LSR }
+	};
+	size_t i, k;
+	int n, f;
+
+	for (k = 0; k < N_ELEM(t); k++) {
+		bool ok = true;
+
+		for (i = 0; ok && i < N_ELEM(values); i++)
+			for (n = 0; ok && n < 32; n++)
+				for (f = 0; ok && f < 16; f++) {
+					int m = n == 0 && t[k].type != LSL ?
+					    32 : n;
+
+					set(RM, values[i], RM, values[i], f);
+					ok = test(t[k].name, t[k].op << 11 |
+					    n << 6 | RM << 3 | RD, RD,
+					    shift(t[k].type, values[i], m, f));
+				}
+	}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -344,6 +375,7 @@ int main(void)
 	test_imm8();
 	test_registers();
 	test_shift_register();
+	test_shift_constant();
 
 	return unit_result();
 }

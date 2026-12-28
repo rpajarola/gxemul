@@ -1209,11 +1209,11 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	{
 	case 0x0:
 		if (iw & 0x0800) {
-			// lsr
-			tmp = cpu->cd.arm.r[r3];
-			if (imm6 > 1)
-				tmp >>= (imm6 - 1);
-			cpu->cd.arm.r[rd] = cpu->cd.arm.r[r3] >> imm6;
+			// lsr; a shift by 32 is encoded as 0 (ARM DDI 0100I, A7.1.40)
+			if (imm6 == 0)
+				imm6 = 32;
+			tmp = cpu->cd.arm.r[r3] >> (imm6 - 1);
+			cpu->cd.arm.r[rd] = tmp >> 1;
 			tmp &= 1;
 		} else {
 			// lsl
