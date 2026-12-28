@@ -46,6 +46,10 @@
 #else
 #include <sys/ioctl.h>
 #include <dlfcn.h>
+#ifdef __linux__
+#include <linux/if.h>
+#include <linux/if_tun.h>
+#endif
 #endif
 #include "thirdparty/pcap/pcap.h"
 #include <errno.h>
@@ -58,6 +62,60 @@
 #include "misc.h"
 #include "net.h"
 
+
+#ifdef __linux__
+/*
+ *  Return 1 for a Linux TAP interface, 0 for another name, or -1 on error.
+ *  Looking in sysfs does not attach a queue or change the interface state.
+ */
+static int linux_tap_flags(const char *name, unsigned int *flags)
+{
+	char path[sizeof("/sys/class/net//tun_flags") + IFNAMSIZ];
+	FILE *f;
+	int saved_errno;
+
+	if (name[0] == '\0' || strlen(name) >= IFNAMSIZ ||
+	    strchr(name, '/') != NULL)
+		return 0;
+	snprintf(path, sizeof(path), "/sys/class/net/%s/tun_flags", name);
+	f = fopen(path, "r");
+	if (f == NULL)
+		return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+	if (fscanf(f, "%x", flags) != 1) {
+		saved_errno = ferror(f) && errno != 0 ? errno : EIO;
+		fclose(f);
+		errno = saved_errno;
+		return -1;
+	}
+	if (fclose(f) != 0)
+		return -1;
+	return (*flags & IFF_TAP) != 0;
+}
+
+static int linux_tap_open(const char *name, unsigned int flags)
+{
+	struct ifreq ifr;
+	int fd, saved_errno;
+
+	if (!(flags & IFF_NO_PI) || (flags & IFF_VNET_HDR)) {
+		errno = EPROTONOSUPPORT;
+		return -1;
+	}
+	fd = open("/dev/net/tun", O_RDWR);
+	if (fd < 0)
+		return -1;
+	memset(&ifr, 0, sizeof(ifr));
+	memcpy(ifr.ifr_name, name, strlen(name) + 1);
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | (flags & IFF_MULTI_QUEUE);
+	if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
+		saved_errno = errno;
+		close(fd);
+		errno = saved_errno;
+		return -1;
+	}
+	return fd;
+}
+#endif
 
 /*
  *  libpcap (Npcap's wpcap.dll on Windows), loaded at runtime, so that it is
@@ -308,6 +366,32 @@ char *net_tap_check(const char *tapdev)
 
 	if (tapdev == NULL || tapdev[0] == '\0')
 		return NULL;
+#ifdef __linux__
+	{
+		unsigned int flags;
+		int is_tap = linux_tap_flags(tapdev, &flags);
+		if (is_tap < 0)
+			snprintf(msg, sizeof(msg), "can't inspect %s: %s",
+			    tapdev, strerror(errno));
+		else if (is_tap) {
+			int fd;
+			if (!(flags & IFF_NO_PI) || (flags & IFF_VNET_HDR))
+				snprintf(msg, sizeof(msg), "%s must have packet "
+				    "information and vnet headers disabled", tapdev);
+			else if ((fd = open("/dev/net/tun", O_RDWR)) < 0)
+				snprintf(msg, sizeof(msg), "can't open /dev/net/tun: "
+				    "%s", strerror(errno));
+			else {
+				close(fd);
+				return NULL;
+			}
+		} else
+			goto not_linux_tap;
+		CHECK_ALLOCATION(r = strdup(msg));
+		return r;
+	}
+not_linux_tap:
+#endif
 #ifndef _WIN32
 	if (tapdev[0] == '/') {
 		int fd = open(tapdev, O_RDWR);
@@ -335,7 +419,25 @@ char *net_tap_check(const char *tapdev)
 	if (d == NULL)
 		snprintf(msg, sizeof(msg), "no network interface \"%s\"",
 		    tapdev);
-	else if ((pcap = p_pcap_open_live(d->name, 65536, 1, 1, errbuf)) ==
+#ifdef __linux__
+	else {
+		unsigned int flags;
+		int is_tap = linux_tap_flags(d->name, &flags);
+		if (is_tap < 0) {
+			snprintf(msg, sizeof(msg), "can't inspect %s: %s",
+			    d->name, strerror(errno));
+			p_pcap_freealldevs(alldevs);
+			CHECK_ALLOCATION(r = strdup(msg));
+			return r;
+		}
+		if (is_tap) {
+			r = net_tap_check(d->name);
+			p_pcap_freealldevs(alldevs);
+			return r;
+		}
+	}
+#endif
+	if (d != NULL && (pcap = p_pcap_open_live(d->name, 65536, 1, 1, errbuf)) ==
 	    NULL) {
 		/*  (libpcap's messages often start with the name already.)  */
 		const char *e = errbuf;
@@ -345,7 +447,7 @@ char *net_tap_check(const char *tapdev)
 		snprintf(msg, sizeof(msg), "can't capture on %s: %s%s",
 		    npcap_short_name(d->name), e, pcap_permission_hint(errbuf));
 	}
-	else {
+	else if (d != NULL) {
 		p_pcap_close(pcap);
 		msg[0] = '\0';
 	}
@@ -499,6 +601,45 @@ bool net_tap_init(struct net *net, const char *tapdev)
 	char errbuf[PCAP_ERRBUF_SIZE];
 	int idx;
 
+	#ifdef __linux__
+	{
+		unsigned int flags;
+		int is_tap = linux_tap_flags(tapdev, &flags);
+		if (is_tap < 0) {
+			debugmsg(SUBSYS_NET, "tap", VERBOSITY_ERROR,
+			    "unable to inspect interface '%s': %s", tapdev,
+			    strerror(errno));
+			return false;
+		}
+		if (is_tap) {
+			int fd, one = 1;
+			if (!(flags & IFF_NO_PI) || (flags & IFF_VNET_HDR)) {
+				debugmsg(SUBSYS_NET, "tap", VERBOSITY_ERROR,
+				    "tap interface '%s' must have packet information "
+				    "and vnet headers disabled", tapdev);
+				return false;
+			}
+			fd = linux_tap_open(tapdev, flags);
+			if (fd < 0) {
+				debugmsg(SUBSYS_NET, "tap", VERBOSITY_ERROR,
+				    "unable to attach tap interface '%s': %s",
+				    tapdev, strerror(errno));
+				return false;
+			}
+			if (ioctl(fd, FIONBIO, &one) < 0) {
+				debugmsg(SUBSYS_NET, "tap", VERBOSITY_ERROR,
+				    "unable to set non-blocking mode on tap "
+				    "interface '%s': %s", tapdev, strerror(errno));
+				close(fd);
+				return false;
+			}
+			socket_set_cloexec(fd);
+			CHECK_ALLOCATION(net->tapdev = strdup(tapdev));
+			net->tap_fd = fd;
+			return true;
+		}
+	}
+#endif
 #ifndef _WIN32
 	/*  A tap device (e.g. /dev/tap0), rather than a host interface:  */
 	if (tapdev[0] == '/') {
@@ -558,6 +699,24 @@ bool net_tap_init(struct net *net, const char *tapdev)
 		return false;
 	}
 
+#ifdef __linux__
+	{
+		unsigned int flags;
+		int is_tap = linux_tap_flags(chosen->name, &flags);
+		if (is_tap < 0) {
+			debugmsg(SUBSYS_NET, "tap", VERBOSITY_ERROR,
+			    "unable to inspect interface '%s': %s", chosen->name,
+			    strerror(errno));
+			p_pcap_freealldevs(alldevs);
+			return false;
+		}
+		if (is_tap) {
+			bool ok = net_tap_init(net, chosen->name);
+			p_pcap_freealldevs(alldevs);
+			return ok;
+		}
+	}
+#endif
 	pcap = p_pcap_open_live(chosen->name, 65536, 1, 1, errbuf);
 	if (pcap == NULL) {
 		debugmsg(SUBSYS_NET, "tap", VERBOSITY_ERROR,

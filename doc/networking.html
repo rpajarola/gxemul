@@ -233,8 +233,25 @@ own Ethernet address.)
 <p>Support for the <i>tap</i> device was developed on NetBSD, but should
 also work on FreeBSD, OpenBSD, and Linux hosts.
 
+<p>On Linux, use the name of an existing TAP interface, such as
+<tt>-L tap0</tt> or <tt>"tapdev": "tap0"</tt>. GXemul attaches to
+<tt>/dev/net/tun</tt>; it does not capture from the TAP interface with
+libpcap. Create the interface with packet information and vnet headers
+disabled, and bring it administratively up before starting GXemul, for
+example:
+
+<p><pre>
+<b># ip tuntap add dev tap0 mode tap user USERNAME</b>
+<b># ip link set dev tap0 up</b>
+</pre>
+
+<p>The user running GXemul must have access to <tt>/dev/net/tun</tt> and
+permission to attach to the TAP interface (as its configured owner or with
+<tt>CAP_NET_ADMIN</tt>). Attaching gives an administratively up TAP carrier;
+GXemul does not change host interface flags or bridge configuration.
+
 <p>The easiest way to enable tap device networking is to use the <tt>-L</tt>
-command line option, e.g.:
+command line option. On NetBSD, for example:
 
 <p><pre>gxemul -e 3max <b>-L /dev/tap0</b> -d nbsd_pmax.img
 </pre>
