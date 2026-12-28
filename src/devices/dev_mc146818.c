@@ -666,6 +666,7 @@ DEVICE_ACCESS(mc146818)
 	struct mc_data *d = (struct mc_data *) extra;
 	struct tm *tmp;
 	time_t timet;
+	int uip_threshold;
 #ifdef MC146818_DEBUG
 	size_t i;
 #endif
@@ -748,7 +749,10 @@ DEVICE_ACCESS(mc146818)
 
 	/*
 	 *  Linux on at least sgimips and evbmips (Malta) wants the UIP bit
-	 *  in REGA to be updated once a second.
+	 *  in REGA to be updated once a second. It measures the speed of the
+	 *  count register with it. Where count follows the host's clock, as this
+	 *  one does, that must be the right speed, or else the guest's clock is
+	 *  wrong; elsewhere, see the comment about uip_threshold below.
 	 *
 	 *  (UF is not touched here: the tick function sets it once a second.
 	 *  Sprite counts its seconds only on UF, so clearing it on every
@@ -762,7 +766,9 @@ DEVICE_ACCESS(mc146818)
 			d->n_seconds_elapsed ++;
 			d->previous_second = tmp->tm_sec;
 		}
-		if (d->n_seconds_elapsed > d->uip_threshold) {
+		uip_threshold = cpu->cpu_family->arch == ARCH_MIPS &&
+		    mips_count_is_host_time(cpu)? 0 : d->uip_threshold;
+		if (d->n_seconds_elapsed > uip_threshold) {
 			d->n_seconds_elapsed = 0;
 
 			d->reg[MC_REGA * 4] |= MC_REGA_UIP;
@@ -1124,10 +1130,12 @@ void dev_mc146818_init(struct machine *machine, struct memory *mem,
 	}
 
 	/*
-	 *  uip_threshold should ideally be 1, but when Linux polls the UIP bit
-	 *  it looses speed. This hack gives Linux the impression that the cpu
-	 *  is uip_threshold times faster than the slow clock it would
-	 *  otherwise detect.
+	 *  uip_threshold should ideally be 0 (UIP is set once every
+	 *  uip_threshold + 1 seconds), but when Linux polls the UIP bit it
+	 *  looses speed. Where the CPU's count register counts instructions,
+	 *  this hack gives Linux the impression that the cpu is faster than the
+	 *  slow clock it would otherwise detect. It isn't used where count
+	 *  follows the host's clock (see DEVICE_ACCESS above).
 	 */
 	d->uip_threshold = 8;
 
