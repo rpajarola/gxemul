@@ -406,7 +406,7 @@ static void test_dcr(void)
 /*
  *  Special-purpose registers which only some CPUs have: 'r' = can be read and
  *  written, 'n' = neither does anything, 'i' = illegal, 'x' = illegal to write, 'o' =
- *  writing does nothing. (405, table 2-1 and 9.2; 601, pages 10-125 and 10-136; 750,
+ *  writing does nothing, 't' = as 'r', but it counts. (405, table 2-1 and 9.2; 601, pages 10-125 and 10-136; 750,
  *  tables 2-48 and 2-49, and 2.3.2.4.3.) XXX guess: the others only don't have those
  *  which the 601 has.
  */
@@ -419,7 +419,7 @@ static void test_sprs(void)
 		{ 0, "nrii" },			/*  MQ  */
 		{ 1, "rrrr" }, { 8, "rrrr" }, { 9, "rrrr" },
 		{ 18, "nrrr" }, { 19, "nrrr" },	/*  DSISR, DAR  */
-		{ 20, "nrii" }, { 21, "nrii" },	/*  RTCU, RTCL  */
+		{ 20, "nrii" }, { 21, "ntii" },	/*  RTCU, RTCL  */
 		{ 26, "rrrr" }, { 27, "rrrr" },
 		{ 25, "nrrr" },			/*  SDR1  */
 		{ 48, "nnir" },
@@ -469,6 +469,8 @@ static void test_sprs(void)
 		CHECK_EQ(cpu->pc, kind == 'i' || kind == 'x' ? 0x700 : CODE + 4);
 		if (kind == 'r' && value != 0)
 			CHECK_EQ(spr[n], value);
+		if (kind == 't')	/*  RTCL: some bits don't exist  */
+			CHECK(spr[n] > 0x10200 && spr[n] < 0x20000);
 		if (kind == 'n' && value != 0)
 			CHECK_EQ(spr[n], 0);
 		if (kind == 'o')
@@ -484,6 +486,8 @@ static void test_sprs(void)
 			CHECK_EQ(gpr[RT], 0x1234);
 		if (kind == 'r' && value != 0)
 			CHECK_EQ(gpr[RT], value);
+		if (kind == 't')
+			CHECK(gpr[RT] >= 0x10200 && gpr[RT] < 0x20000);
 
 		/*  In user mode, the number tells which exception it is:  */
 		if (n & 0x10) {
@@ -503,11 +507,11 @@ static void test_sprs(void)
 	/*  Second numbers for the same registers:  */
 	if (is_601) {
 		spr[20] = 0x1111;	/*  RTCU, RTCL, DEC  */
-		spr[21] = 0x2222;
+		spr[21] = 0x2280;
 		run_ok("mfspr RTCU", MFSPR(RT, 4), PPC_MSR_PR);
 		CHECK_EQ(gpr[RT], 0x1111);
 		run_ok("mfspr RTCL", MFSPR(RT, 5), PPC_MSR_PR);
-		CHECK_EQ(gpr[RT], 0x2222);
+		CHECK(gpr[RT] >= 0x2280 && gpr[RT] < 0x8000);
 		run_ok("mfspr DEC", MFSPR(RT, 6), PPC_MSR_PR);
 		CHECK(gpr[RT] > 0x7fff0000 && gpr[RT] <= 0x7fffffff);
 	}
@@ -538,6 +542,72 @@ static void test_sprs(void)
 		run_ok("mftbu", MFTB(RT, 269), 0);
 		CHECK_EQ(gpr[RT], 0x5678);
 	}
+}
+
+
+/*
+ *  The real-time clock of the 601 counts seconds and nanoseconds, at the rate of
+ *  DEC. (601, 2.2.5.3 and 2.3.3.5.)
+ */
+static void test_rtc_601(void)
+{
+	uint64_t start;
+	int i, single;
+
+	/*  The bits which don't exist are ignored:  */
+	gpr[RT] = 0xffffffff;
+	put(CODE, MTSPR(SPR_RTCL_W, RT));
+	put(CODE + 4, MFSPR(8, SPR_RTCL_R));
+	put(CODE + 8, MFSPR(9, SPR_RTCL_W));
+	put(CODE + 12, MTSPR(SPR_RTCL_W, 7));
+	put(CODE + 16, MTSPR(SPR_RTCU_W, 7));
+	put(CODE + 20, MFSPR(10, SPR_RTCL_R));
+	put(CODE + 24, B_SELF);
+	gpr[7] = 0;
+	run(CODE, 0);
+	CHECK_EQ(gpr[8], 0x3fffff80);
+	CHECK_EQ(gpr[9], 0x3fffff80);
+	CHECK_EQ(gpr[10], 0);
+	CHECK_EQ(spr[SPR_RTCU_W], 0);
+
+	/*  It counts like DEC, also while instructions are traced:  */
+	for (single = 0; single <= 1; single++) {
+		put(CODE, B_SELF);
+		put(0x2000, B_SELF);
+		start = spr[SPR_RTCL_W];
+		run(CODE, single ? PPC_MSR_SE : 0);
+		CHECK(spr[SPR_DEC] < 0x7fffffff);
+		CHECK_EQ(spr[SPR_RTCL_W] - start, 0x7fffffff - spr[SPR_DEC]);
+	}
+
+	/*  Reading it doesn't change it, and the low bits are zero:  */
+	spr[SPR_RTCL_W] = 1000000000 - 129;
+	run_ok("mfspr RTCL", MFSPR(RT, SPR_RTCL_R), PPC_MSR_PR);
+	CHECK_EQ(gpr[RT], 1000000000 - 256);
+
+	/*  The next second, and RTCU also wraps:  */
+	for (i = 0; i < 2; i++) {
+		put(CODE, B_SELF);
+		spr[SPR_RTCU_W] = i ? 0xffffffff : 5;
+		spr[SPR_RTCL_W] = 1000000000 - 1;
+		run(CODE, 0);
+		CHECK_EQ(spr[SPR_RTCL_W], 0x7fffffff - spr[SPR_DEC] - 1);
+		run_ok("mfspr RTCU", MFSPR(RT, SPR_RTCU_R), PPC_MSR_PR);
+		CHECK_EQ(gpr[RT], i ? 0 : 6);
+	}
+
+	/*  A guest which waits for the clock to change:  mfspr r6,5; mfspr r8,5;
+	    cmplw r6,r8; beq- .-8; b .  */
+	put(CODE, MFSPR(RT, SPR_RTCL_R));
+	put(CODE + 4, MFSPR(8, SPR_RTCL_R));
+	put(CODE + 8, 0x7c064040);
+	put(CODE + 12, 0x4182fff8);
+	put(CODE + 16, B_SELF);
+	run(CODE, 0);
+	for (i = 0; i < 10; i++)
+		cpu->run_instr(cpu);
+	CHECK_EQ(cpu->pc, CODE + 16);
+	CHECK(gpr[8] > gpr[RT]);
 }
 
 
@@ -764,6 +834,8 @@ int main(void)
 		test_altivec();
 		test_dcr();
 		test_sprs();
+		if (is_601)
+			test_rtc_601();
 		test_sc();
 		test_slb();
 		test_disassembler();

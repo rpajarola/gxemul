@@ -2202,6 +2202,13 @@ X(mfspr_pmc1) {
 	 */
 	reg(ic->arg[0]) = cpu->machine->emulated_hz / 10;
 }
+X(mfspr_rtcl) {
+	/*  601: The low 7 bits aren't implemented. (Its manual, 2.2.5.3.1.) SPR 5
+	    can be read in user mode, and SPR 21 can't.  */
+	if (ic->arg[2])
+		CHECK_PRIVILEGE;
+	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_RTCL_W] & PPC601_RTCL_BITS;
+}
 X(mftb) {
 	/*  NOTE/TODO: This increments the time base (slowly) if it
 	    is being polled.  */
@@ -2236,6 +2243,11 @@ X(mtspr_sprg2) {
 	} else {
 		reg(ic->arg[1]) = reg(ic->arg[0]);
 	}
+}
+X(mtspr_rtcl) {
+	/*  601: The other bits are ignored. (Its manual, 2.2.5.3.1.)  */
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_RTCL_W] = reg(ic->arg[0]) & PPC601_RTCL_BITS;
 }
 X(mtspr_translation) {
 	/*  A register which is used by the address translation:  */
@@ -4913,6 +4925,11 @@ mfspr:
 			ic->f = spr & PPC_SPR_SUPERVISOR?
 			    instr(mfspr_supervisor) : instr(mfspr);
 			switch (spr) {
+			case SPR_RTCL_R:
+			case SPR_RTCL_W:
+				ic->arg[2] = spr & PPC_SPR_SUPERVISOR;
+				ic->f = instr(mfspr_rtcl);
+				break;
 			// Reuse SPR_TB* for TBR_TB*:
 			case TBR_TBL: ic->f = instr(mftb); break;
 			case TBR_TBU: ic->f = instr(mftbu); break;
@@ -4955,6 +4972,9 @@ mfspr:
 				/*  Only the supervisor may write these. (MPC750
 				    manual, table 2-48.)  */
 				ic->f = instr(mtspr_supervisor);
+				break;
+			case SPR_RTCL_W:
+				ic->f = instr(mtspr_rtcl);
 				break;
 			case SPR_SDR1:
 				ic->f = instr(mtspr_translation);

@@ -2335,6 +2335,10 @@ static void debug_spr_usage(uint64_t pc, int spr)
 	case SPR_ICMP:
 	case SPR_DBSR:
 	case SPR_PIR:
+	case SPR_RTCU_R:
+	case SPR_RTCL_R:
+	case SPR_RTCU_W:
+	case SPR_RTCL_W:
 		break;
 	default:if (spr >= SPR_IBAT0U && spr <= SPR_DBAT3L) {
 			break;
@@ -2393,6 +2397,34 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 
 
 /*
+ *  ppc_timers():
+ *
+ *  Called when n instructions have been executed, after DEC and the time base have
+ *  been changed, for the timers which only some CPUs have.
+ *
+ *  601: RTCU counts seconds, and RTCL nanoseconds. DEC runs at the same rate as RTCL.
+ *  (PowerPC 601 User's Manual, 2.2.5.3 and 2.3.3.5.) So one instruction, which is one
+ *  unit of DEC in the emulator, is one nanosecond. RTCL is kept with its low bits,
+ *  which the guest can't see.
+ *
+ *  XXX guess: if RTCL has been set to a billion or more, then the next second also
+ *  starts at once.
+ */
+static void ppc_timers(struct cpu *cpu, int n)
+{
+	uint64_t *spr = cpu->cd.ppc.spr;
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
+		spr[SPR_RTCL_W] += n;
+		if (spr[SPR_RTCL_W] >= 1000000000) {
+			spr[SPR_RTCL_W] -= 1000000000;
+			spr[SPR_RTCU_W] = (uint32_t) (spr[SPR_RTCU_W] + 1);
+		}
+	}
+}
+
+
+/*
  *  run_or_trace():
  *
  *  This is cpu->run_instr. While a trace bit is set in the MSR, the instructions
@@ -2406,8 +2438,11 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 	uint32_t iword, old;
 	int n = 0;
 
-	if (trace_bits == 0)
-		return run(cpu);
+	if (trace_bits == 0) {
+		n = run(cpu);
+		ppc_timers(cpu, n);
+		return n;
+	}
 
 	if (single_step || cpu->machine->instruction_trace ||
 	    cpu->machine->register_dump) {
@@ -2418,13 +2453,17 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 		n = run(cpu);
 		if (!cpu->cd.ppc.exception_taken && cpu->running)
 			ppc_trace_exception(cpu, iword, trace_bits);
+		ppc_timers(cpu, n);
 		return n;
 	}
 
 	/*  Interrupts have priority. "run" starts with them.  */
 	if (cpu->cd.ppc.msr & PPC_MSR_EE && (cpu->cd.ppc.dec_intr_pending ||
-	    cpu->cd.ppc.irq_asserted))
-		return run(cpu);
+	    cpu->cd.ppc.irq_asserted)) {
+		n = run(cpu);
+		ppc_timers(cpu, n);
+		return n;
+	}
 
 	/*  SE causes an exception after the first instruction, but with BE, there
 	    may be many until the next branch. Stop early for a device event, like
@@ -2453,6 +2492,7 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 	cpu->cd.ppc.spr[SPR_TBL] = (uint32_t) (old + n);
 	if (cpu->cd.ppc.spr[SPR_TBL] < old)
 		cpu->cd.ppc.spr[SPR_TBU] ++;
+	ppc_timers(cpu, n);
 	cpu->ninstrs += n;
 	cpu->n_translated_instrs = 0;
 	return n;

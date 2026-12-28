@@ -336,6 +336,9 @@ struct ppc_cpu {
 #define	BAT601_Ks		0x00000008	/*  Key: supervisor  */
 #define	BAT601_Ku		0x00000004	/*  Key: user  */
 
+/*  The bits of RTCL which the 601 has:  */
+#define	PPC601_RTCL_BITS	0x3fffff80
+
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
 #define	PPC_XER_OV	(1 << 30)	/*  Overflow  */
