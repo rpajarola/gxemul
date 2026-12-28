@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.41–X.45 can run at any time
-(X.42 and X.44 not at the same time: both change `memory_rw.c`).
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.42 and X.46–X.49 can run at any
+time (X.47 and X.49 not at the same time: both change the MIPS and PowerPC CPUs).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -1088,6 +1088,7 @@ mode, which isn't implemented. What it found is in X.45.*
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ### X.41 — PowerPC: BATs and RTC of the 601, timers of the 405
+*Done (PR #78). `debug_spr_usage()` was right. What it found is in X.47 and X.49.*
 - **Scope:** found while doing X.35; most of it only read in the code, so confirm each one
   in the manuals and with a test first. In this order:
   1. 601: its BATs are unified (SPRs 528 to 535) and have another format. They aren't
@@ -1132,6 +1133,8 @@ mode, which isn't implemented. What it found is in X.45.*
   `-C 88100` and `-C 88110`; `test/boot.sh --all` passes.
 
 ### X.43 — ISA and PCI: what the 8259 job found
+*Done (PR #81). The bridges ignore LTIM, so only the ELCR registers were missing. The MIPS
+count register now also runs while the CPU is idle. What it found is in X.47 and X.48.*
 - **Scope:** 1 and 6 were seen with guests, the others only read in the code, so confirm
   each one first. In this order:
   1. `src/devices/bus_pci.c` (near line 183): NetBSD/prep stops with "NetBSD PCI detection
@@ -1154,6 +1157,8 @@ mode, which isn't implemented. What it found is in X.45.*
   passes, with `jensen-nt-3.1` three times.
 
 ### X.44 — ARM: Thumb faults, unaligned loads, and external aborts
+*Done (PR #79), except for the external aborts (5): some devices reject accesses that real
+hardware accepts. This and what it found is in X.46.*
 - **Scope:** found while doing X.39; mostly only read in the code, so confirm each one in
   the manuals and with a test first. In this order:
   1. Thumb: memory faults stop the emulator (`src/cpus/cpu_arm.c`, near lines 1093, 1420,
@@ -1182,6 +1187,7 @@ mode, which isn't implemented. What it found is in X.45.*
   OpenBSD and NetBSD install kernels for CATS still reach their installers.
 
 ### X.45 — MIPS: what X.40 left
+*Done (PR #80). What it found is in X.48 and X.49.*
 - **Scope:** only read in the code, so confirm each one in the manuals and with a test
   first. All in `src/cpus/cpu_mips_instr.c`; in this order:
   1. Undefined BSHFL, DBSHFL and SPECIAL3 functions, and unknown `rdhwr` registers, stop the
@@ -1206,6 +1212,99 @@ mode, which isn't implemented. What it found is in X.45.*
 - **Done when:** a unit test covers each fix, and fails before it; `make check` passes
   with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.46 — ARM: Thumb flags, and other things X.44 left
+- **Scope:** the first one and the VGA one were seen when run, the others only read in the
+  code, so confirm each one in the manuals and with a test first. In this order:
+  1. Thumb `cmp`, `adds` and `subs` (`src/cpus/cpu_arm.c`, near lines 1241, 1264, 1298 and
+     1377) compare a 64-bit result with 0, so Z isn't set when the operands are equal.
+  2. Thumb `asr` sets the flags from the wrong register (near line 1221), and `mov pc,rX`
+     overwrites the new pc with the old address (near line 1433).
+  3. The first half of a Thumb `bl` is kept in `tmp_branch`, not in LR (near lines 1679 to
+     1717). If the second half faults, and other Thumb code runs in between, the branch
+     goes wrong.
+  4. `ldm`, `stm`, `push` and `pop` never cause alignment faults. The fast variants come from
+     `src/cpus/generate_arm_multi.c`.
+  5. The combined cache clean loops (`cpu_arm_instr.c`, near lines 2014 and 2035) don't leave
+     the registers and flags as the real loops do.
+  6. `src/devices/dev_vga.c` (near line 595) rejects accesses to the last word of its window:
+     `>=` should probably be `>`.
+- **Not in this job:** external aborts for failed device accesses.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`,
+  `src/cpus/generate_arm_multi.c`, `src/include/cpu_arm.h`, `src/devices/dev_vga.c`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `test/boot.sh --all` passes; the OpenBSD and
+  NetBSD install kernels for CATS still reach their installers.
+
+### X.47 — Clocks: MIPS count and compare, PowerPC time base and decrementer
+- **Scope:** in this order:
+  1. MIPS: with a known CPU speed (`emulated_hz`), count follows the host's clock while the
+     CPU is idle, but counts instructions while it is busy (`src/cpus/cpu_dyntrans.c`). So
+     Linux on Malta measures a wrong CPU frequency, and its clock is about 10 times too
+     slow; CPU-bound programs in NetBSD measure wrong times.
+  2. MIPS: the period of the compare timer is the new COMPARE minus the old one, not minus
+     COUNT, which is wrong for one-shot use; setting COMPARE back doesn't update the timer
+     at all (`src/cpus/cpu_mips_coproc.c`, `case COP0_COMPARE`).
+  3. MIPS: `mips_timer_tick()` changes COUNT in a signal handler, without protection against
+     the main loop.
+  4. NetBSD on Malta: its clock is 2 times too fast when idle. The cause isn't known.
+  5. PowerPC: TBL isn't truncated to 32 bits (near line 520 in `cpu_dyntrans.c`), so TBU
+     misses the carry, also in `mftb` (`cpu_ppc_instr.c`, near line 2215).
+  6. PowerPC: writing DEC so that its top bit changes from 0 to 1 should request a
+     decrementer interrupt. The 601's DEC doesn't have the low 7 bits.
+- **Not in this job:** machines with `realtime_hz`, and Phase 1 (virtual time). Keep to
+  what these need.
+- **May touch:** `src/cpus/cpu_dyntrans.c`, `src/cpus/cpu_mips*.c`,
+  `src/include/cpu_mips.h`, `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`,
+  `src/machines/machine_evbmips.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it, whatever the host's
+  load; in Linux and NetBSD on Malta and NetBSD on Cobalt, 20 seconds in the guest are 20
+  seconds on the host, idle and busy; `make check` passes with the normal and the sanitizer
+  build; `opcode-gym` still passes on `testmips` and `testppc`; `test/boot.sh --all` passes.
+
+### X.48 — PCI and machines: what X.43 and X.45 left
+- **Scope:** 5 to 7 were seen with guests, the others only read in the code, so confirm each
+  one first. In this order:
+  1. `src/devices/bus_pci.c`: wrong size masks for base addresses (near lines 396 and 407),
+     and those which don't exist look like small I/O ones.
+  2. `bus_pci.c`: writing ones to read-only status bits clears them in the handlers of single
+     devices; `vt82c586_ide_cfg_reg_write()` doesn't store the command register; leftover
+     `printf`s in `symphony_82c105_cfg_reg_write()`.
+  3. `bus_pci.c`: devices at fixed addresses still respond when they are switched off or
+     moved.
+  4. `src/devices/dev_algor.c` (near lines 98 to 143) changes the 8259s' registers without
+     updating the interrupt line, so a masked request is lost.
+  5. PReP: the residual data has no PCI interrupt routing, so the Ethernet card can't be used
+     in NetBSD 5.1 and 9.3. NetBSD 2.1 prints "mc146818_gettime: timeout".
+  6. NetBSD/arc 5.0 on `pica` stops at the floppy probe. When a guest jumps through a null
+     pointer, the "no exception handler installed" stop of `src/promemul/arcbios.c` (near
+     line 1946) doesn't trigger.
+  7. NetBSD 9.3 GENERIC: on PReP, it panics in `uvm_page_physload`; on NetWinder, it stops at
+     the start; on Malta, `date` shows the year 2126.
+- **May touch:** `src/devices/` (not `dev_vga.c`), `src/machines/`, `src/promemul/`,
+  `src/include/` (not `cpu_*.h`), `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix where that is possible, and fails before it;
+  `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.49 — MIPS and PowerPC: small things X.41 and X.45 left (after X.47)
+- **Scope:** only read in the code or the manuals, so confirm each one first:
+  - MIPS (`src/cpus/cpu_mips_instr.c`): HWREna isn't implemented, and `rdhwr` lacks SYNCI_Step
+    and CCRes; on the R4400 with CU2 set, COP2 instructions should do nothing (VR10000
+    manual, p. 327); `wait` does nothing on the SB-1, according to its errata; other `cache`
+    operations of the SB-1 can cause Address Errors; undefined formats of `pmfhl` and `pmthl`
+    stop the emulator.
+  - PowerPC: PTE_G counts as "guarded" on the 601, which doesn't have it
+    (`src/cpus/memory_ppc.c`, near line 330); instructions are always fetched as big-endian
+    (`cpu_ppc_instr.c`, near line 4313); code can run from a mapped 1 KB page of the 405 into
+    one that isn't mapped (`memory_ppc.c`, near line 422); MSR[WE] and the reset bits in
+    DBCR0 do nothing on the 405.
+- **Not in this job:** the R5900's VU0 (its coprocessor 2).
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `src/cpus/cpu_ppc*.c`,
+  `src/cpus/memory_ppc.c`, `src/include/cpu_ppc.h`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips` and
+  `testppc`; `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
