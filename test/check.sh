@@ -848,6 +848,18 @@ else
 	fail "long socket path (--mcp)" $OUT/log
 fi
 
+#  The list of tools, one per line. (It needs no connection.)
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
+    $TIMEOUT $GXEMUL --mcp unix:$OUT/nosock 2> /dev/null |
+    sed 's/{"name":/\
+&/g' > $OUT/log
+if grep '^{"name":"run_until"' $OUT/log |
+    grep -F 'if written in the result is less' > /dev/null; then
+	pass "run_until's help says how much was typed (--mcp)"
+else
+	fail "run_until's help says how much was typed (--mcp)" $OUT/log
+fi
+
 
 #
 #  Source lint:
