@@ -216,6 +216,14 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 		}
 		cpu->cd.arm.flags = cpu->cd.arm.cpsr >> 28;
 		arm_load_register_bank(cpu);
+
+		/*  Return to Thumb state? The lowest bit of the address is 0
+		    then, but pc has it set in Thumb state.  */
+		if (cpu->cd.arm.cpsr & ARM_FLAG_T) {
+			cpu->pc |= 1;
+			cpu->cd.arm.next_ic = &abortdyntrans_call;
+			return;
+		}
 #else
 		if ((old_pc & ~mask_within_page) ==
 		    ((uint32_t)cpu->pc & ~mask_within_page)) {

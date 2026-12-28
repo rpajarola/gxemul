@@ -1388,8 +1388,10 @@ X(cmps_regshort);
 
 /*
  *  Shared between regular ARM and the THUMB encoded 'pop'.
+ *
+ *  Returns 1 on success, 0 if a load failed; no register is changed then.
  */
-void arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint32_t iw)
+int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint32_t iw)
 {
 	uint32_t addr = *np;
 	unsigned char data[4];
@@ -1443,7 +1445,7 @@ void arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 			if (!cpu->memory_rw(cpu, cpu->mem, addr, data,
 			    sizeof(data), MEM_READ, CACHE_DATA)) {
 				/*  load failed  */
-				return;
+				return 0;
 			}
 			if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
 				value = data[0] +
@@ -1522,7 +1524,7 @@ void arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 		default:fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "bdt_load: unimplemented mode %i",
 			    cpu->cd.arm.cpsr & ARM_FLAG_MODE);
 			cpu->cd.arm.next_ic = &nothing_call;
-			return;
+			return 0;
 		}
 
 		switch_register_banks = (cpu->cd.arm.cpsr & ARM_FLAG_MODE) !=
@@ -1541,6 +1543,9 @@ void arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 	/*  NOTE: Special case: Loading the PC  */
 	if (iw & 0x8000) {
 		cpu->pc = cpu->cd.arm.r[ARM_PC] & 0xfffffffc;
+		/*  Return to Thumb state? (The lowest bit of pc is set then.)  */
+		if (return_flag && cpu->cd.arm.cpsr & ARM_FLAG_T)
+			cpu->pc = cpu->cd.arm.r[ARM_PC] | 1;
 		if (cpu->machine->show_trace_tree)
 			cpu_functioncall_trace_return(cpu);
 		/*  TODO: There is no need to update the
@@ -1550,13 +1555,17 @@ void arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 		    translation pointers:  */
 		quick_pc_to_pointers_arm(cpu);
 	}
+
+	return 1;
 }
 
 
 /*
  *  Shared between regular ARM and the THUMB encoded 'push'.
+ *
+ *  Returns 1 on success, 0 if a store failed; no register is changed then.
  */
-void arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint16_t regs)
+int arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint16_t regs)
 {
 	int i;
 	uint32_t value, addr = *np;
@@ -1631,7 +1640,7 @@ void arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, in
 			if (!cpu->memory_rw(cpu, cpu->mem, addr, data,
 			    sizeof(data), MEM_WRITE, CACHE_DATA)) {
 				/*  store failed  */
-				return;
+				return 0;
 			}
 		}
 
@@ -1645,6 +1654,8 @@ void arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, in
 
 	if (w_bit)
 		*np = addr;
+
+	return 1;
 }
 
 
