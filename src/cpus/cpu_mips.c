@@ -1946,10 +1946,10 @@ int mips_has_lwc3(const struct mips_cpu_type_def *type)
  *
  *  Returns 1 for the CPUs before MIPS32 that have mad, madu, and mul in SPECIAL2:
  *  the R4650 (IDT79R4640/R4650 Hardware User's Manual, p. A-89, A-90, A-99, and
- *  A-154), RM5200, and RM7000 (RM7000A data sheet, PMC-2002227, p. 17 to 19;
- *  the RM5200 family's data sheets say the same).
+ *  A-154), RM7000 (RM7000A data sheet, PMC-2002227, p. 17 to 19), and RM5200.
  *
- *  XXX guess: the data sheets have no opcodes; they are the R4650's.
+ *  XXX guess: the data sheet has no opcodes; they are the R4650's.  Also, the
+ *  RM5200 is the same as the RM7000 here.
  */
 static int mips_has_mad(const struct mips_cpu_type_def *type)
 {
@@ -2185,10 +2185,11 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
  *  SPECIAL3, REGIMM, COP0 (without bit 25), COP1, or COP1X class, a branch
  *  likely, ll, sc, lld, scd, ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3 of
- *  MIPS32/64 and the R5900: whether it has the class.)  If not, it causes an exception, as on a real
- *  CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved(), and for
- *  COP0, cop0_reserved in cpu_mips_instr.c).  If it does, but it
- *  isn't implemented, the emulation stops, which shows it to the user.
+ *  MIPS32/64 and the R5900: whether it has the class.)  If not, it causes an
+ *  exception, as on a real CPU (Reserved Instruction, or for COP1, see
+ *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
+ *  If it does, but it isn't implemented, the emulation stops, which shows it to
+ *  the user.
  *
  *  64-bit instructions aren't checked here; see x64 in to_be_translated.
  *
@@ -2199,9 +2200,9 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3,
  *	A.4, A.11, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
  *	MIPS R4000 Microprocessor User's Manual, 2nd ed., p. A-181, A-182.
- *	VR4100 Series Architecture User's Manual, p. 33, 383, and 384; VR4100 User's
- *	Manual, 3rd ed., p. 433 and 442; VR4102 User's Manual, 2nd ed., p. 115
- *	and 674.
+ *	VR4100 Series Architecture User's Manual, p. 33, 383, and 384; VR4100
+ *	User's Manual, 3rd ed., p. 433 and 442; VR4102 User's Manual, 2nd ed.,
+ *	p. 115 and 674.
  *	VR5432 User's Manual, vol. 2: p. 565, and table 16-7, p. 332 (MIPS IV
  *	instructions which are not in the figure on p. 565).
  *	TX39 Family Core Architecture User's Manual, p. 196, 197.
