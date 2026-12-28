@@ -1,6 +1,6 @@
 /*
  *  Unit test of M88K loads and stores (src/cpus/cpu_m88k_instr.c): ld.d and st.d
- *  with odd-numbered register pairs, one of which is r31:r0, and xmem.
+ *  with odd-numbered register pairs, one of which is r31:r0, xmem, and .usr.
  *
  *  The pages are those of the MC88100 RISC Microprocessor User's Manual (2nd
  *  edition, 1990) and of the MC88110 Second Generation RISC Microprocessor User's
@@ -23,11 +23,16 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/m8820x.h"
+#include "thirdparty/m8820x_pte.h"
+
 #include "unit.h"
 
 #define	VBR		0x10000
 #define	CODE		0x20000
 #define	DATA		0x40000
+#define	USER_DATA	0x50000
+#define	PAGE_TABLES	0x60000
 
 #define	BR_SELF		0xc0000000
 #define	IMM(op,d,s1,imm)	(((uint32_t)(op)<<26) | ((uint32_t)(d)<<21) | \
@@ -45,6 +50,7 @@
 
 #define	MISALIGNED	M88K_EXCEPTION_MISALIGNED_ACCESS
 #define	UNIMPLEMENTED	M88K_EXCEPTION_UNIMPLEMENTED_OPCODE
+#define	PRIVILEGE	M88K_EXCEPTION_PRIVILEGE_VIOLATION
 
 /*  Registers: the address, and an index of 8 or (scaled) 1:  */
 #define	RA		2
@@ -205,6 +211,70 @@ static void test_xmem(uint32_t psr)
 	run("xmem reg", REG(6, RA, XMEM, R8), psr, 0, w, OLD(7), OLD(6), WORD(3));
 	run("xmem.bu reg", REG(6, RA, XMEM_BU, R8), psr, 0, byte, OLD(7), w_bu,
 	    WORD(3));
+
+	/*  .usr is privileged (bit 8: MC88100 manual, page 3-93, and MC88110
+	    manual, page 10-91):  */
+	vector = psr & M88K_PSR_MODE ? 0 : PRIVILEGE;
+	run("xmem.usr", REG(6, RA, XMEM | USR, R8), psr, vector, w, OLD(7),
+	    OLD(6), WORD(3));
+	run("xmem.bu.usr", REG(6, RA, XMEM_BU | USR, R8), psr, vector, byte,
+	    OLD(7), w_bu, WORD(3));
+}
+
+
+/*
+ *  xmem.usr in supervisor mode, with the CMMUs of the MC88100: it accesses the
+ *  user address space, both for the load and the store. (Page 3-93.)
+ */
+static void test_xmem_usr(void)
+{
+	static struct m8820x_cmmu cmmu[2];	/*  instruction, data  */
+	uint32_t *r = cpu->cd.m88k.r;
+	int user, usr, scaled, i;
+
+	/*  In the user address space, DATA is at USER_DATA:  */
+	for (user = 0; user <= 1; user++) {
+		uint32_t segment_table = PAGE_TABLES + 0x2000 * user;
+		uint32_t page_table = segment_table + 0x1000;
+
+		put(segment_table, page_table | SG_V);
+		for (i = 0; i < 0x100; i++)
+			put(page_table + i * 4, (uint32_t) i << 12 | PG_V);
+		if (user)
+			put(page_table + (DATA >> 12) * 4, USER_DATA | PG_V);
+		for (i = 0; i < 2; i++)
+			cmmu[i].reg[user ? CMMU_UAPR : CMMU_SAPR] =
+			    segment_table | APR_V;
+	}
+	cpu->cd.m88k.cmmu[0] = &cmmu[0];
+	cpu->cd.m88k.cmmu[1] = &cmmu[1];
+
+	for (usr = 0; usr <= 1; usr++)
+		for (scaled = 0; scaled <= 1; scaled++) {
+			put(DATA + 8, WORD(2));
+			put(USER_DATA + 8, WORD(3));
+			put(CODE, REG(6, RA, XMEM | (usr ? USR : 0) |
+			    (scaled ? SCALED : 0), R8));
+			put(CODE + 4, BR_SELF);
+			cpu->cd.m88k.cr[M88K_CR_PSR] = SUPER;
+			r[RA] = DATA;
+			r[R8] = scaled ? 2 : 8;
+			r[6] = OLD(6);
+			cpu->invalidate_translation_caches(cpu, 0,
+			    INVALIDATE_ALL);
+			cpu->invalidate_code_translation(cpu, 0,
+			    INVALIDATE_ALL);
+			cpu->pc = CODE;
+			cpu->delay_slot = 0;
+			cpu->run_instr(cpu);
+			CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+			CHECK_EQ(r[6], WORD(usr ? 3 : 2));
+			CHECK_EQ(get(DATA + 8), usr ? WORD(2) : OLD(6));
+			CHECK_EQ(get(USER_DATA + 8), usr ? OLD(6) : WORD(3));
+		}
+
+	cpu->cd.m88k.cmmu[0] = cpu->cd.m88k.cmmu[1] = NULL;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 }
 
 
@@ -240,6 +310,8 @@ static void test_cpu(const char *cpu_name)
 	}
 	test_xmem(SUPER);
 	test_xmem(USER);
+	if (cpu->cd.m88k.cpu_type.type == 88100)
+		test_xmem_usr();
 }
 
 

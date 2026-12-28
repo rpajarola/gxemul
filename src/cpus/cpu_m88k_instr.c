@@ -1906,7 +1906,7 @@ X(xmem_slow)
 	int regofs = (iword & 0xf0000000) != 0;
 	int scaled = iword & 0x200;
 	int size   = iword & 0x400;
-	int user   = iword & 0x80;
+	int user   = iword & 0x100;
 	uint32_t pc_before_memory_access;
 	void (*xmem_load)(struct cpu*, struct m88k_instr_call*);
 	void (*xmem_store)(struct cpu*, struct m88k_instr_call*);
