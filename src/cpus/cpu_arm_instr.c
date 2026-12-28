@@ -1285,7 +1285,9 @@ X(swp)
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_READ,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: load failed\n");
+		/*  load failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
 	data2 = reg(ic->arg[1]);
@@ -1302,7 +1304,9 @@ X(swp)
 	}
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: store failed\n");
+		/*  store failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
 	reg(ic->arg[0]) = data;
@@ -1321,14 +1325,18 @@ X(swpb)
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_READ,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: load failed\n");
+		/*  load failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
 	data = d[0];
 	d[0] = reg(ic->arg[1]);
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: store failed\n");
+		/*  store failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
 	reg(ic->arg[0]) = data;
@@ -3038,6 +3046,10 @@ X(to_be_translated)
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS! 0x%08x", addr);  */
 		if (!cpu->memory_rw(cpu, cpu->mem, addr, &ib[0],
 		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+			/*  If there was a prefetch abort, continue in its
+			    handler:  */
+			if (cpu->pc != addr)
+				return;
 			fatal_error(SUBSYS_CPU, "cpu", "to_be_translated(): "
 			    "read failed: TODO\n");
 			return;
