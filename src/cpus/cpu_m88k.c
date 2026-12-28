@@ -673,87 +673,22 @@ static void m88110_mmu_stcr(struct cpu *cpu, uint32_t value, int cr)
  *
  *  Read from a control register. Store the resulting value in a register
  *  (pointed to by r32ptr).
+ *
+ *  cr14 and cr15 of the MC88110 are for "internal use only": reading them returns
+ *  undefined data. (MC88110 User's Manual, 2.2.4.1.) See m88k_cr_exception() for
+ *  those that it doesn't have.
+ *
+ *  XXX guess: on the MC88100, cr21 to cr63 are read as zero, like the unimplemented
+ *  fcr9 to fcr61. (User's Manual, 2nd ed., page 3-56.) The manual only says that there
+ *  are 21 registers (page 2-11), and that the only exception of ldcr, stcr, and xcr is
+ *  a privilege violation (pages 3-69, 3-84, and 3-91).
  */
 void m88k_ldcr(struct cpu *cpu, uint32_t *r32ptr, int cr)
 {
-	uint32_t retval = cpu->cd.m88k.cr[cr];
-
-	if (m88110_is_mmu_register(cpu, cr)) {
+	if (m88110_is_mmu_register(cpu, cr))
 		*r32ptr = m88110_mmu_ldcr(cpu, cr);
-		return;
-	}
-
-	/*  This is DMA2 of the MC88100, but a storage register of the
-	    MC88110. cr14 and cr15 are for "internal use only": reading them
-	    returns undefined data. (MC88110 User's Manual, 2.2.4.1.)  */
-	if (cpu->cd.m88k.cpu_type.type == 88110 &&
-	    cr >= M88K_CR_DMT2 && cr <= M88K_CR_SRX) {
-		*r32ptr = retval;
-		return;
-	}
-
-	switch (cr) {
-
-	case M88K_CR_PID:
-	case M88K_CR_PSR:
-	case M88K_CR_EPSR:
-	case M88K_CR_SSBR:
-	case M88K_CR_SXIP:
-	case M88K_CR_SNIP:
-	case M88K_CR_SFIP:
-	case M88K_CR_VBR:
-	case M88K_CR_DMD0:
-	case M88K_CR_DMD1:
-	case M88K_CR_DMD2:
-	case M88K_CR_SR0:
-	case M88K_CR_SR1:
-	case M88K_CR_SR2:
-	case M88K_CR_SR3:
-		break;
-
-	case M88K_CR_DMT0:
-	case M88K_CR_DMT1:
-	case M88K_CR_DMT2:
-		/*
-		 *  Catch a possible internal error in the emulator: the Byte
-		 *  Order bit should be the same as the CPU's.
-		 *
-		 *  (A load's Destination Register can be r0: a load into r0
-		 *  is valid, e.g. to probe an address, and a fault on it is
-		 *  recorded with DREG zero, which the kernel then ignores.)
-		 */
-		if (!!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_BO)
-		    != !!(retval & DMT_BO) && retval & DMT_VALID) {
-			fatal_error_cpu(cpu, SUBSYS_CPU, "m88k",
-			    "ldcr: DMT byte order not same as CPUs?");
-			return;
-		}
-
-		break;
-
-	case M88K_CR_DMA0:
-	case M88K_CR_DMA1:
-	case M88K_CR_DMA2:
-		/*
-		 *  Catch some possible internal errors in the emulator:
-		 *  The lowest 2 bits of the transaction address registers
-		 *  should always be zero.
-		 */
-		if (retval & 3) {
-			fatal_error_cpu(cpu, SUBSYS_CPU, "m88k",
-			    "ldcr: DMAx not word-aligned? Internal error.");
-			return;
-		}
-
-		break;
-
-	default:fatal_error_cpu(cpu, SUBSYS_CPU, "m88k",
-		    "ldcr: UNIMPLEMENTED cr = 0x%02x (%s)",
-		    cr, m88k_cr_name(cpu, cr));
-		return;
-	}
-
-	*r32ptr = retval;
+	else
+		*r32ptr = cr > M88K_CR_SR3 ? 0 : cpu->cd.m88k.cr[cr];
 }
 
 
@@ -828,13 +763,6 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		cpu->cd.m88k.cr[cr] = value;
 		break;
 
-	case M88K_CR_DMD2:	/*  MC88110: internal use only, no exception  */
-	case M88K_CR_SRX:	/*  MC88110: storage register (or DMA2)  */
-		if (cpu->cd.m88k.cpu_type.type != 88110)
-			goto unimplemented;
-		cpu->cd.m88k.cr[cr] = value;
-		break;
-
 	case M88K_CR_SSBR:	/*  Shadow ScoreBoard Register  */
 		if (value & 1)
 			debugmsg_cpu(cpu, SUBSYS_CPU, "m88k", VERBOSITY_WARNING,
@@ -853,9 +781,35 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		cpu->cd.m88k.cr[cr] = value;
 		break;
 
+	/*
+	 *  Data unit registers of the MC88100. The reserved bits are read as
+	 *  zero. (User's Manual, 2nd ed., pages 2-11, 6-22, and 6-25.)
+	 *
+	 *  XXX guess: they are writable, as the manual doesn't say that they are
+	 *  read-only, but it does for PID and SXIP.
+	 *
+	 *  On the MC88110, cr14 and cr15 are for internal use only (writing them
+	 *  causes no exception), and cr16 is a storage register.
+	 */
 	case M88K_CR_DMT0:
 	case M88K_CR_DMT1:
 	case M88K_CR_DMT2:
+		if (cpu->cd.m88k.cpu_type.type == 88100)
+			value &= 0xffff;
+		cpu->cd.m88k.cr[cr] = value;
+		break;
+
+	case M88K_CR_DMA0:
+	case M88K_CR_DMA1:
+	case M88K_CR_DMA2:
+		if (cpu->cd.m88k.cpu_type.type == 88100)
+			value &= ~3;
+		cpu->cd.m88k.cr[cr] = value;
+		break;
+
+	case M88K_CR_DMD0:
+	case M88K_CR_DMD1:
+	case M88K_CR_DMD2:
 		cpu->cd.m88k.cr[cr] = value;
 		break;
 
@@ -867,11 +821,11 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		break;
 
 	default:
-unimplemented:
-		fatal_error_cpu(cpu, SUBSYS_CPU, "m88k",
-		    "stcr: UNIMPLEMENTED cr = 0x%02x (%s)",
-		    cr, m88k_cr_name(cpu, cr));
-		return;
+		/*  PID is read-only. (MC88100 manual, page 2-11, and MC88110
+		    manual, page 2-8.) The MC88100 doesn't have cr21 to cr63.
+		    XXX guess: writing any of these does nothing, like writing
+		    fcr1 to fcr61 (page 3-59).  */
+		break;
 	}
 }
 

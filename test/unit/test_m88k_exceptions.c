@@ -975,6 +975,64 @@ static void test_shadow_registers(void)
 }
 
 
+/*
+ *  Writing to any other control register doesn't cause an exception, and doesn't stop
+ *  the emulator. PID is read-only (page 2-11). Reserved bits are read as zero (pages
+ *  2-11, 6-22, and 6-25). The registers after cr20 don't exist.
+ */
+static void test_control_registers(void)
+{
+	static const uint32_t values[] = { 0xffffffff, 0x12345678, 0 };
+	uint32_t *r = cpu->cd.m88k.r;
+	uint32_t pid = cpu->cd.m88k.cr[M88K_CR_PID];
+	size_t i;
+	int cr;
+
+	CHECK(pid != 0);
+
+	for (cr = 0; cr < N_M88K_CONTROL_REGS; cr++) {
+		int failed = unit_n_failed;
+		uint32_t mask = 0xffffffff;
+
+		if (cr >= M88K_CR_PSR && cr <= M88K_CR_VBR)
+			continue;
+
+		if (cr == M88K_CR_PID || cr > M88K_CR_SR3)
+			mask = 0;
+		else if (cr == M88K_CR_DMT0 || cr == M88K_CR_DMT1 ||
+		    cr == M88K_CR_DMT2)
+			mask = 0xffff;
+		else if (cr == M88K_CR_DMA0 || cr == M88K_CR_DMA1 ||
+		    cr == M88K_CR_DMA2)
+			mask = 0xfffffffc;
+
+		for (i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+			uint32_t expected = cr == M88K_CR_PID ? pid :
+			    values[i] & mask;
+
+			put(CODE, CR(0, RMAX, 0x8000, cr));		/*  stcr  */
+			put(CODE + 4, CR(RD, 0, 0x4000, cr));		/*  ldcr  */
+			put(CODE + 8, CR(RD + 1, RMIN, 0xc000, cr));	/*  xcr  */
+			put(CODE + 12, CR(RJ, 0, 0x4000, cr));
+			put(CODE + 16, BR_SELF);
+			set_registers(SUPER, 0);
+			r[RMAX] = values[i];
+			r[RMIN] = ~values[i];
+			run(CODE);
+			CHECK_EQ((uint32_t) cpu->pc, CODE + 16);
+			CHECK_EQ(r[RD], expected);
+			CHECK_EQ(r[RD + 1], expected);
+			CHECK_EQ(r[RJ], cr == M88K_CR_PID ? pid :
+			    ~values[i] & mask);
+			cpu->running = true;	/*  (or else the others fail, too)  */
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ cr%i\n", cr);
+	}
+}
+
+
 /*  A trap doesn't modify the shadow registers if they are frozen (6.5.5).  */
 static void test_frozen_trap(void)
 {
@@ -1034,6 +1092,7 @@ int main(void)
 
 	test_xcr_r0();
 	test_shadow_registers();
+	test_control_registers();
 	test_delay_slots(CODE + 0x100);
 	test_delay_slots(CODE + 0xffc);
 	for (i = 0; i < N_TESTS; i++)

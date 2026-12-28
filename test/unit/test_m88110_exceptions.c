@@ -400,7 +400,20 @@ static void test_control_registers(void)
 		{ 16, ~0u }, { 17, ~0u }, { 18, ~0u }, { 19, ~0u }, { 20, ~0u },
 	};
 	uint32_t *r = cpu->cd.m88k.r;
+	uint32_t pid = cpu->cd.m88k.cr[M88K_CR_PID];
 	size_t i;
+
+	/*  PID is read-only (page 2-8):  */
+	put(CODE, CR(0, RMAX, STCR, M88K_CR_PID));
+	put(CODE + 4, CR(RD, RMAX, XCR, M88K_CR_PID));
+	put(CODE + 8, CR(RD + 1, 0, LDCR, M88K_CR_PID));
+	put(CODE + 12, BR_SELF);
+	set_registers(SUPER, 0);
+	run(CODE);
+	CHECK_EQ((uint32_t) cpu->pc, CODE + 12);
+	CHECK_EQ(r[RD], pid);
+	CHECK_EQ(r[RD + 1], pid);
+	cpu->running = true;
 
 	for (i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
 		int cr = regs[i].cr;
