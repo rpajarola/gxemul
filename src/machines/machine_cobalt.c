@@ -52,6 +52,16 @@ MACHINE_SETUP(cobalt)
 	machine->machine_name = strdup("Cobalt");
 
 	/*
+	 *  A Qube 2 (see vt82c586_isa in bus_pci.c) runs at 250 MHz, and its
+	 *  count register at half of that (NetBSD's sys/arch/cobalt/cobalt/
+	 *  machdep.c), which is what matters here. Without it, the timer would
+	 *  count instructions, and hardly move while the CPU waits for an
+	 *  interrupt: NetBSD stopped once it was idle.
+	 */
+	if (machine->emulated_hz == 0)
+		machine->emulated_hz = 125000000;
+
+	/*
 	 *  Interrupts seem to be the following:
 	 *  (according to http://www.funet.fi/pub/Linux/PEOPLE/Linus/v2.4/
 	 *  patch-html/patch-2.4.19/linux-2.4.19_arch_mips_cobalt_irq.c.html)
