@@ -15,7 +15,7 @@
  *  o)  Instructions that the R5900 and TX79 don't have.
  *  o)  Moves from a coprocessor to $0.
  *  o)  Rotates, and the Allegrex's own instructions.
- *  o)  ll, sc, lld, and scd.
+ *  o)  ll, sc, lld, and scd, also with two CPUs.
  *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
  *  o)  64-bit instructions on 32-bit CPUs, and others that a CPU doesn't have.
  *  o)  pref, dins, dinsm, and dinsu.
@@ -2775,32 +2775,119 @@ static void test_special2_mult(void)
 
 
 /*
+ *  An sc breaks the links of other CPUs to the same block of physical memory (ISA,
+ *  p. A-120 and A-123), not to the same virtual address.
+ */
+static void test_two_cpus(struct machine *m)
+{
+	static const uint64_t old = 0x89abcdef01234567ULL;
+	static const struct {
+		const char	*name;
+		uint64_t	addr0, addr1;	/*  on CPU 0 and 1  */
+		uint64_t	paddr1;		/*  of USER_DATA on CPU 1  */
+		int		breaks;
+	} tests[] = {
+		{ "same address",	DATA, DATA, 0, 1 },
+		{ "same line",		DATA, DATA + 8, 0, 1 },
+		{ "other line",		DATA, DATA + 0x400, 0, 0 },
+		{ "kseg0 and kseg1",	DATA, DATA + 0x20000000, 0, 1 },
+		{ "kseg0 and mapped",	DATA, USER_DATA, 0x30000, 1 },
+		{ "mapped and kseg0",	USER_DATA, DATA, 0x34000, 1 },
+		{ "same page, twice",	USER_DATA, USER_DATA, 0x30000, 1 },
+		{ "other page",		USER_DATA, USER_DATA, 0x34000, 0 },
+	};
+	int is_64bit;
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (is_64bit = 0; is_64bit <= !m->cpus[0]->is_32bit; is_64bit++) {
+		uint32_t ll = is_64bit ? 0xd0850000 : 0xc0850000;
+		uint32_t sc = is_64bit ? 0xf0850000 : 0xe0850000;
+		int failed = unit_n_failed, j;
+
+		for (j = 1; j >= 0; j--) {
+			cpu = m->cpus[j];
+			clear_tlb();
+			map_page(2, USER_DATA, j ? tests[i].paddr1 :
+			    DATA - KSEG0, 1, 1);
+			cpu->invalidate_translation_caches(cpu, 0,
+			    INVALIDATE_ALL);
+			cpu->cd.mips.gpr[RS] = j ? tests[i].addr1 :
+			    tests[i].addr0;
+		}
+		put_mem(DATA, 8, old);
+
+		/*  CPU 0 starts, then CPU 1 does all of its own:  */
+		test_exception("ll", ll, CODE, 0, 0, -1);
+		cpu = m->cpus[1];
+		test_exception("ll", ll, CODE, 0, 0, -1);
+		cpu->cd.mips.gpr[5] = 1;
+		test_exception("sc", sc, CODE, 0, 0, -1);
+		CHECK_EQ(cpu->cd.mips.gpr[5], 1);
+
+		cpu = m->cpus[0];
+		put_mem(DATA, 8, old);
+		cpu->cd.mips.gpr[5] = 0;
+		test_exception("sc", sc, CODE, 0, 0, -1);
+		CHECK_EQ(cpu->cd.mips.gpr[5], !tests[i].breaks);
+		CHECK_EQ(get_mem(DATA, 4), tests[i].breaks ? old >> 32 : 0);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: two CPUs, %s: %s\n",
+			    cpu->cd.mips.cpu_type.name,
+			    is_64bit ? "scd" : "sc", tests[i].name);
+	}
+}
+
+
+/*  Returns a new machine, or NULL.  */
+static struct machine *new_machine(struct emul *emul, const char *cpu_name,
+	int ncpus)
+{
+	static char program[] = "test/FileLoader_ELF_MIPS";
+	static char type[] = "baremips";
+	char *files[1] = { program };
+	struct machine *m = emul_add_machine(emul, NULL);
+	int i;
+
+	if (!machine_name_to_type(type, NULL, &m->machine_type,
+	    &m->machine_subtype)) {
+		CHECK(!"machine type not found");
+		return NULL;
+	}
+	m->cpu_name = strdup(cpu_name);
+	m->ncpus = ncpus;
+
+	/*  The loaded program isn't used, but there must be one.  */
+	if (!emul_machine_setup(m, 1, files, 0, NULL)) {
+		CHECK(!"machine setup failed");
+		return NULL;
+	}
+
+	for (i = 0; i < ncpus; i++) {
+		cpu = m->cpus[i];
+		put_loop(KSEG0);
+		put_loop(KSEG0 + 0x80);
+		put_loop(KSEG0 + 0x180);
+	}
+	cpu = m->cpus[0];
+
+	return m;
+}
+
+
+/*
  *  The emulator has no machine setup for some of its CPU types. "as" says which
  *  one it is, or NULL; it is tested as a cpu_name with the same instructions.
  */
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
-	static char program[] = "test/FileLoader_ELF_MIPS";
-	char *files[1] = { program };
-	struct machine *m = emul_add_machine(emul, NULL);
-	static char type[] = "baremips";
 	static int tested[32], n_tested = 0;
 	int i, level;
 
-	if (!machine_name_to_type(type, NULL, &m->machine_type,
-	    &m->machine_subtype)) {
-		CHECK(!"machine type not found");
+	if (new_machine(emul, cpu_name, 1) == NULL)
 		return;
-	}
-	m->cpu_name = strdup(cpu_name);
-
-	/*  The loaded program isn't used, but there must be one.  */
-	if (!emul_machine_setup(m, 1, files, 0, NULL)) {
-		CHECK(!"machine setup failed");
-		return;
-	}
-	cpu = m->cpus[0];
 	if (as != NULL) {
 		const struct mips_cpu_type_def *t = types;
 
@@ -2811,10 +2898,6 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 		cpu->cd.mips.cpu_type.isa_level = t->isa_level;
 		cpu->cd.mips.cpu_type.isa_revision = t->isa_revision;
 	}
-
-	put_loop(KSEG0);
-	put_loop(KSEG0 + 0x80);
-	put_loop(KSEG0 + 0x180);
 
 	test_immediate_traps();
 	test_added_instructions();
@@ -2873,7 +2956,10 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 
 int main(void)
 {
+	static const char *mp_cpus[] = { "R4400", "R10000", "4KEc" };
 	struct emul *emul;
+	struct machine *m;
+	size_t i;
 
 	debugmsg_init();
 	global_settings = settings_new();
@@ -2909,6 +2995,10 @@ int main(void)
 	test_cpu(emul, "R3000", "TX3920");	/*  MIPS I, and more  */
 	test_cpu(emul, "R3000", "R6000");	/*  MIPS II  */
 	test_cpu(emul, "R3000", "Allegrex");
+
+	for (i = 0; i < sizeof(mp_cpus) / sizeof(mp_cpus[0]); i++)
+		if ((m = new_machine(emul, mp_cpus[i], 2)) != NULL)
+			test_two_cpus(m);
 
 	return unit_result();
 }

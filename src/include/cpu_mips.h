@@ -265,7 +265,8 @@ struct mips_cpu {
 	/*  Read-Modify-Write (LL/SC):  */
 	int		rmw;		/*  1 = currently active  */
 	uint64_t	rmw_len;	/*  Length of rmw modification  */
-	uint64_t	rmw_addr;	/*  Address of rmw modification  */
+	uint64_t	rmw_addr;	/*  Address of rmw modification,  */
+	uint64_t	rmw_paddr;	/*  and its physical address  */
 
 	/*
 	 *  NOTE:  The R5900 has 128-bit registers. I'm not really sure

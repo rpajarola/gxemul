@@ -2726,9 +2726,14 @@ static void instr(set_linked)(struct cpu *cpu, MODE_int_t addr, int len)
 	cpu->cd.mips.rmw = 1;
 	cpu->cd.mips.rmw_addr = addr;
 	cpu->cd.mips.rmw_len = len;
+	cpu->cd.mips.rmw_paddr = IMPOSSIBLE_PADDR;
 
-	if (cpu->cd.mips.cpu_type.mmu_model == MMU10K ||
-	    !cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+	if (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+		return;
+
+	cpu->cd.mips.rmw_paddr = paddr;
+
+	if (cpu->cd.mips.cpu_type.mmu_model == MMU10K)
 		return;
 
 	if (cpu->cd.mips.cpu_type.rev == 0x400 + MIPS_SB1)
@@ -2757,6 +2762,31 @@ static void instr(sc_fails)(struct cpu *cpu, struct mips_instr_call *ic,
 	reg(ic->arg[0]) = 0;
 	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 	cpu->cd.mips.rmw = 0;
+}
+
+
+/*
+ *  Helper for sc and scd, after a store to addr:  Breaks everybody else's link to
+ *  this cache line.  Its physical address counts:  each CPU may use another
+ *  virtual one (MIPS IV Instruction Set, rev 3.2, p. A-120 and A-123).
+ */
+static void instr(break_links)(struct cpu *cpu, MODE_int_t addr)
+{
+	uint64_t paddr;
+	int i;
+
+	if (cpu->machine->ncpus < 2 ||
+	    !cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+		return;
+
+	for (i = 0; i < cpu->machine->ncpus; i++) {
+		struct mips_cpu *other = &cpu->machine->cpus[i]->cd.mips;
+		uint64_t mask = ~(uint64_t)
+		    (other->cache_linesize[CACHE_DATA] - 1);
+
+		if (((other->rmw_paddr ^ paddr) & mask) == 0)
+			other->rmw = 0;
+	}
 }
 
 
@@ -2849,7 +2879,7 @@ X(sc)
 {
 	MODE_int_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
 	uint64_t r = reg(ic->arg[0]);
-	int low_pc, i;
+	int low_pc;
 	uint8_t word[sizeof(uint32_t)];
 
 	/*  Synch. PC and store using slow memory_rw():  */
@@ -2884,20 +2914,8 @@ X(sc)
 		return;
 	}
 
-	/*  We succeeded. Let's invalidate everybody else's store to this
-	    cache line:  */
-	for (i=0; i<cpu->machine->ncpus; i++) {
-		if (cpu->machine->cpus[i]->cd.mips.rmw) {
-			uint64_t yaddr = addr, xaddr = cpu->machine->cpus[i]->
-			    cd.mips.rmw_addr;
-			uint64_t mask = ~(cpu->machine->cpus[i]->
-			    cd.mips.cache_linesize[CACHE_DATA] - 1);
-			xaddr &= mask;
-			yaddr &= mask;
-			if (xaddr == yaddr)
-				cpu->machine->cpus[i]->cd.mips.rmw = 0;
-		}
-	}
+	/*  We succeeded.  */
+	instr(break_links)(cpu, addr);
 
 	reg(ic->arg[0]) = 1;
 	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
@@ -2907,7 +2925,7 @@ X(scd)
 {
 	MODE_int_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
 	uint64_t r = reg(ic->arg[0]);
-	int low_pc, i;
+	int low_pc;
 	uint8_t word[sizeof(uint64_t)];
 
 	/*  Synch. PC and store using slow memory_rw():  */
@@ -2944,20 +2962,8 @@ X(scd)
 		return;
 	}
 
-	/*  We succeeded. Let's invalidate everybody else's store to this
-	    cache line:  */
-	for (i=0; i<cpu->machine->ncpus; i++) {
-		if (cpu->machine->cpus[i]->cd.mips.rmw) {
-			uint64_t yaddr = addr, xaddr = cpu->machine->cpus[i]->
-			    cd.mips.rmw_addr;
-			uint64_t mask = ~(cpu->machine->cpus[i]->
-			    cd.mips.cache_linesize[CACHE_DATA] - 1);
-			xaddr &= mask;
-			yaddr &= mask;
-			if (xaddr == yaddr)
-				cpu->machine->cpus[i]->cd.mips.rmw = 0;
-		}
-	}
+	/*  We succeeded.  */
+	instr(break_links)(cpu, addr);
 
 	reg(ic->arg[0]) = 1;
 	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
