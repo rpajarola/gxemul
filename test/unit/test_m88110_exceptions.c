@@ -479,7 +479,8 @@ static void test_unimplemented_registers(void)
 
 /*
  *  Bits 9 to 5 of the PSR are always set (page 2-10), and so are those of the EPSR,
- *  which has exactly the same format (page 7-8).
+ *  which has exactly the same format (page 7-8). Bits 27 and 24 to 10 are always read as
+ *  zero (figure 2-5 and page 2-10).
  */
 static void test_psr(void)
 {
@@ -501,6 +502,13 @@ static void test_psr(void)
 		CHECK_EQ(r[RD], SUPER);
 		CHECK_EQ(r[RD + 1], SUPER);
 		CHECK_EQ(cr[i], SUPER);
+
+		set_registers(SUPER, 0);
+		r[RPSR] = 0xbfffffff;
+		run(CODE);
+		CHECK_EQ((uint32_t) cpu->pc, CODE + 12);
+		CHECK_EQ(r[RD], 0xb60003ff);
+		CHECK_EQ(r[RD + 1], 0xb60003ff);
 	}
 
 	/*  rte:  */
@@ -510,8 +518,10 @@ static void test_psr(void)
 	run(RTE_CODE);
 	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
 
+	/*  After a reset, all of MODE, SER, SRM, SFD2, SFD1, MXM, IND, and EFRZ are
+	    set (pages 2-9 to 2-11):  */
 	m88k_cpu_reset(cpu);
-	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
+	CHECK_EQ(cr[M88K_CR_PSR], 0xa20003ff);
 }
 
 

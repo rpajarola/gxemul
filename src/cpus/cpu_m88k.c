@@ -96,12 +96,12 @@ static char *m88k_fcr_name(struct cpu *cpu, int fi)
 }
 
 
-/*  PSR bits which exist; the others are reserved, and read as zero.
-    TODO: The 1991 manual of the MC88110 doesn't have bit 23 (TRACE).  */
+/*  PSR bits which exist; the others are reserved, and read as zero. (Bit 23 is TRACE of
+    the MC88110 in m88k_psl.h, but it is reserved in the User's Manual, page 2-10.)  */
 #define	M88100_PSR_IMPLEMENTED	(M88K_PSR_MODE | M88K_PSR_BO | M88K_PSR_SER \
 	| M88K_PSR_C | 0x3ff)
 #define	M88110_PSR_IMPLEMENTED	(M88100_PSR_IMPLEMENTED | M88K_PSR_SGN \
-	| M88K_PSR_SRM | M88K_PSR_TRACE)
+	| M88K_PSR_SRM)
 
 
 /*
@@ -128,6 +128,10 @@ static uint32_t m88k_psr_value(struct cpu *cpu, uint32_t value)
  *
  *  Set those control registers which start with a certain value, also after a
  *  reset. The CPU is in supervisor mode, with interrupts disabled.
+ *
+ *  This is also the state in which a program starts that has been loaded without any
+ *  firmware. Therefore, exceptions and the FPU are enabled. See m88k_cpu_reset() for
+ *  the PSR after a reset.
  */
 static void m88k_reset_control_registers(struct cpu *cpu)
 {
@@ -1185,6 +1189,14 @@ void m88k_cpu_reset(struct cpu *cpu)
 	int i, j;
 
 	m88k_reset_control_registers(cpu);
+
+	/*  (MC88110 User's Manual, pages 2-9 to 2-11.)
+	    TODO: On the MC88100, bits 3, 2, and 0 are also set. (User's Manual, 2nd
+	    ed., table 6-8.)  */
+	if (cpu->cd.m88k.cpu_type.type == 88110)
+		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_SER | M88K_PSR_SRM |
+		    M88K_PSR_SFD2 | M88K_PSR_SFD1 | M88K_PSR_MXM | M88K_PSR_SFRZ;
+
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
 	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
