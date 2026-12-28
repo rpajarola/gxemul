@@ -708,10 +708,34 @@ expect() {
 
 send() {
     text="$1"
+    timeout="${2:-60}"
     # (Without -v, od prints "*" for lines which are like the one before.)
     hex=$(printf '%b' "$text" | od -An -v -tx1 | tr -d ' \n')
-    ctl console_write "{\"data\": \"$hex\", \"encoding\": \"hex\"}" ||
-        on_step_fail "could not send '$text'"
+    start_sec=$(date +%s)
+    resumed=0
+    while :; do
+        ctl console_write "{\"data\": \"$hex\", \"encoding\": \"hex\"}" ||
+            on_step_fail "could not send '$text'"
+
+        # Only as many characters are taken as there is room for in the queue.
+        # The guest has to run (it is paused after an expect) and read some of
+        # them, before the rest can follow.
+        written=$(sed -n 's/.*"written":\([0-9]*\).*/\1/p' ctl.out)
+        [ -n "$written" ] || on_step_fail "could not send '$text'"
+        hex=$(printf '%s\n' "$hex" | cut -c "$((2 * written + 1))-")
+        [ -n "$hex" ] || break
+        if [ $(($(date +%s) - start_sec)) -gt "$timeout" ]; then
+            on_step_fail "timed out sending after ${timeout}s, with $((${#hex} / 2)) characters left"
+        fi
+        ctl continue || on_step_fail "could not send '$text'"
+        if grep -q '"already_running":false' ctl.out; then
+            resumed=1
+        fi
+        sleep 0.1
+    done
+    if [ "$resumed" -eq 1 ]; then
+        ctl pause || true
+    fi
 }
 
 # Run the steps in the guest file

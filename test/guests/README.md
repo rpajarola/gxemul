@@ -71,10 +71,12 @@ The step commands define the interaction between the test harness and the guest 
     The guest echoes what `send` types, and that can match too.
   - If `<pattern>` is not observed within the timeout, or the emulator ends or stops first, the test preserves the full console output under `test/out/<guest>.log`, followed by the last output of the control client (`gxemul --ctl`), and exits with code 1.
 
-- **`send <text>`**
+- **`send <text> [timeout_seconds]`**
   Types `<text>` into the guest serial console.
   - Standard escape sequences such as `\r` (carriage return), `\n` (newline), and `\t` (tab) are supported.
-  - Characters are queued safely into GXemul's console FIFO.
+  - Characters are queued in GXemul's console FIFO, which has room for 4095 of them. If the text is longer,
+    the guest runs until it has read enough of them for the rest to be queued. If that takes longer than
+    the timeout (default: 60 seconds), the test fails.
 
 ---
 

@@ -483,6 +483,40 @@ EOF
 boot $(pwd)/gxemul check-send
 check_boot "sends equal characters" 0 "PASS" no
 
+#  Also more of them than there is room for in the queue, while the machine is
+#  paused (after an expect). These are numbers from 10000 on:
+cat > $B/guests/check-send << 'EOF'
+MACHINE="-E testmips"
+ARGS="0x80010000:0:0x80010000:d/echo.bin"
+numbers() {
+	awk "BEGIN { for (i = $1; i < $2; i++) printf \"%i\", i }"
+}
+send "<"
+expect "<" 20
+send "$(numbers 10000 12000)>" 20
+n=10000
+while [ $n -lt 12000 ]; do
+	expect "$(numbers $n $((n + 100)))" 20
+	n=$((n + 100))
+done
+expect ">" 20
+EOF
+boot $(pwd)/gxemul check-send
+check_boot "sends more than the queue has room for" 0 "PASS" no
+
+#  ... but it doesn't wait forever for a guest that doesn't read them. (This
+#  one just branches to itself.)
+printf '\020\000\377\377\000\000\000\000' > $B/assets/d/spin.bin
+cksum $B/assets/d/* > $B/assets.cksum
+cat > $B/guests/check-send << EOF
+MACHINE="-E testmips"
+ARGS="0x80010000:0:0x80010000:d/spin.bin"
+send "$(printf %05000d 0)" 1
+EOF
+boot $(pwd)/gxemul check-send
+check_boot "stops sending to a guest that doesn't read" 1 \
+    "timed out sending after 1s, with 905 characters left" no
+
 #  The output of the control client is in the log after a failed step:
 sh -c "GXEMUL_ASSETS=$B/assets TMPDIR=$B/tmp sh test/boot.sh \
     $B/guests/check-halt" > $OUT/log 2>&1
