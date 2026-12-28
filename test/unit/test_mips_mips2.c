@@ -2127,6 +2127,18 @@ static void test_user_mode(const char *name, uint32_t iword, int bd,
 
 
 /*
+ *  wait is in MIPS32/64, and on the R5000 (VR5000/VR10000 Instruction manual, p.
+ *  207), R4650 (IDT79R4640/R4650 Hardware User's Manual, p. A-151), RM7000 (RM7000A
+ *  data sheet, section 4.36), and RM5200.
+ */
+static int has_wait(void)
+{
+	return cpu->cd.mips.cpu_type.isa_level >= 32 ||
+	    cpu_in(" R5000 R4650 RM7000 RM5200 ");
+}
+
+
+/*
  *  Coprocessor 0 instructions that a CPU doesn't have, or the emulator doesn't.
  *  In user mode, all are Coprocessor Unusable. The others are reserved (R4000, p.
  *  A-48, A-50, A-181, and A-182; MIPS32, vol. II-A, rev 3.02, tables A.11 and
@@ -2202,8 +2214,7 @@ static void test_cop0_opcodes(void)
 	for (bd = 0; bd <= 1; bd++) {
 		test_user_mode("wait", 0x42000020, bd, 0);
 		test_user_mode("standby", 0x42000021, bd, 0);
-		if (cpu->cd.mips.cpu_type.isa_level < 32 &&
-		    !cpu_in(" RM5200 "))
+		if (!has_wait())
 			test_exception("wait", 0x42000020, CODE, bd, 0,
 			    EXCEPTION_RI);
 		if (!cpu_in(" VR4121 VR4181 "))
@@ -2304,8 +2315,6 @@ static void test_bc0(void)
 static void test_wait_code(void)
 {
 	static const uint32_t codes[] = { 0, 1, 2, 3, 4, 0x40000, 0x7ffff };
-	int has_wait = cpu->cd.mips.cpu_type.isa_level >= 32 ||
-	    cpu_in(" RM5200 ");
 	size_t i;
 
 	map_user_code();
@@ -2314,8 +2323,8 @@ static void test_wait_code(void)
 		uint32_t wait = 0x42000020 | (codes[i] << 6);
 		uint32_t tlbp = 0x42000008 | (codes[i] << 6);
 
-		test_user_mode("wait", wait, 0, has_wait ? 0 : EXCEPTION_RI);
-		if (has_wait) {
+		test_user_mode("wait", wait, 0, has_wait() ? 0 : EXCEPTION_RI);
+		if (has_wait()) {
 			put(CODE, wait);
 			put_loop(CODE + 4);
 			cpu->is_halted = false;

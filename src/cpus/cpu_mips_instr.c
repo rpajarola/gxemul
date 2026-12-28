@@ -4672,8 +4672,7 @@ X(to_be_translated)
 				break;
 			case COP0_WAIT:
 				ic->f = instr(wait);
-				if (cpu->cd.mips.cpu_type.rev != MIPS_RM5200 &&
-				    cpu->cd.mips.cpu_type.isa_level < 32) {
+				if (!mips_has_instruction(cpu, iword)) {
 					static int warned = 0;
 					ic->f = instr(cop0_reserved);
 					if (!warned &&
@@ -4681,8 +4680,7 @@ X(to_be_translated)
 						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "{ WARNING: Attempt to "
 						    "execute the WAIT instruct"
 					            "ion, but the emulated CPU "
-						    "is neither RM52xx, nor "
-						    "MIPS32/64! }\n");
+						    "doesn't have it! }\n");
 						warned = 1;
 					}
 				}

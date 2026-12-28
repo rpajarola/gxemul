@@ -2149,7 +2149,7 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *  mips_has_cop0_instruction():
  *
  *  Helper for mips_has_instruction(), which see.  (Of those with bit 25, only
- *  for rfe, eret, and deret: the others are checked in to_be_translated.)
+ *  for rfe, eret, deret, and wait: the others are checked in to_be_translated.)
  */
 static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 	uint32_t iword)
@@ -2184,6 +2184,22 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 			 *  is reserved on those where it is "invalid".
 			 */
 			return mips_is_tx39(type);
+		case COP0_WAIT:
+			/*
+			 *  In MIPS32/64, and on the R5000, but not on the
+			 *  R10000 (VR5000/VR10000 Instruction manual, p. 207),
+			 *  on the R4650 and the rest of the "Orion family", the
+			 *  R4600 and R4700 (IDT79R4640/R4650 Hardware User's
+			 *  Manual, p. 1-11 and A-151), and on the RM7000
+			 *  (RM7000A data sheet, PMC-2002227, section 4.36).
+			 *  XXX guess: also on the RM5200.
+			 */
+			return level >= 32 || type->rev == MIPS_R4600 ||
+			    type->rev == MIPS_R4700 ||
+			    type->rev == MIPS_R5000 ||
+			    type->rev == MIPS_RM5200 ||
+			    type->rev == MIPS_RM7000 ||
+			    (type->rev == MIPS_R4650 && !mips_is_tx39(type));
 		}
 		return 1;
 	}
