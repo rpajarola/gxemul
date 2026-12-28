@@ -66,7 +66,17 @@ struct pic8259_data {
 	int		icw1;
 	int		init_state;	/*  the next ICW, or 0  */
 
-	int		priority_reg;
+	/*  The IR input with the lowest priority; the next one (modulo 8) has
+	    the highest.  */
+	int		lowest_priority;
+
+	int		is_slave;
+	uint8_t		slaves;		/*  inputs with a slave (ICW3)  */
+	int		special_mask;
+	int		special_fully_nested;
+	int		auto_eoi;
+	int		rotate_in_auto_eoi;
+
 	uint8_t		irr;		/*  interrupt request register  */
 	uint8_t		isr;		/*  interrupt in-service register  */
 	uint8_t		ier;		/*  interrupt enable register  */

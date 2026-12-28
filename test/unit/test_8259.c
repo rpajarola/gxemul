@@ -39,6 +39,17 @@
 #define	READ_IRR	0x0a
 #define	READ_ISR	0x0b
 #define	POLL		0x0c
+#define	ROTATE_EOI	0xa0
+#define	ROTATE_SPECIFIC	0xe0
+#define	SET_PRIORITY	0xc0
+#define	ROTATE_AEOI_SET	0x80
+#define	ROTATE_AEOI_CLR	0x00
+#define	SPECIAL_MASK	0x68
+#define	NORMAL_MASK	0x48
+
+/*  Bits in ICW4:  */
+#define	AEOI		0x02
+#define	SFNM		0x10
 
 extern struct settings *global_settings;
 
@@ -367,6 +378,316 @@ static void test_level(void)
 }
 
 
+/*  Requests IRQ 0, 1, and 3 to 7, and checks that they are acknowledged in the
+    order that starts after the one with the lowest priority. (IRQ 2 is for the
+    second PIC.)  */
+static void check_order(int lowest)
+{
+	int i, irq;
+
+	for (irq = 0; irq < 8; irq++)
+		if (irq != 2)
+			INTERRUPT_ASSERT(isa_irq[irq]);
+
+	for (i = 1; i <= 8; i++) {
+		irq = (lowest + i) & 7;
+		if (irq == 2)
+			continue;
+		CHECK_EQ(cpu_irq, 1);
+		CHECK_EQ(ack(), BASE1 + irq);
+		CHECK_EQ(cpu_irq, 0);
+		CHECK_EQ(read_isr(PIC1), 1 << irq);
+		INTERRUPT_DEASSERT(isa_irq[irq]);
+		outb(PIC1, EOI);
+	}
+	CHECK_EQ(cpu_irq, 0);
+	CHECK_EQ(read_isr(PIC1), 0);
+}
+
+
+/*  Rotating priorities (pages 15 and 16):  */
+static void test_rotation(void)
+{
+	int i;
+
+	/*  The set priority command names the lowest one:  */
+	for (i = 0; i < 8; i++) {
+		reset();
+		outb(PIC1, SET_PRIORITY + i);
+		check_order(i);
+	}
+
+	/*  ICW1 makes IR7 the lowest again:  */
+	pic_init(PIC1, 0);
+	check_order(7);
+
+	/*  With IR5 as the lowest, IR6 interrupts IR4, but not the other way
+	    around, and a non-specific EOI ends IR6 first:  */
+	reset();
+	outb(PIC1, SET_PRIORITY + 5);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(cpu_irq, 0);
+	INTERRUPT_ASSERT(isa_irq[6]);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 6);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0x10);
+
+	/*  The datasheet's example of rotate on non-specific EOI: IR4 and IR6
+	    are in service. When IR4 ends, it gets the lowest priority.  */
+	reset();
+	INTERRUPT_ASSERT(isa_irq[6]);
+	CHECK_EQ(ack(), BASE1 + 6);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	CHECK_EQ(read_isr(PIC1), 0x50);
+	outb(PIC1, ROTATE_EOI);
+	CHECK_EQ(read_isr(PIC1), 0x40);
+	outb(PIC1, EOI);
+	INTERRUPT_DEASSERT(isa_irq[4]);
+	INTERRUPT_DEASSERT(isa_irq[6]);
+	check_order(4);
+
+	/*  With nothing in service, there is nothing to rotate:  */
+	outb(PIC1, ROTATE_EOI);
+	check_order(4);
+
+	/*  Rotate on specific EOI ends the one that it names:  */
+	reset();
+	INTERRUPT_ASSERT(isa_irq[6]);
+	CHECK_EQ(ack(), BASE1 + 6);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	outb(PIC1, ROTATE_SPECIFIC + 6);
+	CHECK_EQ(read_isr(PIC1), 0x10);
+	outb(PIC1, EOI);
+	INTERRUPT_DEASSERT(isa_irq[4]);
+	INTERRUPT_DEASSERT(isa_irq[6]);
+	check_order(6);
+
+	/*  A new order can let a waiting request through:  */
+	reset();
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	INTERRUPT_ASSERT(isa_irq[6]);
+	CHECK_EQ(cpu_irq, 0);
+	outb(PIC1, SET_PRIORITY + 4);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 6);
+
+	/*  The two PICs have priorities of their own:  */
+	reset();
+	outb(PIC2, SET_PRIORITY + 3);
+	INTERRUPT_ASSERT(isa_irq[8]);
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(ack(), BASE2 + 4);
+	outb(PIC2, EOI);
+	outb(PIC1, EOI);
+	CHECK_EQ(ack(), BASE2 + 0);
+}
+
+
+/*  Automatic End of Interrupt mode (pages 7 and 15): nothing stays in service
+    after the acknowledge.  */
+static void test_auto_eoi(void)
+{
+	reset();
+	pic_init(PIC1, AEOI);
+	pic_init(PIC2, AEOI);
+
+	INTERRUPT_ASSERT(isa_irq[3]);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	INTERRUPT_ASSERT(isa_irq[12]);
+	INTERRUPT_ASSERT(isa_irq[9]);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE2 + 1);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(read_isr(PIC2), 0);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE2 + 4);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 3);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 5);
+	CHECK_EQ(cpu_irq, 0);
+	CHECK_EQ(ack(), BASE1 + 7);
+
+	/*  A poll is an acknowledge too:  */
+	INTERRUPT_DEASSERT(isa_irq[3]);
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(poll(PIC1), 0x83);
+	CHECK_EQ(read_isr(PIC1), 0);
+
+	/*  Rotate in automatic EOI mode: each one gets the lowest priority
+	    when it is acknowledged.  */
+	reset();
+	pic_init(PIC1, AEOI);
+	outb(PIC1, ROTATE_AEOI_SET);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	INTERRUPT_ASSERT(isa_irq[3]);
+	INTERRUPT_ASSERT(isa_irq[6]);
+	CHECK_EQ(ack(), BASE1 + 6);
+	CHECK_EQ(ack(), BASE1 + 3);
+	CHECK_EQ(ack(), BASE1 + 4);
+
+	/*  Without it, the order stays as it is now, with IR4 the lowest:  */
+	outb(PIC1, ROTATE_AEOI_CLR);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(ack(), BASE1 + 5);
+	CHECK_EQ(ack(), BASE1 + 4);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(ack(), BASE1 + 5);
+
+	/*  ICW1 without an ICW4 ends the mode (page 10):  */
+	reset();
+	pic_init(PIC1, AEOI);
+	outb(PIC1, 0x10);
+	outb(PIC1 + 1, BASE1);
+	outb(PIC1 + 1, 0x04);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	CHECK_EQ(read_isr(PIC1), 0x10);
+}
+
+
+/*  Special mask mode (pages 15 and 16): a masked interrupt in service doesn't
+    hold back others.  */
+static void test_special_mask(void)
+{
+	reset();
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	INTERRUPT_ASSERT(isa_irq[6]);
+	outb(PIC1 + 1, 0x10);
+	CHECK_EQ(cpu_irq, 0);
+
+	outb(PIC1, SPECIAL_MASK);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 6);
+	CHECK_EQ(read_isr(PIC1), 0x50);
+
+	/*  A non-specific EOI doesn't clear the masked one (page 15):  */
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0x10);
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0x10);
+
+	/*  Unmasked, it holds back lower ones again:  */
+	INTERRUPT_ASSERT(isa_irq[7]);
+	CHECK_EQ(cpu_irq, 1);
+	outb(PIC1 + 1, 0x00);
+	CHECK_EQ(cpu_irq, 0);
+	outb(PIC1 + 1, 0x10);
+	CHECK_EQ(cpu_irq, 1);
+
+	/*  Without the ESMM bit, the SMM bit does nothing:  */
+	outb(PIC1, 0x08);
+	CHECK_EQ(cpu_irq, 1);
+	outb(PIC1, NORMAL_MASK);
+	CHECK_EQ(cpu_irq, 0);
+	outb(PIC1, 0x28);
+	CHECK_EQ(cpu_irq, 0);
+
+	outb(PIC1, EOI);
+	CHECK_EQ(read_isr(PIC1), 0);
+	CHECK_EQ(cpu_irq, 1);
+
+	/*  ICW1 ends the mode (page 10):  */
+	reset();
+	outb(PIC1, SPECIAL_MASK);
+	pic_init(PIC1, 0);
+	INTERRUPT_ASSERT(isa_irq[4]);
+	CHECK_EQ(ack(), BASE1 + 4);
+	outb(PIC1 + 1, 0x10);
+	INTERRUPT_ASSERT(isa_irq[6]);
+	CHECK_EQ(cpu_irq, 0);
+}
+
+
+/*  Special fully nested mode (page 18): the first PIC lets interrupts of a
+    higher priority through from a slave that is in service.  */
+static void test_special_fully_nested(void)
+{
+	reset();
+	pic_init(PIC1, SFNM);
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(ack(), BASE2 + 4);
+	CHECK_EQ(cpu_irq, 0);
+
+	/*  Lower ones still wait:  */
+	INTERRUPT_ASSERT(isa_irq[14]);
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(cpu_irq, 0);
+
+	INTERRUPT_ASSERT(isa_irq[9]);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE2 + 1);
+	CHECK_EQ(cpu_irq, 0);
+	CHECK_EQ(read_isr(PIC1), 0x04);
+	CHECK_EQ(read_isr(PIC2), 0x12);
+
+	/*  The handler sends the first PIC's EOI only when nothing of the
+	    second one is in service:  */
+	outb(PIC2, EOI);
+	CHECK_EQ(read_isr(PIC2), 0x10);
+	CHECK_EQ(cpu_irq, 0);
+	outb(PIC2, EOI);
+	CHECK_EQ(read_isr(PIC2), 0x00);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE2 + 6);
+	outb(PIC2, EOI);
+	outb(PIC1, EOI);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 3);
+
+	/*  An input without a slave does hold back itself:  */
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(cpu_irq, 0);
+	outb(PIC1, EOI);
+	CHECK_EQ(cpu_irq, 1);
+
+	/*  ICW1 without an ICW4 ends the mode (page 10):  */
+	reset();
+	pic_init(PIC1, SFNM);
+	outb(PIC1, 0x10);
+	outb(PIC1 + 1, BASE1);
+	outb(PIC1 + 1, 0x04);
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(ack(), BASE2 + 4);
+	INTERRUPT_ASSERT(isa_irq[9]);
+	CHECK_EQ(cpu_irq, 0);
+}
+
+
+/*  If the first PIC is initialized as the only one, or with nothing on IR2, it
+    answers for IR2 itself (page 10):  */
+static void test_no_cascade(void)
+{
+	reset();
+	outb(PIC1, 0x13);
+	outb(PIC1 + 1, BASE1);
+	outb(PIC1 + 1, 0x01);
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(ack(), BASE1 + 2);
+	CHECK_EQ(read_isr(PIC2), 0);
+
+	reset();
+	outb(PIC1, 0x11);
+	outb(PIC1 + 1, BASE1);
+	outb(PIC1 + 1, 0x00);
+	outb(PIC1 + 1, 0x01);
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(ack(), BASE1 + 2);
+	CHECK_EQ(read_isr(PIC2), 0);
+}
+
+
 /*  Adds a machine with an ISA bus. Returns false on failure.  */
 static bool new_machine(const char *path, uint32_t bus_isa_flags)
 {
@@ -463,6 +784,12 @@ int main(void)
 		test_poll();
 		test_requests();
 		test_level();
+		test_rotation();
+		test_auto_eoi();
+		test_special_mask();
+		test_special_fully_nested();
+		test_no_cascade();
+		reset();
 	}
 
 	if (new_machine("single", BUS_ISA_NO_SECOND_PIC))

@@ -54,7 +54,27 @@
 #define	ICW1_SNGL		0x02	/*  single: no cascade, no ICW3  */
 #define	ICW1_LTIM		0x08	/*  level triggered inputs  */
 
+/*  Initialization Command Word 4 (figure 7 on page 12):  */
+#define	ICW4_8086		0x01	/*  not MCS-80/85  */
+#define	ICW4_AEOI		0x02	/*  automatic end of interrupt  */
+#define	ICW4_SFNM		0x10	/*  special fully nested mode  */
+
+/*  Operation Command Word 2 (figure 8 on page 13):  */
+#define	OCW2_COMMAND		0xe0
+#define	OCW2_ROTATE_AEOI_CLEAR	0x00
+#define	OCW2_EOI		0x20	/*  non-specific  */
+#define	OCW2_NOP		0x40
+#define	OCW2_SPECIFIC_EOI	0x60
+#define	OCW2_ROTATE_AEOI_SET	0x80
+#define	OCW2_ROTATE_EOI		0xa0	/*  non-specific  */
+#define	OCW2_SET_PRIORITY	0xc0
+#define	OCW2_ROTATE_SPECIFIC	0xe0
+
 /*  Operation Command Word 3 (figure 8 on page 14):  */
+#define	OCW3_POLL		0x04
+#define	OCW3_READ		0x02
+#define	OCW3_SMM		0x20
+#define	OCW3_ESMM		0x40
 #define	OCW3_READ_IRR		0x0a
 #define	OCW3_READ_ISR		0x0b
 
@@ -73,23 +93,83 @@ static int pic8259_requests(const struct pic8259_data *d)
 }
 
 
+/*  The one of these inputs (at least one) with the highest priority:  */
+static int pic8259_highest(const struct pic8259_data *d, int inputs)
+{
+	int i, irq = 0;
+
+	for (i = 1; i <= 8; i++) {
+		irq = (d->lowest_priority + i) & 7;
+		if (inputs & (1 << irq))
+			break;
+	}
+
+	return irq;
+}
+
+
+/*
+ *  pic8259_in_service():
+ *
+ *  The interrupts in service that hold back others, and that a non-specific
+ *  EOI can end. In special mask mode, those are only the ones that aren't
+ *  masked (pages 15 and 16).
+ *
+ *  XXX guess: the datasheet can also be read as if unmasked ones don't hold
+ *  back others in special mask mode either.
+ */
+static int pic8259_in_service(const struct pic8259_data *d)
+{
+	return d->special_mask? d->isr & ~d->ier : d->isr;
+}
+
+
 /*
  *  pic8259_pending():
  *
  *  The unmasked requests that the 8259 interrupts for. One in service holds
  *  back the ones of the same or a lower priority until its EOI (Intel 8259A
- *  datasheet, 231468-003, "Fully Nested Mode", page 15). Without acknowledge
- *  code that sets isr, nothing is held back.
- *
- *  TODO: Special mask mode, special fully nested mode, and rotation.
+ *  datasheet, 231468-003, "Fully Nested Mode", page 15). In special fully
+ *  nested mode, a slave doesn't hold back itself (page 18). Without
+ *  acknowledge code that sets isr, nothing is held back.
  */
 int pic8259_pending(const struct pic8259_data *d)
 {
+	int pending, in_service, irq, held_back;
+
 	/*  Not ready for requests during initialization (figure 6):  */
 	if (d->init_state)
 		return 0;
 
-	return pic8259_requests(d) & ~d->ier & ((d->isr & -d->isr) - 1);
+	pending = pic8259_requests(d) & ~d->ier;
+	in_service = pic8259_in_service(d);
+	if (pending == 0 || in_service == 0)
+		return pending;
+
+	/*  From the lowest priority up to the highest one in service:  */
+	held_back = pic8259_highest(d, in_service);
+	for (irq = d->lowest_priority; irq != held_back; irq = (irq - 1) & 7)
+		pending &= ~(1 << irq);
+	if (!d->special_fully_nested || !(d->slaves & (1 << held_back)))
+		pending &= ~(1 << held_back);
+
+	return pending;
+}
+
+
+/*  A non-specific EOI (page 15). With rotation, the interrupt that ends gets
+    the lowest priority.  */
+static void pic8259_nonspecific_eoi(struct pic8259_data *d, int rotate)
+{
+	int in_service = pic8259_in_service(d), irq;
+
+	if (in_service == 0)
+		return;
+
+	irq = pic8259_highest(d, in_service);
+	d->isr &= ~(1 << irq);
+	if (rotate)
+		d->lowest_priority = irq;
 }
 
 
@@ -98,9 +178,8 @@ int pic8259_pending(const struct pic8259_data *d)
  *
  *  Acknowledges the pending request with the highest priority of one 8259,
  *  and moves it from the request to the in-service register. Returns its IR
- *  number. If there is no request (a
- *  spurious interrupt), the 8259 answers with IR7, but doesn't set the
- *  in-service bit for it (pages 7 and 18).
+ *  number. If there is no request (a spurious interrupt), the 8259 answers
+ *  with IR7, but doesn't set the in-service bit for it (pages 7 and 18).
  */
 static int pic8259_ack_one(struct pic8259_data *d)
 {
@@ -109,12 +188,13 @@ static int pic8259_ack_one(struct pic8259_data *d)
 	if (pending == 0)
 		return 7;
 
-	for (irq = 0; irq < 7; irq++)
-		if (pending & (1 << irq))
-			break;
-
+	irq = pic8259_highest(d, pending);
 	d->isr |= 1 << irq;
 	d->irr &= ~(1 << irq);
+
+	/*  Automatic End of Interrupt mode (page 15):  */
+	if (d->auto_eoi)
+		pic8259_nonspecific_eoi(d, d->rotate_in_auto_eoi);
 
 	return irq;
 }
@@ -135,6 +215,7 @@ static void pic8259_restart_output(struct pic8259_data *d)
  *
  *  An interrupt acknowledge (INTA) sequence of the 8259 that interrupts the
  *  CPU, and of the one that is connected to its IR2 (NULL if there is none).
+ *  Software can also say that there is none, in ICW1 or ICW3.
  *  Returns the vector. This is what machines should use when the CPU reads
  *  the interrupt vector.
  *
@@ -151,7 +232,7 @@ int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2)
 	had_request1 = pic8259_pending(pic1) != 0;
 	irq = pic8259_ack_one(pic1);
 	vector = pic1->irq_base + irq;
-	if (irq == 2 && pic2 != NULL) {
+	if (irq == 2 && pic2 != NULL && (pic1->slaves & 0x04)) {
 		had_request2 = 1;
 		vector = pic2->irq_base + pic8259_ack_one(pic2);
 	}
@@ -228,6 +309,16 @@ static void pic8259_write_icw1(struct pic8259_data *d, uint8_t icw1)
 	d->current_command = OCW3_READ_IRR;
 	d->poll = 0;
 
+	d->lowest_priority = 7;
+	d->special_mask = 0;
+	d->special_fully_nested = 0;
+	d->auto_eoi = 0;
+	if (icw1 & ICW1_SNGL)
+		d->slaves = 0;
+
+	/*  XXX guess: the datasheet doesn't mention this one.  */
+	d->rotate_in_auto_eoi = 0;
+
 	/*  The edge sense circuit is reset (page 9):  */
 	d->irr = 0;
 
@@ -248,10 +339,14 @@ static void pic8259_write_icw(struct pic8259_data *d, uint8_t icw)
 		d->irq_base = icw & 0xf8;
 		break;
 	case 3:
-		/*  Slave attachment. TODO  */
+		/*  A slave gets its ID here (page 10). It is always 2.  */
+		if (!d->is_slave)
+			d->slaves = icw;
 		break;
 	case 4:
-		if (!(icw & 0x01))
+		d->special_fully_nested = (icw & ICW4_SFNM) != 0;
+		d->auto_eoi = (icw & ICW4_AEOI) != 0;
+		if (!(icw & ICW4_8086))
 			debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING,
 			    "[ 8259: WARNING! Bit 0 in Init Cmd 4 is not "
 			    "set! ]\n");
@@ -276,28 +371,34 @@ static void pic8259_write_icw(struct pic8259_data *d, uint8_t icw)
  */
 static void pic8259_write_ocw2(struct pic8259_data *d, uint8_t ocw2)
 {
-	int ended;
+	int irq = ocw2 & 7;
 
-	switch (ocw2 & 0xe0) {
-	case 0x20:	/*  Non-specific End Of Interrupt: only of the highest
-			    priority in service (page 15). On machines without
-			    acknowledge code, nothing ever sets isr, and this
-			    does nothing.  */
-		ended = d->isr & -d->isr;
+	switch (ocw2 & OCW2_COMMAND) {
+	case OCW2_EOI:
+		pic8259_nonspecific_eoi(d, 0);
 		break;
-	case 0x60:	/*  Specific EOI  */
-	case 0xe0:	/*  Rotate on specific EOI. TODO: the rotation  */
-		ended = 1 << (ocw2 & 7);
+	case OCW2_ROTATE_EOI:
+		pic8259_nonspecific_eoi(d, 1);
 		break;
-	case 0x40:	/*  No operation  */
-		return;
-	default:
-		debugmsg(SUBSYS_DEVICE, "dev_8259", VERBOSITY_DEBUG,
-		    "[ 8259: unimplemented command 0x%02x ]\n", ocw2);
-		return;
+	case OCW2_SPECIFIC_EOI:
+		d->isr &= ~(1 << irq);
+		break;
+	case OCW2_ROTATE_SPECIFIC:
+		d->isr &= ~(1 << irq);
+		d->lowest_priority = irq;
+		break;
+	case OCW2_SET_PRIORITY:
+		d->lowest_priority = irq;
+		break;
+	case OCW2_ROTATE_AEOI_SET:
+		d->rotate_in_auto_eoi = 1;
+		break;
+	case OCW2_ROTATE_AEOI_CLEAR:
+		d->rotate_in_auto_eoi = 0;
+		break;
+	case OCW2_NOP:
+		break;
 	}
-
-	d->isr &= ~ended;
 }
 
 
@@ -305,16 +406,14 @@ static void pic8259_write_ocw2(struct pic8259_data *d, uint8_t ocw2)
     (figure 8 on page 14).  */
 static void pic8259_write_ocw3(struct pic8259_data *d, uint8_t ocw3)
 {
-	if (ocw3 & 0x40) {
-		/*  Set or reset Special Mask Mode  */
-		/*  TODO  */
-	}
+	if (ocw3 & OCW3_ESMM)
+		d->special_mask = (ocw3 & OCW3_SMM) != 0;
 
 	/*  A poll command overrides a read register command (page 17):  */
-	if (ocw3 & 0x04)
+	if (ocw3 & OCW3_POLL)
 		d->poll = 1;
-	else if (ocw3 & 0x02)
-		d->current_command = ocw3 & 0x0b;
+	else if (ocw3 & OCW3_READ)
+		d->current_command = ocw3 & OCW3_READ_ISR;
 }
 
 
@@ -399,6 +498,8 @@ DEVINIT(8259)
 
 	CHECK_ALLOCATION(d = (struct pic8259_data *) malloc(sizeof(struct pic8259_data)));
 	memset(d, 0, sizeof(struct pic8259_data));
+	d->lowest_priority = 7;
+	d->slaves = 0x04;
 
 	INTERRUPT_CONNECT(devinit->interrupt_path, d->irq);
 
@@ -407,6 +508,8 @@ DEVINIT(8259)
 	if ((devinit->addr & 0xfff) == 0xa0) {
 		strlcat(name2, " [secondary]", nlen);
 		d->irq_base = 8;
+		d->is_slave = 1;
+		d->slaves = 0;
 	}
 
 	memory_device_register(devinit->machine->memory, name2,
