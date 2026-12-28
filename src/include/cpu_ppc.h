@@ -132,6 +132,7 @@ struct ppc_cpu {
 
 	int		irq_asserted;	/*  External Interrupt flag  */
 	int		dec_intr_pending;/* Decrementer interrupt pending  */
+	int		exception_taken;/*  Set by ppc_exception()  */
 	uint64_t	zero;		/*  A zero register  */
 
 	uint32_t	cr;		/*  Condition Register  */
@@ -211,8 +212,10 @@ struct ppc_cpu {
 #define	PPC_FPSCR_VXZDZ	(1 << 21)	/*  Invalid op.: 0 / 0  */
 #define	PPC_FPSCR_VXIMZ	(1 << 20)	/*  Invalid op.: inf * 0  */
 #define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
+#define	PPC_FPSCR_VXSQRT (1 << 9)	/*  Invalid op.: square root  */
 #define	PPC_FPSCR_VXCVI	(1 << 8)	/*  Invalid op.: integer convert  */
 #define	PPC_FPSCR_VXALL	0x01f80700	/*  All the invalid op. bits  */
+#define	PPC_FPSCR_EXCEPTIONS	0x1ff80700	/*  VXALL, OX, UX, ZX, XX  */
 #define	PPC_FPSCR_FR	(1 << 18)	/*  Fraction rounded (up)  */
 #define	PPC_FPSCR_FI	(1 << 17)	/*  Fraction inexact  */
 #define	PPC_FPSCR_FPRF	0x0001f000	/*  Result flags: class and FPCC  */
@@ -237,15 +240,18 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
+#define	PPC_EXCEPTION_TRACE	0xd	/*  Trace  */
 #define	PPC_EXCEPTION_ITLBMISS	0x10	/*  603: Instruction TLB miss  */
 #define	PPC_EXCEPTION_DTLBMISS_L 0x11	/*  603: Data TLB miss, load  */
 #define	PPC_EXCEPTION_DTLBMISS_S 0x12	/*  603: Data TLB miss, store  */
+#define	PPC_EXCEPTION_TRACE_601	0x20	/*  601: Run mode/trace  */
 #define	PPC_EXCEPTION_VEC	0xf20	/*  AltiVec unavailable. (This is the
 					    offset of the vector itself.)  */
 
 /*  SRR1 bits which tell the cause of a Program exception:  */
 #define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
 #define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */
+#define	PPC_SRR1_PRG_PRIV	(1 << 18)	/*  Privileged instruction  */
 #define	PPC_SRR1_PRG_TRAP	(1 << 17)	/*  Trap instruction  */
 #define	PPC_SRR1_PRG_NEXT	(1 << 16)	/*  SRR0 is a later instruction  */
 
@@ -259,6 +265,10 @@ struct ppc_cpu {
 #define	PPC_SRR1_TLB_INSTR	(1 << 18)	/*  Instruction TLB  */
 #define	PPC_SRR1_TLB_WAY	(1 << 17)	/*  Way to replace  */
 #define	PPC_SRR1_TLB_STORE	(1 << 16)	/*  Data TLB: a store  */
+
+/*  This bit is set in the numbers of SPRs which only the supervisor can access.
+    (It is the highest one of the first half of the field in the instruction.)  */
+#define	PPC_SPR_SUPERVISOR	0x10
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */

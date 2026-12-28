@@ -1,7 +1,6 @@
 /*
  *  Unit test of the results and flags of some PowerPC instructions
- *  (src/cpus/cpu_ppc_instr.c): fcmpu and fcmpo, shifts, and those which add
- *  or subtract with carry; and of the processor version register.
+ *  (src/cpus/cpu_ppc_instr.c), and of the processor version register.
  *
  *  Small programs are run on emulated 32-bit and 64-bit CPUs. Each program, and
  *  each exception vector, ends with a branch to itself.
@@ -20,6 +19,7 @@
 #include "test_ppc.h"
 
 #define	XER_SO		0x80000000
+#define	XER_OV		0x40000000
 #define	XER_CA		0x20000000
 
 #define	DATA		0x30000
@@ -273,6 +273,13 @@ static void test_all_frsp(void)
 #define	FDIVS		0xec811024
 #define	FRSP		0xfc801018
 #define	FCTIWZ		0xfc80101e
+#define	FNMSUB		0xfc8110fc
+#define	FNMADD		0xfc8110fe
+#define	FMSUBS		0xec8110f8
+#define	FMADDS		0xec8110fa
+#define	FNMSUBS		0xec8110fc
+#define	FNMADDS		0xec8110fe
+#define	FCTIW		0xfc80101c
 
 static const struct arith_test {
 	uint32_t	iword;
@@ -505,34 +512,653 @@ static const struct arith_test {
 	{ FCTIWZ, 0, QNAN, 0, 0, 0x80000000, 0xa0000100 },
 	{ FCTIWZ, 0, SNAN, 0, 0, 0x80000000, 0xa1000100 },
 	{ FCTIWZ, 0, QNAN, 0, VE, OLD_RD, 0xe0000180 },
+
+	/*  The other multiply-add instructions, and fctiw. The expected values
+	    were calculated with exact fractions, from the rules in the manual:
+	    the result is rounded before it is negated, and a NaN isn't
+	    negated.  */
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x0, 0xbcc0000000000000ULL, 0x82028000 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x0, 0xbcc0000000000000ULL, 0x82028000 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x0, 0x3ffffffffffffffeULL, 0x82064000 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0x4010000020000000ULL, 0x82064000 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0xbfffffffc0000000ULL, 0x82068000 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0xc010000020000000ULL, 0x82068000 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x0, 0x3fffffffc0000000ULL, 0x82064000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x92029000 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x92029000 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x0, 0x7ff0000000000000ULL, 0x92025000 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x0, 0xb7ffffff80000000ULL, 0x18000 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x1, 0xbcc0000000000000ULL, 0x82028001 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x1, 0xbcc0000000000000ULL, 0x82028001 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x1, 0x3ffffffffffffffdULL, 0x82024001 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0x4010000000000000ULL, 0x82024001 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0xbfffffffa0000000ULL, 0x82028001 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0xc010000000000000ULL, 0x82028001 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x1, 0x3fffffffa0000000ULL, 0x82024001 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x1, 0x8000000000000000ULL, 0x12001 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x1, 0xffefffffffffffffULL, 0x92028001 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x1, 0xc7efffffe0000000ULL, 0x92028001 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x1, 0x47efffffe0000000ULL, 0x92024001 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x1, 0xb7ffffff80000000ULL, 0x18001 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x2, 0xbcc0000000000001ULL, 0x82068002 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x2, 0xbcc0000000000001ULL, 0x82068002 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x2, 0x3ffffffffffffffdULL, 0x82024002 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0x4010000020000000ULL, 0x82064002 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0xbfffffffa0000000ULL, 0x82028002 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0xc010000020000000ULL, 0x82068002 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x2, 0x3fffffffa0000000ULL, 0x82024002 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x2, 0x8000000000000000ULL, 0x12002 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x2, 0xfff0000000000000ULL, 0x92029002 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x2, 0xc7efffffe0000000ULL, 0x92028002 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x2, 0x47efffffe0000000ULL, 0x92024002 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x2, 0xb7ffffff80000000ULL, 0x18002 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0xbff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x3, 0xbcc0000000000000ULL, 0x82028003 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x3, 0xbcc0000000000000ULL, 0x82028003 },
+	{ FNMSUB, 0x3ff0000000000001ULL, 0x4008000000000000ULL, 0x3ff0000000000001ULL,
+	    0x3, 0x3ffffffffffffffeULL, 0x82064003 },
+	{ FMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0x4010000000000000ULL, 0x82024003 },
+	{ FMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0xbfffffffc0000000ULL, 0x82068003 },
+	{ FNMADDS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0xc010000000000000ULL, 0x82028003 },
+	{ FNMSUBS, 0x3ff0000020000000ULL, 0x4008000000000000ULL, 0x3ff0000020000000ULL,
+	    0x3, 0x3fffffffc0000000ULL, 0x82064003 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMSUB, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMADDS, 0x3ff0000000000000ULL, 0xbff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x3, 0x0, 0x2003 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x3, 0xffefffffffffffffULL, 0x92028003 },
+	{ FMSUBS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x3, 0xfff0000000000000ULL, 0x92029003 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0xc000000000000000ULL,
+	    0x3, 0x7ff0000000000000ULL, 0x92025003 },
+	{ FNMSUBS, 0x3810000000000000ULL, 0x36a0000000000000ULL, 0x3fe0000000000000ULL,
+	    0x3, 0xb7ffffff80000000ULL, 0x18003 },
+	{ FMADDS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020020000000ULL, 0x82064000 },
+	{ FMADDS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020000000000ULL, 0x82024000 },
+	{ FMSUBS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020000000000ULL, 0x82024000 },
+	{ FMSUBS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0x3ff0020000000000ULL, 0x82024000 },
+	{ FNMADDS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020020000000ULL, 0x82068000 },
+	{ FNMADDS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020000000000ULL, 0x82028000 },
+	{ FNMSUBS, 0x3ff0010000000000ULL, 0x3af0000000000000ULL, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020000000000ULL, 0x82028000 },
+	{ FNMSUBS, 0x3ff0010000000000ULL, 0x0, 0x3ff0010000000000ULL,
+	    0x0, 0xbff0020000000000ULL, 0x82028000 },
+	{ FNMADD, 0x7ff8000000000123ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000123ULL, 0x11000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0xfff8000000000123ULL, 0x7ff0000000000001ULL,
+	    0x0, 0xfff8000000000123ULL, 0xa1011000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0xfff0000000000001ULL,
+	    0x0, 0xfff8000000000001ULL, 0xa1011000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x0, 0x7ff8000000000000ULL, 0xa0111000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000000ULL, 0xa0811000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x9000 },
+	{ FNMADD, 0x3ff0000000000000ULL, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x9000 },
+	{ FNMADD, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x5080, 0x123456789abcdefULL, 0xe0105080 },
+	{ FNMADD, 0x7ff0000000000001ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x80, 0x123456789abcdefULL, 0xe1000080 },
+	{ FNMADD, 0x0, 0x0, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMADD, 0x0, 0x0, 0xbff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUBS, 0x7ff8000000000123ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000123ULL, 0x11000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0xfff8000000000123ULL, 0x7ff0000000000001ULL,
+	    0x0, 0xfff8000000000123ULL, 0xa1011000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL, 0xfff0000000000001ULL,
+	    0x0, 0xfff8000000000001ULL, 0xa1011000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x0, 0x7ff8000000000000ULL, 0xa0111000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff8000000000000ULL, 0xa0811000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0xfff0000000000000ULL, 0x9000 },
+	{ FNMSUBS, 0x3ff0000000000000ULL, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x7ff0000000000000ULL, 0x5000 },
+	{ FNMSUBS, 0x7ff0000000000000ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x5080, 0x123456789abcdefULL, 0xe0105080 },
+	{ FNMSUBS, 0x7ff0000000000001ULL, 0x3ff0000000000000ULL, 0x0,
+	    0x80, 0x123456789abcdefULL, 0xe1000080 },
+	{ FNMSUBS, 0x0, 0x8000000000000000ULL, 0x3ff0000000000000ULL,
+	    0x0, 0x8000000000000000ULL, 0x12000 },
+	{ FNMSUBS, 0x0, 0x0, 0xbff0000000000000ULL,
+	    0x0, 0x0, 0x2000 },
+	{ FNMADD, 0x7fefffffffffffffULL, 0x0, 0x4000000000000000ULL,
+	    0x40, 0x9fffffffffffffffULL, 0xd0008040 },
+	{ FNMSUB, 0x10000000000000ULL, 0x0, 0x3fe0000000000000ULL,
+	    0x20, 0xe000000000000000ULL, 0xc8008020 },
+	{ FNMADDS, 0x47efffffe0000000ULL, 0x0, 0x4000000000000000ULL,
+	    0x40, 0xbbffffffe0000000ULL, 0xd0008040 },
+	{ FMADDS, 0x3810000000000000ULL, 0x0, 0x3fe0000000000000ULL,
+	    0x20, 0x4400000000000000ULL, 0xc8004020 },
+	{ FNMADD, 0x3ff0000000000001ULL, 0x3ff0000000000000ULL, 0x3ff0000000000001ULL,
+	    0x8, 0xc000000000000001ULL, 0xc2028008 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x0, 0x2, 0x82020000 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x0, 0xfffffffe, 0x82020000 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x0, 0x2, 0x82060000 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x0, 0x0, 0x82020000 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x0, 0x7fffffff, 0xa0000100 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x0, 0x7fffffff, 0x82020000 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x0, 0x80000000, 0x82020000 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x0, 0x80000000, 0xa0000100 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x1, 0x2, 0x82020001 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x1, 0xfffffffe, 0x82020001 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x1, 0x1, 0x82020001 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x1, 0x0, 0x82020001 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x1, 0x7fffffff, 0x82020001 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x1, 0x7fffffff, 0x82020001 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x1, 0x80000000, 0x82020001 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x1, 0x80000000, 0x82020001 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x2, 0x3, 0x82060002 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x2, 0xfffffffe, 0x82020002 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x2, 0x2, 0x82060002 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x2, 0x1, 0x82060002 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x2, 0x0, 0x82020002 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x2, 0x1, 0x82060002 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x2, 0x0, 0x82020002 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x2, 0x7fffffff, 0xa0000102 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x2, 0x7fffffff, 0xa0000102 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x2, 0x80000000, 0x82020002 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x2, 0x80000000, 0x82020002 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x3, 0x2, 0x82020003 },
+	{ FCTIW, 0x0, 0xc004000000000000ULL, 0x0,
+	    0x3, 0xfffffffd, 0x82060003 },
+	{ FCTIW, 0x0, 0x3ff8000000000000ULL, 0x0,
+	    0x3, 0x1, 0x82020003 },
+	{ FCTIW, 0x0, 0x3fe0000000000000ULL, 0x0,
+	    0x3, 0x0, 0x82020003 },
+	{ FCTIW, 0x0, 0xbfe0000000000000ULL, 0x0,
+	    0x3, 0xffffffff, 0x82060003 },
+	{ FCTIW, 0x0, 0x3fdf5c28f5c28f5cULL, 0x0,
+	    0x3, 0x0, 0x82020003 },
+	{ FCTIW, 0x0, 0x81a56e1fc2f8f359ULL, 0x0,
+	    0x3, 0xffffffff, 0x82060003 },
+	{ FCTIW, 0x0, 0x41dfffffffe00000ULL, 0x0,
+	    0x3, 0x7fffffff, 0x82020003 },
+	{ FCTIW, 0x0, 0x41dfffffffd00000ULL, 0x0,
+	    0x3, 0x7fffffff, 0x82020003 },
+	{ FCTIW, 0x0, 0xc1e0000000100000ULL, 0x0,
+	    0x3, 0x80000000, 0xa0000103 },
+	{ FCTIW, 0x0, 0xc1e0000000180000ULL, 0x0,
+	    0x3, 0x80000000, 0xa0000103 },
+	{ FCTIW, 0x0, 0x0, 0x0,
+	    0x24002, 0x0, 0x4002 },
+	{ FCTIW, 0x0, 0xc01c000000000000ULL, 0x0,
+	    0x24002, 0xfffffff9, 0x4002 },
+	{ FCTIW, 0x0, 0x41dfffffffc00000ULL, 0x0,
+	    0x24002, 0x7fffffff, 0x4002 },
+	{ FCTIW, 0x0, 0xc1e0000000000000ULL, 0x0,
+	    0x24002, 0x80000000, 0x4002 },
+	{ FCTIW, 0x0, 0x41e0000000000000ULL, 0x0,
+	    0x24002, 0x7fffffff, 0xa0004102 },
+	{ FCTIW, 0x0, 0xc1e0000000200000ULL, 0x0,
+	    0x24002, 0x80000000, 0xa0004102 },
+	{ FCTIW, 0x0, 0x7e37e43c8800759cULL, 0x0,
+	    0x24002, 0x7fffffff, 0xa0004102 },
+	{ FCTIW, 0x0, 0x7ff0000000000000ULL, 0x0,
+	    0x0, 0x7fffffff, 0xa0000100 },
+	{ FCTIW, 0x0, 0xfff0000000000000ULL, 0x0,
+	    0x0, 0x80000000, 0xa0000100 },
+	{ FCTIW, 0x0, 0x7ff8000000000123ULL, 0x0,
+	    0x0, 0x80000000, 0xa0000100 },
+	{ FCTIW, 0x0, 0xfff0000000000001ULL, 0x0,
+	    0x0, 0x80000000, 0xa1000100 },
+	{ FCTIW, 0x0, 0x7ff8000000000123ULL, 0x0,
+	    0x80, 0x123456789abcdefULL, 0xe0000180 },
+	{ FCTIW, 0x0, 0x4004000000000000ULL, 0x0,
+	    0x8, 0x2, 0xc2020008 },
 };
+
+
+/*  With Rc = 1, FPSCR[0-3] is copied to CR1 too. (2.1.3.2, table 2-2.)  */
+#define	OLD_CR		0xa5a5a5a5U
+static uint32_t cr1(uint32_t fpscr, int rc)
+{
+	return rc ? (OLD_CR & 0xf0ffffff) | (fpscr >> 28) << 24 : OLD_CR;
+}
 
 
 static void test_arithmetic(void)
 {
 	size_t i;
 
-	for (i = 0; i < sizeof(arith_tests) / sizeof(arith_tests[0]); i++) {
-		const struct arith_test *t = &arith_tests[i];
-		int failed = unit_n_failed;
+	for (i = 0; i < 2 * sizeof(arith_tests) / sizeof(arith_tests[0]); i++) {
+		const struct arith_test *t = &arith_tests[i / 2];
+		int rc = i & 1, failed = unit_n_failed;
 
-		put(CODE, t->iword);
+		put(CODE, t->iword | rc);
 		put(CODE + 4, B_SELF);
 		cpu->cd.ppc.fpr[1] = t->a;
 		cpu->cd.ppc.fpr[2] = t->b;
 		cpu->cd.ppc.fpr[3] = t->c;
 		cpu->cd.ppc.fpr[4] = OLD_RD;
 		cpu->cd.ppc.fpscr = t->old_fpscr;
+		cpu->cd.ppc.cr = OLD_CR;
 		run(CODE, PPC_MSR_FP);
 		CHECK_EQ(cpu->pc, CODE + 4);
 		CHECK_EQ(cpu->cd.ppc.fpr[4], t->result);
 		CHECK_EQ(cpu->cd.ppc.fpscr, t->fpscr);
+		CHECK_EQ(cpu->cd.ppc.cr, cr1(t->fpscr, rc));
 
 		if (unit_n_failed != failed)
 			printf("    ^ %s: 0x%08x, 0x%" PRIx64 ", 0x%" PRIx64
 			    ", 0x%" PRIx64 " (old fpscr 0x%x)\n", cpu->name,
-			    (int) t->iword, t->a, t->b, t->c,
+			    (int) t->iword | rc, t->a, t->b, t->c,
 			    (int) t->old_fpscr);
+	}
+}
+
+
+/*  fmr, fneg, fabs and fnabs only change the sign, even that of a NaN, and
+    leave the FPSCR alone. mffs is similar.  */
+static void test_fp_moves(void)
+{
+	static const uint64_t values[] = { ONE, MINUS_0, MINUS_INF, QNAN2, SNAN,
+	    SNAN2 };
+	static const uint32_t old_fpscr[] = { 0, 0x90064001, 0xe1000080 };
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		uint64_t	clear;
+		uint64_t	flip;
+	} ops[] = {
+		{ "fmr",   0xfc801090, 0, 0 },
+		{ "fneg",  0xfc801050, 0, MINUS_0 },
+		{ "fabs",  0xfc801210, MINUS_0, 0 },
+		{ "fnabs", 0xfc801110, MINUS_0, MINUS_0 },
+		{ "mffs",  0xfc80048e, 0, 0 },
+	};
+	size_t i, j, k;
+
+	for (i = 0; i < 2 * sizeof(ops) / sizeof(ops[0]); i++)
+	    for (j = 0; j < sizeof(values) / sizeof(values[0]); j++)
+		for (k = 0; k < 3; k++) {
+			int o = i / 2, rc = i & 1, failed = unit_n_failed;
+			uint64_t result = (values[j] & ~ops[o].clear) ^
+			    ops[o].flip;
+
+			if (strcmp(ops[o].name, "mffs") == 0)
+				result = old_fpscr[k];
+			put(CODE, ops[o].iword | rc);
+			put(CODE + 4, B_SELF);
+			cpu->cd.ppc.fpr[2] = values[j];
+			cpu->cd.ppc.fpr[4] = OLD_RD;
+			cpu->cd.ppc.fpscr = old_fpscr[k];
+			cpu->cd.ppc.cr = OLD_CR;
+			run(CODE, PPC_MSR_FP);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.fpr[4], result);
+			CHECK_EQ(cpu->cd.ppc.fpr[2], values[j]);
+			CHECK_EQ(cpu->cd.ppc.fpscr, old_fpscr[k]);
+			CHECK_EQ(cpu->cd.ppc.cr, cr1(old_fpscr[k], rc));
+
+			if (unit_n_failed != failed)
+				printf("    ^ %s: %s%s 0x%" PRIx64 "\n",
+				    cpu->name, ops[o].name, rc ? "." : "",
+				    values[j]);
+		}
+}
+
+
+/*  fsel f4,f1,f3,f2: f3 if f1 >= 0, or else f2. It doesn't change the FPSCR.  */
+static void test_fsel(void)
+{
+	static const struct {
+		uint64_t	a;
+		int		selects_c;
+	} tests[] = {
+		{ 0, 1 }, { MINUS_0, 1 }, { ONE, 1 }, { INF, 1 }, { 1, 1 },
+		{ ONE | MINUS_0, 0 }, { MINUS_INF, 0 }, { MINUS_0 | 1, 0 },
+		{ QNAN, 0 }, { QNAN2, 0 }, { SNAN, 0 }, { SNAN2, 0 },
+	};
+	size_t i;
+
+	for (i = 0; i < 2 * sizeof(tests) / sizeof(tests[0]); i++) {
+		int rc = i & 1, failed = unit_n_failed;
+
+		put(CODE, 0xfc8110ee | rc);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.fpr[1] = tests[i / 2].a;
+		cpu->cd.ppc.fpr[2] = SNAN;
+		cpu->cd.ppc.fpr[3] = SNAN2;
+		cpu->cd.ppc.fpr[4] = OLD_RD;
+		cpu->cd.ppc.fpscr = 0x90064080;
+		cpu->cd.ppc.cr = OLD_CR;
+		run(CODE, PPC_MSR_FP);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.fpr[4], tests[i / 2].selects_c ? SNAN2 :
+		    SNAN);
+		CHECK_EQ(cpu->cd.ppc.fpscr, 0x90064080);
+		CHECK_EQ(cpu->cd.ppc.cr, cr1(0x90064080, rc));
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: fsel 0x%" PRIx64 "\n", cpu->name,
+			    tests[i / 2].a);
+	}
+}
+
+
+/*
+ *  fres and frsqrte: the special cases (chapter 8), and those where the estimate
+ *  overflows or underflows. FR and FI are undefined, and XX isn't changed.
+ */
+#define	FRES		0xec801030
+#define	FRSQRTE		0xfc801034
+#define	ZX		0x04000000
+#define	VXSQRT		0x00000200
+static const struct {
+	uint32_t	iword;
+	uint64_t	b;
+	uint32_t	old_fpscr;
+	uint64_t	result;
+	uint32_t	fpscr;
+} estimate_tests[] = {
+	{ FRES, INF, 0, 0, 0x2000 },
+	{ FRES, MINUS_INF, 0, MINUS_0, 0x12000 },
+	{ FRES, 0, 0, INF, FX | ZX | 0x5000 },
+	{ FRES, MINUS_0, 0, MINUS_INF, FX | ZX | 0x9000 },
+	{ FRES, 0, 0x4010, OLD_RD, FX | FEX | ZX | 0x4010 },
+	{ FRES, QNAN2, 0, QNAN2, 0x11000 },
+	{ FRES, SNAN, 0, QNAN | 1, FX | VX | VXSNAN | 0x11000 },
+	{ FRES, SNAN, 0x4080, OLD_RD, FX | FEX | VX | VXSNAN | 0x4080 },
+	{ FRES, ONE, 0x8, ONE, 0x4008 },
+	{ FRES, TWO | MINUS_0, 0x02000000, 0xbfe0000000000000ULL, 0x02008000 },
+	{ FRES, 0x37e0000000000000ULL, 0, INF, FX | OX | 0x5000 },
+	{ FRES, 0x37e0000000000000ULL, 0x40, 0x3c00000000000000ULL,
+	    FX | FEX | OX | 0x4040 },
+	{ FRES, 0x4800000000000000ULL, 0, 0x37e0000000000000ULL, 0x14000 },
+	{ FRSQRTE, INF, 0, 0, 0x2000 },
+	{ FRSQRTE, MINUS_INF, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FRSQRTE, ONE | MINUS_0, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FRSQRTE, ONE | MINUS_0, 0x4080, OLD_RD,
+	    FX | FEX | VX | VXSQRT | 0x4080 },
+	{ FRSQRTE, 0, 0, INF, FX | ZX | 0x5000 },
+	{ FRSQRTE, MINUS_0, 0, MINUS_INF, FX | ZX | 0x9000 },
+	{ FRSQRTE, 0, 0x4010, OLD_RD, FX | FEX | ZX | 0x4010 },
+	{ FRSQRTE, QNAN2, 0, QNAN2, 0x11000 },
+	{ FRSQRTE, SNAN2, 0, QNAN2, FX | VX | VXSNAN | 0x11000 },
+	{ FRSQRTE, SNAN2, 0x4080, OLD_RD, FX | FEX | VX | VXSNAN | 0x4080 },
+	{ FRSQRTE, 0x4010000000000000ULL, 0x8, 0x3fe0000000000000ULL, 0x4008 },
+};
+
+
+static double to_double(uint64_t x)
+{
+	double d;
+
+	memcpy(&d, &x, sizeof(d));
+	return d;
+}
+
+
+static void test_estimate(void)
+{
+	const uint32_t undefined = 0x60000;	/*  FR, FI  */
+	size_t i;
+
+	for (i = 0; i < 2 * sizeof(estimate_tests) / sizeof(estimate_tests[0]);
+	    i++) {
+		int t = i / 2, rc = i & 1, failed = unit_n_failed;
+
+		put(CODE, estimate_tests[t].iword | rc);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.fpr[2] = estimate_tests[t].b;
+		cpu->cd.ppc.fpr[4] = OLD_RD;
+		cpu->cd.ppc.fpscr = estimate_tests[t].old_fpscr;
+		cpu->cd.ppc.cr = OLD_CR;
+		run(CODE, PPC_MSR_FP);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.fpr[4], estimate_tests[t].result);
+		CHECK_EQ(cpu->cd.ppc.fpscr & ~undefined,
+		    estimate_tests[t].fpscr);
+		CHECK_EQ(cpu->cd.ppc.cr, cr1(estimate_tests[t].fpscr, rc));
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: 0x%08x, 0x%" PRIx64 "\n", cpu->name,
+			    (int) estimate_tests[t].iword | rc,
+			    estimate_tests[t].b);
+	}
+
+	/*  The precision: 1/256 for fres, and 1/32 for frsqrte, in all rounding
+	    modes. No exception is set, not even inexact.  */
+	for (i = 0; i < 2000; i++) {
+		int failed = unit_n_failed, sqrt = i & 1;
+		uint64_t b = 0x3810000000000000ULL + i * 0x000fedcba9876543ULL /
+		    8;
+		double x = to_double(b), y, error;
+
+		put(CODE, sqrt ? FRSQRTE : FRES);
+		cpu->cd.ppc.fpr[2] = b;
+		cpu->cd.ppc.fpscr = i >> 1 & 3;
+		run(CODE, PPC_MSR_FP);
+		y = to_double(cpu->cd.ppc.fpr[4]);
+
+		/*  A relative error e of 1 / sqrt(x) is one of 2e of 1 / x.  */
+		error = (sqrt ? y * y : y) * x - 1;
+		CHECK(error < 1.0 / 256 && error > -1.0 / 256);
+		CHECK(y > 0);
+		CHECK_EQ(cpu->cd.ppc.fpscr & ~undefined, 0x4000 | (i >> 1 & 3));
+
+		/*  Single precision:  */
+		CHECK_EQ(cpu->cd.ppc.fpr[4] & 0x1fffffff, 0);
+
+		if (unit_n_failed != failed) {
+			printf("    ^ %s: %s 0x%" PRIx64 "\n", cpu->name,
+			    sqrt ? "frsqrte" : "fres", b);
+			break;
+		}
+	}
+}
+
+
+/*  VX and FEX, which depend on the other bits. (Table 2-4.)  */
+static uint32_t fpscr_summary(uint32_t f)
+{
+	f &= ~(VX | FEX);
+	if (f & 0x01f80700)
+		f |= VX;
+	/*  VX, OX, UX, ZX, XX, and VE, OE, UE, ZE, XE are in the same order:  */
+	if ((f >> 22) & f & 0xf8)
+		f |= FEX;
+	return f;
+}
+
+
+static void test_fpscr_move(uint32_t iword, uint32_t old_fpscr, uint32_t fpscr,
+	uint32_t cr)
+{
+	int failed = unit_n_failed;
+
+	put(CODE, iword);
+	put(CODE + 4, B_SELF);
+	cpu->cd.ppc.fpscr = old_fpscr;
+	cpu->cd.ppc.cr = OLD_CR;
+	run(CODE, PPC_MSR_FP);
+	CHECK_EQ(cpu->pc, CODE + 4);
+	CHECK_EQ(cpu->cd.ppc.fpscr, fpscr);
+	CHECK_EQ(cpu->cd.ppc.cr, cr);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: 0x%08x (old fpscr 0x%x)\n", cpu->name,
+		    (int) iword, (int) old_fpscr);
+}
+
+
+/*
+ *  mcrfs, mtfsb0, mtfsb1, mtfsfi, and mtfsf with Rc = 1. (Chapter 8.)
+ *
+ *  FEX and VX can't be changed directly. Only mtfsb1 sets FX if it sets another
+ *  exception bit which was 0. mcrfs clears the exception bits which it copies.
+ */
+static void test_fpscr_moves(void)
+{
+	const uint32_t exceptions = 0x1ff80700;		/*  without FX  */
+	static const uint32_t old[] = { 0, 0xffffffff, 0x000000f8, 0x9ff80700,
+	    0x81000080, 0x0007f0ff, 0x02000008, 0x55555555, 0xaaaaaaaa,
+	    0x10000040, 0x00080080, 0x00000180 };
+	size_t i;
+	int j, rc, imm;
+
+	for (i = 0; i < sizeof(old) / sizeof(old[0]); i++) {
+		uint32_t f = fpscr_summary(old[i]), new;
+
+		for (j = 0; j < 32; j++)
+			for (rc = 0; rc <= 1; rc++) {
+				uint32_t bit = 0x80000000U >> j;
+
+				new = fpscr_summary(f & ~bit);
+				test_fpscr_move(0xfc00008c | (j << 21) | rc, f,
+				    new, cr1(new, rc));
+
+				new = f | bit;
+				if (bit & exceptions && !(f & bit))
+					new |= FX;
+				new = fpscr_summary(new);
+				test_fpscr_move(0xfc00004c | (j << 21) | rc, f,
+				    new, cr1(new, rc));
+			}
+
+		for (j = 0; j < 8; j++) {
+			int shift = 28 - 4 * j, crf;
+
+			for (imm = 0; imm < 32; imm++) {
+				rc = imm & 1;
+				new = f & ~(0xfU << shift);
+				new |= (uint32_t)(imm >> 1) << shift;
+				new = fpscr_summary(new);
+				test_fpscr_move(0xfc00010c | (j << 23) |
+				    ((imm >> 1) << 12) | rc, f, new,
+				    cr1(new, rc));
+			}
+
+			for (crf = 0; crf < 8; crf++) {
+				int cr_shift = 28 - 4 * crf;
+
+				new = f & ~((exceptions | FX) & 0xfU << shift);
+				test_fpscr_move(0xfc000080 | (crf << 23) |
+				    (j << 18), f, fpscr_summary(new),
+				    (OLD_CR & ~(0xfU << cr_shift)) |
+				    ((f >> shift) & 0xf) << cr_shift);
+			}
+		}
+
+		cpu->cd.ppc.fpr[2] = 0x90000003;
+		new = fpscr_summary((f & 0x0ffffff0) | 0x90000003);
+		test_fpscr_move(0xfd02158f, f, new, cr1(new, 1));
 	}
 }
 
@@ -588,6 +1214,78 @@ static void test_single_loadstore(void)
 }
 
 
+/*
+ *  Floating-point loads and stores with update: rA is set to the address, in
+ *  32-bit mode too, where a 64-bit CPU ignores its high half for the access.
+ *  (4.2.4.3 and chapter 8.) And stfiwx, which stores the low half.
+ */
+static void test_fp_update(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		load;
+		int		single;
+		int		update;
+	} ops[] = {
+		{ "lfsu",	0xc4440010, 1, 1, 1 },
+		{ "lfsux",	0x7c442c6e, 1, 1, 1 },
+		{ "lfdu",	0xcc440010, 1, 0, 1 },
+		{ "lfdux",	0x7c442cee, 1, 0, 1 },
+		{ "stfsu",	0xd4440010, 0, 1, 1 },
+		{ "stfsux",	0x7c442d6e, 0, 1, 1 },
+		{ "stfdu",	0xdc440010, 0, 0, 1 },
+		{ "stfdux",	0x7c442dee, 0, 0, 1 },
+		{ "stfiwx",	0x7c442fae, 0, 0, 0 },
+	};
+	const uint64_t old = 0xc0490fdb01234567ULL;	/*  a float  */
+	const uint64_t d = 0xc00921fb60000000ULL;	/*  the same, double  */
+	size_t i;
+
+	for (i = 0; i < 4 * sizeof(ops) / sizeof(ops[0]); i++) {
+		int o = i / 4, mode64 = !cpu->is_32bit && i & 1;
+		int failed = unit_n_failed;
+		uint64_t ra = DATA + 8 - 16, expected;
+
+		if (ops[o].iword == 0x7c442fae &&
+		    cpu->cd.ppc.cpu_type.flags & PPC_601)
+			continue;
+		if (!mode64 && !cpu->is_32bit)
+			ra |= 0x5a5a5a5a00000000ULL;
+
+		put(DATA, 0x11111111);
+		put(DATA + 4, 0x22222222);
+		put(DATA + 8, old >> 32);
+		put(DATA + 12, (uint32_t) old);
+		put(DATA + 16, 0x33333333);
+		put(CODE, ops[o].iword);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.gpr[RA] = ra;
+		cpu->cd.ppc.gpr[RB] = 16;
+		cpu->cd.ppc.fpr[2] = d | (ops[o].single ? 0 : 0x1234567);
+		cpu->cd.ppc.fpscr = 0x20003;
+		run(CODE, PPC_MSR_FP | (mode64 ? PPC_MSR_SF : 0));
+
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.gpr[RA], ops[o].update ? ra + 16 : ra);
+		CHECK_EQ(cpu->cd.ppc.gpr[RB], 16);
+		CHECK_EQ(cpu->cd.ppc.fpscr, 0x20003);
+		CHECK_EQ(cpu->cd.ppc.fpr[2], !ops[o].load ? d |
+		    (ops[o].single ? 0 : 0x1234567) : ops[o].single ? d : old);
+		expected = old;
+		if (!ops[o].load && !ops[o].single)
+			expected = ops[o].update ? d | 0x1234567 :
+			    0x6123456701234567ULL;
+		CHECK_EQ(get64(DATA + 8), expected);
+		CHECK_EQ(get64(DATA), 0x1111111122222222ULL);
+		CHECK_EQ(get64(DATA + 16) >> 32, 0x33333333);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s\n", cpu->name, ops[o].name);
+	}
+}
+
+
 /*  The condition register instructions, on all bits of the CR:  */
 static void test_condition_register(void)
 {
@@ -599,7 +1297,7 @@ static void test_condition_register(void)
 		{ "crand", 257, 0x8 }, { "crandc", 129, 0x4 },
 		{ "creqv", 289, 0x9 }, { "cror", 449, 0xe },
 		{ "crorc", 417, 0xd }, { "crnor", 33, 0x1 },
-		{ "crxor", 193, 0x6 },
+		{ "crxor", 193, 0x6 }, { "crnand", 225, 0x7 },
 	};
 	size_t i;
 	int j, bt, ba, bb, failed;
@@ -1085,6 +1783,203 @@ static void test_all_carry(void)
 }
 
 
+/*
+ *  Instructions with OE = 1. They do the same as those with OE = 0, and:
+ *
+ *  OV is set if the signed result doesn't fit into 64 bits, or into 32 bits in
+ *  32-bit mode, and cleared otherwise. The word multiplication and divisions
+ *  don't depend on the mode. SO is sticky, and CR0 gets its new value. (Table
+ *  2-6, and 64-bit edition, 4.2.1.1.)
+ */
+static const struct overflow_test {
+	const char	*name;
+	int		xo;		/*  without the OE bit  */
+	int		complement;	/*  of rA  */
+	int		b;
+	int		carry_in;	/*  0, 1, or -1 for the old carry  */
+	int		sets_ca;
+} overflow_tests[] = {
+	{ "addo",    266, 0, REG_B, 0, 0 },
+	{ "addco",    10, 0, REG_B, 0, 1 },
+	{ "addeo",   138, 0, REG_B, -1, 1 },
+	{ "addmeo",  234, 0, MINUS_1, -1, 1 },
+	{ "addzeo",  202, 0, ZERO, -1, 1 },
+	{ "subfo",    40, 1, REG_B, 1, 0 },
+	{ "subfco",    8, 1, REG_B, 1, 1 },
+	{ "subfeo",  136, 1, REG_B, -1, 1 },
+	{ "subfmeo", 232, 1, MINUS_1, -1, 1 },
+	{ "subfzeo", 200, 1, ZERO, -1, 1 },
+	{ "nego",    104, 1, ZERO, 1, 0 },
+};
+
+#define	OE		0x400
+
+/*  xer has the old value of the lowest bits too, which is the byte count of the
+    string instructions.  */
+static void test_overflow(const struct overflow_test *t, uint64_t a, uint64_t b,
+	uint32_t old_xer, uint64_t msr, int rc)
+{
+	const int mode32 = cpu->is_32bit || !(msr & PPC_MSR_SF);
+	uint64_t x = t->complement ? ~a : a, lo, hi;
+	uint64_t y = t->b == REG_B ? b : t->b == ZERO ? 0 : ~(uint64_t) 0;
+	int c = t->carry_in, carry, overflow, failed = unit_n_failed;
+	uint32_t new_xer = old_xer & ~XER_OV;
+	int64_t sum;
+
+	if (c < 0)
+		c = (old_xer & XER_CA) != 0;
+	lo = (uint64_t)(uint32_t) x + (uint32_t) y + c;
+	hi = (x >> 32) + (y >> 32) + (lo >> 32);
+	carry = (mode32 ? lo : hi) >> 32;
+
+	if (mode32) {
+		sum = (int64_t)(int32_t) x + (int32_t) y + c;
+		overflow = sum != (int32_t) sum;
+	} else {
+		/*  If both additions overflow, then the sum is correct:  */
+		overflow = __builtin_add_overflow((int64_t) x, (int64_t) y,
+		    &sum);
+		overflow ^= __builtin_add_overflow(sum, c, &sum);
+	}
+	if (overflow)
+		new_xer |= XER_OV | XER_SO;
+	if (t->sets_ca)
+		new_xer = (new_xer & ~XER_CA) | (carry ? XER_CA : 0);
+
+	run_integer((31U << 26) | (RD << 21) | (RA << 16) |
+	    (t->b == REG_B ? RB << 11 : 0) | OE | (t->xo << 1) | rc, a, b,
+	    old_xer, msr);
+	check_integer(hi << 32 | (uint32_t) lo, new_xer, rc);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s%s 0x%" PRIx64 ", 0x%" PRIx64 " (xer 0x%x, "
+		    "msr 0x%" PRIx64 ")\n", cpu->name, t->name, rc ? "." : "",
+		    a, b, (int) old_xer, msr);
+}
+
+
+static void test_all_overflow(void)
+{
+	static const uint64_t values[] = {
+		0, 1, 2, 0x7ffffffe, 0x7fffffff, 0x80000000, 0x80000001,
+		0xfffffffe, 0xffffffff, 0x100000000ULL,
+		0x7ffffffffffffffeULL, 0x7fffffffffffffffULL,
+		0x7fffffff80000000ULL, 0x8000000000000000ULL,
+		0x8000000000000001ULL, 0x800000007fffffffULL,
+		0xffffffff7fffffffULL, 0xffffffff80000000ULL,
+		0xffffffffffffffffULL };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i, j;
+	int k;
+
+	for (i = 0; i < sizeof(overflow_tests) / sizeof(overflow_tests[0]);
+	    i++) {
+		int failed = unit_n_failed;
+
+		for (j = 0; j < n * n && unit_n_failed == failed; j++)
+			for (k = 0; k < 8 && unit_n_failed == failed; k++) {
+				uint64_t msr = k & 4 ? PPC_MSR_SF : 0;
+
+				if (cpu->is_32bit && msr != 0)
+					continue;
+
+				test_overflow(&overflow_tests[i], values[j / n],
+				    values[j % n], (k & 1 ? XER_SO : 0) |
+				    (k & 2 ? XER_CA : 0) |
+				    ((j ^ k) & 1 ? XER_OV | 0x7f : 0), msr,
+				    (j ^ (k >> 1)) & 1);
+			}
+	}
+
+	/*  The target register can be a source too: addo. r6,r6,r6  */
+	run_integer(0x7cc63615, 0, 0, 0, 0);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD], (uint32_t)(2 * OLD_RD));
+	CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], XER_OV | XER_SO);
+}
+
+
+/*  mullwo, divwo, and divwuo. The quotient is undefined if it overflows, and so
+    is CR0 then, except for SO. The high half of the quotient is always undefined,
+    and so is CR0 in 64-bit mode.  */
+static void test_overflow_word(void)
+{
+	static const uint64_t values[] = { 0, 1, 2, 3, 0xffff, 0x10000, 0xb504,
+	    0xb505, 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff,
+	    0x5a5a5a5a00000000ULL, 0x5a5a5a5affffffffULL,
+	    0xffffffff80000000ULL };
+	static const struct {
+		const char	*name;
+		int		xo;
+	} ops[] = { { "mullwo", 235 }, { "divwo", 491 }, { "divwuo", 459 } };
+	const size_t n = sizeof(values) / sizeof(values[0]);
+	size_t i, j;
+	int k, failed;
+
+	for (i = 0; i < 3; i++)
+	    for (j = 0, failed = unit_n_failed; j < 32 * n * n &&
+		unit_n_failed == failed; j++) {
+		uint64_t a = values[j / 32 / n], b = values[j / 32 % n];
+		int32_t sa = a, sb = b;
+		int rc = j & 1, overflow = 0;
+		uint32_t old_xer = (j & 2 ? XER_SO : 0) |
+		    (j & 4 ? XER_OV | 0x7f : 0) | (j & 8 ? XER_CA : 0);
+		uint32_t new_xer = old_xer & ~XER_OV;
+		uint64_t msr = j & 16 ? PPC_MSR_SF : 0;
+		int64_t result = 0;
+
+		if (cpu->is_32bit && msr != 0)
+			continue;
+
+		switch (i) {
+		case 0:	result = (int64_t) sa * sb;
+			overflow = result != (int32_t) result;
+			break;
+		case 1:	overflow = sb == 0 || (sb == -1 &&
+			    (uint32_t) a == 0x80000000);
+			if (!overflow)
+				result = sa / sb;
+			break;
+		case 2:	overflow = (uint32_t) b == 0;
+			if (!overflow)
+				result = (uint32_t) a / (uint32_t) b;
+			break;
+		}
+		if (overflow)
+			new_xer |= XER_OV | XER_SO;
+
+		run_integer((31U << 26) | (RD << 21) | (RA << 16) |
+		    (RB << 11) | OE | (ops[i].xo << 1) | rc, a, b, old_xer,
+		    msr);
+		if (i == 0)
+			check_integer(result, new_xer, rc);
+		else {
+			k = (int32_t) result < 0 ? CR_LT : result != 0 ? CR_GT :
+			    CR_EQ;
+			if (new_xer & XER_SO)
+				k |= CR_SO;
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], new_xer);
+			if (!overflow)
+				CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[RD],
+				    (uint32_t) result);
+			if (!rc)
+				CHECK_EQ(cpu->cd.ppc.cr, 0x05555555);
+			else if (!overflow && msr == 0)
+				CHECK_EQ(cpu->cd.ppc.cr >> 28, k);
+			else
+				CHECK_EQ(cpu->cd.ppc.cr >> 28 & CR_SO,
+				    k & CR_SO);
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s%s 0x%" PRIx64 ", 0x%" PRIx64
+			    " (xer 0x%x, msr 0x%" PRIx64 ")\n", cpu->name,
+			    ops[i].name, rc ? "." : "", a, b, (int) old_xer,
+			    msr);
+	    }
+}
+
+
 static void test_multiply(void)
 {
 	static const uint64_t values[] = { 0, 1, 3, 0x7fff, 0x7fffffff,
@@ -1298,6 +2193,150 @@ static void test_load_multiple(void)
 }
 
 
+/*  mcrxr: XER[0-3] is moved to a field of the CR, and cleared. The rest of the
+    XER, which is the byte count, isn't changed.  */
+static void test_mcrxr(void)
+{
+	int i, failed = unit_n_failed;
+
+	for (i = 0; i < 128; i++) {
+		int crf = i >> 4, shift = 28 - 4 * crf;
+		uint32_t cr = i & 1 ? 0x369cf05a : 0xc9630fa5;
+
+		put(CODE, 0x7c000400 | (crf << 23));
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.cr = cr;
+		cpu->cd.ppc.spr[SPR_XER] = ((uint64_t)(i & 15) << 28) | 0x55;
+		run(CODE, 0);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.cr, (cr & ~(0xfU << shift)) |
+		    ((uint32_t)(i & 15) << shift));
+		CHECK_EQ(cpu->cd.ppc.spr[SPR_XER], 0x55);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: mcrxr\n", cpu->name);
+}
+
+
+/*
+ *  lswx and stswx: the byte count, 0 to 127, is in the XER. Each register has
+ *  four bytes (the low half of a 64-bit one), and r0 follows r31. The bytes of the
+ *  last register which lswx doesn't fill are cleared.
+ *
+ *  r4 and r5 are the address. The result is undefined if they are loaded too; the
+ *  601 skips them, and so does the emulator. (601 manual, page 10-110.)
+ */
+#define	STRING_BYTE(i)	(((i) * 7 + 0x83) & 0xff)
+static void test_string_indexed(void)
+{
+	unsigned char mem[160];
+	uint64_t gpr[32];
+	int i, j, n, first, offset, failed;
+
+	for (n = 0; n < 128; n++)
+	    for (first = 6; first < 32; first += 5)
+		for (offset = 0; offset < 4; offset++) {
+			uint64_t addr = DATA + 8 + offset;
+
+			failed = unit_n_failed;
+
+			/*  lswx  */
+			for (i = 0; i < 160; i++)
+				mem[i] = STRING_BYTE(i);
+			cpu->memory_rw(cpu, cpu->mem, DATA, mem, 160, MEM_WRITE,
+			    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+			for (i = 0; i < 32; i++)
+				gpr[i] = OLD_RD + i;
+			if (cpu->is_32bit)
+				for (i = 0; i < 32; i++)
+					gpr[i] = (uint32_t) gpr[i];
+			gpr[RA] = addr + 0x10000;
+			gpr[RB] = cpu->is_32bit ? 0xffff0000 :
+			    0xffffffffffff0000ULL;
+			memcpy(cpu->cd.ppc.gpr, gpr, sizeof(gpr));
+			put(CODE, 0x7c04042a | (first << 21) | (RB << 11));
+			put(CODE + 4, B_SELF);
+			cpu->cd.ppc.spr[SPR_XER] = XER_SO | XER_CA | n;
+			cpu->cd.ppc.cr = 0x05555555;
+			run(CODE, PPC_MSR_SF);
+
+			for (i = 0; i < n; i++) {
+				j = (first + i / 4) & 31;
+				if (j == RA || j == RB)
+					continue;
+				if (i % 4 == 0)
+					gpr[j] = 0;
+				gpr[j] |= (uint64_t) STRING_BYTE(8 + offset + i)
+				    << (24 - 8 * (i % 4));
+			}
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.cr, 0x05555555);
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_XER], XER_SO | XER_CA | n);
+			for (i = 0; i < 32; i++) {
+				/*  Undefined (but not changed):  */
+				if (n == 0 && i == first)
+					continue;
+				CHECK_EQ(cpu->cd.ppc.gpr[i], gpr[i]);
+			}
+
+			/*  stswx  */
+			for (i = 0; i < 32; i++)
+				gpr[i] = (i * 0x04040404 + 0x00010203) |
+				    (cpu->is_32bit ? 0 : 0x5a5a5a5a00000000ULL);
+			gpr[RA] = addr - 0x100;
+			gpr[RB] = 0x100;
+			memcpy(cpu->cd.ppc.gpr, gpr, sizeof(gpr));
+			put(CODE, 0x7c04052a | (first << 21) | (RB << 11));
+			run(CODE, PPC_MSR_SF);
+
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_XER], XER_SO | XER_CA | n);
+			for (i = 0; i < 32; i++)
+				CHECK_EQ(cpu->cd.ppc.gpr[i], gpr[i]);
+			for (i = 0; i < n; i++)
+				mem[8 + offset + i] =
+				    gpr[(first + i / 4) & 31] >>
+				    (24 - 8 * (i % 4));
+			for (i = 0; i < 160; i++) {
+				unsigned char b;
+
+				cpu->memory_rw(cpu, cpu->mem, DATA + i, &b, 1,
+				    MEM_READ, CACHE_NONE | NO_EXCEPTIONS |
+				    PHYSICAL);
+				CHECK_EQ(b, mem[i]);
+			}
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: lswx or stswx r%i, %i bytes "
+				    "at DATA + %i\n", cpu->name, first, n,
+				    8 + offset);
+				return;
+			}
+		}
+
+	/*  If the field of rA is 0, then the address is rB, and r0 is loaded:
+	    lswx r30,0,r5; stswx r30,0,r4  */
+	put(DATA, 0x01020304);
+	put(DATA + 4, 0x05060708);
+	put(DATA + 8, 0x090a0b0c);
+	put(CODE, 0x7fc02c2a);
+	put(CODE + 4, 0x7fc0252a);
+	put(CODE + 8, B_SELF);
+	cpu->cd.ppc.gpr[0] = 0x55555555;
+	cpu->cd.ppc.gpr[RA] = DATA + 0x20;
+	cpu->cd.ppc.gpr[RB] = DATA;
+	cpu->cd.ppc.spr[SPR_XER] = 12;
+	run(CODE, PPC_MSR_SF);
+	CHECK_EQ(cpu->pc, CODE + 8);
+	CHECK_EQ(cpu->cd.ppc.gpr[30], 0x01020304);
+	CHECK_EQ(cpu->cd.ppc.gpr[31], 0x05060708);
+	CHECK_EQ(cpu->cd.ppc.gpr[0], 0x090a0b0c);
+	CHECK_EQ(get64(DATA + 0x20), 0x0102030405060708ULL);
+	CHECK_EQ(get64(DATA + 0x28) >> 32, 0x090a0b0c);
+}
+
+
 /*  mtsrin and mfsrin (only implemented for 32-bit CPUs):  */
 static void test_segment_register(void)
 {
@@ -1353,16 +2392,16 @@ static void test_32bit_addresses(void)
 		{ "stdcx.",	0x7cc429ad, 0, 0, 8 },
 	};
 	const uint64_t data = 0x89abcdef01234567ULL;
-	size_t i;
+	size_t i, j;
 	int failed;
 
 	for (i = 0; i < 2 * sizeof(ops) / sizeof(ops[0]); i++) {
-		size_t j = i / 2;
 		/*  With a wrap-around from the end to the start:  */
 		uint64_t ra = HIGH | (i & 1 ? 0xfffffff8 : DATA);
 		uint64_t ea = (uint32_t)(ra + 16);
 		uint64_t old = OLD_DATA;
 
+		j = i / 2;
 		failed = unit_n_failed;
 		put(ea, old >> 32);
 		put(ea + 4, (uint32_t) old);
@@ -1390,20 +2429,24 @@ static void test_32bit_addresses(void)
 	}
 
 	/*  Those which do more than one access: stmw r30, lmw r30, stswi r30,
-	    and lswi r30 with 8 bytes, all from DATA, or from 0xfffffffc to 3;
-	    and dcbz.  */
-	for (i = 0; i < 2; i++) {
-		uint64_t ra = HIGH | (i ? 0xfffffffc : DATA);
+	    and lswi r30 with 8 bytes, or stswx r30 and lswx r30 instead of the
+	    last two, all from DATA, or from 0xfffffffc to 3; and dcbz.  */
+	for (j = 0; j < 4; j++) {
+		uint64_t ra = HIGH | (j & 1 ? 0xfffffffc : DATA);
+
+		i = j & 1;
 
 		failed = unit_n_failed;
 		put(DATA, 0);
 		put(DATA + 4, 0);
 		put(CODE, 0xbfc40000);
 		put(CODE + 4, 0xbbc40000);
-		put(CODE + 8, 0x7fc445aa);
-		put(CODE + 12, 0x7fc444aa);
+		put(CODE + 8, j & 2 ? 0x7fc42d2a : 0x7fc445aa);
+		put(CODE + 12, j & 2 ? 0x7fc42c2a : 0x7fc444aa);
 		put(CODE + 16, B_SELF);
 		cpu->cd.ppc.gpr[RA] = ra;
+		cpu->cd.ppc.gpr[RB] = 0;
+		cpu->cd.ppc.spr[SPR_XER] = 8;
 		cpu->cd.ppc.gpr[30] = HIGH | 0x89abcdef;
 		cpu->cd.ppc.gpr[31] = HIGH | 0x1234567;
 		run(CODE, 0);
@@ -1585,7 +2628,14 @@ int main(void)
 		test_all_mtfsf();
 		test_all_frsp();
 		test_arithmetic();
+		test_fp_moves();
+		test_fpscr_moves();
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_601)) {
+			test_fsel();
+			test_estimate();
+		}
 		test_single_loadstore();
+		test_fp_update();
 		test_condition_register();
 		test_compare();
 		test_all_shifts();
@@ -1593,11 +2643,15 @@ int main(void)
 		if (!cpu->is_32bit)
 			test_rotate_doubleword();
 		test_all_carry();
+		test_all_overflow();
+		test_overflow_word();
 		test_multiply();
 		test_divide_word();
 		test_divide_undefined();
 		test_all_loadstore();
 		test_load_multiple();
+		test_mcrxr();
+		test_string_indexed();
 		if (cpu->is_32bit)
 			test_segment_register();
 		test_all_disassemble();
