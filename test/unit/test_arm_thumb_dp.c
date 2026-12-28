@@ -84,6 +84,28 @@ static struct result sub(uint32_t a, uint32_t b)
 }
 
 
+enum shift { LSL, LSR, ASR, ROR };
+
+/*  Shift x n times by one bit. C is the last bit which was shifted out, and
+    doesn't change if there was none.  */
+static struct result shift(enum shift type, uint32_t x, int n, int flags)
+{
+	int c = flags & ARM_F_C;
+
+	while (n-- > 0) {
+		uint32_t top = x & 0x80000000, low = x & 1;
+
+		c = type == LSL ? top != 0 : low;
+		x = type == LSL ? x << 1 : x >> 1;
+		if (type == ASR)
+			x |= top;
+		if (type == ROR)
+			x |= low << 31;
+	}
+	return nz(x, c, flags & ARM_F_V);
+}
+
+
 /*
  *  Execute an instruction, which writes to register rd (-1 if none), and check
  *  the registers and flags after it. Returns false if something was wrong.
@@ -253,6 +275,35 @@ static void test_registers(void)
 }
 
 
+/*  Shifts by an amount in a register, of which only the low 8 bits are used:  */
+static void test_shift_register(void)
+{
+	static const struct {
+		const char	*name;
+		int		op;
+		enum shift	type;
+	} t[] = {
+		{ "rors rd,rs", 7, ROR }
+	};
+	size_t i, k;
+	int n, f;
+
+	for (k = 0; k < N_ELEM(t); k++) {
+		bool ok = true;
+
+		for (i = 0; ok && i < N_ELEM(values); i++)
+			for (n = 0; ok && n < 0x120; n++)
+				for (f = 0; ok && f < 16; f++) {
+					set(RD, values[i], RM, n, f);
+					ok = test(t[k].name, 0x4000 |
+					    t[k].op << 6 | RM << 3 | RD, RD,
+					    shift(t[k].type, values[i],
+					    n & 0xff, f));
+				}
+	}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -292,6 +343,7 @@ int main(void)
 	test_add_sub_3();
 	test_imm8();
 	test_registers();
+	test_shift_register();
 
 	return unit_result();
 }

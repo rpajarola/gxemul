@@ -1326,6 +1326,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 							cpu->cd.arm.flags |= ARM_F_C;
 					}
 					
+					cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N);
 					if (cpu->cd.arm.r[rd] == 0)
 						cpu->cd.arm.flags |= ARM_F_Z;
 					if ((int32_t)cpu->cd.arm.r[rd] < 0)
