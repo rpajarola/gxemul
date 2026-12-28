@@ -1,0 +1,1200 @@
+# Long-term plan: evolving gxemul into a unix-workstation emulator
+
+Target: emulate classic 1980s/90s unix workstations (Sun, DEC, SGI, HP, NeXT,
+Apollo, Sony NEWS, Luna, …) well enough to install and run their original OSes.
+
+This file is the roadmap. `AGENTS.md` holds the standing rules for every session.
+Work through phases in order; inside a phase, tasks may run in parallel unless
+marked otherwise. Tick boxes and add notes as work lands.
+
+---
+
+## Decisions (settled; don't reopen without the maintainer)
+
+| Topic | Decision | Why |
+|---|---|---|
+| Base | Evolve this gxemul fork in place, rebuilding the core stage by stage | Working guests = regression suite; no "nothing boots" period |
+| Not chosen | Rewrite from scratch; MAME as base; QEMU/lemu as base | No test bed / too heavy, upstream bar / GPLv2-only |
+| Borrow | Concepts from MAME and TME; MAME **BSD-3** chip code when cheaper than writing | See Phases 1–5 |
+| CPU execution | Keep dyntrans (threaded code, no host codegen) | Portable, fast enough for the era, readable |
+| Language | C11 core with a small, stable C API | Simplicity, fast builds, easy FFI (e.g. Go front-end via cgo) |
+| License | Result must stay GPLv3-compatible | Hard requirement; see license rules in `AGENTS.md` |
+
+## Principles
+
+1. **Always booting.** Every merge keeps every guest in the boot suite passing.
+2. **Test first.** A fix or refactor starts with a test (boot, trace or unit) that
+   fails before and passes after.
+3. **Small tasks.** One chip, one CPU bug, or one machine conversion per task/branch.
+4. **Pattern, then fan-out.** The maintainer (or agent pairing with them) converts
+   one machine to a new interface; remaining machines are then ported one per task.
+5. **Deterministic by default** once Phase 1 lands: same inputs → same trace.
+
+---
+
+## Phase 0 — Test bed
+
+**Goal:** an agent can verify any change without a human watching a screen.
+
+- [x] **P0.0 Survey.** Write `docs/arch/current.md`: build system, source layout,
+      language status (C vs `.cc`), how machines are set up, how devices register,
+      how interrupts are routed, how timers work, how dyntrans is structured and
+      invalidated. Facts only, with file/function references. *(Do first.)*
+      *Done (branch `p0.0-survey`, `gxemul/docs/arch/current.md`). Notes: the
+      tree is pure C (0 `.cc` files), so the `.cc` rules were dropped; `-Werror`
+      is only enabled by `./configure --debug` and a default gcc build has 4
+      warnings.*
+- [x] **P0.1 Asset layout.** ROMs, disk images, install media live outside the repo
+      under `$GXEMUL_ASSETS`. Document the expected tree in `docs/assets.md`
+      (names + checksums, no files).
+- [x] **P0.2 Headless boot harness.** `test/boot.sh <guest>`: runs the emulator with
+      serial console on stdout, no framebuffer, matches expected strings with a
+      timeout, exits 0/1, saves the console log on failure.
+- [ ] **P0.3 Guest definitions.** One file per guest in `test/guests/` (machine,
+      disk, expected milestones such as kernel banner, `/etc/rc`, `login:`).
+      Cover every machine/OS combination that boots today.
+- [x] **P0.4 Fast check.** `make check` (unit + quick tests) under ~2 minutes.
+- [x] **P0.5 CI.** Build with `-Wall -Wextra -Werror`, ASan+UBSan build, `make check`,
+      and the boot suite (nightly if too slow per-commit; boot jobs skip cleanly when
+      assets are absent).
+      *Done (PR #27): `check.yml` runs on every pull request. GitHub has no assets,
+      so it skips all guests; boot them locally before a PR.*
+- [ ] **P0.6 Trace output.** Optional instruction trace and device-access trace in a
+      stable, diffable text format (cycle/time, PC, op; or device, offset, size, value).
+- [x] **P0.7 Reference docs.** `docs/ref/` (git-ignored if copyrighted): datasheets
+      and hardware manuals converted with `pdftotext`, so they can be grepped.
+- [x] **P0.8 Warning-clean build.** Fix the current gcc warnings and make `-Werror`
+      the default, so the `AGENTS.md` rule holds. *(Do before other code tasks.)*
+
+**Done when:** `make check && test/boot.sh --all` runs unattended and reports
+pass/fail per guest.
+
+---
+
+## Ready to farm out
+
+Self-contained jobs that an agent can take with no extra context. Each one gets
+its own worktree and branch (named after the ID) and must follow `AGENTS.md`.
+**Agents don't tick boxes in this file;** the maintainer ticks them on merge, so
+parallel branches don't conflict here. Background for all of them:
+`docs/arch/current.md`.
+
+Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.35 and X.38–X.40 can run at any time.
+
+### P0.8 — Warning-clean build
+- **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
+  (`src/cpus/memory_arm.c:253` misleading indentation, `src/core/emul.c:244`
+  format truncation, a `memset` stringop-overflow in an inlined call (find the
+  caller in the build log), `src/cpus/cpu_m88k_instr.c:1319` maybe-uninitialized).
+  Then make `configure` add `-Werror` by default, with `--no-werror` to turn it off.
+- **May touch:** the files with warnings, `configure`.
+- **Not:** reformatting, unrelated cleanups, other warning flags.
+- **Done when:** `./configure && make` builds with gcc and clang with zero
+  warnings and `-Werror` in the flags it prints; `./configure --no-werror` leaves
+  it out; the Windows build in `.github/workflows/build.yml` still passes. Each
+  fix keeps behaviour unchanged (say why in the commit message).
+
+### P0.2 — Headless boot harness
+- **Scope:** `test/boot.sh <guest-file>` and `test/boot.sh --all`. It runs
+  `gxemul` with no framebuffer and the guest serial console on stdout (or a
+  pty/pipe), feeds optional input lines, matches the expected strings in order,
+  each with a timeout, and exits 0 on success, 1 on failure, 77 when the guest's
+  assets are missing (skip). On failure it keeps the console log under
+  `test/out/<guest>.log` (git-ignored). `--all` runs every file in
+  `test/guests/` and prints one PASS/FAIL/SKIP line per guest plus a summary.
+- **Format:** define the guest file format (plain shell variables or key=value)
+  in `test/guests/README.md`: machine type/model or `machine.json`, asset paths
+  relative to `$GXEMUL_ASSETS`, extra flags, a list of `expect <regex> <timeout>`
+  and `send <text>` steps. Disks are used read-only or as throwaway overlays,
+  never changed in `$GXEMUL_ASSETS`.
+- **Tools:** POSIX sh plus `expect` is fine (the old `test/*.expect` scripts
+  show which emulator flags work). Driving it through the control socket
+  (`--control`, `doc/control.html`) is also fine. No Python dependency.
+- **May touch:** `test/boot.sh`, `test/guests/README.md`, one example guest
+  file, `.gitignore`.
+- **Not:** emulator source changes. If the harness needs one (e.g. a flag to
+  send the console to stdout), stop and describe it in the PR instead.
+- **Done when:** the example guest passes when its asset is present and is
+  skipped (exit 77) when it isn't; a guest with a wrong expected string fails
+  within its timeout and leaves a log; `--all` prints the summary.
+
+### P0.3.0 — Safe `machine.json` guests in the harness (before P0.3.<guest>)
+*Done (PR #30). It also fixed false passes: `expect` passed when the emulator
+ended before printing the text.*
+- **Why:** most installed guests in `$GXEMUL_ASSETS/disks/` need a `machine.json`
+  (ROM, NVRAM, option cards). `test/boot.sh` passes such a file on as it is, and
+  only protects the disks in `DISKS`. The files next to the disks open disks and
+  `nvram.bin` writable, have absolute paths from another computer, and some
+  connect to a real host over L2TP or forward fixed host ports.
+- **Scope:** guests get their own JSON file, kept in the repo next to the guest
+  file (`test/guests/<guest>.json`), in which file names are relative to
+  `$GXEMUL_ASSETS`. For each run, `test/boot.sh` makes a private temporary
+  directory, puts a copy of the JSON there with the paths filled in, copies the
+  seed NVRAM (if the guest has one) there, runs the emulator with that, and
+  removes the directory afterwards. It refuses to start (exit 1, clear message)
+  if a disk or tape is neither `"overlay": true` nor `"readonly": true`, if the
+  NVRAM isn't the private copy, if the network is anything but NAT without
+  forwards or off, or if a disk in `DISKS` has no `R`, `r` or `c` prefix that
+  really protects it. `--all` ignores `.json` files, and fails if it finds no
+  guest files. Two runs at the same time don't disturb each other. On a failed
+  step, the output of the control client is in the log.
+- **May touch:** `test/boot.sh`, `test/guests/README.md`,
+  `test/guests/decstation-5000-240-ultrix-4.5` and its `.json` (as the example),
+  `test/check.sh` (tests of the refusals, without assets), `docs/assets.md`.
+- **Not:** the emulator source, Python or other new dependencies.
+- **Done when:** the Ultrix guest boots to `login:` 3 times in a row, headless on
+  the serial console; the SHA-256 of its disk, ROM and NVRAM files are the same
+  before and after, also after a run that is killed; each refusal is tested in
+  `make check`; `decstation-4.4bsd` still passes.
+
+### P0.3.<guest> — One guest definition per job (after P0.3.0)
+*Done: `decstation-4.4bsd`, `decstation-5000-240-ultrix-4.5`,
+`decstation-osf1-1.0` (PR #33), `decstation-osf1-2.0` (PR #34),
+`dec3000-osf1-1.2` (PR #35), `decstation-ultrix-3.1d` (PR #37),
+`decstation-5000-133-ultrix-4.5` (PR #38), `decstation-ultrix-4.5` (PR #40),
+`dec3000-vms-1.0` (PR #41), `decstation-sprite` (PR #42; it changes one byte of the
+kernel in memory, as Sprite has no serial console there), `sgi-ip6-irix-4.0.5`
+(PR #43), `mvme187-sysvr4` (PR #44), `mvme187-sysvr3.2` (PR #46),
+`mvme187-openbsd-5.5` (PR #47), `jensen-nt-3.1` (PR #48; it ends where the
+firmware starts NT's loader). All installed guests are done.*
+- **To look into:** with Ultrix 3.1D and Sprite, the PMAZ-AA's ROM prints a countdown over and
+  over around the boot loader's banner, for 20 of the test's 27 seconds. OSF/1 2.0
+  with the same ROMs doesn't show it; maybe an emulation bug. The 5000/133's PROM
+  self-test `3/rtc/period` fails in the emulator. System V/88 R4.1 on the MVME187
+  uses a whole host core at the login prompt, R4.4 doesn't: maybe its idle loop isn't
+  recognised. The emulator prints `net ip UNIMPLEMENTED BROADCAST` on the console
+  when a guest's `routed` starts. The Jensen's ARC console shows the year 20 years
+  too early, and doesn't boot NT with a date in 2012 or before: probably the clock's
+  base year (`year_base` in `dev_mc146818.c`) isn't set for it. Windows NT's kernel
+  can send a message to a debugger, but only on COM2: if `expect` could read another
+  console, `jensen-nt-3.1` could show that the kernel starts.
+- **Dates:** `test/boot.sh` starts every guest's clock at 2026-12-26 14:00 UTC; a
+  guest file can set another date (see `test/guests/README.md`). The kernel of
+  `decstation-osf1-1.0` has a bug that hangs up the console in one half of every
+  71.6 minutes, so check that guest before changing the date for all.
+- **Hints:** a system installed with a framebuffer may need its generic kernel
+  (the installed Ultrix kernel on the 5000/240 hangs without one; the cause isn't
+  known) and a console login turned on in the overlay. Ultrix can "repair" a clean
+  root file system and reboot, if the guest's clock is earlier than the last write
+  to it; going on from single-user mode avoids the check. Parentheses make an `expect` a regular expression.
+  With the real PROM, a 5000/200 needs `pmaz_aa_5.3d.bin` in slot 5 to find its
+  disks. OSF/1 has the console login commented out in `/etc/inittab`, and a disk
+  that wasn't shut down cleanly needs `/sbin/bcheckrc` before changes in
+  single-user mode. The DEC 3000's SRM console loses characters when a command of
+  16 or more, including the return, is sent at once. Try each guest at other dates
+  and times of day too, with `--date` in `EXTRA_FLAGS`,
+  and in other months: VMS asked for the date in February but not in December.
+  A seed NVRAM can make the PROM boot by itself; without
+  `NVRAM`, the 5000/200's PROM stops at `>>`. The single-user shell of Ultrix 3.1
+  needs a Ctrl-D, not `exit`. If a multi-user boot ends in a single-user shell, run
+  `mount -a` by hand: `/etc/rc` hides the errors.
+- **Scope:** one guest file `test/guests/<machine>-<os>-<version>` (plus its
+  `.json` if it needs one) for one guest that boots today, with milestones from
+  power-on to `login:`, or the furthest point that works now, with the failure
+  written down in the file. Serial console, no framebuffer. Update the guest's
+  entry in `docs/assets.md` (what is installed, login, how it boots, SHA-256).
+  If a disk wasn't shut down cleanly, the file system check at boot is part of
+  the milestones; don't repair the original.
+- **Installed guests to do** (dirs under `$GXEMUL_ASSETS/disks/`):
+  `decstation_ultrix-4.5` (5000/200), `decstation_5000_133_ultrix-4.5`,
+  `decstation_ultrix-3.1d`, `decstation_osf1-1.0`, `decstation_osf1-2.0`,
+  `decstation_sprite`, `axp_dec3000_osf1-1.2`, `axp_dec3000_vms-1.0`,
+  `m88k_mvme187_openbsd-5.5`, `m88k_mvme187_sysvr3.2`, `m88k_mvme187_sysvr4`,
+  `sgi_ip6_irix-4.0.5`. `axp_jensen_nt-3.1` has no text console once Windows NT
+  runs; its milestones end where the firmware output does.
+- **Later** (no installed disk yet, see `docs/assets.md`): NetBSD/pmax R3000 and
+  R4400, NetBSD/arc, NetBSD/hpcmips, OpenBSD/landisk, OpenBSD/mvme88k,
+  OpenBSD/luna88k; install media boots to the installer prompt are fine.
+- **May touch:** the one guest file and its `.json`, its entry in `docs/assets.md`.
+- **Done when:** `test/boot.sh test/guests/<file>` passes 3 runs in a row on
+  the agent's machine (with the asset present), skips cleanly without it, and
+  leaves the SHA-256 of the assets unchanged.
+
+### P0.4 — `make check`
+- **Scope:** a `check` target in `Makefile.skel` that builds and runs fast tests
+  and fails on any failure. Include: a tiny unit-test runner in C
+  (`test/unit/`, one `main` per test file or a single runner, no external
+  framework), one example unit test of an existing pure function (e.g.
+  `memory_readmax64()`/`memory_writemax64()` in `src/core/memory.c`), the
+  loader smoke tests from `.github/workflows/build.yml` for every
+  `test/FileLoader_*` that loads today, and `test/check_delete_calls.sh`.
+- **May touch:** `Makefile.skel`, `configure` (only to generate any new
+  Makefile), `test/unit/`, `test/check.sh`.
+- **Not:** boot tests (that's P0.2), changes to emulator source.
+- **Done when:** `make check` passes on a clean tree in under 2 minutes, fails
+  (non-zero) when a unit test is broken on purpose, and `make clean_all`
+  removes everything it built. `AGENTS.md` "Build & test" updated (drop the TODO).
+
+### P0.1 — Asset layout
+- **Scope:** `docs/assets.md` describing the `$GXEMUL_ASSETS` tree
+  (`roms/<machine>/`, `disks/<machine>/`, `media/<os>/`, …), naming rules,
+  and a table of known assets: file name, SHA-256, size, what uses it, where it
+  can be obtained. Draft the table from `test/*.expect`, `doc/machine_*.html`
+  and `doc/*-plan.md`; leave the checksum as `TODO` where the agent doesn't have
+  the file. The maintainer fills in the rest.
+- **May touch:** `docs/assets.md` only.
+- **Done when:** every asset named in `test/` and `doc/` is in the table or
+  listed as deliberately left out.
+
+### P0.5 — CI
+- **Scope:** a new workflow `.github/workflows/check.yml` for pull requests,
+  pushes to `master`, and manual runs, on `ubuntu-24.04`, with these jobs:
+  - **build and check:** default `./configure`, `make -j`, `make -j check`, for
+    gcc 13, gcc 14 and clang 18 (a matrix). Fail if `-Werror` isn't in the flags.
+  - **sanitizers:** the same with `CFLAGS="-fsanitize=address,undefined"`,
+    `ASAN_OPTIONS=detect_leaks=0` and `UBSAN_OPTIONS=halt_on_error=1`, for gcc 14
+    and clang 18.
+  - **boot suite:** `test/boot.sh --all` with a normal build. The assets can't be
+    on GitHub (copyright), so all guests are skipped there: exit code 77 counts as
+    success and is shown as a skip in the job summary; 1 is a failure. This only
+    checks the harness and guest files; real boots stay a local step before a PR.
+  Show the logs of failed tests. Cancel older runs of the same pull request.
+  `permissions: contents: read`, no secrets, only `actions/*` actions in the
+  versions that the other workflows use. Describe the jobs in `AGENTS.md` ("Build
+  & test"), with the commands to run the sanitizer check locally.
+- **May touch:** `.github/workflows/check.yml`, `AGENTS.md`,
+  `docs/arch/current.md` (where it describes CI).
+- **Not:** a self-hosted runner (unsafe for a public repo: a pull request could
+  run code on it), changes to the existing workflows or the source.
+- **Done when:** the commands of every job pass locally, a deliberately broken
+  unit test and a new warning each make them fail, and the workflow passes on its
+  pull request (the orchestrator checks that).
+
+### P0.7 — Reference docs tooling
+- **Scope:** `docs/ref/README.md` (what goes there, naming
+  `<chip-or-board>-<doc-number>.txt`), a script `docs/ref/convert.sh` that runs
+  `pdftotext -layout` on PDFs in `$GXEMUL_ASSETS/ref/` into `docs/ref/`, and a
+  `.gitignore` rule so the converted text isn't committed.
+- **May touch:** `docs/ref/`, `.gitignore`.
+- **Done when:** running the script on a sample PDF gives a greppable `.txt`
+  in `docs/ref/` that `git status` doesn't show.
+
+### X.1 — Endianness helpers
+- **Scope:** `src/include/endian_helpers.h` with `static inline` `be16/be32/be64`,
+  `le16/le32/le64` loads from `const uint8_t *` and `put_be16…put_le64` stores,
+  plus unit tests in `test/unit/` (needs P0.4; otherwise add a test program and
+  say so). This only adds the header `AGENTS.md` already requires; it doesn't
+  convert any callers.
+- **May touch:** the new header, its unit test.
+- **Done when:** tests cover every function on all lengths and alignments,
+  pass under `-fsanitize=address,undefined`, and the header compiles on its
+  own (`#include` it first in the test).
+
+### X.2 — Debugger `find` command
+- **Scope:** `find <start> <end> <bytes-or-"string">` in the interactive
+  debugger (`src/debugger/debugger_cmds.c`): search guest memory (virtual by
+  default, through `memory_rw` with `NO_EXCEPTIONS`), print each hit address,
+  stop after a limit. Add it to the debugger's `help` and `doc/debugging.html`.
+  (From `TODO.md` §4.)
+- **May touch:** `src/debugger/debugger_cmds.c`, `doc/debugging.html`, `TODO.md`.
+- **Done when:** a scripted session (`-q -E testmips … ` with debugger commands
+  on stdin, as in `.github/workflows/build.yml`) finds a known byte sequence in
+  `test/FileLoader_ELF_MIPS`; when P0.4 has landed, that check is in
+  `make check`.
+
+### X.3 — Sanitizer build with `-Werror` (before P0.5)
+*Done (PR #24), including gcc 14, `dev_irqc.c` and the i960 shifts.*
+- **Scope:** an ASan+UBSan build (`-fsanitize=address,undefined`) fails with
+  `-Werror` at `src/debugger/debugger_cmds.c:733` and `src/file/file.c:348` and
+  `:353`. Fix the warnings without changing behaviour.
+- **May touch:** those two files.
+- **Done when:** the sanitizer build has no warnings, and `make check` passes
+  with it and with a normal build. If leak detection has to be off, say so.
+
+### X.4 — i960 disassembler prints varying words
+*Done (PR #23), with the same bug on RISC-V. The cause was the instruction
+buffer in `cpu_dyntrans.c`.*
+- **Scope:** for `test/FileLoader_B.OUT_i960` on `barei960`, the disassembler
+  prints a different second instruction word on each run, though memory is
+  correct. Possibly an uninitialized read; not investigated yet. Find the cause
+  and fix it.
+- **May touch:** the i960 CPU files in `src/cpus/`, `test/check.sh`. If the cause
+  is elsewhere, stop and report.
+- **Done when:** the output is the same on repeated runs and matches memory, and
+  `make check` tests it.
+
+### X.5 — Temporary file left after a failed load
+- **Scope:** when a gzipped executable unpacks but then fails to load (e.g. a
+  truncated ELF file), the unpacked `gxemul.*` file stays in the temp directory
+  (`/tmp`). Remove it on the error path too.
+- **May touch:** `src/file/`, the code that unpacks the file, `test/check.sh`.
+- **Done when:** loading a gzipped, truncated copy of `test/FileLoader_ELF_MIPS`
+  fails and leaves nothing behind, and `make check` tests it.
+
+### X.6 — Outdated docs
+*Done (PR #22).*
+- **Scope:** `docs/arch/current.md` section 11 says there is no `make check` or
+  unit-test framework; `AGENTS.md` still marks `test/boot.sh` as a TODO;
+  `docs/assets.md` should point to `docs/ref/README.md` for `ref/`.
+- **May touch:** those three files.
+- **Done when:** they match the tree.
+
+### X.7 — `strlcpy`/`strlcat` replacements ignore the size
+*Done (PR #25).*
+- **Scope:** `mystrlcpy()` and `mystrlcat()` in `src/core/misc.c`, used where libc
+  has no `strlcpy` (e.g. Windows), call `strcpy`/`strcat` and ignore the size, so
+  a long string overflows the buffer. Make them behave like the BSD functions:
+  never write past `size`, always terminate if there is room, return the length
+  they tried to make. Write them from the man page's description, don't copy code.
+- **May touch:** `src/core/misc.c`, `src/include/misc.h`, `test/unit/`.
+- **Done when:** a unit test covers fitting, truncated, `size` 0 and (`strlcat`)
+  already full buffers, also on hosts whose libc has the functions, and passes
+  with the sanitizers; the Windows build passes.
+
+### X.8 — Undefined behaviour found by UBSan while booting
+*Done (PR #26). Other guests may still reach more of it.*
+- **Scope:** booting `decstation-4.4bsd` with a sanitizer build reports a shift
+  into the sign bit at `src/devices/dev_asc.c:984` and
+  `src/cpus/cpu_dyntrans.c:1926`, and a signed overflow at
+  `src/cpus/cpu_mips_instr.c:1930`. Fix these without changing results. About 20
+  other files shift a byte left by 24 as an `int` (`arcbios.c`, `dev_aha1742.c`,
+  the ARM, PPC, MIPS and M88K cores, …); `be32()`/`le32()` from X.1 can replace
+  those, so do them there or in later jobs.
+- **May touch:** those three files, and `src/debugger/control.c` (a NULL `memchr()`
+  argument in the `--ctl` client stops the boot test with `halt_on_error`).
+- **Done when:** the guest boots with a sanitizer build and
+  `ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1`, and with a normal
+  build; `make check` passes with both.
+
+### X.9 — MIPS integer overflow exceptions never happen
+*Done (PR #29). `sub`/`dsub` were also wrong for the most negative number, and the
+exception was lost when the destination was the zero register. No 64-bit guest OS
+was tested.*
+- **Scope:** `add`, `addi`, `dadd` and `daddi` in `src/cpus/cpu_mips_instr.c` test
+  for overflow after a signed addition. Signed overflow is undefined in C, so gcc
+  `-O3` removes the test and the call to `mips_cpu_exception()`. `sub` and `dsub`
+  are written the same way (the call is gone from the 32-bit `dsub`), and the
+  source asks "Is this correct?" there; check them against the MIPS manual. Use
+  `__builtin_add_overflow()`/`__builtin_sub_overflow()`. On overflow the
+  destination register must stay unchanged. This changes what guests see.
+- **May touch:** `src/cpus/cpu_mips_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a test that fails before the fix (in a `-O3` build) covers each
+  instruction, with
+  overflow in both directions and just below it, on a 32-bit and a 64-bit CPU
+  (`dadd`, `daddi` and `dsub` on 64-bit only); `make check` passes with the
+  normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.10 — Truncated and overflowing strings
+*Done (PR #28). What it found on the way is in X.11 and X.12.*
+- **Scope:** found while doing X.7. Confirm each one first, then fix it:
+  - `debugger_assignment()` (`src/debugger/debugger.c`) cuts the command to 72
+    bytes, so a long `-c "pc=0x…"` sets the wrong value (confirmed).
+  - `src/machines/machine_pmax.c` ~836: `strlcat(...) > BOOTARG_BUFLEN` should be
+    `>=`.
+  - `src/debugger/control.c`: the client's `unix:` path (~3396) and watched device
+    names (~2055) are cut without an error.
+  - `gather_statistics()` (`src/cpus/cpu_dyntrans.c` ~68): `snprintf(buf +
+    strlen(buf), sizeof(buf), …)` passes the size of the whole buffer, so many
+    fields (`-s vpvp:file`) overflow the stack (confirmed with ASan).
+  - `symbol_readfile()` (`src/symbol/symbol.c`): `fscanf("%s")` into 80-byte
+    buffers without a width.
+  - `configure` still writes `USE_STRLCPY_REPLACEMENTS`, which X.7 made unused.
+- **May touch:** those files, `test/check.sh`, `test/unit/`.
+- **Done when:** each input that went wrong now works or gives a clear error,
+  shown with a sanitizer build; `make check` has a test for the ones that can be
+  scripted.
+
+### X.11 — Symbol names
+*Done (PR #32). `$` and `#` were broken too. What it found is in X.13.*
+- **Scope:** found while doing X.10. Confirm each one first, then fix it:
+  - `src/symbol/symbol_demangle.c`: the length in a mangled C++ name isn't checked,
+    so `_ZN999foo` in a symbol file reads past the end of the name (confirmed with
+    ASan). Check the rest of the demangler for the same mistake.
+  - `get_symbol_name()` cuts names to 99 characters, which can also lose the
+    `+0x…` offset, and callers share its static buffer.
+  - The debugger's `@symbol` prefix never matches: `debugger_parse_name()` passes
+    the `@` on to `get_symbol_addr()`. `$` and `#` look the same in the code, but
+    weren't tried.
+  - `debugger_parse_name()` cuts setting names to 399 characters (only read).
+- **May touch:** `src/symbol/`, `src/include/symbol.h`, the file with
+  `debugger_parse_name()`, `test/unit/`; callers of `get_symbol_name()` only if its
+  interface has to change.
+- **Done when:** each input that went wrong now works or gives a clear error,
+  shown with a sanitizer build, with unit tests; `make check` passes with the
+  normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.12 — Remaining cut arguments
+*Done (PR #31). What it found is in X.13.*
+- **Scope:** found while doing X.10. Confirm each one first, then fix it:
+  - `debugger_cmd_put()` (`src/debugger/debugger_cmds.c`) cuts its arguments to 199
+    characters, so a long `put` writes the wrong value (confirmed).
+  - `src/machines/machine_pmax.c`: the boot path is stored at argv+0x70 and the
+    arguments at argv+0xe0, so a boot path of 112 characters or more is overwritten
+    (confirmed). Give an error for what doesn't fit; don't move what fits today.
+  - `src/debugger/control.c`: `trace_entry.name[32]` cuts device names in
+    `trace_read` and in the stopped event (confirmed).
+  - `--mcp` tells the MCP client only "can't connect" when the socket path is too
+    long; the reason goes to stderr (`src/debugger/mcp.c`).
+- **May touch:** those files, `test/check.sh`, `test/unit/`.
+- **Done when:** as for X.11, with tests in `make check`.
+
+### X.13 — Small debugger and DECstation bugs
+*Done (PR #36).*
+- **Scope:** found while doing X.11 and X.12. Confirm each one first, then fix it:
+  - `src/machines/machine_pmax.c`: the bootinfo struct isn't cleared, so bytes of
+    the host's stack get into guest memory (0x8001fc20) and differ in each run
+    (confirmed). Phase 1 needs repeatable runs. Check the other structs that are
+    copied to the guest there too.
+  - `settings_access()` (`src/core/settings.c`): `print verbose.x` takes an ordinary
+    setting for subsettings, and reads out of bounds (confirmed with ASan).
+  - `add_symbol()` (`src/debugger/control.c`) adds the offset twice, so `disasm`
+    returns `name+0x4+0x4` (confirmed), and its `buf[300]` cuts long names.
+  - `src/debugger/debugger.c`: input over 71 characters at the prompt is dropped
+    silently (`MAX_CMD_BUFLEN`, confirmed with piped input).
+  - `src/debugger/debugger_cmds.c`: the hint "Try prefixing with %, $, or @" should
+    say `#`, not `%` (in `print`, and twice in `put`). `verbosity` cuts subsystem
+    names to 99 characters (only read).
+  - `src/symbol/symbol_demangle.c`: the pointer counter isn't reset, so
+    `_ZN1aEPiPi` gives `a{int*,int}`; `_ZNE` gives an empty name (confirmed).
+  - Undefined left shifts at `src/cpus/cpu_mips.c:999` and
+    `src/cpus/cpu_mips_instr_loadstore.c:227` (reported by UBSan).
+- **Not:** the 499 character limit of the pmax `boot=` string (moves guest memory).
+- **May touch:** those files, `test/check.sh`, `test/unit/`.
+- **Done when:** as for X.11; two runs of the same DECstation boot have the same
+  bootinfo in guest memory.
+
+### X.14 — A fixed guest date
+*Done (PR #39). OSF/1 1.0 fails because of a bug in its own kernel.*
+- **Why:** `decstation-osf1-1.0` passes or fails depending on the host's date and
+  time (see P0.3.<guest>), and boot tests should give the same result every day.
+- **Scope:** an option, on the command line and in `machine.json`, that sets the
+  date and time the guest's clock starts with. From there it runs on as it does
+  now. Without the option, nothing changes. All emulated clocks that read the
+  host's date have to use it: put this in one function instead of a change in
+  each device. `test/boot.sh` always sets it, to a date at which all guests pass;
+  a guest file can choose another. Then find out why OSF/1 1.0 fails at some
+  dates: is it a bug in the emulator or in the guest? Report the cause; fix it
+  only if it is a small change in a clock or timer device.
+- **Not:** virtual time (Phase 1), timers, or the speed of the clock.
+- **May touch:** the clock devices and other places that read the host's date,
+  `src/core/` (the option and the function), `src/include/`, `test/boot.sh`,
+  `test/check.sh`, `test/unit/`, `test/guests/README.md`,
+  `test/guests/decstation-osf1-1.0`, `doc/configfiles.html`, the man page.
+- **Done when:** a unit test covers the function; two runs with the option at
+  different host times show the same date in the guest; every guest passes 3
+  times with the fixed date while the host's clock is shifted; `make check`
+  passes with the normal and the sanitizer build.
+
+### X.15 — M88K: misaligned access in a delay slot
+*Done (PR #45), for all precise exceptions. Found on the way, not fixed:
+`1 << 31` in `cpu_dyntrans.c` (the end of the translation bitmap code) is undefined;
+instruction access exceptions don't set SNIP and SFIP as the manual says; SXIP of an
+interrupt is the next instruction, not the last one; `fldcr`/`fstcr` in user mode
+and `div` with a negative operand don't raise the right exception.*
+- **Why:** OpenBSD 5.5 on the MVME187 hangs in `/etc/rc`. For a misaligned `ld.d` or
+  `st.d` in a delay slot, `m88k_exception()` (`src/cpus/cpu_m88k.c`) sets SNIP to the
+  instruction itself, not to the target of the branch. The kernel emulates the
+  instruction, returns to it, and gets the same exception forever.
+- **Scope:** confirm it first with a small test. Then set SXIP, SNIP and SFIP as the
+  MC88100 does. Check the other exceptions that share this code (traps, interrupts,
+  privilege violation, integer overflow, divide, unimplemented opcode) against the
+  MC88100 user's manual, and fix those that are wrong too.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a test in `make check` fails before the change and passes after it;
+  the OpenBSD guest gets past "starting network"; `make check` passes with the
+  normal and the sanitizer build.
+
+### X.16 — PowerPC `fcmpu` NaN flag and `slw`/`srw`/`sraw` shift-count masking
+*Done (PR #49).*
+- **Scope:** found by `opcode-gym` (`testppc -C PPC750`, `macppc -e g4`):
+  - `fcmpu` (`src/cpus/cpu_ppc_instr.c:932–956`) sets `c = 1` when
+    `fra.nan | frb.nan`, then line 953 masks `((c & 0xe) << bf_shift)`, clearing
+    bit 0 (`CR[FU]`) so unordered NaN compares report `0` instead of `1`
+    (`fp.ieee.fcmpu.3`; also check `fcmpo`).
+  - `slw`, `sraw`, and `srw` (`src/cpus/cpu_ppc_instr.c:2040–2069`) mask the
+    shift amount with `& 31` instead of `& 63`. Per PowerPC PEM §8.2, shift
+    counts `32..63` (bit 26 set) must yield `0` (or `-1` for negative `sraw`,
+    updating `XER.CA` when any 1-bit is shifted out), and `srw` should shift a
+    32-bit unsigned value (compare `sld` at line 2043). Reproduced by
+    `int.shift.{slw,srw,sraw}.{4,5}`.
+- **May touch:** `src/cpus/cpu_ppc_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** unit tests that fail before the fix cover `fcmpu`/`fcmpo` with
+  NaN and `slw`/`srw`/`sraw` with shift counts `0`, `1`, `31`, `32`, `33`
+  (positive and negative, plus `XER.CA` for `sraw`); `make check` passes with
+  normal and sanitizer builds; `opcode-gym` `int.shift` and `fp.ieee` pass on
+  `testppc` and `macppc`; `test/boot.sh --all` passes.
+
+### X.17 — PowerPC `tw`/Program exception, 64-bit `addc`, and `PPC601` PVR
+*Done (PR #49). `opcode-gym` on the PPC601 still stops at `abs`, a POWER instruction
+that isn't implemented. No PowerPC guest was booted, since there is none in the
+assets. The other bugs found are in X.21.*
+- **Scope:** found by `opcode-gym` (`testppc` with `-C PPC750`, `-C PPC970`,
+  `-C PPC601`):
+  - `tw` (e.g. `tw 31, r0, r0`, opcode `0x7fe00008`, `trap.prog.tw.0`) and
+    unimplemented/illegal opcodes (`0x00000000`, `trap.prog.illegal.0`) drop
+    into the debugger instead of delivering Program exception `0x0700`
+    (`PPC_EXCEPTION_PRG` with appropriate `SRR1` trap/illegal bits).
+  - `PPC970` (64-bit mode) hits `[ cpu: Not yet for 64-bit mode ]` /
+    unimplemented on `addc` (`0x7c843014`) in `src/cpus/cpu_ppc_instr.c`.
+  - `PPC601` in `src/include/cpu_ppc.h:75` has `pvr = 0` instead of a valid
+    PPC601 PVR (`0x0001xxxx`, e.g. `0x00010001`), so `mfpvr` cannot detect
+    PPC601.
+- **May touch:** `src/cpus/cpu_ppc_instr.c`, `src/include/cpu_ppc.h`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** `tw`/`twi` and illegal opcodes raise `0x0700` cleanly (with
+  `SRR0`/`SRR1` per PEM §6.4.7), `addc` works in 64-bit mode, `PPC601` reports
+  `PVR >> 16 == 0x0001`, unit tests cover each fix, `make check` (normal +
+  sanitizers) and `test/boot.sh --all` pass.
+
+### X.18 — MC88110 `mulu.d` and `muls` instructions not decoded
+*Done (PR #50), with `divu.d`, which was missing too.*
+- **Scope:** found by `opcode-gym` (`testm88k -C 88110`: `int.88110.mulu_d`,
+  `int.88110.muls`). In `src/cpus/cpu_m88k_instr.c:2590–2665`, opcodes `0x6d`
+  (`mulu.d`) and `0x6e` (`muls`) are listed in the `r0` side-effect check at
+  lines 2660–2661, but have no decode cases in the `switch` above, causing
+  vector 5 (unimplemented opcode) traps on MC88110. Check the MC88110 User's
+  Manual for exact register-pair (`d`/`d+1`) and overflow semantics.
+- **May touch:** `src/cpus/cpu_m88k_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** `mulu.d` and `muls` execute on MC88110 (and as `mul` on MC88100,
+  which doesn't decode bits 9 and 8: MC88100 User's Manual, page 3-73), covered by a unit test and `opcode-gym` `testm88k -C 88110` passing
+  all checks; `make check` (normal + sanitizers) and `test/boot.sh --all` pass.
+
+### X.19 — M88K: integer divide and multiply exceptions (after X.18)
+*Done (PR #51). `div_imm` could not crash: its immediate is never negative. OpenBSD
+doesn't emulate the division, but sends SIGFPE. Found on the way, not fixed: M88K
+immediate instructions with r0 as destination never trap (`div r0,rS,0`);
+`PSR[SGN]` of the MC88110 isn't implemented; MIPS `ddiv` of the lowest number by -1
+leaves HI = 0x8000000000000000.*
+- **Why:** a guest can crash the emulator: `div` of `0x80000000` by -1 ends gxemul
+  with SIGFPE. `div_imm` has the same division.
+- **Scope:** found while doing X.18, in `src/cpus/cpu_m88k_instr.c`. Check each one in
+  the MC88100 and MC88110 User's Manuals first:
+  - `div` and `div_imm`: `0x80000000 / -1` (an integer overflow exception on the
+    MC88110; look up the MC88100). Check `divu` and the other CPU families for the
+    same crash; only report those.
+  - `div` with a negative operand is an integer divide exception on the MC88100
+    (6.8.3), but the emulator computes the result.
+  - `mul`, `divu` and `div` on the MC88110, also with an immediate, trap when
+    `PSR[SFD1]` is set. The manual says that they don't.
+  - Other bits that the MC88100 doesn't decode still trap: `divu` 0x6a and 0x6b,
+    `mul` 0x6f, `div` 0x79 to 0x7b, `cmp` 0x7d to 0x7f.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check`
+  passes with the normal and the sanitizer build; the three MVME187 guests pass.
+
+### X.20 — MIPS II immediate traps, directed FP converts, and reserved-opcode RI
+*Done (PR #52). CPUs without these conversions now give an Unimplemented Operation.
+What it found is in X.23.*
+- **Scope:** found by `opcode-gym` (`testmips -C R3000` and `-C R4400`):
+  - `tgei`, `tgeiu`, `tlti`, `tltiu`, `teqi`, and `tnei`
+    (`src/cpus/cpu_mips_instr.c:4749`) check `cpu->cd.mips.cpu_type.isa_level < 32`
+    instead of `< 2`. Per MIPS IV ISA rev 3.2 Table A-18 these are MIPS II
+    instructions, so on MIPS II/III/IV CPUs (`R4000`, `R4400`, `R4600`, `R5000`,
+    `R10000`) they erroneously raise `EXCEPTION_RI` (`mips2.core.trap_notaken.1`,
+    `trap.mips2.tlti.0`).
+  - `trunc.w.fmt` (and `trunc.l.fmt`) in `src/cpus/cpu_mips_coproc.c:1620–1642`
+    call `FPU_OP_CVT` (using `FCSR.RM`) instead of truncating toward zero, so
+    `trunc.w.d(3.5)` returns `4` instead of `3` (`mips2.core.dir_cvt_w.trunc_w_d.1`).
+  - `round.w.fmt` (`0x0c`), `ceil.w.fmt` (`0x0e`), and `floor.w.fmt` (`0x0f`)
+    (plus MIPS III `.l` variants `0x08`, `0x0a`, `0x0b`) are unimplemented in
+    `src/cpus/cpu_mips_coproc.c` and drop into the debugger instead of executing
+    (`mips2.core.dir_cvt_w.{round,ceil,floor}_w_d`).
+  - Reserved `SPECIAL` opcode `0x0e` (`0x0000000e`) drops into the debugger
+    (`UNIMPLEMENTED`) instead of delivering `EXCEPTION_RI` (`ExcCode 10`,
+    `trap.core.ri.0`).
+- **May touch:** `src/cpus/cpu_mips_instr.c`, `src/cpus/cpu_mips_coproc.c`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** unit tests that fail before the fix cover immediate traps on a
+  MIPS III CPU (`R4400`) and `RI` on `R3000`, `round`/`trunc`/`ceil`/`floor.w.d`
+  (and `.l`) with positive/negative fractional and half-way inputs independent of
+  `FCSR.RM`, and `SPECIAL 0x0e` raising `EXCEPTION_RI`; `opcode-gym` passes 100%
+  on `testmips -C R3000` and `-C R4400`; `make check` (normal + sanitizers) and
+  `test/boot.sh --all` pass.
+
+### X.21 — PowerPC: `divw` crash, and wrong results of other instructions
+*Done (PR #53). All of them were real bugs. Exceptions are tested on seven CPU types,
+but not with a PowerPC guest, since there is none in the assets. What it found is in
+X.25.*
+- **Why:** a guest can crash the emulator: `divw` of `0x80000000` by -1 ends gxemul
+  with SIGFPE.
+- **Scope:** found while doing X.16 and X.17, in `src/cpus/cpu_ppc_instr.c` unless
+  noted. Do `divw` first. Check each one in the Programming Environments Manuals
+  (32-bit and 64-bit) before changing it. Seen in a test:
+  - `divw` `0x80000000 / -1` (also look at the division by zero)
+  - `rldicl` always gives 0, and `rldimi` is wrong
+  - `mullw` and `mulli` truncate the result on 64-bit CPUs
+  - `mtfsf` uses the wrong mask
+  - `crandc` computes nand
+  - an undefined shift in `src/cpus/cpu_ppc.c` (line 626 before PR #49)
+
+  Only read in the code, so confirm them first:
+  - `crorc` computes nor
+  - `ldu`, `lwa` and `stdu` are decoded wrong
+  - `frsp` turns a NaN into 0
+  - `update_cr0()` ignores `MSR[SF]`
+  - `ppc_exception()` drops SF from SRR1, and doesn't clear IR, DR and FP
+  - `wrteei` uses the wrong argument; `rlwinm` with a shift of 0
+- **Not in this job:** new instructions (POWER ones of the 601, and missing 64-bit
+  ones such as `srd`, `ldx`, `mulld` and `divd`), and privileged instruction
+  exceptions. Report what else you find.
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check`
+  passes with the normal and the sanitizer build; `opcode-gym` still passes on
+  `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`.
+
+### X.22 — Jensen: the network card's power-up test sometimes fails
+*Done (PR #54). The card raised its interrupt too early, while the firmware was still
+using a register that its interrupt handler changes. What it found is in X.29.*
+- **Why:** `test/boot.sh jensen-nt-3.1` fails now and then (1 of 112 runs under load,
+  and once in a full run) with "timed out waiting for string 'System power up OK.'".
+  It isn't slow: the firmware prints `Testing NI ....` and then `?05 HLT INSTR`
+  (PC 0x186fc) instead of `passed`, and goes on to its menu without that line.
+- **Scope:** find out why, and prove it: make it happen reliably first (for example by
+  changing when interrupts or timers come), then fix the cause in the emulator. Don't
+  change the test so that it accepts the failure, or tries again.
+- **May touch:** `src/devices/dev_de422.c`, the Jensen's machine and devices,
+  `test/unit/`, `test/check.sh`. Ask first if the cause is in the Alpha CPU, the timers
+  or the network code, which other guests share.
+- **Done when:** the cause is explained, with a way to trigger it that fails before the
+  change and passes after it; at least 300 runs of `jensen-nt-3.1` under the same load
+  pass; the two DEC 3000 guests pass; `make check` passes with the normal and the
+  sanitizer build.
+
+### X.23 — MIPS: missing `cvt.l`, and more reserved instructions
+*Done (PR #56). Branch-likely instructions are reserved on MIPS I too. What it found is
+in X.27.*
+- **Scope:** found while doing X.20. Check each one in the manuals first:
+  - `cvt.l.fmt` (COP1 function `0x25`, MIPS III) isn't implemented and stops the
+    emulator.
+  - Reserved SPECIAL functions (`0x05`, `0x15`, `0x28`, `0x29`, `0x35`, `0x37`,
+    `0x39`, `0x3d`) stop in the debugger instead of causing a Reserved Instruction
+    exception. The same goes for undefined REGIMM and COP1 functions (only read in
+    the code). Some CPUs do have a few of them (the R5900 has `0x28` and `0x29`):
+    an instruction that the emulated CPU has, but gxemul doesn't implement, must
+    still stop with a message.
+  - MIPS I CPUs accept instructions that came later: `tge`, `teq` and the other
+    register traps, `sync`, `movz`, `movn` (only read in the code).
+  - With `FR=0`, `fpu_store_float_value()` and `mov` in `fpu_op()`
+    (`src/cpus/cpu_mips_coproc.c`) use `cp->reg[fd+1]` without `& 31`, so `fd = 31`
+    is outside the array. It hits the `tlbs` pointer, which COP1 doesn't use.
+- **Not in this job:** setup of the R6000 and Allegrex, and the empty disassembly of
+  coprocessor instructions.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.24 — MC88100: FP instructions with `rD = r0` do not raise SFU1 precise exception
+*Done (PR #55). Also fixes the operand format in FPHSn and FPLSn. What it found is in
+X.28.*
+- **Scope:** found during `opcode-gym` MC88100 manual audit. Per the MC88100
+  User's Manual (2nd ed., Table 3-4 Note and `fcmp`/`fadd`/etc. descriptions),
+  specifying `r0` as the destination register on SFU1 floating-point arithmetic,
+  compare, or conversion instructions must raise an SFU1 precise floating-point
+  unimplemented exception (vector 114, `FPECR.FUNIMP`). In
+  `src/cpus/cpu_m88k_instr.c`, `X(fpu)` does not check `d == M88K_ZERO_REG` on
+  MC88100 and silently discards the result. Check the MC88110 User's Manual for
+  whether MC88110 differs. (Also check the unfixed MC88100 note from X.19:
+  immediate `div r0, rS, 0` / `divu r0, rS, 0` with `d == r0` skips trapping.)
+- **May touch:** `src/cpus/cpu_m88k_instr.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers `rD = r0` on SFU1 FP ops (and immediate
+  divide-by-zero with `rD = r0`) and fails before the fix; `make check` passes
+  with normal and sanitizer builds; the MVME187 guests pass.
+
+### X.25 — PowerPC: remaining CPU bugs
+*Done (PR #58). 64-bit CPUs still start with SF=0, because the loaders and the firmware
+emulation run 32-bit code on them. No PowerPC guest was booted, since there is none in
+the assets.*
+- **Scope:** found while doing X.21; most of them only read in the code, so confirm
+  each one in the manuals and with a test first. In this order, and it can be split
+  after any group:
+  1. Host errors: undefined shifts in the compare instructions and `mcrf`
+     (`src/cpus/cpu_ppc_instr.c`), in `lmw` and `lswi` (which also sign-extend on
+     64-bit CPUs, and `lswi` fails to zero-fill unused trailing bytes in the final
+     register: `opcode-gym` `mem.loadstore.lswi_stswi.0`), and in
+     `src/devices/dev_gc.c`; `src/machines/machine_macppc.c`
+     always copies 256 bytes of the boot argument, however short it is.
+  2. Memory: `lwarx` and `stwcx.` carry on after a failed access; the translation
+     caches aren't invalidated when only `MSR[PR]` changes; SRR1 has no cause bits
+     for an ISI (`src/cpus/memory_ppc.c`).
+  3. Wrong CPU: `sld`, `stdx`, `stdux`, `ldarx`, `stdcx.`, `cmpd`, `mtmsrd` and `rfid`
+     run on 32-bit CPUs, and `wrteei` on others than the 405.
+  4. 64-bit CPUs in 32-bit mode: effective addresses aren't masked, and the CTR test
+     uses 64 bits. They start with SF=0, but the manual's default is 1.
+  5. Floating point: arithmetic sets no exception bits and clears the sticky VXSNAN;
+     single precision results (`fdivs`/`fadds`/`fsubs`/`fmuls`) aren't rounded to
+     binary32 (`opcode-gym` `fp.ieee.single.fdivs`); `fmsub`/`fmadd` double-round
+     instead of fused single-rounding (`fp.ieee.fma_all.fmsub_15`); the rounding
+     mode (`FPSCR[RN]`) is ignored (`fp.ieee.rm_arith.*`); enabled exceptions don't
+     trap; subnormals are lost.
+  6. 603: `rfi` doesn't clear TGPR; `tlbli` and `tlbld` are fatal errors. 405:
+     `MSR[CE]` is treated as TGPR, so it swaps r0 to r3; the cause of a program
+     exception belongs in ESR; vectors should use EVPR. AltiVec: `MSR[VEC]` is neither
+     checked nor cleared.
+- **Not in this job:** new instructions (POWER ones of the 601, such as `abs`, and
+  missing 64-bit ones such as `srd`, `ldx`, `mulld` and `divd`).
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`,
+  `src/include/cpu_ppc.h`, `src/devices/dev_gc.c`, `src/machines/machine_macppc.c`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each CPU fix, and fails before it; `make check`
+  passes with the normal and the sanitizer build; `opcode-gym` passes on
+  `testppc -C PPC750`, `-C PPC970` and `macppc -e g4`, also with the sanitizer build
+  and `halt_on_error=1`.
+
+### X.26 — PowerPC: missing standard 32-bit PEM instructions & traps (after X.25)
+*Done (PR #62). What it found is in X.35.*
+- **Scope:** found by `opcode-gym` (`testppc -C PPC750` and `macppc -e g4`; all
+  pass on `qemu-ppc` and `lemu`). These standard 32-bit PEM instructions currently
+  drop into the debugger (`UNIMPLEMENTED`) or fail traps instead of executing:
+  - `OE=1` integer overflow forms (`addo`, `subfo`, `nego`, `mullwo`, `divwo`,
+    `divwuo`, `addco`, `addeo`, `subfco`, `subfeo`, `addzeo`, `addmeo`,
+    `subfzeo`, `subfmeo`, updating `XER[OV]` and sticky `XER[SO]`; `opcode-gym`
+    `int.ovf`).
+  - `crnand` (op 19, XO=225), `mcrxr` (op 31, XO=512), and `lswx`/`stswx`
+    (op 31, XO=533/661, incl. `XER[25:31]=0`; `opcode-gym` `int.cr_strx`).
+  - Floating-point & FPSCR: `fnmsub`/`fnmadd` (op 63, XO=30/31),
+    `fmsubs`/`fmadds`/`fnmsubs`/`fnmadds` (op 59, XO=28–31), `fnabs` (op 63,
+    XO=136), `fctiw` (op 63, XO=14, honoring `FPSCR[RN]`), `mtfsfi`/`mtfsb0`/
+    `mtfsb1`/`mcrfs` (op 63, XO=134/70/38/64, incl. `mcrfs` clearing copied
+    exception bits and read-only derived `FEX`/`VX`), `FPSCR` sticky flags and
+    `FPRF`, FP `Rc=1` updating `CR1` from `FPSCR[0:3]` (`fadd.`/`fdiv.`), and
+    FP update/indexed-update loads/stores (`lfsu`/`lfsux`/`lfdu`/`lfdux`/
+    `stfsu`/`stfsux`/`stfdu`/`stfdux`; `opcode-gym` `fp.fpscr_ext`).
+  - Optional 32-bit graphics group (`fsel`, `stfiwx`, `fres`, `frsqrte` on
+    603/604/750/7400/970, absent on 601; `opcode-gym` `fp.opt_gfx`).
+  - User-mode privilege check (`MSR[PR]=1` executing `mfmsr` and other
+    supervisor instructions must raise Program exception `0x0700` with
+    `SRR1[13]=1`; `opcode-gym` `trap.prog.priv.0` & `trap.prog.srr1.0` currently
+    give `0x1408` instead of `0x1428`) and single-step Trace exception
+    (`MSR[SE]=1` raising `0x0d00` on 603/604/750/7400, `0x2000` on 601;
+    `opcode-gym` `trap.trace.se.pem`).
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** unit tests cover each instruction group and trap, and fail
+  before the fix; `opcode-gym` passes 100% (`451/451` on `testppc -C PPC750`,
+  `441/441` on `macppc -e g4`); `make check` passes with normal and sanitizer
+  builds.
+
+### X.27 — MIPS: remaining CPU bugs (after X.23)
+*Done (PR #61). What it found is in X.34.*
+- **Scope:** found while doing X.19, X.20 and X.23; most of them only read in the code,
+  so confirm each one in the manuals and with a test first. In this order:
+  1. `ldc1` and `sdc1` lose the high 32 bits on 32-bit CPUs (MIPS II, MIPS32) at the
+     first access to a page: `reg()` is 32 bits wide in the slow path of
+     `src/cpus/cpu_mips_instr_loadstore.c`. The unit test of X.23 works around it
+     (a TODO there). An `ldc1` that takes an exception writes an uninitialised value
+     to the FPU register.
+  2. Paired-single arithmetic gives wrong values instead of stopping.
+  3. One-operand COP1 functions with a nonzero ft field stop the emulator; COP1X on
+     MIPS IV raises Coprocessor Unusable for coprocessor 3; `cvt.l` and `round.l` on
+     release 2 CPUs don't check that FR=1.
+  4. The R5900 accepts instructions which it lacks (double precision, `dmult`, `ddiv`,
+     `ll`, `sc`, `lld`, `scd`: EE Core Instruction Set Manual, p. 396 to 407). The
+     VR5432's rotates and the Allegrex's extras (such as `clz`) are reserved, although
+     these CPUs have them.
+  5. `ddiv` of the lowest number by -1 leaves HI = 0x8000000000000000; `div` gives 0.
+  6. The disassembler prints nothing for coprocessor instructions (`add.d`, `mfc0`).
+- **Not in this job:** setup of the R6000 and Allegrex.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.28 — M88K: r0 as destination, and other exceptions (after X.24)
+*Done (PR #60). SXIP is still a guess if an interrupt comes right after a taken branch.
+What it found is in X.33.*
+- **Scope:** found while doing X.15, X.19 and X.24, in `src/cpus/cpu_m88k*.c`. Check
+  each one in the manuals first. The first four are confirmed with a test:
+  1. `xcr r0,rS,crN` overwrites r0, which must always be zero. (`ldcr`, `fldcr` and
+     `fxcr` use a scratch register.)
+  2. `add` and `sub` immediate with r0 as destination never cause an integer overflow
+     exception; the register forms do. System V/88 R3.2 and OpenBSD have such words in
+     translated code (`sub r0,r9,0x636f`, `sub r0,r0,0`), so log whether the guests run
+     them.
+  3. `mul` immediate with r0 doesn't trap on the MC88100 when SFU1 is disabled.
+  4. The MC88100 executes `fcvt`, which isn't in its table 3-4.
+
+  Only read in the code and the manuals:
+  - MC88110: a double precision operand in an odd register pair is an unimplemented
+    opcode (7.5.4.1); `fpu_precise()` writes fcr1 to fcr5, which it doesn't have;
+    `PSR[SGN]` (signed immediates) isn't implemented.
+  - FPPT should have the upper bit of each size field cleared (MC88100 manual, page
+    6-37).
+  - `fldcr` and `fstcr` in user mode raise a privilege violation, not the floating
+    point one.
+  - Instruction access exceptions don't set SNIP and SFIP as the manual says; SXIP of
+    an interrupt is the next instruction, not the last one.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k`
+  with `-C 88100` and `-C 88110`; the three MVME187 guests pass.
+
+### X.29 — Jensen: spurious interrupts (after X.22)
+*Done (PR #59). Both were real bugs. What it found is in X.32.*
+- **Scope:** found while doing X.22, only read in the code (`jensen_inta_access()` in
+  `src/devices/dev_jensen.c`), so confirm it first:
+  - With no active request, it returns vector 7 instead of the first PIC's base + 7
+    (0x0f). The PALcode knows only 0x0f as spurious, so 7 would end in its
+    "unexpected interrupt" halt.
+  - It sets the in-service bit for a spurious interrupt of the second PIC. A real 8259
+    doesn't.
+- **May touch:** `src/devices/dev_jensen.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers both, and fails before the fix; `make check` passes
+  with the normal and the sanitizer build; `jensen-nt-3.1` passes three times.
+
+### X.30 — PowerPC: POWER instructions of the 601, and missing 64-bit ones (after X.25)
+*Done (PR #69). What it found is in X.35.*
+- **Why:** `opcode-gym` can't finish on the PPC601: it stops at `abs`.
+- **Scope:** `ppc_has_instruction()` in `src/cpus/cpu_ppc_instr.c` lists what the CPUs
+  have but gxemul doesn't implement:
+  - 601: `abs`, `nabs`, `mul`, `div`, `divs`, `doz`, `dozi`, `clcs`, `lscbx`, `maskg`,
+    `maskir`, `rlmi`, `rrib`, and the shifts with MQ (`sle`, `slq`, `sre`, ...). See
+    the PowerPC 601 User's Manual, chapter 10.
+  - 64-bit: `ldx`, `ldux`, `lwax`, `lwaux`, `srd`, `srad`, `sradi`, `cntlzd`, `mulld`,
+    `mulhd`, `mulhdu`, `divd`, `divdu`, `td`, `tdi`, `rldic`, `rldcl`, `rldcr`,
+    `fcfid`, `fctid`, `fctidz`. See the 64-bit Programming Environments Manual. `divd`
+    of the lowest number by -1 must not crash the emulator.
+  - `fsqrt` and `fsqrts` (PPC970): `opcode-gym` stops at `fsqrt` since its commit
+    `64f64c9`. First find out in the manuals which other CPUs have them.
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** unit tests cover each instruction; `opcode-gym` passes on
+  `testppc -C PPC601` and `-C PPC970`; `make check` passes with the normal and the
+  sanitizer build.
+
+### X.31 — Small fixes in shared code
+*Done (PR #57).*
+- **Scope:**
+  - Undefined shifts of `1 << 31` in `src/cpus/cpu_dyntrans.c` (`is_userpage` and
+    `translations_bitmap`; one of them uses `(uint32_t)1` already).
+  - `send` in `test/boot.sh` can't send 16 or more identical characters: `od` needs
+    `-v`.
+- **May touch:** `src/cpus/cpu_dyntrans.c`, `test/boot.sh`, `test/`.
+- **Done when:** a test for `send` fails before the fix; `make check` passes with the
+  normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.32 — 8259 interrupt controller: spurious interrupts, EOI, and priority (after X.29)
+*Done (PR #63). What it found is in X.38.*
+- **Scope:** found while doing X.29, only read in the code, so confirm each one in the
+  Intel 8259A datasheet and with a test first:
+  - `apecs_iack` in `src/devices/dev_apecs.c` (AlphaStation 200) sets the in-service bit
+    for a spurious interrupt of the second PIC, as the Jensen did. Check the other
+    machines that have their own acknowledge code too.
+  - `isa_interrupt_common()` in `src/devices/bus_isa.c`: when the last request of the
+    second PIC goes away, it clears IR2 in the first PIC's `irr` and `line`, but not in
+    `latched`. First find out whether a real 8259 would keep that request.
+  - A non-specific EOI (`src/devices/dev_8259.c`) clears all in-service bits, not only
+    the highest.
+  - The acknowledge code ignores the in-service bits: a second acknowledge before the
+    EOI returns the same vector again, and an interrupt of lower priority isn't held
+    back.
+- **Not in this job:** level triggered mode, rotating priorities, special mask mode.
+- **May touch:** `src/devices/dev_8259.c`, `src/devices/bus_isa.c`, the acknowledge code
+  in `src/devices/dev_apecs.c` and `src/devices/dev_jensen.c`, `test/unit/`,
+  `test/check.sh`. Ask first if it needs a change in other machines' devices, or in
+  `struct pic8259_data`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `test/boot.sh --all` passes, with
+  `jensen-nt-3.1` three times. List the machines that use the shared code and have no
+  boot test.
+
+### X.33 — M88K: exceptions of the MC88110, and remaining bugs (after X.28)
+*Done (PR #64). What it found is in X.38.*
+- **Scope:** found while doing X.28, only read in the code (`src/cpus/cpu_m88k*.c`), so
+  confirm each one in the manuals and with a test first. In this order:
+  1. `ld.d` and `st.d` with r31 (the pair r31/r0) stop the emulator.
+  2. `fcmpu` of the MC88110 may run as `fcmp`.
+  3. MC88100: `fstcr` and `fxcr` can write fcr1 to fcr8, which are read-only (manual,
+     pages 3-59 and 3-61).
+  4. MC88110: access to fcr1 to fcr61 in supervisor mode should be a floating point
+     unimplemented exception (7.5.4.1). `xmem` with an immediate index is accepted, but
+     isn't in its manual (page 10-90).
+  5. MC88110: exceptions and `rte` use the shadow pointers of the MC88100. The real one
+     has EXIP, with a delay slot bit, and ENIP (7.3.2 to 7.3.4).
+  6. MC88100: `rte` ignores the E bits of SNIP and SFIP (6.7.2).
+- **Not in this job:** the exact SXIP of an interrupt after a taken branch, which needs a
+  change in `src/cpus/cpu_dyntrans.c`.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `src/include/cpu_m88k.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k`
+  with `-C 88100` and `-C 88110`; the three MVME187 guests pass.
+
+### X.34 — MIPS: more CPU bugs (after X.27)
+*Done (PR #65). What it found is in X.36.*
+- **Scope:** found while doing X.27, in `src/cpus/cpu_mips*.c`; most of them only read in
+  the code, so confirm each one in the manuals and with a test first. In this order:
+  1. `sc $0` writes its success flag to `$0` (confirmed), and so may `scd`. `ll` and
+     `lld` with `$0` stop the emulator. Unaligned `ll` and `sc` don't cause an exception.
+  2. `mult` with a nonzero rd on CPUs other than the R5900 runs as a plain `mult`; this
+     includes the multiply-accumulate instructions of the VR5432.
+  3. Instructions that the CPU doesn't have: `ll`, `sc`, `lld`, `scd` on the VR41xx;
+     `dmfc0` and `dmtc0` on the R5900 and TX79; `dext*`, `dsbh` and `dshd` on 32-bit
+     release 2 CPUs; `c.cond` with a nonzero cc before MIPS IV.
+  4. `pref` on the R5900 and TX79 stops the emulator. `dins*` isn't implemented.
+  5. `mfc0`, `dmfc0` and `cfc0` don't check whether coprocessor 0 is usable, and skip the
+     access if the destination is `$0`.
+  6. `exc_model` is compared with `MMU10K`, which is an MMU model.
+- **Not in this job:** the TX79's multimedia instructions, setup of the R6000 and
+  Allegrex, and the Status bit that enables MIPS IV instructions in user mode.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.35 — PowerPC: exceptions, MMU, and other CPU bugs (after X.30)
+- **Scope:** found while doing X.26, in `src/cpus/cpu_ppc*.c` and
+  `src/cpus/memory_ppc.c`; most of them only read in the code, so confirm each one in
+  the manuals and with a test first. In this order:
+  1. Things that stop the emulator: `cntlzw.`, `bca`, `bcla`, `bcctr` with bit 2 of BO
+     clear, update forms with rA = 0, `mftb` with an unknown time base register, `dcbi`,
+     `eciwx` and `ecowx`, and a misaligned access that crosses a page.
+  2. Alignment exceptions are never raised; string instructions ignore alignment and
+     little-endian mode.
+  3. Unimplemented AltiVec instructions stop the emulator if `MSR[VEC]` is clear, instead
+     of raising the AltiVec Unavailable exception.
+  4. `tlbia`, `tlbsx.` and `mftb` are accepted on CPUs that lack them; `mtdcr` does
+     nothing.
+  5. `mtspr` to a BAT or SDR1 doesn't invalidate the cached translations. The R and C
+     bits of the page table are never updated. Direct-store segments (T = 1) aren't
+     handled.
+  6. 405: `tlbwe` is illegal, a data storage exception doesn't set DEAR and ESR, and
+     there are no debug events.
+  7. The disassembler doesn't know the instructions added by X.26 and X.30. Opcode
+     numbers local to `cpu_ppc_instr.c` can move to `src/include/opcodes_ppc.h`.
+  8. 601: `sc` should put bits 16 to 31 of the instruction into SRR1[0-15]; `lscbx` never
+     raises an alignment exception.
+  9. `mfspr` and `mtspr` accept special registers which the CPU doesn't have (such as MQ
+     on others than the 601). `tlbiel`, `slb*`, `mtsrd` and `mtsrdin` stop the emulator on
+     64-bit CPUs.
+- **Not in this job:** 64-bit address translation, the BATs of the 601, separate
+  instruction and data translation caches, and the "reboot hack" for `MSR[IP]`.
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`,
+  `src/include/cpu_ppc.h`, `src/include/opcodes_ppc.h`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testppc` with
+  `-C PPC601`, `-C PPC750` and `-C PPC970`, and on `macppc -e g4`.
+
+### X.36 — MIPS: privilege checks, and more reserved instructions (after X.34)
+*Done (PR #68). What it found is in X.40.*
+- **Scope:** found while doing X.34, in `src/cpus/cpu_mips*.c`; most of them only read in
+  the code, so confirm each one in the manuals and with a test first. In this order:
+  1. `ctc0` and unknown coprocessor 0 opcodes stop the emulator, even in user mode;
+     `cfc0` is accepted where it is reserved.
+  2. `ei`, `di` and the BC0 branches don't check whether coprocessor 0 is usable.
+  3. Opcode 0x33 stops the emulator on MIPS I to III CPUs without `pref`. `lwu` isn't
+     treated as a 64-bit instruction.
+  4. `ext` and `dext` have an undefined shift if lsb + size exceeds the register width.
+  5. `ll` and `lld` put the virtual address into LLAddr, not the physical one. A failing
+     `sc` or `scd` doesn't translate the address, so it misses TLB exceptions.
+  6. SPECIAL2 is decoded wrongly for `madd` and `maddu` of the TX39, and `mad` and `mul`
+     of the R4650 and RM7000.
+  7. A comment in `test/unit/test_mips_mips2.c` (near line 1166) is in the wrong place.
+- **Not in this job:** the TX79's multimedia instructions, setup of the R6000 and
+  Allegrex, and the Status bit that enables MIPS IV instructions in user mode.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+### X.37 — Small fixes: unknown CPU name, ARM shifts, and `send`
+*Done (PR #67). What it found is in X.39.*
+- **Scope:**
+  - An unknown CPU name (`-C 24Kc`) crashes: `cpu_new()` in `src/cpus/cpu.c` calls
+    `free()` on memory that isn't from `malloc()`. It should print an error and exit.
+  - Undefined shifts of `1 << 31` in `src/cpus/cpu_arm_instr.c` (near lines 2114 and
+    2149) and `src/cpus/cpu_arm_instr_loadstore.c` (near line 265).
+  - `console_write` in `src/debugger/control.c` returns success with a smaller `written`
+    when the input queue is full. `send` in `test/boot.sh` ignores that, so characters
+    get lost.
+- **May touch:** `src/cpus/cpu.c`, `src/cpus/cpu_arm*.c`, `src/debugger/control.c`,
+  `test/boot.sh`, `test/`.
+- **Done when:** a test covers each fix, and fails before it (the shifts in the sanitizer
+  build); `make check` passes with the normal and the sanitizer build;
+  `test/boot.sh --all` passes.
+
+### X.38 — 8259 and M88K: what X.32 and X.33 left
+- **Scope:** two independent parts, which can be two jobs. Most of it was only read in
+  the code, so confirm each one in the manuals and with a test first.
+  - **8259** (`src/devices/dev_8259.c`): commands 0x21 to 0x27 are handled as a specific
+    EOI; a specific EOI clears `irr`; 0x0c is taken for the poll command; ICW1 doesn't
+    clear the mask and the read register, and ignores its SNGL and IC4 bits; reading port
+    1 advances the initialisation; `irr` is kept until the EOI. Special mask, special
+    fully nested, automatic EOI and rotating modes are missing. The acknowledge code is
+    copied in several files; move it to one helper. `src/devices/bus_isa.c` (near line
+    68) uses `pic2` when it is NULL. `dev_footbridge.c`, `dev_gt.c` and `dev_prep.c`
+    return the previous interrupt instead of the spurious one.
+  - **M88K** (`src/cpus/cpu_m88k*.c`): `xmem.usr` tests the wrong bit (0x80 instead of
+    0x100). MC88110: control registers it doesn't have (cr3, cr6, cr8 to cr13) should be
+    unimplemented opcodes, but `opcode-gym` uses cr6 and cr10 and must be changed first;
+    MMU status registers, and PSR bits 5 to 9. MC88100: SXIP is writable; `rte` with a
+    valid SNIP and an invalid SFIP; the E bit in SFIP with a branch to the next
+    instruction.
+- **Not in this job:** the MC88110's extended registers and graphics unit, and the exact
+  SXIP of an interrupt after a taken branch, which needs a change in
+  `src/cpus/cpu_dyntrans.c`.
+- **May touch:** 8259: `src/devices/dev_8259.c`, `src/devices/bus_isa.c`,
+  `src/include/devices.h`, and the acknowledge code of the other devices. M88K:
+  `src/cpus/cpu_m88k*.c`, `src/include/cpu_m88k.h`. Both: `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `test/boot.sh --all` passes, with
+  `jensen-nt-3.1` three times (8259); `opcode-gym` still passes on `testm88k` with
+  `-C 88100` and `-C 88110` (M88K).
+
+### X.39 — ARM: big-endian accesses and `bfc`, and unknown machine names
+- **Scope:** found while doing X.37; the ARM ones were only read in the code, so confirm
+  each one in the manuals and with a test first:
+  - `src/cpus/cpu_arm_instr_loadstore.c`: a big-endian `ldrd` (near line 161) has
+    `data[1] << 6`, where `data[6] << 8` seems right; its second word looks little-endian.
+    `strd` (near line 172) stores in host byte order.
+  - `src/cpus/cpu_arm_instr.c`: `swp` (near line 1258) is always little-endian. The
+    combined NetBSD copyin and copyout sequences (near lines 2737 and 2768) copy words in
+    host byte order, so they are wrong for a big-endian CPU. `bfc` (`bfi` with Rm = 15,
+    near line 1231) inserts bits of r15 instead of zeros.
+  - `-E nosuch` prints "Sorry, multiple matches" for a machine type that doesn't exist.
+  - `run_until` with `input` (`src/debugger/control.c`, near line 1750) takes only what
+    fits into the queue, and reports that in `written`: document it.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/machines/machine.c`, `docs/`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a test covers each fix, and fails before it; `make check` passes with the
+  normal and the sanitizer build.
+
+### X.40 — MIPS: reserved opcodes, and more privilege checks (after X.36)
+- **Scope:** found while doing X.36, in `src/cpus/cpu_mips*.c`; only read in the code, so
+  confirm each one in the manuals and with a test first. In this order:
+  1. `cache` doesn't check whether coprocessor 0 is usable, so user mode can run it. It is
+     also accepted on MIPS I, where it is reserved.
+  2. Undefined SPECIAL2 functions on MIPS32/64, `lwc2`, `swc2`, `ldc2`, `sdc2`, `swc3` and
+     other undefined main opcodes stop the emulator, even in user mode. So do unknown COP3
+     opcodes on machines that set up a coprocessor 3.
+  3. `rfe` is accepted on the R4000 and later, and `eret` and `deret` on every CPU.
+  4. The coprocessor 0 function is decoded with 8 bits, but the field has 6, so `wait` with
+     a nonzero code can be taken for a reserved instruction.
+  5. `sc` and `scd` on machines with several CPUs compare virtual addresses to cancel the
+     links of other CPUs.
+  6. The VR5432's `dbreak`, `dret`, `mfdr` and `mtdr` are reserved, although it has them.
+- **Not in this job:** the TX79's EIE bit and multimedia instructions, supervisor mode, the
+  Status bit CH, and setup of the R6000 and Allegrex.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
+
+## Phase 1 — Virtual time *(highest leverage)*
+
+**Goal:** guest time is driven by a deterministic virtual clock, not the host clock.
+
+- [ ] **P1.1** Design note `docs/arch/time.md`: virtual time unit, event queue API,
+      how CPU execution advances time (instruction count × nominal clock), how
+      multiple CPUs interleave (fixed quantum), how host I/O (keyboard, network,
+      wall-clock RTC) is injected at defined points. *Maintainer reviews before P1.2.*
+- [ ] **P1.2** Implement the scheduler: `sched_add(dev, at, cb)`, `sched_cancel`,
+      `vtime_now()`; run loop executes CPU slices up to the next event.
+- [ ] **P1.3** Convert timers/RTCs/periodic interrupts of one machine (pattern).
+- [ ] **P1.4…n** Convert remaining devices, one task per device family.
+- [ ] **P1.x** Remove host-time timer paths; RTC reads host time only at power-on
+      (or a fixed value under `--deterministic`).
+- [ ] **P1.y** Determinism test: boot the same guest twice with `--deterministic`;
+      traces must be byte-identical.
+
+**Borrow:** MAME's scheduler concepts (device timers, quantum, perfect interleave
+for specific CPU pairs).
+**Done when:** all boot tests pass and the determinism test passes on every guest.
+
+## Phase 2 — Bus layer
+
+**Goal:** devices attach to bus objects instead of one global memory space.
+
+- [ ] **P2.1** Design note `docs/arch/bus.md`: bus object (name, data width,
+      endianness, address width), address map entries (range, handler, mirror,
+      byte-lane rules), unmapped-access policy (bus error, timeout, open bus value),
+      bus-to-bus bridges (e.g. VME behind a board MMU), fast path for RAM/ROM.
+      *Maintainer reviews before P2.2.*
+- [ ] **P2.2** Implement core bus + address-map code with unit tests (sizes,
+      alignment, endianness, bridges, bus errors).
+- [ ] **P2.3** Convert one machine fully (suggested: a DECstation) — the pattern.
+- [ ] **P2.4…n** Convert remaining machines, one per task.
+- [ ] **P2.x** Unmapped accesses raise the guest-visible bus error/timeout the real
+      hardware produces (kernels probe hardware this way).
+
+**Borrow:** TME's bus-connection model and explicit bus-fault signalling;
+MAME's address-map style (ranges, mirrors, unmap handlers).
+**Done when:** no device registers in the global space directly; all boots pass.
+
+## Phase 3 — Device model and machine descriptions
+
+**Goal:** a common device structure; machines described as data.
+
+- [ ] **P3.1** Design note `docs/arch/device.md`: `struct device` (type, name,
+      properties, reset, save/restore, ops table), IRQ lines as objects
+      (`irq_set(line, level)`), bus attachment, lifecycle.
+- [ ] **P3.2** Machine description format: C tables first (see sketch below); a text
+      config format optional later.
+- [ ] **P3.3** Convert one machine (pattern), then the rest one per task.
+- [ ] **P3.4** Save/restore state per device; test: save mid-boot, restore,
+      finish boot, identical trace to an uninterrupted run.
+- [ ] **P3.5** Retire `machine_*.c` imperative setup.
+
+```c
+static const struct board sun3_60 = {
+    .cpu   = { "m68020", 20000000 },
+    .buses = { { "obio", 32, BE }, { "vme", 32, BE } },
+    .devs  = {
+        { "obmem", "ram",      .base = 0x0000000, .size = MB(24) },
+        { "obio",  "z8530",    .base = 0x0000000, .irq = 6 },
+        { "obio",  "am7990",   .base = 0x0120000, .irq = 3 },
+        { "obio",  "sun3-mmu", .base = 0, .role = ROLE_MMU },
+    },
+};
+```
+
+**Borrow:** MAME's declarative `machine_config`, slot/bus devices, per-device save state.
+**Done when:** every machine is a description; all boots pass; save/restore test passes.
+
+## Phase 4 — MMU / TLB interface for dyntrans
+
+**Goal:** board-level MMUs (Sun, HP, Apollo, …) plug in without CPU-specific hacks.
+
+- [ ] **P4.1** Design note `docs/arch/mmu.md`: translation request/fill protocol
+      between CPU core and an MMU device, TLB ownership, fault reporting, and when
+      cached translations are thrown away (code-page writes, MMU context/map changes).
+- [ ] **P4.2** Implement for one existing CPU; move its current MMU code behind
+      the interface.
+- [ ] **P4.3** Implement a board MMU device (suggested: Sun-3 style) as the pattern.
+- [ ] **P4.4** Tests for self-modifying code and MMU remaps (translation cache
+      must be invalidated correctly).
+
+**Borrow:** TME's TLB-fill protocol.
+**Done when:** CPU cores contain no machine-specific MMU code; all boots pass.
+
+## Phase 5 — New machines and CPU families
+
+**Goal:** adding a machine is mostly a description plus a few chips.
+
+- [ ] New CPU families on dyntrans as needed (e.g. 68k, SPARC, PA-RISC).
+- [ ] New machines; each lands with at least one boot test.
+- [ ] Port chips from MAME **BSD-3** files when cheaper than writing (SCSI
+      controllers, LANCE, SCC, RTCs). Keep the original copyright header and
+      record the source file + MAME version in a comment.
+
+---
+
+## Ways of working
+
+- **One task = one branch = one git worktree.** Name branches after task IDs (`p2.4-pmax`).
+- **Ticking boxes:** the maintainer ticks a task here when merging it; agents
+  put their notes in the PR instead (see "Ready to farm out").
+- **Definition of done:** `make check` green, boot suite green (or explained,
+  pre-existing failures listed), notes for this file in the PR, design notes
+  updated.
+- **Design notes before code** for P1.1, P2.1, P3.1, P4.1 — the maintainer
+  approves interfaces; agents implement and fan out.
+- **Debugging by trace diff.** Run the same ROM/OS in MAME (`-debug`, `trace`)
+  and here; diff traces; explain the first divergence before changing code.
+  Never copy MAME code while doing so unless the file is BSD-3 (see `AGENTS.md`).
+- **Cross-review.** Another model or the maintainer reviews every diff before merge.
+- **Unattended triage** (optional): nightly boot failures are handed to a headless
+  agent run with the failing log and the last good commit.
+
+## Open questions (for the maintainer)
+
+- First target machines after the refactor (drives Phase 5 order).
+- Text config format for machines: needed, or are C tables enough?
+- Front-end/UI plans (SDL, VNC, a Go front-end over the C API?).

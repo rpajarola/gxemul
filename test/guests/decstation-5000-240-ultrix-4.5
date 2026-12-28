@@ -1,0 +1,30 @@
+# Guest definition: DECstation 5000/240 (KN03) with its own PROM, Ultrix 4.5
+#
+# The system was installed with a framebuffer (PMAGB-BA) in slot 0. Here, the
+# console is the serial line instead, so two things are different:
+#
+#  - It boots the generic kernel, /genvmunix. The installed kernel, /vmunix,
+#    hangs before its first message (after "Starting at 0x80030000") without
+#    the framebuffer, repeating an exception.
+#  - /etc/ttys has no login on the console, only on the framebuffer. This is
+#    turned on in single-user mode, in the overlay, not in the original.
+#
+# The PROM's keyboard test fails ("?STF"), as there is no keyboard. The file
+# systems are clean. The guest's clock isn't valid at boot (Dec 31 1999).
+# The root password isn't known, so "login:" is the last milestone.
+NAME="DECstation 5000/240 - Ultrix 4.5"
+MACHINE_JSON="decstation-5000-240-ultrix-4.5.json"
+NVRAM="disks/decstation_5000_240_ultrix-4.5/nvram.bin"
+
+expect "KN03-AA V5.1b" 30
+expect ">>" 60
+send "boot 3/rz0/genvmunix\r"
+expect "Ultrixboot - V4.5" 30
+expect "ULTRIX V4.5" 30
+expect "rz0 at asc0" 60
+expect "# " 60
+send "ed - /etc/ttys\r/^console/s/off/on/\rw\rq\r"
+expect "# " 30
+send "exit\r"
+expect "standard daemons:" 120
+expect "login: " 60

@@ -1,0 +1,13 @@
+# Guest definition: DECstation 5000/200 running 4.4BSD
+NAME="DECstation 5000/200 - 4.4BSD"
+MACHINE="-e 3max"
+EXTRA_FLAGS="-j vmunix"
+ASSETS="media/decstation/bsd44-pmax.img"
+DISKS="R:media/decstation/bsd44-pmax.img"
+
+expect "4.4BSD non-Lite" 30
+expect "login:" 60
+send "root\r"
+expect "Terminal type" 20
+send "\r"
+expect "# " 20

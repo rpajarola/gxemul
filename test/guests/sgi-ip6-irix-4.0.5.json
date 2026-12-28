@@ -1,0 +1,16 @@
+{
+	"gxemul": 1,
+	"name": "SGI Personal IRIS 4D/20 - IRIX 4.0.5",
+	"machine": { "type": "sgi", "model": "ip6", "memory_mb": 16 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/sgi_ip6/ip6prom.BE.bin",
+		"nvram": "nvram.bin",
+		"skip_failing_tests": false
+	},
+	"drives": [
+		{ "file": "disks/sgi_ip6_irix-4.0.5/disk/dks0d1.img",
+		  "kind": "disk", "id": 1, "overlay": true }
+	],
+	"network": { "mac": "08:00:69:03:ba:12", "nat": true }
+}

@@ -101,10 +101,24 @@ int debugger_cur_machine;
 static struct machine *debugger_machine;
 static struct emul *debugger_emul;
 
+/*  Size of repeat_cmd, and the initial size of the lines in last_cmd:  */
 #define	MAX_CMD_BUFLEN		72
+
 #define	N_PREVIOUS_CMDS		150
 static char *last_cmd[N_PREVIOUS_CMDS];
+static size_t last_cmd_size[N_PREVIOUS_CMDS];
 static int last_cmd_index;
+
+/*
+ *  The part of the command line which is on the screen, after the prompt, and
+ *  the cursor's position in it. Together with the prompt it has to fit in 80
+ *  columns, because "\b" doesn't go back to the previous row.
+ */
+#define	LINE_COLUMNS		71
+static char line_shown[LINE_COLUMNS];
+static int line_shown_start;
+static int line_shown_len;
+static int line_shown_cursor;
 
 static char repeat_cmd[MAX_CMD_BUFLEN];
 
@@ -422,8 +436,8 @@ void debugger_assignment(struct machine *m, char *cmd)
 	uint64_t tmp;
 	uint64_t old_pc = m->cpus[0]->pc;	/*  TODO: multiple cpus?  */
 
-	CHECK_ALLOCATION(left = (char *) malloc(MAX_CMD_BUFLEN));
-	strlcpy(left, cmd, MAX_CMD_BUFLEN);
+	/*  (Commands from -c or the control socket can be of any length.)  */
+	CHECK_ALLOCATION(left = strdup(cmd));
 	right = strchr(left, '=');
 	if (right == NULL) {
 		fatal_error(SUBSYS_EMUL, "debugger", "internal error in the debugger");
@@ -570,6 +584,111 @@ void debugger_execute_cmd(char *cmd, int cmd_len)
 
 
 /*
+ *  line_reserve():
+ *
+ *  Makes room for len characters in the line being edited, and returns it.
+ */
+static char *line_reserve(size_t len)
+{
+	size_t *sizep = &last_cmd_size[last_cmd_index];
+
+	if (len >= *sizep) {
+		*sizep = len * 2;
+		CHECK_ALLOCATION(last_cmd[last_cmd_index] = (char *)
+		    realloc(last_cmd[last_cmd_index], *sizep));
+	}
+
+	return last_cmd[last_cmd_index];
+}
+
+
+/*
+ *  line_delete():
+ *
+ *  Deletes n characters at position pos. Returns the line's new length.
+ */
+static int line_delete(char *cmd, int cmd_len, int pos, int n)
+{
+	memmove(cmd + pos, cmd + pos + n, cmd_len - pos - n + 1);
+	return cmd_len - n;
+}
+
+
+/*
+ *  line_prompt():
+ *
+ *  Prints the prompt, with an empty line after it.
+ */
+static void line_prompt(void)
+{
+	color_prompt();
+	printf("GXemul> ");
+	color_normal();
+
+	line_shown_start = line_shown_len = line_shown_cursor = 0;
+}
+
+
+/*
+ *  line_move_cursor():
+ *
+ *  Moves the cursor to a position in line_shown.
+ */
+static void line_move_cursor(int pos)
+{
+	for (; line_shown_cursor > pos; line_shown_cursor --)
+		printf("\b");
+	for (; line_shown_cursor < pos; line_shown_cursor ++)
+		printf("%c", line_shown[line_shown_cursor]);
+}
+
+
+/*
+ *  line_show():
+ *
+ *  Updates the screen after a change of the line or the cursor's position. Only
+ *  what differs is printed. A line which is too long is scrolled sideways.
+ */
+static void line_show(const char *cmd, int cmd_len, int cursor_pos)
+{
+	int len, same = 0;
+
+	if (cmd_len <= LINE_COLUMNS)
+		line_shown_start = 0;
+	else if (cursor_pos <= line_shown_start ||
+	    cursor_pos > line_shown_start + LINE_COLUMNS)
+		line_shown_start = cursor_pos > LINE_COLUMNS / 2?
+		    cursor_pos - LINE_COLUMNS / 2 : 0;
+
+	cmd += line_shown_start;
+	len = cmd_len - line_shown_start;
+	if (len > LINE_COLUMNS)
+		len = LINE_COLUMNS;
+
+	while (same < len && same < line_shown_len &&
+	    cmd[same] == line_shown[same])
+		same ++;
+
+	if (same < len || same < line_shown_len) {
+		int old_len = line_shown_len;
+
+		line_move_cursor(same);
+		memcpy(line_shown + same, cmd + same, len - same);
+		line_shown_len = len;
+		line_move_cursor(len);
+
+		/*  Erase what is left of a longer line:  */
+		for (int i=len; i<old_len; i++)
+			printf(" ");
+		for (int i=len; i<old_len; i++)
+			printf("\b");
+	}
+
+	line_move_cursor(cursor_pos - line_shown_start);
+}
+
+
+/*
  *  debugger_readline():
  *
  *  Read a line from the terminal.
@@ -582,10 +701,7 @@ static char *debugger_readline(void)
 
 	cmd_len = 0; cmd[0] = '\0';
 
-	color_prompt();
-	printf("GXemul> ");
-	color_normal();
-
+	line_prompt();
 	fflush(stdout);
 
 	ch = '\0';
@@ -598,65 +714,34 @@ static char *debugger_readline(void)
 		if ((ch == '\b' || ch == 127) && cursor_pos > 0) {
 			/*  Backspace.  */
 			cursor_pos --;
-			cmd_len --;
-			memmove(cmd + cursor_pos, cmd + cursor_pos + 1,
-			    cmd_len);
-			cmd[cmd_len] = '\0';
-			printf("\b");
-			for (i=cursor_pos; i<cmd_len; i++)
-				printf("%c", cmd[i]);
-			printf(" \b");
-			for (i=cursor_pos; i<cmd_len; i++)
-				printf("\b");
+			cmd_len = line_delete(cmd, cmd_len, cursor_pos, 1);
 		} else if (ch == 4 && cmd_len > 0 && cursor_pos < cmd_len) {
 			/*  CTRL-D: Delete.  */
-			cmd_len --;
-			memmove(cmd + cursor_pos, cmd + cursor_pos + 1,
-			    cmd_len);
-			cmd[cmd_len] = '\0';
-			for (i=cursor_pos; i<cmd_len; i++)
-				printf("%c", cmd[i]);
-			printf(" \b");
-			for (i=cursor_pos; i<cmd_len; i++)
-				printf("\b");
+			cmd_len = line_delete(cmd, cmd_len, cursor_pos, 1);
 		} else if (ch == 1) {
 			/*  CTRL-A: Start of line.  */
-			while (cursor_pos > 0) {
-				cursor_pos --;
-				printf("\b");
-			}
+			cursor_pos = 0;
 		} else if (ch == 2) {
 			/*  CTRL-B: Backwards one character.  */
-			if (cursor_pos > 0) {
-				printf("\b");
+			if (cursor_pos > 0)
 				cursor_pos --;
-			}
 		} else if (ch == 3) {
 			/*  CTRL-C: Abort the current line.  */
 			cmd_len = 0; cmd[0] = '\0'; cursor_pos = 0;
 			color_normal();
 			printf("\n");
-			color_prompt();
-			printf("GXemul> ");
-			color_normal();
-			fflush(stdout);
+			line_prompt();
 		} else if (ch == 5) {
 			/*  CTRL-E: End of line.  */
-			while (cursor_pos < cmd_len) {
-				printf("%c", cmd[cursor_pos]);
-				cursor_pos ++;
-			}
+			cursor_pos = cmd_len;
 		} else if (ch == 6) {
 			/*  CTRL-F: Forward one character.  */
-			if (cursor_pos < cmd_len) {
-				printf("%c",
-				    cmd[cursor_pos]);
+			if (cursor_pos < cmd_len)
 				cursor_pos ++;
-			}
 		} else if (ch == 11) {
 			/*  CTRL-K: Kill to end of line.  */
-			for (i=0; i<MAX_CMD_BUFLEN; i++)
-				console_makeavail(MAIN_CONSOLE, 4); /*  :-)  */
+			cmd_len = cursor_pos;
+			cmd[cmd_len] = '\0';
 		} else if (ch == 14 || ch == 16) {
 			/*  CTRL-P: Previous line in the command history,
 			    CTRL-N: next line  */
@@ -678,26 +763,14 @@ static char *debugger_readline(void)
 				    to reach last_cmd_index:  */
 				if (i == last_cmd_index) {
 					read_from_index = i;
-					for (i=cursor_pos; i<cmd_len;
-					    i++)
-						printf(" ");
-					for (i=cmd_len-1; i>=0; i--)
-						printf("\b \b");
 					cmd[0] = '\0';
 					cmd_len = cursor_pos = 0;
 				} else if (last_cmd[i][0] != '\0') {
 					/*  Copy from old line:  */
 					read_from_index = i;
-					for (i=cursor_pos; i<cmd_len;
-					    i++)
-						printf(" ");
-					for (i=cmd_len-1; i>=0; i--)
-						printf("\b \b");
-					strlcpy(cmd,
-					    last_cmd[read_from_index],
-					    MAX_CMD_BUFLEN);
-					cmd_len = strlen(cmd);
-					printf("%s", cmd);
+					cmd_len = strlen(last_cmd[i]);
+					cmd = line_reserve(cmd_len);
+					strlcpy(cmd, last_cmd[i], cmd_len + 1);
 					cursor_pos = cmd_len;
 				}
 			} while (0);
@@ -732,62 +805,25 @@ static char *debugger_readline(void)
 
 			debugmsg_cpu(cpu, SUBSYS_CPU, "", VERBOSITY_INFO, "%s", info);
 
-			color_prompt();
-			printf("GXemul> ");
-			color_normal();
-
-			// Reprint all chars, then backspace if cursor_pos is less than cmd_len.
-			for (i = 0; i < cmd_len; ++i)
-				printf("%c", cmd[i]);
-			for (i = 0; i < cmd_len - cursor_pos; ++i)
-				printf("\b");
-
-			fflush(stdout);
+			line_prompt();
 		} else if (ch == 23) {
 			/*  CTRL-W: Backspace a full word.  */
 
-			while (cursor_pos >= 1 && cmd[cursor_pos-1] == ' ') {
-				/*  Backspace.  */
+			n = cursor_pos;
+			while (cursor_pos >= 1 && cmd[cursor_pos-1] == ' ')
 				cursor_pos --;
-				cmd_len --;
-				memmove(cmd + cursor_pos, cmd + cursor_pos + 1,
-				    cmd_len);
-				cmd[cmd_len] = '\0';
-				printf("\b");
-				for (i=cursor_pos; i<cmd_len; i++)
-					printf("%c", cmd[i]);
-				printf(" \b");
-				for (i=cursor_pos; i<cmd_len; i++)
-					printf("\b");
-			}
-
-			while (cursor_pos >= 1 && cmd[cursor_pos-1] != ' ') {
-				/*  Backspace.  */
+			while (cursor_pos >= 1 && cmd[cursor_pos-1] != ' ')
 				cursor_pos --;
-				cmd_len --;
-				memmove(cmd + cursor_pos, cmd + cursor_pos + 1,
-				    cmd_len);
-				cmd[cmd_len] = '\0';
-				printf("\b");
-				for (i=cursor_pos; i<cmd_len; i++)
-					printf("%c", cmd[i]);
-				printf(" \b");
-				for (i=cursor_pos; i<cmd_len; i++)
-					printf("\b");
-			}
-		} else if (ch >= ' ' && ch != 127 && cmd_len < MAX_CMD_BUFLEN-1) {
+			cmd_len = line_delete(cmd, cmd_len, cursor_pos,
+			    n - cursor_pos);
+		} else if (ch >= ' ' && ch != 127) {
 			/*  Visible character:  */
+			cmd = line_reserve(cmd_len + 1);
 			memmove(cmd + cursor_pos + 1, cmd + cursor_pos,
-			    cmd_len - cursor_pos);
+			    cmd_len - cursor_pos + 1);
 			cmd[cursor_pos] = ch;
 			cmd_len ++;
 			cursor_pos ++;
-			cmd[cmd_len] = '\0';
-			printf("%c", ch);
-			for (i=cursor_pos; i<cmd_len; i++)
-				printf("%c", cmd[i]);
-			for (i=cursor_pos; i<cmd_len; i++)
-				printf("\b");
 		} else if (ch == '\r' || ch == '\n') {
 			ch = '\n';
 			printf("\n");
@@ -850,11 +886,7 @@ static char *debugger_readline(void)
 				}
 				if (j != 0)
 					printf("\n");
-				color_prompt();
-				printf("GXemul> ");
-				color_normal();
-				for (i=0; i<cmd_len; i++)
-					printf("%c", cmd[i]);
+				line_prompt();
 			}
 		} else if (ch == 27) {
 			/*  Escape codes: (cursor keys etc)  */
@@ -908,6 +940,9 @@ static char *debugger_readline(void)
 				}
 			}
 		}
+
+		if (ch != '\n')
+			line_show(cmd, cmd_len, cursor_pos);
 
 		fflush(stdout);
 	}
@@ -973,6 +1008,10 @@ void debugger(void)
 			}
 			break;
 		}
+
+		/*  Never NULL, but gcc 14 with sanitizers warns otherwise:  */
+		if (cmd == NULL)
+			continue;
 
 		cmd_len = strlen(cmd);
 
@@ -1059,6 +1098,7 @@ void debugger_init(struct emul *emul)
 
 	for (i=0; i<N_PREVIOUS_CMDS; i++) {
 		CHECK_ALLOCATION(last_cmd[i] = (char *) malloc(MAX_CMD_BUFLEN));
+		last_cmd_size[i] = MAX_CMD_BUFLEN;
 		last_cmd[i][0] = '\0';
 	}
 

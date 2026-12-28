@@ -51,6 +51,15 @@
 /*  Vertical retrace rate of the PMAG-BA (approximately):  */
 #define	BT459_BA_RETRACE_HZ	72
 
+/*
+ *  Signature analysis: the feedback taps of the 24-bit shift register
+ *  (red is bits 0-7, green 8-15, blue 16-23), and for how many frames
+ *  after the last access to the test or signature registers the
+ *  signature is kept up to date.
+ */
+#define	BT459_SIG_TAPS		0xd55554
+#define	BT459_SIG_FRAMES	16
+
 struct bt459_data {
 	uint32_t	bt459_reg[DEV_BT459_NREGS];
 
@@ -94,6 +103,12 @@ struct bt459_data {
 
 	/*  Analog comparator result (test register bit D3):  */
 	int		comparator_result;
+
+	/*  Frames left to run the signature registers for (see above),
+	    and whether someone else (the SFB ASIC) says when the vertical
+	    retraces are:  */
+	int		sig_frames_left;
+	int		external_retrace;
 
 	struct vfb_data *vfb_data;
 
@@ -332,6 +347,185 @@ static int bt459_comparator(struct bt459_data *d)
 }
 
 
+/*
+ *  bt459_cursor_pixel():
+ *
+ *  Returns the cursor color (1-3) that the 64x64 cursor and the cross hair
+ *  cursor give the pixel at x,y on the screen, or 0 if neither covers it.
+ *  The cursor (x,y) registers say where the 64x64 cursor's pixel (31,31)
+ *  is, which is also where the cross hair lines cross. The cross hair is
+ *  1, 3, 5 or 7 pixels thick, and only within its window, which is 8
+ *  pixels (with 4:1 multiplexing; 2 with 1:1, 10 with 5:1) wider and 2
+ *  lines higher than the width and height registers say. The window (x,y)
+ *  registers count from 32 pixels further to the left and 32 lines
+ *  further up than the cursor (x,y) registers. In the 64x64 cursor's
+ *  area, the two are ORed or XORed (cursor command register bit D3).
+ */
+static int bt459_cursor_pixel(struct bt459_data *d, int x, int y)
+{
+	int ccr = d->bt459_reg[BT459_REG_CCR];
+	int c = 0, hair, dx = x - d->cursor_x, dy = y - d->cursor_y;
+
+	if (ccr & 0xc0 && dx >= 0 && dx < 64 && dy >= 0 && dy < 64) {
+		c = (d->bt459_reg[BT459_REG_CRAM_BASE + dy * 16 + dx / 4]
+		    >> (6 - 2 * (dx & 3))) & 3;
+		if (!(ccr & 0x80))
+			c &= 1;
+		if (!(ccr & 0x40))
+			c &= 2;
+	}
+
+	hair = (ccr >> 4) & 3;
+	if (hair) {
+		int mux = (d->bt459_reg[BT459_REG_CMD0] >> 6) & 3;
+		int r = (ccr >> 1) & 3;
+		int wx = (d->bt459_reg[BT459_REG_WXLO] & 0xff) +
+		    ((d->bt459_reg[BT459_REG_WXHI] & 0xf) << 8) -
+		    d->cursor_x_add - 1;
+		int wy = (d->bt459_reg[BT459_REG_WYLO] & 0xff) +
+		    ((d->bt459_reg[BT459_REG_WYHI] & 0xf) << 8) -
+		    d->cursor_y_add - 1;
+		int ww = (d->bt459_reg[BT459_REG_WWLO] & 0xff) +
+		    ((d->bt459_reg[BT459_REG_WWHI] & 0xf) << 8) +
+		    (mux == 2? 2 : (mux == 3? 10 : 8));
+		int wh = (d->bt459_reg[BT459_REG_WHLO] & 0xff) +
+		    ((d->bt459_reg[BT459_REG_WHHI] & 0xf) << 8) + 2;
+
+		if (x < wx || x >= wx + ww || y < wy || y >= wy + wh ||
+		    ((dx < 31 - r || dx > 31 + r) &&
+		    (dy < 31 - r || dy > 31 + r)))
+			hair = 0;
+	}
+
+	return ccr & 0x08? c | hair : c ^ hair;
+}
+
+
+/*
+ *  bt459_signature():
+ *
+ *  Runs the signature registers over the frame that was just displayed.
+ *  Called at each vertical retrace, while someone uses them.
+ *
+ *  While the video is not blanked, the red, green and blue signature
+ *  registers (0x20c-0x20e) are one 24-bit linear feedback shift register,
+ *  red being bits 0-7, green 8-15, and blue 16-23. On each pixel it
+ *  samples, bit n gets the XNOR of bit n-1 and bit n of the color that
+ *  goes to the DACs (the 24 bits from the color palette, or a cursor or
+ *  overlay color), and bit 0 gets the XNOR of color bit 0 and the XOR of
+ *  bits 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22 and 23 ("Figure 16" of the
+ *  Bt459 data sheet; that the inputs are complemented is not in the data
+ *  sheet, but it gives the signatures the DEC 3000 console's HX tests
+ *  expect). With 4:1 or 5:1 multiplexing, only one pixel of each load
+ *  group is sampled: pixel A, B, C, D or E, as in test register bits
+ *  D2-D0. The guest writes a seed into the registers during a blanking
+ *  interval and reads the signature in a later one.
+ *
+ *  Overlays other than overlay color 0, blinking and panning are not
+ *  done. In data strobe mode (command register 2 bit D0), the registers
+ *  are left alone.
+ */
+static void bt459_signature(struct bt459_data *d)
+{
+	struct vfb_data *fb = d->vfb_data;
+	uint32_t color[256], ccolor[4], sig, fbits;
+	int i, x, y, stride, phase, prm, cy1, cy2, hair, r;
+	int mux = (d->bt459_reg[BT459_REG_CMD0] >> 6) & 3;
+	int ccr = d->bt459_reg[BT459_REG_CCR];
+
+	if (d->planes != 8 || fb->framebuffer == NULL ||
+	    d->bt459_reg[BT459_REG_CMD2] & 1)
+		return;
+
+	stride = mux == 2? 1 : (mux == 3? 5 : 4);
+	phase = stride == 1? 0 : d->bt459_reg[BT459_REG_TEST] & 7;
+	if (phase >= stride)
+		return;
+
+	/*  The color for each pixel value and cursor color, complemented:  */
+	prm = d->bt459_reg[BT459_REG_PRM] & 0xff;
+	for (i=0; i<256; i++) {
+		unsigned char *rgb = d->local_rgb_palette + 3 * (i & prm);
+		if (d->bt459_reg[BT459_REG_CMD0] & 0x20)
+			rgb = d->overlay_rgb[0];
+		color[i] = ~(rgb[0] | (rgb[1] << 8) | (rgb[2] << 16));
+	}
+	for (i=1; i<4; i++)
+		ccolor[i] = ~(d->cursor_rgb[i-1][0] |
+		    (d->cursor_rgb[i-1][1] << 8) |
+		    (d->cursor_rgb[i-1][2] << 16));
+
+	/*  The lines where the 64x64 cursor may be, and the cross hair's
+	    lines and columns (the window clips them further):  */
+	cy1 = d->cursor_y;  cy2 = d->cursor_y + 63;
+	if (!(ccr & 0xc0))
+		cy2 = -1;
+	hair = ccr & 0x30;
+	r = (ccr >> 1) & 3;
+
+	sig = (d->bt459_reg[BT459_REG_RSIG] & 0xff) |
+	    ((d->bt459_reg[BT459_REG_GSIG] & 0xff) << 8) |
+	    ((d->bt459_reg[BT459_REG_BSIG] & 0xff) << 16);
+
+	for (y=0; y<fb->visible_ysize; y++) {
+		unsigned char *p = fb->framebuffer + y * fb->bytes_per_line;
+		int dy = y - d->cursor_y - 31;
+		int whole_line = (y >= cy1 && y <= cy2) ||
+		    (hair && dy >= -r && dy <= r);
+
+		for (x=phase; x<fb->visible_xsize; x+=stride) {
+			uint32_t c = color[p[x]];
+			int dx = x - d->cursor_x - 31;
+
+			if (whole_line || (hair && dx >= -r && dx <= r)) {
+				int ci = bt459_cursor_pixel(d, x, y);
+				if (ci != 0)
+					c = ccolor[ci];
+			}
+
+			fbits = sig & BT459_SIG_TAPS;
+			fbits ^= fbits >> 16;
+			fbits ^= fbits >> 8;
+			fbits ^= fbits >> 4;
+			fbits ^= fbits >> 2;
+			fbits ^= fbits >> 1;
+			sig = (((sig << 1) | (fbits & 1)) ^ c) & 0xffffff;
+		}
+	}
+
+	d->bt459_reg[BT459_REG_RSIG] = sig & 0xff;
+	d->bt459_reg[BT459_REG_GSIG] = (sig >> 8) & 0xff;
+	d->bt459_reg[BT459_REG_BSIG] = sig >> 16;
+}
+
+
+/*
+ *  bt459_vretrace():
+ *
+ *  A vertical retrace.
+ */
+static void bt459_vretrace(struct bt459_data *d)
+{
+	if (d->sig_frames_left > 0) {
+		d->sig_frames_left --;
+		bt459_signature(d);
+	}
+}
+
+
+/*
+ *  dev_bt459_vretrace():
+ *
+ *  A vertical retrace, as the framebuffer's video timing says. Once this
+ *  is called, the Bt459's own tick no longer makes vertical retraces.
+ */
+void dev_bt459_vretrace(struct bt459_data *d)
+{
+	d->external_retrace = 1;
+	bt459_vretrace(d);
+}
+
+
 DEVICE_TICK(bt459)
 {
 	struct bt459_data *d = (struct bt459_data *) extra;
@@ -363,9 +557,17 @@ DEVICE_TICK(bt459)
 		d->interrupt_time --;
 		if (d->interrupt_time < 0) {
 			d->interrupt_time = d->interrupt_time_reset_value;
+			bt459_vretrace(d);
 			INTERRUPT_ASSERT(d->irq);
 		} else
 			INTERRUPT_DEASSERT(d->irq);
+	} else if (!d->external_retrace && d->sig_frames_left > 0) {
+		/*  Retraces without interrupts, at the same rate:  */
+		d->interrupt_time --;
+		if (d->interrupt_time < 0) {
+			d->interrupt_time = d->interrupt_time_reset_value;
+			bt459_vretrace(d);
+		}
 	}
 }
 
@@ -434,6 +636,11 @@ DEVICE_ACCESS(bt459)
 	}
 
 	btaddr = ((d->cur_addr_hi << 8) + d->cur_addr_lo) % DEV_BT459_NREGS;
+
+	/*  The signature registers are used (see bt459_signature()):  */
+	if (relative_addr == 0x08 && btaddr >= BT459_REG_TEST &&
+	    btaddr <= BT459_REG_BSIG)
+		d->sig_frames_left = BT459_SIG_FRAMES;
 
 	/*  Read from/write to the bt459:  */
 	switch (relative_addr) {
@@ -638,9 +845,9 @@ next_color_component:
 /*
  *  dev_bt459_init():
  */
-void dev_bt459_init(struct machine *machine, struct memory *mem,
-	uint64_t baseaddr, uint64_t baseaddr_irq, struct vfb_data *vfb_data,
-	int planes, const char *irq_path, int type)
+struct bt459_data *dev_bt459_init(struct machine *machine,
+	struct memory *mem, uint64_t baseaddr, uint64_t baseaddr_irq,
+	struct vfb_data *vfb_data, int planes, const char *irq_path, int type)
 {
 	struct bt459_data *d;
 
@@ -714,5 +921,7 @@ void dev_bt459_init(struct machine *machine, struct memory *mem,
 
 	machine_add_tickfunction(machine, dev_bt459_tick, d,
 	    BT459_TICK_SHIFT);
+
+	return d;
 }
 

@@ -6182,3 +6182,13 @@ Changelog for GXemul:
 		  line with a block write of 4 lines: window frames had thick
 		  black lines and cut titles (IRIX 4.0.5: the 4Dgifts
 		  account's desktop, xpsview).
+20261227	53C94 SCSI (DECstation, without live_phase): a target that sends
+		  less than the DMA transfer count leaves the rest in the
+		  counter, without Terminal Count, as on the real chip; it was
+		  zero padded and counted as sent. A target with no data goes
+		  to the status phase after the command, not to a data in
+		  phase without data. Variable block tape reads on the 5000/200
+		  now return one record each, and a READ at a filemark returns
+		  nothing: DEC OSF/1 2.0's restore of a dump in 10240-byte
+		  records ("resync restore") and setld's reads of subset files
+		  from tape (it read into the next file) work.

@@ -1,0 +1,64 @@
+# Guest definition: DEC 3000/400 (Alpha) with its own SRM console, OpenVMS AXP 1.0
+#
+# Without a framebuffer, the SRM console and VMS (OPA0:) use the serial line (the
+# SCC's printer port); no setting is needed.
+#
+# The power-up tests of the memory and ISDN fail (see doc/dec3000-plan.md). That
+# is harmless. The NVRAM has no boot device, so the boot command names it. It is
+# sent in two parts, as characters are lost when 16 or more come at once.
+#
+# With a plain "boot dka0", VMS asks for the date or not, depending on the host's
+# date: it asked with the host in February and March, and not in December. (The
+# clock has the host's month and day, but always the year 1970, and the disk was
+# last used in November 1970; probably it asks if the clock is behind that.) To do
+# the same on every date, "-fl 0,1" stops in SYSBOOT, SETTIME = 1 makes VMS always
+# ask, and the answer is a fixed date. SYSBOOT and this question lose characters
+# that come before the last one is echoed.
+#
+# DECwindows Motif is installed, but the system parameter NPAGEDYN is too low for
+# it: at the end of the startup, it asks if AUTOGEN should change that, and reboot.
+# With NO, only DECwindows doesn't start.
+#
+# VMS shows "Username:" when return is typed after the startup process has logged
+# out. A return that comes earlier is lost, and nothing is printed later than the
+# elapsed time, the end of the logout message. The regular expression waits for
+# that whole time, and lets the machine run a little longer. In case that is still
+# too early, more than one return is sent; those left over do no harm.
+#
+# The passwords aren't known, so "Username:" is the last milestone.
+NAME="DEC 3000/400 - OpenVMS AXP 1.0"
+MACHINE_JSON="dec3000-vms-1.0.json"
+NVRAM="disks/axp_dec3000_vms-1.0/nvram.bin"
+
+# Types a line, waiting for the echo of each character.
+slowly() {
+	for c in "$@"; do
+		send "$c"
+		expect "$c" 30
+	done
+	send "\r"
+}
+
+expect "KN15-BA -V3.3" 60
+expect ">>>" 90
+send "boot -fl 0,1"
+expect "boot -fl 0,1" 30
+send " dka0\r"
+expect "SYSBOOT>" 90
+slowly S E T " " S E T T I M E " " 1
+expect "SYSBOOT>" 30
+slowly C O N T I N U E
+expect "Operating System, Version V1.0" 60
+expect "Please enter date and time" 60
+expect "HH:MM" 60
+slowly 0 1 - J A N - 1 9 9 4 " " 1 2 : 0 0
+expect "VMS startup begun at  1-JAN-1994" 60
+expect "executing the site-specific startup commands" 90
+expect "run AUTOGEN for you" 30
+send "NO\r"
+expect "DECwindows cannot start" 30
+expect "job terminated at" 30
+expect 'Elapsed time: +[0-9]+ [0-9:]+[.][0-9][0-9]' 30
+send "\r\r\r\r\r\r\r\r\r\r"
+expect "Welcome to OpenVMS AXP" 30
+expect "Username:" 30

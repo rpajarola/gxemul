@@ -41,14 +41,15 @@
  */
 static void gather_statistics(struct cpu *cpu)
 {
-	char ch, buf[60];
+	FILE *f = cpu->machine->statistics.file;
+	char ch;
 	struct DYNTRANS_IC *ic = cpu->cd.DYNTRANS_ARCH.next_ic;
 	int i = 0;
 	uint64_t a;
 	int low_pc = ((size_t)cpu->cd.DYNTRANS_ARCH.next_ic - (size_t)
 	    cpu->cd.DYNTRANS_ARCH.cur_ic_page) / sizeof(struct DYNTRANS_IC);
 
-	if (cpu->machine->statistics.file == NULL) {
+	if (f == NULL) {
 		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "statistics gathering with no filename set is"
 		    " meaningless\n");
 		return;
@@ -58,16 +59,13 @@ static void gather_statistics(struct cpu *cpu)
 	if (low_pc < 0 || low_pc > DYNTRANS_IC_ENTRIES_PER_PAGE)
 		return;
 
-	buf[0] = '\0';
-
 	while ((ch = cpu->machine->statistics.fields[i]) != '\0') {
 		if (i != 0)
-			strlcat(buf, " ", sizeof(buf));
+			fputc(' ', f);
 
 		switch (ch) {
 		case 'i':
-			snprintf(buf + strlen(buf), sizeof(buf),
-			    "%p", (void *)ic->f);
+			fprintf(f, "%p", (void *)ic->f);
 			break;
 		case 'p':
 			/*  Physical program counter address:  */
@@ -78,11 +76,9 @@ static void gather_statistics(struct cpu *cpu)
 			    DYNTRANS_INSTR_ALIGNMENT_SHIFT);
 			a += low_pc << DYNTRANS_INSTR_ALIGNMENT_SHIFT;
 			if (cpu->is_32bit)
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%08" PRIx32, (uint32_t)a);
+				fprintf(f, "0x%08" PRIx32, (uint32_t)a);
 			else
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%016" PRIx64, (uint64_t)a);
+				fprintf(f, "0x%016" PRIx64, (uint64_t)a);
 			break;
 		case 'v':
 			/*  Virtual program counter address:  */
@@ -91,17 +87,15 @@ static void gather_statistics(struct cpu *cpu)
 			    DYNTRANS_INSTR_ALIGNMENT_SHIFT);
 			a += low_pc << DYNTRANS_INSTR_ALIGNMENT_SHIFT;
 			if (cpu->is_32bit)
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%08" PRIx32, (uint32_t)a);
+				fprintf(f, "0x%08" PRIx32, (uint32_t)a);
 			else
-				snprintf(buf + strlen(buf), sizeof(buf),
-				    "0x%016" PRIx64, (uint64_t)a);
+				fprintf(f, "0x%016" PRIx64, (uint64_t)a);
 			break;
 		}
 		i++;
 	}
 
-	fprintf(cpu->machine->statistics.file, "%s\n", buf);
+	fputc('\n', f);
 }
 
 
@@ -293,12 +287,30 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 			cpu_register_dump(cpu->machine, cpu, 1, 0x1);
 		}
 		if (single_step || cpu->machine->instruction_trace) {
-			/*  TODO/Note: This must be large enough to hold
-			    any instruction for any ISA:  */
+			/*  The longest instruction that the disassembler
+			    decodes, which may be longer than the
+			    alignment:  */
+			const size_t unit = 1 << DYNTRANS_INSTR_ALIGNMENT_SHIFT;
+#if defined(DYNTRANS_I960)
+			unsigned char instr[8];
+#elif defined(DYNTRANS_RISCV)
+			unsigned char instr[4];
+#else
 			unsigned char instr[1 <<
 			    DYNTRANS_INSTR_ALIGNMENT_SHIFT];
+#endif
+			memset(instr, 0, sizeof(instr));
+
+			/*  The rest may not be part of the instruction, so
+			    it must not cause exceptions:  */
+			for (size_t ofs = unit; ofs < sizeof(instr);
+			    ofs += unit)
+				cpu->memory_rw(cpu, cpu->mem, cached_pc + ofs,
+				    &instr[ofs], unit, MEM_READ,
+				    CACHE_NONE | NO_EXCEPTIONS);
+
 			if (!cpu->memory_rw(cpu, cpu->mem, cached_pc, &instr[0],
-			    sizeof(instr), MEM_READ, CACHE_INSTRUCTION)) {
+			    unit, MEM_READ, CACHE_INSTRUCTION)) {
 				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "XXX_run_instr(): could not read "
 				    "the instruction\n");
 			} else {
@@ -318,7 +330,7 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 					int saved_delayslot = cpu->delay_slot;
 					cpu->memory_rw(cpu, cpu->mem, cached_pc
 					    + len, &instr[0],
-					    sizeof(instr), MEM_READ,
+					    unit, MEM_READ,
 					    CACHE_INSTRUCTION);
 					cpu->delay_slot = DELAYED;
 					cpu->pc += len;
@@ -1095,7 +1107,8 @@ static void DYNTRANS_INVALIDATE_TLB_ENTRY(struct cpu *cpu,
 	uint32_t index = DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
 
 #ifdef DYNTRANS_ARM
-	cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5] &= ~(1 << (index & 31));
+	cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
+	    &= ~((uint32_t)1 << (index & 31));
 #endif
 
 	if (flags & JUST_MARK_AS_NON_WRITABLE) {
@@ -1669,7 +1682,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 #ifdef DYNTRANS_ARM
 		if (useraccess)
 			cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-			    |= 1 << (index & 31);
+			    |= (uint32_t)1 << (index & 31);
 #endif
 #else	/* !MODE32  */
 		l2 = cpu->cd.DYNTRANS_ARCH.l1_64[x1];
@@ -1761,10 +1774,11 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 		index = DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
 		cpu->cd.DYNTRANS_ARCH.phys_page[index] = NULL;
 #ifdef DYNTRANS_ARM
-		cpu->cd.DYNTRANS_ARCH.is_userpage[index>>5] &= ~(1<<(index&31));
+		cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
+		    &= ~((uint32_t)1 << (index & 31));
 		if (useraccess)
 			cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-			    |= 1 << (index & 31);
+			    |= (uint32_t)1 << (index & 31);
 #endif
 		if (cpu->cd.DYNTRANS_ARCH.phys_addr[index] == paddr_page) {
 			if (writeflag & MEM_WRITE)
@@ -1905,7 +1919,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 			    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_PADDR);
 
 		cpu->cd.DYNTRANS_ARCH.cur_physpage->
-		    translations_bitmap |= (1 << x);
+		    translations_bitmap |= ((uint32_t)1 << x);
 	}
 
 
@@ -2035,7 +2049,7 @@ bad:	/*
 		if (pp->translations_bitmap == 0)
 			cpu->invalidate_translation_caches(cpu, pp->physaddr,
 			    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_PADDR);
-		pp->translations_bitmap |= (1 << x);
+		pp->translations_bitmap |= ((uint32_t)1 << x);
 	}
 
 	if (cpu->translation_readahead)

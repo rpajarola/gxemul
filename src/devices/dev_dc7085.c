@@ -189,11 +189,21 @@ DEVICE_ACCESS(dc7085)
 			    | CSR_CLR | CSR_MAINT);
 			d->regs.dc_csr |= idata;
 
-			/*  Master clear empties the receive silo:  */
+			/*
+			 *  Master clear empties the receive silo and turns
+			 *  the transmitters off (the line enable bits of the
+			 *  TCR; the modem control bits stay). Sprite clears
+			 *  and then leaves line 0 alone: with its enable bit
+			 *  left over from before a reboot, TRDY interrupts
+			 *  came without end.
+			 */
 			if (idata & CSR_CLR) {
 				d->cur_rx_queue_pos_read =
 				    d->cur_rx_queue_pos_write;
-				d->regs.dc_csr &= ~CSR_RDONE;
+				d->regs.dc_tcr &= ~(TCR_EN0 | TCR_EN1 |
+				    TCR_EN2 | TCR_EN3);
+				d->regs.dc_csr &= ~(CSR_RDONE | CSR_TRDY |
+				    CSR_TX_LINE_NUM);
 				INTERRUPT_DEASSERT(d->irq);
 			}
 

@@ -67,12 +67,16 @@ struct ppc_cpu_type_def {
 
 /*
  *  TODO: Most of these just bogus
+ *
+ *  The version (the high half of the PVR) of the 601 is 1, according to 2.3.3.11
+ *  in the PowerPC 601 RISC Microprocessor User's Manual.
+ *  XXX guess: its revision. The manual doesn't give any.
  */
 
 #define PPC_CPU_TYPE_DEFS	{					\
 	{ "PPC405GP",	0x40110000, 32, PPC_NOFP|PPC_NO_DEC,		\
 					13,5,2, 13,5,2, 0,5,1, 0 },	\
-	{ "PPC601",	0,          32, PPC_601, 14,5,4, 14,5,4, 0,0,0, 0 },\
+	{ "PPC601",	0x00010001, 32, PPC_601, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC603",	0x00030302, 32, PPC_603, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC603e",	0x00060104, 32, PPC_603, 14,5,4, 14,5,4, 0,0,0, 0 },\
 	{ "PPC604",	0x00040304, 32, 0, 15,5,4, 15,5,4, 0,0,0, 0 },	\
@@ -106,6 +110,17 @@ DYNTRANS_MISC64_DECLARATIONS(ppc,PPC,uint8_t)
 
 #define	PPC_MAX_VPH_TLB_ENTRIES		128
 
+/*  The TLBs of the 603, which are loaded by software:  */
+#define	PPC603_TLB_SETS		32
+#define	PPC603_TLB_WAYS		2
+
+struct ppc603_tlb_entry {
+	uint32_t	vsid;
+	uint32_t	vpage;		/*  Bits 4-19 of the address  */
+	uint32_t	pte_low;	/*  Second word of the PTE  */
+	int		valid;
+};
+
 
 struct ppc_cpu {
 	struct ppc_cpu_type_def cpu_type;
@@ -117,6 +132,7 @@ struct ppc_cpu {
 
 	int		irq_asserted;	/*  External Interrupt flag  */
 	int		dec_intr_pending;/* Decrementer interrupt pending  */
+	int		exception_taken;/*  Set by ppc_exception()  */
 	uint64_t	zero;		/*  A zero register  */
 
 	uint32_t	cr;		/*  Condition Register  */
@@ -132,6 +148,11 @@ struct ppc_cpu {
 
 	uint32_t	sr[16];		/*  Segment registers.  */
 	uint64_t	spr[1024];
+
+	/*  603 only: [0] for data and [1] for instructions; lru is the way which
+	    is replaced next.  */
+	struct ppc603_tlb_entry	tlb603[2][PPC603_TLB_SETS][PPC603_TLB_WAYS];
+	uint8_t		tlb603_lru[2][PPC603_TLB_SETS];
 
 	uint64_t	ll_addr;	/*  Load-linked / store-conditional  */
 	int		ll_bit;
@@ -154,6 +175,7 @@ struct ppc_cpu {
 #define	PPC_MSR_HV	(1ULL << 60)	/*  Hypervisor  */
 /*  bits 59..17  are reserved  */
 #define	PPC_MSR_VEC	(1 << 25)	/*  Altivec Enable  */
+#define	PPC_MSR_POW	(1 << 18)	/*  Power Management Enable  */
 #define	PPC_MSR_TGPR	(1 << 17)	/*  Temporary gpr0..3  */
 #define	PPC_MSR_ILE	(1 << 16)	/*  Interrupt Little-Endian Mode  */
 #define	PPC_MSR_EE	(1 << 15)	/*  External Interrupt Enable  */
@@ -171,27 +193,82 @@ struct ppc_cpu {
 #define	PPC_MSR_RI	(1 << 1)	/*  Recoverable Interrupt  */
 #define	PPC_MSR_LE	(1)		/*  Little-Endian Mode  */
 
+/*  Bits which are different on the 405:  */
+#define	PPC405_MSR_AP	(1 << 25)	/*  Aux. Processor Available  */
+#define	PPC405_MSR_APE	(1 << 19)	/*  Aux. Processor Exc. Enable  */
+#define	PPC405_MSR_DE	(1 << 9)	/*  Debug Interrupts Enable  */
+
 /*  Floating-point Status:  */
-#define	PPC_FPSCR_FX	(1 << 31)	/*  Exception summary  */
+#define	PPC_FPSCR_FX	(1U << 31)	/*  Exception summary  */
 #define	PPC_FPSCR_FEX	(1 << 30)	/*  Enabled Exception summary  */
 #define	PPC_FPSCR_VX	(1 << 29)	/*  Invalid Operation summary  */
-/*  .. TODO  */
-#define	PPC_FPSCR_VXNAN	(1 << 24)
-/*  .. TODO  */
+#define	PPC_FPSCR_OX	(1 << 28)	/*  Overflow  */
+#define	PPC_FPSCR_UX	(1 << 27)	/*  Underflow  */
+#define	PPC_FPSCR_ZX	(1 << 26)	/*  Zero divide  */
+#define	PPC_FPSCR_XX	(1 << 25)	/*  Inexact  */
+#define	PPC_FPSCR_VXNAN	(1 << 24)	/*  Invalid op.: signaling NaN  */
+#define	PPC_FPSCR_VXISI	(1 << 23)	/*  Invalid op.: inf - inf  */
+#define	PPC_FPSCR_VXIDI	(1 << 22)	/*  Invalid op.: inf / inf  */
+#define	PPC_FPSCR_VXZDZ	(1 << 21)	/*  Invalid op.: 0 / 0  */
+#define	PPC_FPSCR_VXIMZ	(1 << 20)	/*  Invalid op.: inf * 0  */
+#define	PPC_FPSCR_VXVC	(1 << 19)	/*  Invalid op.: compare  */
+#define	PPC_FPSCR_VXSQRT (1 << 9)	/*  Invalid op.: square root  */
+#define	PPC_FPSCR_VXCVI	(1 << 8)	/*  Invalid op.: integer convert  */
+#define	PPC_FPSCR_VXALL	0x01f80700	/*  All the invalid op. bits  */
+#define	PPC_FPSCR_EXCEPTIONS	0x1ff80700	/*  VXALL, OX, UX, ZX, XX  */
+#define	PPC_FPSCR_FR	(1 << 18)	/*  Fraction rounded (up)  */
+#define	PPC_FPSCR_FI	(1 << 17)	/*  Fraction inexact  */
+#define	PPC_FPSCR_FPRF	0x0001f000	/*  Result flags: class and FPCC  */
 #define	PPC_FPSCR_FPCC	0x0000f000
 #define	PPC_FPSCR_FPCC_SHIFT	12
 #define	PPC_FPSCR_FL	(1 << 15)	/*  Less than  */
 #define	PPC_FPSCR_FG	(1 << 14)	/*  Greater than  */
 #define	PPC_FPSCR_FE	(1 << 13)	/*  Equal or Zero  */
 #define	PPC_FPSCR_FU	(1 << 12)	/*  Unordered or NaN  */
+#define	PPC_FPSCR_VE	(1 << 7)	/*  Invalid Operation enable  */
+#define	PPC_FPSCR_OE	(1 << 6)	/*  Overflow enable  */
+#define	PPC_FPSCR_UE	(1 << 5)	/*  Underflow enable  */
+#define	PPC_FPSCR_ZE	(1 << 4)	/*  Zero Divide enable  */
+#define	PPC_FPSCR_XE	(1 << 3)	/*  Inexact enable  */
+#define	PPC_FPSCR_RN	3		/*  Rounding mode  */
 
 /*  Exceptions:  */
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */
 #define	PPC_EXCEPTION_ISI	0x4	/*  Instruction Storage Interrupt  */
 #define	PPC_EXCEPTION_EI	0x5	/*  External interrupt  */
+#define	PPC_EXCEPTION_PRG	0x7	/*  Program  */
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
+#define	PPC_EXCEPTION_TRACE	0xd	/*  Trace  */
+#define	PPC_EXCEPTION_ITLBMISS	0x10	/*  603: Instruction TLB miss  */
+#define	PPC_EXCEPTION_DTLBMISS_L 0x11	/*  603: Data TLB miss, load  */
+#define	PPC_EXCEPTION_DTLBMISS_S 0x12	/*  603: Data TLB miss, store  */
+#define	PPC_EXCEPTION_TRACE_601	0x20	/*  601: Run mode/trace  */
+#define	PPC_EXCEPTION_VEC	0xf20	/*  AltiVec unavailable. (This is the
+					    offset of the vector itself.)  */
+
+/*  SRR1 bits which tell the cause of a Program exception:  */
+#define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
+#define	PPC_SRR1_PRG_ILLEGAL	(1 << 19)	/*  Illegal instruction  */
+#define	PPC_SRR1_PRG_PRIV	(1 << 18)	/*  Privileged instruction  */
+#define	PPC_SRR1_PRG_TRAP	(1 << 17)	/*  Trap instruction  */
+#define	PPC_SRR1_PRG_NEXT	(1 << 16)	/*  SRR0 is a later instruction  */
+
+/*  SRR1 bits which tell the cause of an ISI:  */
+#define	PPC_SRR1_ISI_NOTFOUND	(1 << 30)	/*  Translation not found  */
+#define	PPC_SRR1_ISI_NOEXEC	(1 << 28)	/*  No-execute, or guarded  */
+#define	PPC_SRR1_ISI_PROTECT	(1 << 27)	/*  Protection violation  */
+
+/*  SRR1 bits of the TLB misses of the 603:  */
+#define	PPC_SRR1_TLB_KEY	(1 << 19)	/*  Key of the segment  */
+#define	PPC_SRR1_TLB_INSTR	(1 << 18)	/*  Instruction TLB  */
+#define	PPC_SRR1_TLB_WAY	(1 << 17)	/*  Way to replace  */
+#define	PPC_SRR1_TLB_STORE	(1 << 16)	/*  Data TLB: a store  */
+
+/*  This bit is set in the numbers of SPRs which only the supervisor can access.
+    (It is the highest one of the first half of the field in the instruction.)  */
+#define	PPC_SPR_SUPERVISOR	0x10
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
@@ -217,6 +294,8 @@ int ppc_memory_rw(struct cpu *cpu, struct memory *mem, uint64_t vaddr,
 void ppc_cpu_family_init(struct cpu_family *);
 
 /*  memory_ppc.c:  */
+void ppc603_tlb_load(struct cpu *cpu, uint32_t vaddr, int instr);
+void ppc603_tlb_invalidate(struct cpu *cpu, uint32_t vaddr);
 int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
 

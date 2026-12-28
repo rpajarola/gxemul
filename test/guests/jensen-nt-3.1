@@ -1,0 +1,143 @@
+# Guest definition: DECpc AXP 150 (Jensen) with its own firmware, Windows NT 3.1
+#
+# The firmware's power-up tests (SRM) are followed by the ARC console, which NT
+# needs: that is the default of the emulator (the OS type in CMOS register 0x4f).
+# Without a display, both use COM1.
+#
+# Windows NT itself prints nothing on COM1, so this ends where the ARC console
+# starts NT's loader. The last milestone proves that the firmware works, finds
+# the disk and its system partition, keeps a boot selection made in its menus,
+# and accepts it: it clears the screen before it loads \os\nt\osloader.exe. It
+# doesn't prove that the loader is there, or that it or NT run: neither an error
+# message nor a hang after it is noticed.
+#
+# Looked at by hand (December 2026, with the control socket): NT does go on from
+# there. OSLOADER and then the kernel's own SCSI driver read the disk, until the
+# Win32 subsystem starts. That needs a display, so NT stops, without any output:
+#	STOP: c0000143 {Missing System File}
+#	The required system file KERNEL_VIDEO_DRIVER.SYS is bad or missing.
+# With the display on, the disk boots to the logon screen. With "Yes" for the
+# debugger below, the kernel sends the name of ntoskrnl.exe to a debugger, but
+# always on COM2 (fixed in this HAL), where expect doesn't look.
+#
+# The flash that belongs to the disk (nvram.bin.flash) isn't used. It has a boot
+# selection, but its EISA configuration includes the display card (QVision), and
+# without that card, the firmware refuses to boot NT. So this starts with the
+# configuration that the emulator makes ("populate_ecu"), and adds the same boot
+# selection by hand. The network card is part of that configuration too.
+#
+# Date: the ARC console shows the year 20 years too early (2026 as 2006; it seems to
+# count the clock's two digits from 1980). It refuses to boot NT if the year is out
+# of its range: 2012 and before and 2060 fail, 2013 to 2039 work.
+#
+# The firmware loses characters that come while it is printing, so each key waits
+# for the end of the output of the last one: "1m" is the end of a highlighted
+# menu line, and "8;45H" is the cursor in row 8, column 45.
+NAME="DECpc AXP 150 - Windows NT 3.1"
+MACHINE_JSON="jensen-nt-3.1.json"
+
+# Arrow keys, to the menu line with this text
+down() {
+	send "\033[B"
+	expect "$1" 30
+	expect "1m" 30
+}
+up() {
+	send "\033[A"
+	expect "$1" 30
+	expect "1m" 30
+}
+
+expect "Alpha AXP SRM Firmware Version - 309" 60
+expect "System power up OK." 60
+expect "AHA1742 ...OK." 60
+expect "ARC Multiboot Alpha AXP Version 3.0.g" 60
+expect "Boot the default operating system" 30
+expect "Supplementary menu..." 30
+down "Boot an alternate operating system"
+down "Run a program"
+down "Supplementary menu..."
+send "\r"
+expect "Boot menu..." 30
+down "Install Windows NT from CD-ROM"
+down "Set up the system..."
+send "\r"
+expect "do not save changes..." 30
+down "Set default environment variables"
+down "Set default configuration"
+down "Manage boot selection menu..."
+send "\r"
+expect "Setup menu..." 30
+
+# Add a boot selection
+send "\r"
+expect "SCSI Bus 0 Hard Disk 0 Partition 1" 30
+expect "New system partition" 30
+send "\r"
+
+# Change \os\winnt\osloader.exe to \os\nt\osloader.exe
+expect "8;63H" 30
+for column in 62 61 60 59 58 57 56 55 54 53 52 51 50 49 48 47 46 45; do
+	send "\b"
+	expect "8;${column}H" 30
+done
+for c in n t '\\' o s l o a d e r . e x e; do
+	send "$c"
+	column=$((column + 1))
+	expect "8;${column}H" 30
+done
+send "\r"
+
+# NT is in the second partition, \winnt
+expect "in the same partition as the osloader" 30
+expect "No" 30
+down "No"
+send "\r"
+expect "CD-ROM" 30
+send "\r"
+expect "Enter SCSI bus number" 30
+expect "20;31H" 30
+send "\r"
+expect "Enter SCSI ID" 30
+expect "21;23H" 30
+send "\r"
+expect "Enter partition" 30
+expect "22;25H" 30
+send "\b"
+expect "22;24H" 30
+expect "22;24H" 30
+send "2"
+expect "22;25H" 30
+send "\r"
+expect "Enter the operating system root directory" 30
+expect "23;51H" 30
+send "\r"
+expect "Enter a name for this boot selection" 30
+expect "23;51H" 30
+send "\r"
+expect "initialize the debugger at boot time" 30
+expect "No" 30
+expect "1m" 30
+send "\r"
+
+# Save it, and go back to the boot menu
+expect "Setup menu..." 30
+up "Setup menu..."
+send "\r"
+expect "and save changes..." 30
+up "Set default configuration"
+up "Set default environment variables"
+up "Set system time"
+up "and save changes..."
+send "\r"
+expect "NVRAM update in progress." 30
+expect "Boot menu..." 30
+down "List available boot devices"
+down "Boot menu..."
+send "\r"
+
+# (The firmware shows other messages here, without this, if it won't boot it.)
+expect "Boot Windows NT" 30
+expect "Supplementary menu..." 30
+send "\r"
+expect "0;0H" 30

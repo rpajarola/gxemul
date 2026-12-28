@@ -292,7 +292,8 @@ shown here, except for the machine type:
     "start_paused": false,      <font color="#2020cf">start in the debugger (as -V)</font>
     "nvram": "",                <font color="#2020cf">a file for the RTC's NVRAM (the firmware's settings, and a time the guest has set), "" = not kept</font>
     "skip_failing_tests": false <font color="#2020cf">load copies of known ROMs whose tests that fail in gxemul pass</font>,
-    "populate_ecu": true        <font color="#2020cf">Jensen: pre-populate factory NVRAM &amp; ECU configuration tables</font>
+    "populate_ecu": true,       <font color="#2020cf">Jensen: pre-populate factory NVRAM &amp; ECU configuration tables</font>
+    "date": ""                  <font color="#2020cf">the guest's clock starts with this date and time, in UTC (as --date), "" = the host's</font>
   },
   "drives": [
     { "file": "disk.img",       <font color="#2020cf">"" for a CD-ROM or tape drive without a medium</font>
@@ -350,6 +351,14 @@ shown here, except for the machine type:
 
 <p>(The comments in blue are not part of the file: JSON has no
 comments.)
+
+<p>The <tt>"date"</tt> is written as <tt>2026-12-26</tt>,
+<tt>2026-12-26T14:00</tt> or <tt>2026-12-26T14:00:00</tt>, from 1970 to
+2099. The guest's clock starts with it each time gxemul starts, and runs on
+from there. A time that the guest set in an earlier run, in the
+<tt>"nvram"</tt> file, then isn't used, and is kept in the file for later
+runs without a <tt>"date"</tt>. The option <tt>--date</tt> comes before the
+one in the file.
 
 
 

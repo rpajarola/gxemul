@@ -121,6 +121,8 @@ struct sfb_data {
 	struct interrupt irq;
 	int		irq_asserted;
 	int		retrace_ticks, retrace_ticks_left;
+
+	struct bt459_data *bt459;
 };
 
 
@@ -148,6 +150,34 @@ static uint32_t sfb_reg_bits(int r)
 	}
 
 	return 0xffffffff;
+}
+
+
+/*
+ *  sfb_reg_read():
+ *
+ *  Returns what a read of a register gives.  The foreground, background,
+ *  pixel mask, boolean operation, Bresenham 1 and 2, and deep registers
+ *  read back inverted:  the register tests of the HX option ROM and of the
+ *  DEC 3000 console ("t cxt reg") write 1 to the foreground register and
+ *  expect 0xfffffffe, and so on for these registers, while the copy
+ *  buffer, plane mask, mode, pixel shift and video registers read back
+ *  as written.
+ */
+static uint32_t sfb_reg_read(struct sfb_data *d, int r)
+{
+	switch (r) {
+	case R(SFB_FOREGROUND):
+	case R(SFB_BACKGROUND):
+	case R(SFB_PIXELMASK):
+	case R(SFB_BOOL_OP):
+	case R(SFB_BRESENHAM1):
+	case R(SFB_BRESENHAM2):
+	case R(SFB_DEEP):
+		return ~d->reg[r] & sfb_reg_bits(r);
+	}
+
+	return d->reg[r];
 }
 
 
@@ -411,7 +441,11 @@ static int sfb_copy_index(int i, int shift)
  *  pixel i is buffer pixel i - shift.  The pixels that this moves in at
  *  one end come from the quadword that went through it last, so that a
  *  copy can go on from one 32 pixels to the next: from left to right with
- *  a positive shift, and from right to left with a negative one.
+ *  a positive shift, and from right to left with a negative one.  That
+ *  quadword is the last one of the copy buffer when a source write loads
+ *  it: the DEC 3000 console's HX copy test (0xf0) clears the copy buffer
+ *  registers before each of its copies, and expects zeros to be shifted
+ *  in at the left end.
  */
 static void sfb_copy(struct sfb_data *d, uint32_t ofs, uint32_t mask)
 {
@@ -426,6 +460,10 @@ static void sfb_copy(struct sfb_data *d, uint32_t ofs, uint32_t mask)
 	ofs = (ofs & ~7) - (shift < 0? 24 : 0);
 
 	if (!d->copy_to_vram) {
+		/*  The quadword that went through the shifter last is the
+		    copy buffer's last one, also if the CPU wrote it:  */
+		memcpy(d->residue, d->copybuf + 24, 8);
+
 		for (i = 0; i < 32; i++)
 			d->copybuf[sfb_copy_index(i, shift)] =
 			    d->vram[(ofs + i) & (SFB_VRAM_SIZE - 1)];
@@ -502,8 +540,12 @@ DEVICE_TICK(sfb)
 	d->retrace_ticks_left = d->retrace_ticks;
 
 	/*  A vertical retrace, while the video runs:  */
-	if (d->reg[R(SFB_VVALID)] & 1 &&
-	    d->reg[R(SFB_INTERRUPT_ENABLE)] & 1 && !d->irq_asserted) {
+	if (!(d->reg[R(SFB_VVALID)] & 1))
+		return;
+
+	dev_bt459_vretrace(d->bt459);
+
+	if (d->reg[R(SFB_INTERRUPT_ENABLE)] & 1 && !d->irq_asserted) {
 		INTERRUPT_ASSERT(d->irq);
 		d->irq_asserted = 1;
 	}
@@ -560,7 +602,7 @@ DEVICE_ACCESS(sfb)
 			odata = p[0] | (p[1] << 8) | (p[2] << 16) |
 			    ((uint32_t) p[3] << 24);
 	} else if (writeflag == MEM_READ) {
-		odata = d->reg[r];
+		odata = sfb_reg_read(d, r);
 	} else {
 		uint32_t old = d->reg[r];
 
@@ -723,8 +765,8 @@ void dev_sfb_init(struct machine *machine, struct memory *mem,
 	    SFB_GP_LENGTH, dev_sfb_gp_access, d, DM_DEFAULT, NULL);
 
 	/*  The ASIC owns the interrupt, not the Bt459:  */
-	dev_bt459_init(machine, mem, baseaddr + SFB_OFFSET_BT459, 0,
-	    d->vfb_data, 8, NULL, BT459_BBA);
+	d->bt459 = dev_bt459_init(machine, mem, baseaddr + SFB_OFFSET_BT459,
+	    0, d->vfb_data, 8, NULL, BT459_BBA);
 
 	/*  Reads of the VRAM may go straight to it, but writes go through
 	    the ASIC:  */

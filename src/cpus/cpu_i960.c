@@ -374,6 +374,21 @@ void i960_exception(struct cpu *cpu, int vector, int is_trap)
 
 
 /*
+ *  i960_has_displacement_word():
+ *
+ *  Returns true if an instruction is followed by a 32-bit displacement word.
+ *  Only some MEMB instructions are.
+ */
+static bool i960_has_displacement_word(uint32_t iw)
+{
+	int mode = (iw >> 10) & 0xf;
+
+	return (iw >> 24) >= 0x80 && (iw & 0x1000) &&
+	    (mode == 0x5 || mode >= 0xc);
+}
+
+
+/*
  *  i960_cpu_disassemble_instr():
  *
  *  Convert an instruction word into human readable format, for instruction
@@ -405,9 +420,9 @@ int i960_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 	uint32_t iw;
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + (ib[3]<<24);
+		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t) ib[3]<<24);
 	else
-		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + (ib[0]<<24);
+		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t) ib[0]<<24);
 
 	const int opcode = iw >> 24;
 
@@ -444,23 +459,16 @@ int i960_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 	// const int MEMB_sfr     = (iw >> 5) & 0x3;  Should be 00?
 	const int MEMB_index   = (iw >> 0) & 0x1f;
 
-	bool is_64bit_long_instruction = false;
+	bool is_64bit_long_instruction = i960_has_displacement_word(iw);
 	uint32_t iw2 = 0;
-
-	if (opcode >= 0x80 && iw & 0x1000) {
-		/*  Only some MEMB instructions have displacement words:  */
-		int mode = (iw >> 10) & 0xf;
-		if (mode == 0x5 || mode >= 0xc)
-			is_64bit_long_instruction = true;		
-	}
 
 	printf("%08" PRIx32, (uint32_t) iw);
 
 	if (is_64bit_long_instruction) {
 		if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-			iw2 = ib[4] + (ib[5]<<8) + (ib[6]<<16) + (ib[7]<<24);
+			iw2 = ib[4] + (ib[5]<<8) + (ib[6]<<16) + ((uint32_t) ib[7]<<24);
 		else
-			iw2 = ib[7] + (ib[6]<<8) + (ib[5]<<16) + (ib[4]<<24);
+			iw2 = ib[7] + (ib[6]<<8) + (ib[5]<<16) + ((uint32_t) ib[4]<<24);
 
 		printf(" %08" PRIx32, (uint32_t) iw2);
 	} else {

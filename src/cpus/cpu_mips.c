@@ -694,8 +694,6 @@ void mips_cpu_tlbdump(struct cpu *cpu, int rawflag)
  *  If running is 0, things that depend on the runtime environment (eg.
  *  register contents) will not be shown, and addr will be used instead of
  *  cpu->pc for relative addresses.
- *
- *  NOTE 2:  coprocessor instructions are not decoded nicely yet  (TODO)
  */
 int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	int running, uint64_t dumpaddr)
@@ -705,6 +703,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	uint64_t addr, offset;
 	uint32_t instrword;
 	unsigned char instr[4];
+	const char *name;
 	char *symbol;
 
 	if (running)
@@ -758,6 +757,39 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	switch (hi6) {
 	case HI6_SPECIAL:
 		special6 = instr[0] & 0x3f;
+
+		if (mips_is_allegrex(&cpu->cd.mips.cpu_type)) {
+			static const char *names[0x40] = {
+				[ALLEGREX_CLZ] = "clz",
+				[ALLEGREX_CLO] = "clo",
+				[ALLEGREX_MADD] = "madd",
+				[ALLEGREX_MADDU] = "maddu",
+				[ALLEGREX_MAX] = "max",
+				[ALLEGREX_MIN] = "min",
+				[ALLEGREX_MSUB] = "msub",
+				[ALLEGREX_MSUBU] = "msubu",
+			};
+			if (names[special6] != NULL) {
+				rs = ((instr[3] & 3) << 3) +
+				    ((instr[2] >> 5) & 7);
+				rt = instr[2] & 31;
+				rd = (instr[1] >> 3) & 31;
+				printf("%s\t", names[special6]);
+				if (special6 == ALLEGREX_CLZ ||
+				    special6 == ALLEGREX_CLO)
+					printf("%s,%s", regnames[rd],
+					    regnames[rs]);
+				else if (special6 == ALLEGREX_MAX ||
+				    special6 == ALLEGREX_MIN)
+					printf("%s,%s,%s", regnames[rd],
+					    regnames[rs], regnames[rt]);
+				else
+					printf("%s,%s", regnames[rs],
+					    regnames[rt]);
+				break;
+			}
+		}
+
 		switch (special6) {
 		case SPECIAL_SLL:
 		case SPECIAL_SRL:
@@ -912,9 +944,18 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 			rs = ((instr[3] & 3) << 3) + ((instr[2] >> 5) & 7);
 			rt = instr[2] & 31;
 			rd = (instr[1] >> 3) & 31;
+			instrword = ((uint32_t) instr[3] << 24) +
+			    (instr[2] << 16) + (instr[1] << 8) + instr[0];
+			name = mips_vr5432_mult_name(&cpu->cd.mips.cpu_type,
+			    instrword);
+			if (name != NULL) {
+				printf("%s\t%s,%s,%s", name, regnames[rd],
+				    regnames[rs], regnames[rt]);
+				break;
+			}
 			printf("%s\t", special_names[special6]);
 			if (rd != 0) {
-				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+				if (mips_has_mult_rd(&cpu->cd.mips.cpu_type)) {
 					if (special6 == SPECIAL_MULT ||
 					    special6 == SPECIAL_MULTU)
 						printf("%s,", regnames[rd]);
@@ -996,7 +1037,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		imm = (instr[1] << 8) + instr[0];
 		if (imm >= 32768)
 			imm -= 65536;
-		addr = (dumpaddr + 4) + (imm << 2);
+		addr = (dumpaddr + 4) + (imm * 4);
 
 		if (hi6 == HI6_BEQ && rt == MIPS_GPR_ZERO &&
 		    rs == MIPS_GPR_ZERO)
@@ -1137,7 +1178,13 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 				case BSHFL_WSBH:
 				case BSHFL_SEB:
 				case BSHFL_SEH:
+				case BSHFL_WSBW:	/*  (Allegrex)  */
+				case BSHFL_BITREV:	/*  (Allegrex)  */
 					switch (sub10) {
+					case BSHFL_WSBW: printf("wsbw"); break;
+					case BSHFL_BITREV:
+						printf("bitrev");
+						break;
 					case BSHFL_WSBH: printf("wsbh"); break;
 					case BSHFL_SEB:  printf("seb"); break;
 					case BSHFL_SEH:  printf("seh"); break;
@@ -1186,9 +1233,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		symbol = get_symbol_name(&cpu->machine->symbol_context,
 		    cpu->cd.mips.gpr[rs] + imm, &offset);
 
-		/*  LWC3 is PREF in the newer ISA levels:  */
-		/*  TODO: Which ISAs? IV? V? 32? 64?  */
-		if (cpu->cd.mips.cpu_type.isa_level >= 4 && hi6 == HI6_LWC3) {
+		if (hi6 == HI6_LWC3 && mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			printf("pref\t0x%x,%i(%s)",
 			    rt, imm, regnames[rs]);
 
@@ -1256,14 +1301,11 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	case HI6_COP1:
 	case HI6_COP2:
 	case HI6_COP3:
-		imm = (instr[3] << 24) + (instr[2] << 16) +
+		instrword = ((uint32_t) instr[3] << 24) + (instr[2] << 16) +
 		     (instr[1] << 8) + instr[0];
-		imm &= ((1 << 26) - 1);
-
-		/*  Call coproc_function(), but ONLY disassembly, no exec:  */
-		coproc_function(cpu, cpu->cd.mips.coproc[hi6 - HI6_COP0],
-		    hi6 - HI6_COP0, imm, 1, running);
-		return sizeof(instrword);
+		coproc_disassemble(cpu, hi6 - HI6_COP0, instrword, running,
+		    dumpaddr);
+		break;
 
 	case HI6_CACHE:
 		rt   = ((instr[3] & 3) << 3) + (instr[2] >> 5); /*  base  */
@@ -1421,10 +1463,10 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		case SPECIAL2_MADDU:
 		case SPECIAL2_MSUB:
 		case SPECIAL2_MSUBU:
-			if (rd != MIPS_GPR_ZERO) {
-				printf("WEIRD_NONZERO_RD(%s),",
-				    regnames[rd]);
-			}
+			if (rd != MIPS_GPR_ZERO)
+				printf(mips_has_mult_rd(
+				    &cpu->cd.mips.cpu_type) ? "%s," :
+				    "WEIRD_NONZERO_RD(%s),", regnames[rd]);
 			printf("%s,%s", regnames[rs], regnames[rt]);
 			break;
 
@@ -1465,7 +1507,7 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		case REGIMM_BGEZALL:
 			printf("%s\t%s,", regimm_names[regimm5], regnames[rs]);
 
-			addr = (dumpaddr + 4) + (imm << 2);
+			addr = (dumpaddr + 4) + (imm * 4);
 
 			if (cpu->is_32bit)
 				printf("0x%08" PRIx32, (uint32_t) addr);
@@ -1812,6 +1854,555 @@ void mips_cpu_reset(struct cpu *cpu)
 		mips32_pc_to_pointers(cpu);
 	else
 		mips_pc_to_pointers(cpu);
+}
+
+
+/*
+ *  mips_is_allegrex():
+ *
+ *  Returns 1 for the CPU of the Playstation Portable.
+ */
+int mips_is_allegrex(const struct mips_cpu_type_def *type)
+{
+	return type->rev == 0 && type->isa_level == 2;
+}
+
+
+/*
+ *  mips_has_cop1x():
+ *
+ *  Returns 1 if the opcode of COP3 is COP1X:  in MIPS IV, MIPS64, and release 2
+ *  of MIPS32 (MIPS32 Architecture For Programmers, vol. II-A, rev 3.02, table
+ *  A.2; it is COP3 in release 1: vol. I, rev 0.95, table A-2).
+ */
+int mips_has_cop1x(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level >= 4 &&
+	    (type->isa_level != 32 || type->isa_revision >= 2);
+}
+
+
+/*
+ *  mips_is_tx39():
+ *
+ *  Returns 1 for a CPU of Toshiba's TX39 family.  (The R4650 has the same
+ *  implementation number.)
+ */
+static int mips_is_tx39(const struct mips_cpu_type_def *type)
+{
+	return type->rev == MIPS_TX3900 && type->isa_level == 1;
+}
+
+
+/*
+ *  mips_has_mult_rd():
+ *
+ *  Returns 1 if mult and multu also write the low half of the product to rd:
+ *  on the R5900 and TX79 (TX79 Core Architecture User's Manual, p. B-23 and
+ *  B-25), and the TX39 (TX39 Family Core Architecture User's Manual, p. 166 and
+ *  167).
+ */
+int mips_has_mult_rd(const struct mips_cpu_type_def *type)
+{
+	return type->rev == MIPS_R5900 || type->rev == MIPS_TX7900 ||
+	    mips_is_tx39(type);
+}
+
+
+/*
+ *  mips_has_pref():
+ *
+ *  Returns 1 if the opcode of LWC3 is PREF:  in MIPS IV and later, and on the
+ *  R5900 and TX79 (EE Core Instruction Set Manual, p. 96 and 396; TX79 Core
+ *  Architecture User's Manual, p. A-91 and A-141).
+ */
+int mips_has_pref(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level >= 4 || type->rev == MIPS_R5900 ||
+	    type->rev == MIPS_TX7900;
+}
+
+
+/*
+ *  mips_has_lwc3():
+ *
+ *  Returns 1 if the opcode of LWC3 is a load to coprocessor 3, which causes a
+ *  Coprocessor Unusable exception if that isn't usable:  in MIPS I and II (MIPS
+ *  IV Instruction Set, rev 3.2, tables A-37 and A-38, and p. A-190).  It is a
+ *  Reserved Instruction in MIPS III (table A-39), and on a TX39 (TX39 Family
+ *  Core Architecture User's Manual, p. 71 and 196).
+ *
+ *  XXX guess: also on the Allegrex.
+ */
+int mips_has_lwc3(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level <= 2 && !mips_is_tx39(type) &&
+	    !mips_is_allegrex(type);
+}
+
+
+/*
+ *  mips_has_mad():
+ *
+ *  Returns 1 for the CPUs before MIPS32 that have mad, madu, and mul in SPECIAL2:
+ *  the R4650 (IDT79R4640/R4650 Hardware User's Manual, p. A-89, A-90, A-99, and
+ *  A-154), RM7000 (RM7000A data sheet, PMC-2002227, p. 17 to 19), and RM5200.
+ *
+ *  XXX guess: the data sheet has no opcodes; they are the R4650's.  Also, the
+ *  RM5200 is the same as the RM7000 here.
+ */
+static int mips_has_mad(const struct mips_cpu_type_def *type)
+{
+	return (type->rev == MIPS_R4650 && type->isa_level == 3) ||
+	    type->rev == MIPS_RM5200 || type->rev == MIPS_RM7000;
+}
+
+
+/*
+ *  mips_vr5432_mult_name():
+ *
+ *  The VR5432 has other multiplications in the place of mult and multu, with a
+ *  nonzero value in bits 10..6 (User's Manual, vol. 2, p. 459 to 462, 473 to
+ *  476, 484 to 490, and 497).  Returns the name if iword is one of them, or
+ *  NULL.
+ */
+const char *mips_vr5432_mult_name(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	static const char *names[8][2] = {
+		{ "mul", "mulu" }, { "muls", "mulsu" },
+		{ "macc", "maccu" }, { "msac", "msacu" },
+		{ "mulhi", "mulhiu" }, { "mulshi", "mulshiu" },
+		{ "macchi", "macchiu" }, { "msachi", "msachiu" } };
+	int function = iword & 0x3f, sa = (iword >> 6) & 0x1f;
+
+	if (type->rev != MIPS_R5400 || (iword >> 26) != HI6_SPECIAL ||
+	    (function != SPECIAL_MULT && function != SPECIAL_MULTU))
+		return NULL;
+
+	/*  XXX guess: the other values are a plain mult or multu.  */
+	if (!(sa & 1) || sa >= 16)
+		return NULL;
+
+	return names[sa >> 1][function == SPECIAL_MULTU];
+}
+
+
+/*
+ *  mips_has_cop1_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.
+ */
+static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	int level = type->isa_level;
+	int release2 = level >= 32 && type->isa_revision >= 2;
+	int is_r5900 = type->rev == MIPS_R5900;
+	int fmt = (iword >> 21) & 0x1f, function = iword & 0x3f;
+
+	/*
+	 *  The condition code of c.cond.  It must be 0 before MIPS IV (MIPS IV
+	 *  Instruction Set, rev 3.2, p. B-40).  XXX guess: another one is
+	 *  reserved, as for a branch.
+	 */
+	int cc = (iword >> 8) & 7;
+
+	/*  64-bit fixed-point, and paired-single:  */
+	int has_l = level == 3 || level == 4 || level == 64 || release2;
+	int has_ps = level == 64 || release2;
+	int has_mips3d = type->rev == 0x400 + MIPS_SB1 ||
+	    type->rev == 0x500 + MIPS_SR7100;
+
+	switch (fmt) {
+
+	case COPz_MFCz:		case COPz_MTCz:
+	case COPz_CFCz:		case COPz_CTCz:
+		return 1;
+
+	case COPz_DMFCz:	case COPz_DMTCz:	/*  (64-bit)  */
+		return !is_r5900;
+
+	case 0x03:		/*  mfhc1  */
+	case 0x07:		/*  mthc1  */
+		return release2;
+
+	case COPz_BCzc:
+		/*  bc1fl and bc1tl:  (XXX guess: a TX39 with an FPU has them,
+		    like its other branches of this kind)  */
+		if (iword & 0x20000 && level < 2 && type->rev != MIPS_TX3900)
+			return 0;
+
+		/*  Only MIPS IV has condition codes 1..7:  */
+		return level >= 4 || ((iword >> 18) & 7) == 0;
+
+	case 0x09:		/*  bc1any2  */
+	case 0x0a:		/*  bc1any4  */
+		return has_mips3d;
+
+	case COP1_FMT_S:
+	case COP1_FMT_D:
+		/*
+		 *  The R5900 has no double precision, and some functions of its
+		 *  own.  The rest is "undefined", not reserved.
+		 */
+		if (is_r5900) {
+			if (fmt == COP1_FMT_D)
+				return 0;
+			switch (function) {
+			case 0x00: case 0x01: case 0x02: case 0x03: /* add... */
+			case 0x04: case 0x05: case 0x06: case 0x07: /* sqrt... */
+			case 0x16:				/*  rsqrt  */
+			case 0x18: case 0x19: case 0x1a:	/*  adda, suba,
+								    mula  */
+			case 0x1c: case 0x1d:		/*  madd, msub  */
+			case 0x1e: case 0x1f:		/*  madda, msuba  */
+			case 0x24:			/*  cvt.w  */
+			case 0x28: case 0x29:		/*  max, min  */
+				return 1;
+			case 0x30: case 0x32:		/*  c.f, c.eq  */
+			case 0x34: case 0x36:		/*  c.lt, c.le  */
+				return cc == 0;
+			}
+			return 0;
+		}
+
+		switch (function) {
+		case 0x00: case 0x01: case 0x02: case 0x03:	/*  add...  */
+		case 0x05: case 0x06: case 0x07:	/*  abs, mov, neg  */
+		case 0x24:				/*  cvt.w  */
+			return 1;
+		case 0x04:				/*  sqrt  */
+		case 0x0c: case 0x0d: case 0x0e: case 0x0f:	/*  round.w... */
+			return level >= 2;
+		case 0x08: case 0x09: case 0x0a: case 0x0b:	/*  round.l... */
+		case 0x25:				/*  cvt.l  */
+			return has_l;
+		case 0x11: case 0x12: case 0x13:	/*  movcf, movz, movn  */
+			return level >= 4;
+		case 0x15: case 0x16:			/*  recip, rsqrt  */
+			return level == 4 || level == 64 || release2;
+		case 0x1c: case 0x1d: case 0x1e: case 0x1f:	/*  recip2...  */
+			return has_mips3d;
+		case 0x20:				/*  cvt.s  */
+			return fmt == COP1_FMT_D;
+		case 0x21:				/*  cvt.d  */
+			return fmt == COP1_FMT_S;
+		case 0x26:				/*  cvt.ps  */
+			return fmt == COP1_FMT_S && has_ps;
+		}
+		return function >= 0x30 &&		/*  c.cond  */
+		    (level >= 4 || cc == 0);
+
+	case COP1_FMT_W:
+	case COP1_FMT_L:
+		if (fmt == COP1_FMT_L && !has_l)
+			return 0;
+		if (is_r5900)
+			return fmt == COP1_FMT_W && function == 0x20;
+		return function == 0x20 || function == 0x21 ||
+		    (function == 0x26 && fmt == COP1_FMT_W && has_mips3d);
+
+	case COP1_FMT_PS:
+		if (!has_ps)
+			return 0;
+		switch (function) {
+		case 0x00: case 0x01: case 0x02:	/*  add, sub, mul  */
+		case 0x05: case 0x06: case 0x07:	/*  abs, mov, neg  */
+		case 0x11: case 0x12: case 0x13:	/*  movcf, movz, movn  */
+		case 0x20: case 0x28:			/*  cvt.s.pu, .pl  */
+		case 0x2c: case 0x2d: case 0x2e: case 0x2f:	/*  pll...  */
+			return 1;
+		case 0x18: case 0x1a:			/*  addr, mulr  */
+		case 0x1c: case 0x1d: case 0x1e: case 0x1f:	/*  recip2...  */
+		case 0x24:				/*  cvt.pw  */
+			return has_mips3d;
+		}
+		return function >= 0x30;		/*  c.cond  */
+	}
+
+	return 0;
+}
+
+
+/*
+ *  mips_has_cop0_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.  (Not for those with bit 25,
+ *  such as tlbr: they are checked in to_be_translated.)
+ */
+static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	int level = type->isa_level;
+	int release2 = level >= 32 && type->isa_revision >= 2;
+
+	switch ((iword >> 21) & 0x1f) {
+
+	case COPz_MFCz:		case COPz_MTCz:
+		return 1;
+
+	case COPz_DMFCz:	case COPz_DMTCz:
+		return type->rev != MIPS_R5900 && type->rev != MIPS_TX7900;
+
+	case COPz_CFCz:		case COPz_CTCz:
+		/*
+		 *  Reserved, or "not valid" for coprocessor 0 (MIPS R4000
+		 *  Microprocessor User's Manual, 2nd ed., p. A-48 and A-50;
+		 *  IDT R30xx Family Software Reference Manual, p. A-22 and
+		 *  A-24).  XXX guess: the latter are reserved, too, and the
+		 *  Allegrex has them.
+		 */
+		return mips_is_allegrex(type);
+
+	case COPz_BCzc:
+		/*
+		 *  Not in MIPS32/64.  The R5000 and R10000 cause a Reserved
+		 *  Instruction exception (VR5000/VR10000 Instruction manual,
+		 *  p. 13).  XXX guess: so do the other MIPS IV CPUs, except
+		 *  the VR5432, whose opcode table (vol. 2, p. 565) has them.
+		 */
+		if (level >= 4 && type->rev != MIPS_R5400)
+			return 0;
+		/*  bc0fl and bc0tl:  */
+		if (iword & 0x20000 && level < 2 && !mips_is_tx39(type))
+			return 0;
+		return ((iword >> 18) & 7) == 0;
+
+	case 0x0a:		/*  rdpgpr  */
+	case COPz_MFMCz:	/*  ei, di  */
+	case 0x0e:		/*  wrpgpr  */
+		return release2;
+	}
+
+	return 0;
+}
+
+
+/*
+ *  mips_has_instruction():
+ *
+ *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
+ *  SPECIAL3, REGIMM, COP0 (without bit 25), COP1, or COP1X class, a branch
+ *  likely, ll, sc, lld, scd, ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3 of
+ *  MIPS32/64 and the R5900: whether it has the class.)  If not, it causes an
+ *  exception, as on a real CPU (Reserved Instruction, or for COP1, see
+ *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
+ *  If it does, but it isn't implemented, the emulation stops, which shows it to
+ *  the user.
+ *
+ *  64-bit instructions aren't checked here; see x64 in to_be_translated.
+ *
+ *  The sources are:
+ *
+ *	MIPS IV Instruction Set, rev 3.2: tables A-37 to A-41, and
+ *	B-23 to B-27.
+ *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3,
+ *	A.4, A.11, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
+ *	MIPS R4000 Microprocessor User's Manual, 2nd ed., p. A-181, A-182.
+ *	VR4100 Series Architecture User's Manual, p. 33, 383, and 384; VR4100
+ *	User's Manual, 3rd ed., p. 433 and 442; VR4102 User's Manual, 2nd ed.,
+ *	p. 115 and 674.
+ *	VR5432 User's Manual, vol. 2: p. 565, and table 16-7, p. 332 (MIPS IV
+ *	instructions which are not in the figure on p. 565).
+ *	TX39 Family Core Architecture User's Manual, p. 196, 197.
+ *	TX79 Core Architecture User's Manual, p. A-141, A-142, C-41, D-40,
+ *	D-41.
+ *	EE Core Instruction Set Manual, p. 396 to 398, 404, and 406 to 408
+ *	(R5900).
+ *	SB-1 User's Manual, table 4-9 (MIPS-3D).
+ *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
+ *	VR5432 User's Manual, vol. 2, p. 337, 406 to 408, 502, 503 (rotates).
+ *
+ *  XXX guess: there is no manual for the Allegrex.  Its instructions are those
+ *  in the opcode table of the PSP homebrew toolchain's assembler (pspdev's
+ *  binutils), and anything else in SPECIAL2 and SPECIAL3 is reserved.
+ *
+ *  XXX guess: the other CPUs without a manual here (RM5200, RM7000, ...) add
+ *  nothing to these classes.  In doubt (MIPS-3D on the SR7100), this returns 1.
+ */
+int mips_has_instruction(struct cpu *cpu, uint32_t iword)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+	int level = type->isa_level;
+	int release2 = level >= 32 && type->isa_revision >= 2;
+	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
+	int is_tx39 = mips_is_tx39(type);
+	int is_allegrex = mips_is_allegrex(type);
+	int has_rotate = release2 || type->rev == MIPS_R5400 || is_allegrex;
+
+	switch (iword >> 26) {
+
+	case HI6_SPECIAL:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case ALLEGREX_CLZ:	case ALLEGREX_CLO:
+			case ALLEGREX_MADD:	case ALLEGREX_MADDU:
+			case ALLEGREX_MSUB:	case ALLEGREX_MSUBU:
+			case ALLEGREX_MAX:	case ALLEGREX_MIN:
+				return 1;
+			}
+		}
+
+		switch (iword & 0x3f) {
+		case SPECIAL_SRL:	case SPECIAL_DSRL:
+		case SPECIAL_DSRL32:
+			/*  With 1 in the rs field, a rotate:  */
+			if (((iword >> 21) & 0x1f) == 1)
+				return has_rotate;
+			/*  Fall-through  */
+		case SPECIAL_SLL:	case SPECIAL_SRA:
+		case SPECIAL_DSLL:	case SPECIAL_DSRA:
+		case SPECIAL_DSLL32:	case SPECIAL_DSRA32:
+			/*  XXX guess: other values are reserved.  (In release
+			    2, the result is "unpredictable".)  */
+			return ((iword >> 21) & 0x1f) == 0 || release2;
+		case SPECIAL_SRLV:	case SPECIAL_DSRLV:
+			/*  XXX guess: reserved without rotates, like srl.  */
+			return ((iword >> 6) & 0x1f) != 1 || has_rotate;
+		case 0x01:		/*  movf, movt  */
+			return level >= 4;
+		case SPECIAL_MOVZ:
+		case SPECIAL_MOVN:
+			return level >= 4 || is_r5900 || is_allegrex;
+		case 0x0e:		/*  sdbbp  */
+			return is_tx39;
+		case SPECIAL_MFSA:	/*  or madd16, macc  */
+		case SPECIAL_MTSA:	/*  or dmadd16, dmacc  */
+			return is_r5900 || type->rev == MIPS_R4100;
+		case SPECIAL_DMULT:	case SPECIAL_DMULTU:
+		case SPECIAL_DDIV:	case SPECIAL_DDIVU:
+			return !is_r5900;
+		case SPECIAL_SYNC:
+			return level >= 2 || is_tx39;
+		case SPECIAL_TGE:	case SPECIAL_TGEU:
+		case SPECIAL_TLT:	case SPECIAL_TLTU:
+		case SPECIAL_TEQ:	case SPECIAL_TNE:
+			return level >= 2;
+		case 0x05: case 0x15: case 0x35: case 0x37:
+		case 0x39: case 0x3d:
+			return 0;
+		}
+		return 1;
+
+	case HI6_REGIMM:
+		/*
+		 *  XXX guess: On MIPS I, the undefined ones "may" cause the
+		 *  exception (MIPS IV Instruction Set, p. A-190), and they do
+		 *  not on a TX39.  What they do instead isn't documented.
+		 */
+		switch ((iword >> 16) & 0x1f) {
+		case REGIMM_BLTZ:	case REGIMM_BGEZ:
+		case REGIMM_BLTZAL:	case REGIMM_BGEZAL:
+			return 1;
+		case REGIMM_BLTZL:	case REGIMM_BGEZL:
+		case REGIMM_BLTZALL:	case REGIMM_BGEZALL:
+			return level >= 2 || is_tx39;
+		case REGIMM_TGEI:	case REGIMM_TGEIU:
+		case REGIMM_TLTI:	case REGIMM_TLTIU:
+		case REGIMM_TEQI:	case REGIMM_TNEI:
+			return level >= 2;
+		case REGIMM_MTSAB:
+		case REGIMM_MTSAH:
+			return is_r5900;
+		case 0x1c:		/*  bposge32 (DSP ASE)  */
+			return type->rev == 0x100 + MIPS_24KE;
+		case REGIMM_SYNCI:
+			return release2;
+		}
+		return 0;
+
+	case HI6_SPECIAL2:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case 0x00:		/*  halt  */
+			case 0x24: case 0x26:	/*  mfic, mtic  */
+			case 0x3d:		/*  mfdr, mtdr  */
+			case 0x3e: case 0x3f:	/*  dret, dbreak  */
+				return 1;
+			}
+			return 0;
+		}
+
+		/*
+		 *  XXX guess: the TX39's others are reserved.  (They are
+		 *  "invalid", but don't cause this exception: User's Manual,
+		 *  p. 197, 198.)
+		 */
+		switch (iword & 0x3f) {
+		case SPECIAL2_MADD:
+		case SPECIAL2_MADDU:
+			if (is_tx39 || mips_has_mad(type))
+				return 1;
+			break;
+		case SPECIAL2_MUL:
+			if (mips_has_mad(type))
+				return 1;
+			break;
+		}
+		return level >= 32 || type->rev == MIPS_R5900;
+
+	case HI6_SQ_SPECIAL3:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case SPECIAL3_EXT:
+			case SPECIAL3_INS:
+				return 1;
+			case SPECIAL3_BSHFL:
+				switch ((iword >> 6) & 0x1f) {
+				case BSHFL_WSBH:	case BSHFL_WSBW:
+				case BSHFL_SEB:		case BSHFL_SEH:
+				case BSHFL_BITREV:
+					return 1;
+				}
+			}
+			return 0;
+		}
+		return release2 || type->rev == MIPS_R5900;
+
+	case HI6_BEQL:
+	case HI6_BNEL:
+	case HI6_BLEZL:
+	case HI6_BGTZL:
+		return level >= 2 || is_tx39;
+
+	case HI6_LL:
+	case HI6_LLD:
+	case HI6_SC:
+	case HI6_SCD:
+		return level >= 2 && !is_r5900 && type->rev != MIPS_R4100;
+
+	case HI6_COP0:
+		return mips_has_cop0_instruction(type, iword);
+
+	case HI6_LDC1:
+	case HI6_SDC1:			/*  (the TX79 has them)  */
+		return level >= 2 && type->rev != MIPS_R5900;
+
+	case HI6_COP1:
+		return mips_has_cop1_instruction(type, iword);
+
+	case HI6_COP3:
+		if (!mips_has_cop1x(type))
+			return 1;
+		switch (iword & 0x3f) {
+		case 0x00: case 0x01:		/*  lwxc1, ldxc1  */
+		case 0x08: case 0x09:		/*  swxc1, sdxc1  */
+		case 0x0f:			/*  prefx  */
+		case 0x20: case 0x21:		/*  madd.s, .d  */
+		case 0x28: case 0x29:		/*  msub.s, .d  */
+		case 0x30: case 0x31:		/*  nmadd.s, .d  */
+		case 0x38: case 0x39:		/*  nmsub.s, .d  */
+			return 1;
+		case 0x05: case 0x0d:		/*  luxc1, suxc1  */
+		case 0x1e:			/*  alnv.ps  */
+		case 0x26: case 0x2e: case 0x36: case 0x3e:  /*  madd.ps...  */
+			return level == 64 || release2;
+		}
+		return 0;
+	}
+
+	return 1;
 }
 
 

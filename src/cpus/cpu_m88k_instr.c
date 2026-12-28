@@ -62,7 +62,7 @@ X(illegal)
 	SYNCH_PC;
 	if (cpu->memory_rw(cpu, cpu->mem, cpu->pc, ib, 4, MEM_READ,
 	    CACHE_INSTRUCTION | NO_EXCEPTIONS))
-		iword = (ib[0] << 24) | (ib[1] << 16) | (ib[2] << 8) | ib[3];
+		iword = ((uint32_t) ib[0] << 24) | (ib[1] << 16) | (ib[2] << 8) | ib[3];
 	debugmsg_cpu(cpu, SUBSYS_CPU, "", VERBOSITY_ERROR,
 	    "unimplemented opcode 0x%08x at 0x%08x", iword, (int) cpu->pc);
 	m88k_exception(cpu, M88K_EXCEPTION_UNIMPLEMENTED_OPCODE, 0);
@@ -479,7 +479,7 @@ static void m88k_ext(struct cpu *cpu, struct m88k_instr_call *ic, int w, int o)
 	int32_t x = reg(ic->arg[1]);
 	x >>= o;	/*  signed (arithmetic) shift  */
 	if (w != 0) {
-		x <<= (32-w);
+		x = (uint32_t)x << (32-w);
 		x >>= (32-w);
 	}
 	reg(ic->arg[0]) = x;
@@ -558,6 +558,94 @@ X(set)
 
 
 /*
+ *  The FPU (SFU1) of the MC88100 does the integer multiplications and divisions,
+ *  so if it is disabled, they cause an SFU1 precise exception. (User's Manual,
+ *  2nd ed., 6.8.4.1.) Those of the MC88110 don't. (User's Manual, pages 10-15,
+ *  10-16, and 10-59.)
+ *
+ *  Returns true if there was an exception.
+ */
+static bool m88k_muldiv_disabled(struct cpu *cpu, struct m88k_instr_call *ic)
+{
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) ||
+	    cpu->cd.m88k.cpu_type.type != 88100)
+		return false;
+
+	SYNCH_PC;
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
+	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
+	return true;
+}
+
+
+/*
+ *  Integer divide exception, for a division of s1 by s2.
+ *
+ *  On the MC88100, FPLS1, FPLS2, and FPPT have the operands and the number of
+ *  the destination register. (User's Manual, 2nd ed., 6.8.3.) The MC88110 doesn't
+ *  have these registers.
+ */
+static void m88k_divide_exception(struct cpu *cpu, struct m88k_instr_call *ic,
+	uint32_t s1, uint32_t s2)
+{
+	uint32_t *d = (uint32_t *) ic->arg[0];
+	uint32_t *fcr = cpu->cd.m88k.fcr;
+
+	SYNCH_PC;
+
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		fcr[1] = 0;		/*  FPHS1  */
+		fcr[2] = s1;		/*  FPLS1  */
+		fcr[3] = 0;		/*  FPHS2  */
+		fcr[4] = s2;		/*  FPLS2  */
+
+		/*  XXX guess: the operation field of FPPT, which can't be used
+		    to tell div from divu, is zero.  */
+		fcr[5] = d == &cpu->cd.m88k.zero_scratch ? M88K_ZERO_REG :
+		    d - cpu->cd.m88k.r;
+	}
+
+	m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
+}
+
+
+/*
+ *  Helpers for divu and div, and for their immediate forms.
+ *
+ *  The MC88100 only divides positive numbers: a negative operand of div causes
+ *  an integer divide exception, and software has to do the division. (User's
+ *  Manual, 2nd ed., 6.8.3.)
+ *
+ *  On the MC88110, the only quotient which doesn't fit in 32 bits, that of the
+ *  lowest number and -1, causes an integer overflow exception. (User's Manual,
+ *  page 10-15.) The host must not do that division: it could crash.
+ */
+static void m88k_divu(struct cpu *cpu, struct m88k_instr_call *ic, uint32_t s2)
+{
+	uint32_t s1 = reg(ic->arg[1]);
+
+	if (s2 == 0)
+		m88k_divide_exception(cpu, ic, s1, s2);
+	else
+		reg(ic->arg[0]) = s1 / s2;
+}
+
+static void m88k_div(struct cpu *cpu, struct m88k_instr_call *ic, uint32_t s2)
+{
+	uint32_t s1 = reg(ic->arg[1]);
+
+	if (s2 == 0 || (((s1 | s2) & 0x80000000) &&
+	    cpu->cd.m88k.cpu_type.type == 88100))
+		m88k_divide_exception(cpu, ic, s1, s2);
+	else if (s1 == 0x80000000 && s2 == 0xffffffff) {
+		SYNCH_PC;
+		m88k_exception(cpu, M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+	} else
+		reg(ic->arg[0]) = (int32_t) s1 / (int32_t) s2;
+}
+
+
+/*
  *  or_r0_imm0: d = 0		(optimized case when s1 = r0, imm = 0)
  *  or_r0_imm:  d = imm		(optimized case when s1 = r0)
  *  or_imm:     d = s1 | imm
@@ -609,38 +697,18 @@ X(inc_reg)	{ reg(ic->arg[0]) ++; }
 X(dec_reg)	{ reg(ic->arg[0]) --; }
 X(mulu_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		reg(ic->arg[0]) = reg(ic->arg[1]) * ic->arg[2];
 }
 X(divu_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (ic->arg[2] == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else
-		reg(ic->arg[0]) = (uint32_t) reg(ic->arg[1]) / (uint32_t) ic->arg[2];
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_divu(cpu, ic, ic->arg[2]);
 }
 X(div_imm)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (ic->arg[2] == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else {
-		int32_t res = (int32_t) reg(ic->arg[1]) / (int32_t) ic->arg[2];
-		reg(ic->arg[0]) = res;
-	}
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_div(cpu, ic, ic->arg[2]);
 }
 X(sub_imm)
 {
@@ -657,6 +725,43 @@ X(sub_imm)
 
 	reg(ic->arg[0]) = res;
 }
+
+
+/*
+ *  add_simm, sub_simm, div_simm, cmp_simm:  Immediate operand with bit 15 set, on
+ *                                           the MC88110
+ *
+ *  In the signed immediate mode of the MC88110 (PSR[SGN]), the immediate operands
+ *  of these instructions are sign-extended. (User's Manual, 2.2.4.1.2, table 3-1,
+ *  and table 10-2.)
+ *
+ *  arg[0] = pointer to register d
+ *  arg[1] = pointer to register s1
+ *  arg[2] = the zero-extended operand, which has bit 15 set (or else the mode
+ *           makes no difference, and add_imm etc. are used)
+ */
+static inline uint32_t m88k_simm(struct cpu *cpu, uint32_t imm)
+{
+	return cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SGN ?
+	    imm | 0xffff0000 : imm;
+}
+static void m88k_add_sub_simm(struct cpu *cpu, struct m88k_instr_call *ic,
+	bool sub)
+{
+	int64_t s1 = (int32_t) reg(ic->arg[1]);
+	int64_t s2 = (int32_t) m88k_simm(cpu, ic->arg[2]);
+	int64_t res = sub ? s1 - s2 : s1 + s2;
+
+	if (res != (int32_t) res) {
+		SYNCH_PC;
+		m88k_exception(cpu, M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+	} else
+		reg(ic->arg[0]) = res;
+}
+X(add_simm)	{ m88k_add_sub_simm(cpu, ic, false); }
+X(sub_simm)	{ m88k_add_sub_simm(cpu, ic, true); }
+X(div_simm)	{ m88k_div(cpu, ic, m88k_simm(cpu, ic->arg[2])); }
+X(cmp_simm)	{ m88k_cmp(cpu, ic, m88k_simm(cpu, ic->arg[2])); }
 
 
 /*
@@ -680,6 +785,9 @@ X(sub_imm)
  *  mul:    	d = s1 * s2
  *  divu:   	d = s1 / s2		(unsigned)
  *  div:    	d = s1 / s2		(signed)
+ *  muls:   	d = s1 * s2		(signed) with trap on overflow
+ *  mulu_d: 	d:d+1 = s1 * s2		(unsigned)
+ *  divu_d: 	d:d+1 = s1:s1+1 / s2	(unsigned)
  *
  *  arg[0] = pointer to register d
  *  arg[1] = pointer to register s1
@@ -716,39 +824,66 @@ X(add)
 }
 X(mul)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else
+	if (!m88k_muldiv_disabled(cpu, ic))
 		reg(ic->arg[0]) = reg(ic->arg[1]) * reg(ic->arg[2]);
 }
 X(divu)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
-		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (reg(ic->arg[2]) == 0) {
-		SYNCH_PC;
-		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else
-		reg(ic->arg[0]) = (uint32_t) reg(ic->arg[1]) / (uint32_t) reg(ic->arg[2]);
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_divu(cpu, ic, reg(ic->arg[2]));
 }
 X(div)
 {
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFD1) {
+	if (!m88k_muldiv_disabled(cpu, ic))
+		m88k_div(cpu, ic, reg(ic->arg[2]));
+}
+
+/*
+ *  The following are MC88110 instructions. (MC88110 User's Manual, pages 10-16,
+ *  10-58, and 10-59.) They don't need SFU1; see m88k_muldiv_disabled().
+ *
+ *  The first register of a pair has the high word. For the pair r0:r1, only r1
+ *  is written, since r0 always contains zero.
+ */
+X(muls)
+{
+	int64_t res = (int64_t) (int32_t) reg(ic->arg[1]) *
+	    (int32_t) reg(ic->arg[2]);
+
+	if (res != (int32_t) res) {
 		SYNCH_PC;
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = M88K_FPECR_FUNIMP;
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
-	} else if (reg(ic->arg[2]) == 0) {
+		m88k_exception(cpu, M88K_EXCEPTION_INTEGER_OVERFLOW, 0);
+	} else
+		reg(ic->arg[0]) = res;
+}
+X(mulu_d)
+{
+	uint32_t *d = (uint32_t *) ic->arg[0];
+	uint64_t res = (uint64_t) reg(ic->arg[1]) * reg(ic->arg[2]);
+
+	d[0] = res >> 32;
+	d[1] = res;
+	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
+}
+X(divu_d)
+{
+	uint32_t *d = (uint32_t *) ic->arg[0];
+	uint32_t *s1 = (uint32_t *) ic->arg[1];
+	uint32_t divisor = reg(ic->arg[2]);
+	uint64_t res;
+
+	if (divisor == 0) {
 		SYNCH_PC;
 		m88k_exception(cpu, M88K_EXCEPTION_ILLEGAL_INTEGER_DIVIDE, 0);
-	} else {
-		int32_t res = (int32_t) reg(ic->arg[1]) / (int32_t) reg(ic->arg[2]);
-		reg(ic->arg[0]) = res;
+		return;
 	}
+
+	res = (((uint64_t) s1[0] << 32) | s1[1]) / divisor;
+	d[0] = res >> 32;
+	d[1] = res;
+	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
 }
+
 X(addu_co)
 {
 	uint64_t a = reg(ic->arg[1]), b = reg(ic->arg[2]);
@@ -935,21 +1070,61 @@ X(bcnd_generic)
 X(bcnd_n_generic)
 {
 	bool cond = m88k_cnd(ic->arg[1], reg(ic->arg[0]));
+
 	SYNCH_PC;
-	if (cond) {
+
+	if (cond)
 		cpu->cd.m88k.delay_target = (cpu->pc & ~0xfff)
 		    + (int32_t)ic->arg[2];
-		cpu->delay_slot = TO_BE_DELAYED;
-	} else
-		cpu->delay_slot = NOT_DELAYED;
+	else
+		cpu->cd.m88k.delay_target = cpu->pc + 8;
+
+	cpu->delay_slot = TO_BE_DELAYED;
 	ic[1].f(cpu, ic+1);
 	cpu->n_translated_instrs ++;
-	if (cond && !(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
+	if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
+		/*  Note: Must be non-delayed when jumping to the new pc:  */
 		cpu->delay_slot = NOT_DELAYED;
-		cpu->pc = cpu->cd.m88k.delay_target;
-		quick_pc_to_pointers(cpu);
+		if (cond) {
+			cpu->pc = cpu->cd.m88k.delay_target;
+			quick_pc_to_pointers(cpu);
+		} else
+			cpu->cd.m88k.next_ic ++;
 	} else
 		cpu->delay_slot = NOT_DELAYED;
+}
+
+
+/*
+ *  Floating point control registers other than FPSR and FPCR can't be accessed
+ *  in user mode. That is an SFU1 precise exception, with FPRV (bit 5) set in the
+ *  FPECR, and not the privilege violation exception of the integer unit.
+ *  (MC88100 User's Manual, 2nd ed., 6.8.1.1 and 6.8.4.4; MC88110 User's Manual,
+ *  figure 4-7 and 7.5.4.2.)
+ *
+ *  On the MC88110, fcr1 to fcr61 are unimplemented, and accessing them in supervisor
+ *  mode is a floating point unimplemented exception. (User's Manual, 7.5.4.1.)
+ *
+ *  Returns true if there was an exception. The PC must be synchronized.
+ */
+static bool m88k_fcr_exception(struct cpu *cpu, int fcr)
+{
+	uint32_t cause;
+
+	if (fcr >= 62)
+		return false;
+
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE))
+		cause = 0x20;	/*  FPRV  */
+	else if (cpu->cd.m88k.cpu_type.type == 88110 &&
+	    fcr != M88K_FPCR_FPECR)
+		cause = M88K_FPECR_FUNIMP;
+	else
+		return false;
+
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = cause;
+	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
+	return true;
 }
 
 
@@ -976,13 +1151,8 @@ X(fldcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || ic->arg[1] >= 62)
+	if (!m88k_fcr_exception(cpu, ic->arg[1]))
 		reg(ic->arg[0]) = cpu->cd.m88k.fcr[ic->arg[1]];
-	else {
-		/*  TODO: The manual says "floating point privilege
-		    violation", not just "privilege violation"!  */
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
-	}
 }
 
 
@@ -1009,15 +1179,11 @@ X(fstcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || ic->arg[1] >= 62) {
+	if (!m88k_fcr_exception(cpu, ic->arg[1])) {
 		m88k_fstcr(cpu, reg(ic->arg[0]), ic->arg[1]);
 
 		if (!cpu->running)
 			ABORT_EXECUTION;
-	} else {
-		/*  TODO: The manual says "floating point privilege
-		    violation", not just "privilege violation"!  */
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
 	}
 }
 
@@ -1037,6 +1203,13 @@ X(fstcr)
  *  Only an exception enabled in the FPCR traps: invalid operation, divide
  *  by zero and integer conversion overflow precisely (the destination is
  *  not written), overflow, underflow and inexact are only flagged.
+ *
+ *  On the MC88100, r0 is not allowed as the destination: it causes an
+ *  unimplemented opcode exception. (User's Manual, 2nd ed., table 3-4.) The
+ *  MC88110 has no such exception. (User's Manual, table 4-5 and 7.5.4.1.)
+ *
+ *  fcvt and fcmpu are instructions of the MC88110 only (User's Manual, pages 10-29
+ *  and 10-26); they aren't in tables 3-4 and 3-10 of the MC88100 User's Manual.
  */
 #define	FPECR_FIOV	0x80
 #define	FPECR_FUNIMP	0x40
@@ -1086,6 +1259,18 @@ static void fpu_set(struct cpu *cpu, int r, int t, double v)
 	}
 }
 
+/*  Is the operand a signaling NaN? (Reading it with fpu_get() may lose that.)  */
+static bool fpu_is_signaling(struct cpu *cpu, int r, int t)
+{
+	uint32_t w = cpu->cd.m88k.r[r];
+
+	if (t == 0)
+		return (w & 0x7fc00000) == 0x7f800000 && (w & 0x003fffff) != 0;
+
+	return (w & 0x7ff80000) == 0x7ff00000 &&
+	    ((w & 0x0007ffff) | cpu->cd.m88k.r[(r + 1) & 31]) != 0;
+}
+
 static int fpu_host_rounding(int rm)
 {
 	switch (rm & 3) {
@@ -1096,20 +1281,90 @@ static int fpu_host_rounding(int rm)
 	return FE_TONEAREST;
 }
 
-/*  A precise SFU1 exception for the instruction at the pc:  */
+/*
+ *  The source operand in register r, as in FPHS1:FPLS1 and FPHS2:FPLS2 of the
+ *  MC88100. A single precision operand has the fields of a double precision one:
+ *  the exponent is sign-extended to 11 bits, and the mantissa is followed by 29
+ *  zeros. (User's Manual, 2nd ed., 6.8.1.4 to 6.8.1.7.)
+ */
+static void fpu_exception_operand(struct cpu *cpu, int r, int t, uint32_t *high,
+	uint32_t *low)
+{
+	uint32_t w = cpu->cd.m88k.r[r];
+
+	if (t == 0) {
+		*high = (w & 0xc0000000) | (w & 0x40000000 ? 0x38000000 : 0) |
+		    ((w >> 3) & 0x07ffffff);
+		*low = w << 29;
+	} else {
+		*high = w;
+		*low = cpu->cd.m88k.r[(r + 1) & 31];
+	}
+}
+
+/*
+ *  A precise SFU1 exception for the instruction at the pc.
+ *
+ *  The MC88110 has none of the registers with the operands and the operation:
+ *  fcr1 to fcr61 are unimplemented. (User's Manual, table 2-2.)
+ */
 static void fpu_precise(struct cpu *cpu, uint32_t iw, int cause)
 {
 	int s1 = (iw >> 16) & 31, s2 = iw & 31;
 	uint32_t *fcr = cpu->cd.m88k.fcr;
 
 	fcr[0] = cause;				/*  FPECR  */
-	fcr[1] = cpu->cd.m88k.r[s1];		/*  FPHS1  */
-	fcr[2] = cpu->cd.m88k.r[(s1 + 1) & 31];	/*  FPLS1  */
-	fcr[3] = cpu->cd.m88k.r[s2];		/*  FPHS2  */
-	fcr[4] = cpu->cd.m88k.r[(s2 + 1) & 31];	/*  FPLS2  */
-	fcr[5] = iw & 0xffff;			/*  FPPT  */
-	fcr[5] = (fcr[5] & ~0x1f) | ((iw >> 21) & 31);
+
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		/*  The upper bit of each size field is cleared in FPPT.
+		    (User's Manual, 2nd ed., page 6-37.)
+		    XXX guess: the operands of an instruction with a reserved
+		    size are those of the size which is in FPPT.  */
+		iw &= ~0x540;
+
+		fpu_exception_operand(cpu, s1, (iw >> 9) & 3, &fcr[1], &fcr[2]);
+		if (((iw >> 11) & 31) == 0x04) {
+			/*  flt: an integer, so FPHS2 is undefined.  */
+			fcr[3] = 0;			/*  FPHS2  */
+			fcr[4] = cpu->cd.m88k.r[s2];	/*  FPLS2  */
+		} else
+			fpu_exception_operand(cpu, s2, (iw >> 7) & 3, &fcr[3],
+			    &fcr[4]);
+		fcr[5] = (iw & 0xffe0) | ((iw >> 21) & 31);	/*  FPPT  */
+	}
+
 	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
+}
+
+/*
+ *  MC88110: does the instruction have a double precision operand in a register
+ *  pair which starts with an odd-numbered register? That causes a floating point
+ *  unimplemented exception. (User's Manual, 2.3.2, table 4-5, and 7.5.4.1.)
+ */
+static bool fpu_odd_register_pair(uint32_t iw)
+{
+	bool d = ((iw >> 5) & 3) == 1 && (iw & (1 << 21));
+	bool s1 = ((iw >> 9) & 3) == 1 && (iw & (1 << 16));
+	bool s2 = ((iw >> 7) & 3) == 1 && (iw & 1);
+
+	switch ((iw >> 11) & 31) {
+	case 0x00:	/*  fmul  */
+	case 0x05:	/*  fadd  */
+	case 0x06:	/*  fsub  */
+	case 0x0e:	/*  fdiv  */
+		return d || s1 || s2;
+	case 0x01:	/*  fcvt  */
+		return d || s2;
+	case 0x04:	/*  flt: the source is an integer  */
+		return d;
+	case 0x07:	/*  fcmp: the result is a bit string  */
+		return s1 || s2;
+	case 0x09:	/*  int, nint, trnc: the result is an integer  */
+	case 0x0a:
+	case 0x0b:
+		return s2;
+	}
+	return false;	/*  (unimplemented anyway)  */
 }
 
 X(fpu)
@@ -1132,6 +1387,16 @@ X(fpu)
 
 	/*  Reserved (extended precision) types are unimplemented.  */
 	if (t1 == 2 || t1 == 3 || t2 == 2 || t2 == 3 || td == 2 || td == 3) {
+		fpu_precise(cpu, iw, FPECR_FUNIMP);
+		return;
+	}
+
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		if (d == M88K_ZERO_REG || op == 0x01) {
+			fpu_precise(cpu, iw, FPECR_FUNIMP);
+			return;
+		}
+	} else if (fpu_odd_register_pair(iw)) {
 		fpu_precise(cpu, iw, FPECR_FUNIMP);
 		return;
 	}
@@ -1176,14 +1441,32 @@ X(fpu)
 		}
 		break;
 
-	case 0x07: {	/*  fcmp  */
+	case 0x07: {	/*  fcmp, fcmpu  */
+		bool is_88110 = cpu->cd.m88k.cpu_type.type == 88110;
+		bool fcmpu = is_88110 && td == 1;
 		uint32_t res = 0;
 		a = fpu_get(cpu, s1, t1);
 		b = fpu_get(cpu, s2, t2);
 		if (isnan(a) || isnan(b)) {
 			/*  Not comparable.  */
 			res = M88K_CMP_NE | 1;
-			flags |= FP_INV;
+
+			/*  On the MC88110, all of the bits for unordered are
+			    set: 17 (uge) to 14 (ug), and 12 (ue). Those are also
+			    11 (ob) and 8 (ou), unless S2 is negative. (User's
+			    Manual, 4.3.2.4, and pages 10-23 and 10-24.)
+			    XXX guess: a NaN is not negative.  */
+			if (is_88110)
+				res |= 0x3d000 | (b < 0 ? 0 : 0x900);
+
+			/*  The only difference between fcmp and fcmpu: a quiet
+			    NaN is an invalid operand of fcmp, but not of fcmpu.
+			    (MC88110 User's Manual, pages 10-23 and 10-26.
+			    4.3.2.4 has it the other way around, but that isn't
+			    what an unordered comparison is for.)  */
+			if (!fcmpu || fpu_is_signaling(cpu, s1, t1) ||
+			    fpu_is_signaling(cpu, s2, t2))
+				flags |= FP_INV;
 		} else {
 			res = 2;
 			res |= a == b ? M88K_CMP_EQ : M88K_CMP_NE;
@@ -1199,6 +1482,21 @@ X(fpu)
 					res |= 1 << 10;	/*  in  */
 				if (a <= 0 || a >= b)
 					res |= 1 << 11;	/*  ob  */
+			}
+			if (is_88110) {
+				/*  (User's Manual, page 10-24.)  */
+				if (a == b)
+					res |= 1 << 12;	/*  ue  */
+				if (a != b)
+					res |= 1 << 13;	/*  lg  */
+				if (a > b)
+					res |= 1 << 14;	/*  ug  */
+				if (a <= b)
+					res |= 1 << 15;	/*  ule  */
+				if (a < b)
+					res |= 1 << 16;	/*  ul  */
+				if (a >= b)
+					res |= 1 << 17;	/*  uge  */
 			}
 		}
 		feclearexcept(FE_ALL_EXCEPT);
@@ -1286,13 +1584,10 @@ X(fxcr)
 
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE || ic->arg[2] >= 62) {
+	if (!m88k_fcr_exception(cpu, ic->arg[2])) {
 		tmp = cpu->cd.m88k.fcr[ic->arg[2]];
 		m88k_fstcr(cpu, reg(ic->arg[1]), ic->arg[2]);
 		reg(ic->arg[0]) = tmp;
-	} else {
-		cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = 0x20;	/*  FPRV  */
-		m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE, 0);
 	}
 }
 
@@ -1306,7 +1601,7 @@ X(fxcr)
  */
 X(xcr)
 {
-	uint32_t tmp, tmp2;
+	uint32_t tmp, tmp2 = 0;
 	SYNCH_PC;
 
 	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
@@ -1324,67 +1619,219 @@ X(xcr)
 
 
 /*
+ *  Helper for rte: execute the instruction at nip, which is in the delay slot of a
+ *  branch, and then go on at target.
+ */
+static void m88k_rte_delayed(struct cpu *cpu, uint32_t nip, uint32_t target)
+{
+	struct m88k_instr_call *nic;
+
+	/*  (Fetching the instruction may cause an exception.)  */
+	cpu->pc = nip;
+	cpu->cd.m88k.delay_target = target;
+	cpu->delay_slot = TO_BE_DELAYED;
+	quick_pc_to_pointers(cpu);
+	if (cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT) {
+		cpu->delay_slot = NOT_DELAYED;
+		return;
+	}
+	nic = cpu->cd.m88k.next_ic;
+	nic->f(cpu, nic);
+	cpu->n_translated_instrs ++;
+	if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
+		cpu->delay_slot = NOT_DELAYED;
+		cpu->pc = target;
+		quick_pc_to_pointers(cpu);
+	} else
+		cpu->delay_slot = NOT_DELAYED;
+}
+
+
+/*  Used by the function below:  */
+X(idle);
+X(idle_with_tb1);
+
+
+/*
+ *  delay_slot_e:  The instruction in a delay slot, with the E bit set: an
+ *                 instruction access exception
+ */
+X(delay_slot_e)
+{
+	cpu->cd.m88k.sfip_e = false;
+	SYNCH_PC;
+	m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
+}
+
+
+/*
+ *  Helper for rte on the MC88100, if SNIP or SFIP is valid and has its E bit set.
+ *
+ *  An instruction with the E bit is not executed, but causes an instruction access
+ *  exception, also if it can be fetched. Debuggers use this for tracing: with the E
+ *  bit in SFIP, one instruction is executed, and then there is an exception. (User's
+ *  Manual, 2nd ed., 6.4.3.1.2, 6.4.3.1.3, and 6.7.2.)
+ */
+static void m88k_rte_e(struct cpu *cpu, uint32_t snip, uint32_t sfip)
+{
+	struct m88k_cpu *m = &cpu->cd.m88k;
+	uint32_t nip = snip & M88K_NIP_ADDR, fip = sfip & M88K_FIP_ADDR;
+	bool nv = (snip & M88K_NIP_V) != 0, fv = (sfip & M88K_FIP_V) != 0;
+	struct m88k_instr_call *nic;
+	void (*nic_f)(struct cpu *, struct m88k_instr_call *);
+	void (*slot_f)(struct cpu *, struct m88k_instr_call *);
+	unsigned char ib[4];
+	bool combined, has_slot, sequential;
+	int allow_combinations;
+	size_t cache_ofs;
+
+	/*  Set while the instruction at SNIP is executed. If it is false
+	    afterwards, that has caused an exception.  */
+	m->sfip_e = fv && (sfip & M88K_FIP_E);
+
+	/*  If not consecutive, SNIP is in the delay slot of a branch to SFIP:  */
+	if (nv && fv && fip != nip + 4) {
+		m->delay_target = fip;
+		cpu->delay_slot = TO_BE_DELAYED;
+	}
+
+	if (nv && (snip & M88K_NIP_E)) {
+		cpu->pc = nip;
+		m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
+		cpu->delay_slot = NOT_DELAYED;
+		return;
+	}
+
+	if (nv) {
+		cpu->pc = nip;
+		quick_pc_to_pointers(cpu);
+		if (!m->sfip_e) {
+			cpu->delay_slot = NOT_DELAYED;
+			return;
+		}
+
+		/*  Execute only this instruction, not a combination. If it is a
+		    branch with a delay slot, SFIP is that slot.  */
+		has_slot = cpu->memory_rw(cpu, cpu->mem, nip, ib, sizeof(ib),
+		    MEM_READ, CACHE_INSTRUCTION | NO_EXCEPTIONS) &&
+		    m88k_cpu_instruction_has_delayslot(cpu, ib);
+		nic = m->next_ic;
+		nic_f = nic->f;
+		slot_f = nic[1].f;
+		combined = nic_f == instr(idle) || nic_f == instr(idle_with_tb1);
+		if (combined)
+			nic->f = instr(to_be_translated);
+		if (has_slot)
+			nic[1].f = instr(delay_slot_e);
+		allow_combinations = cpu->machine->allow_instruction_combinations;
+		cpu->machine->allow_instruction_combinations = 0;
+		cache_ofs = cpu->translation_cache_cur_ofs;
+
+		m->next_ic = nic + 1;
+		nic->f(cpu, nic);
+		cpu->n_translated_instrs ++;
+
+		sequential = m->next_ic == nic + 1;
+		cpu->machine->allow_instruction_combinations = allow_combinations;
+
+		/*  (If the translation cache was full, it has been emptied, and
+		    nic may be part of another page now.)  */
+		if (cpu->translation_cache_cur_ofs >= cache_ofs) {
+			if (combined)
+				nic->f = nic_f;
+			if (has_slot)
+				nic[1].f = slot_f;
+		}
+
+		cpu->delay_slot = NOT_DELAYED;
+		if (!m->sfip_e)
+			return;
+
+		/*  After a branch which is taken, the instruction at SFIP is not
+		    executed, and its E bit is ignored.  */
+		if (fip == nip + 4 && !sequential) {
+			m->sfip_e = false;
+			return;
+		}
+	}
+
+	m->sfip_e = false;
+	cpu->pc = fip;
+	m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
+}
+
+
+/*
  *  rte:  Return from exception
  */
 X(rte)
 {
+	uint32_t *cr = cpu->cd.m88k.cr;
+
 	/*  If executed from user mode, then cause an exception:  */
-	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
+	if (!(cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
 		SYNCH_PC;
 		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
 		return;
 	}
 
-	m88k_stcr(cpu, cpu->cd.m88k.cr[M88K_CR_EPSR], M88K_CR_PSR, 1);
+	m88k_stcr(cpu, cr[M88K_CR_EPSR], M88K_CR_PSR, 1);
+
+	cpu->delay_slot = NOT_DELAYED;
+	cpu->cd.m88k.sfip_e = false;
 
 	/*
-	 *  The pipeline is reloaded from SNIP and SFIP: the instruction at
-	 *  NIP (if valid) runs first, then the one at FIP (if valid), and
+	 *  MC88110: go on with the instruction at EXIP. If that is in a delay
+	 *  slot (D), the next one is at ENIP. (User's Manual, 7.3.4.)
+	 */
+	if (cpu->cd.m88k.cpu_type.type == 88110) {
+		uint32_t exip = cr[M88K_CR_EXIP];
+
+		if (exip & M88K_EXIP_D)
+			m88k_rte_delayed(cpu, exip & ~3, cr[M88K_CR_ENIP] & ~3);
+		else {
+			cpu->pc = exip & ~3;
+			quick_pc_to_pointers(cpu);
+		}
+		return;
+	}
+
+	/*
+	 *  MC88100: The pipeline is reloaded from SNIP and SFIP: the instruction
+	 *  at NIP (if valid) runs first, then the one at FIP (if valid), and
 	 *  execution goes on after FIP. NIP and FIP are normally
 	 *  consecutive; if not, NIP is in the delay slot of a branch to FIP.
-	 *  (The E bits are not used; software clears them.)
+	 *  See m88k_rte_e() for the E bits, which are only used with the V bits.
 	 */
 	{
-		uint32_t snip = cpu->cd.m88k.cr[M88K_CR_SNIP];
-		uint32_t sfip = cpu->cd.m88k.cr[M88K_CR_SFIP];
+		uint32_t snip = cr[M88K_CR_SNIP];
+		uint32_t sfip = cr[M88K_CR_SFIP];
 		uint32_t nip = snip & M88K_NIP_ADDR, fip = sfip & M88K_FIP_ADDR;
 		bool nv = (snip & M88K_NIP_V) != 0, fv = (sfip & M88K_FIP_V) != 0;
-		struct m88k_instr_call *nic;
 
-		cpu->delay_slot = NOT_DELAYED;
-
-		if (nv && fv && fip != nip + 4) {
-			cpu->pc = nip;
+		if ((nv && (snip & M88K_NIP_E)) || (fv && (sfip & M88K_FIP_E)))
+			m88k_rte_e(cpu, snip, sfip);
+		else if (nv && fv && fip != nip + 4)
+			m88k_rte_delayed(cpu, nip, fip);
+		else {
+			cpu->pc = nv ? nip : fip;
 			quick_pc_to_pointers(cpu);
-			cpu->cd.m88k.delay_target = fip;
-			cpu->delay_slot = TO_BE_DELAYED;
-			nic = cpu->cd.m88k.next_ic;
-			nic->f(cpu, nic);
-			cpu->n_translated_instrs ++;
-			if (!(cpu->delay_slot & EXCEPTION_IN_DELAY_SLOT)) {
-				cpu->delay_slot = NOT_DELAYED;
-				cpu->pc = fip;
-				quick_pc_to_pointers(cpu);
-			} else
-				cpu->delay_slot = NOT_DELAYED;
-			return;
 		}
-
-		cpu->pc = nv ? nip : fip;
-		quick_pc_to_pointers(cpu);
 	}
 }
 
 
 /*
- *  ld_d_r0:  ld.d with the register pair r0/r1 as destination
+ *  ld_d_r0:  ld.d with the register pair r0:r1 or r31:r0 as destination
  *
- *  The 88100 discards the word for r0 and loads the second word into r1.
- *  The load writes the pair at arg[0] and arg[0]+4, so it is run with
- *  arg[0] = &r[0] (which also gives the memory transaction registers the
- *  right register numbers, 0 and 1), and r0 is cleared afterwards.
+ *  The word for r0 is loaded, but discarded. (MC88100 User's Manual, 2nd ed.,
+ *  page 3-65.) The load writes the pair at arg[0] and arg[0]+4, so it is run with
+ *  arg[0] = &r[0] or &r[31] (which also gives the memory transaction registers
+ *  the right register numbers), and the zero registers r[0] and r[32] are cleared
+ *  afterwards.
  *
- *  arg[0] = index into m88k_loadstore[] (a NO_PC_SYNC variant)
+ *  arg[0] = index into m88k_loadstore[] (a NO_PC_SYNC variant), and the number of
+ *           register d in bits 16 and up
  *  arg[1] = pointer to register s1
  *  arg[2] = pointer to register s2, or the immediate offset
  */
@@ -1394,10 +1841,43 @@ X(ld_d_r0)
 
 	SYNCH_PC;
 
-	call.f = m88k_loadstore[ic->arg[0]];
-	call.arg[0] = (size_t) &cpu->cd.m88k.r[M88K_ZERO_REG];
+	call.f = m88k_loadstore[ic->arg[0] & 0xffff];
+	call.arg[0] = (size_t) &cpu->cd.m88k.r[ic->arg[0] >> 16];
 	call.arg[1] = ic->arg[1];
 	call.arg[2] = ic->arg[2];
+	call.f(cpu, &call);
+
+	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
+	cpu->cd.m88k.r[N_M88K_REGS] = 0;
+}
+
+
+/*
+ *  loadstore_simm:  ld and st with an immediate index with bit 15 set, on the
+ *                   MC88110
+ *
+ *  The index is sign-extended in the signed immediate mode, like the operand of
+ *  add_simm etc. (User's Manual, table 3-1 and pages 10-47 and 10-76.)
+ *
+ *  arg[0] = index into m88k_loadstore[] (a NO_PC_SYNC variant), and the number of
+ *           register d in bits 16 and up
+ *  arg[1] = pointer to register s1
+ *  arg[2] = the zero-extended index
+ */
+X(loadstore_simm)
+{
+	int ls = ic->arg[0] & 0xffff, d = ic->arg[0] >> 16;
+	struct m88k_instr_call call;
+
+	SYNCH_PC;
+
+	/*  A load into r0 is discarded. For ld.d, see ld_d_r0.  */
+	call.f = m88k_loadstore[ls];
+	call.arg[0] = (size_t) &cpu->cd.m88k.r[d];
+	if (d == M88K_ZERO_REG && !(ls & M88K_LOADSTORE_STORE) && (ls & 3) != 3)
+		call.arg[0] = (size_t) &cpu->cd.m88k.zero_scratch;
+	call.arg[1] = ic->arg[1];
+	call.arg[2] = m88k_simm(cpu, ic->arg[2]);
 	call.f(cpu, &call);
 
 	cpu->cd.m88k.r[M88K_ZERO_REG] = 0;
@@ -1912,7 +2392,7 @@ static bool m88k_spin_loop(const unsigned char *page, int head, int end,
 
 	for (pass = 0; pass < 2; pass++) {
 		for (a = head; a <= last; a += 4) {
-			uint32_t w = (page[a] << 24) | (page[a+1] << 16) |
+			uint32_t w = ((uint32_t) page[a] << 24) | (page[a+1] << 16) |
 			    (page[a+2] << 8) | page[a+3];
 			int op6 = w >> 26, d = (w >> 21) & 31,
 			    s1 = (w >> 16) & 31, s2 = w & 31;
@@ -1932,23 +2412,24 @@ static bool m88k_spin_loop(const unsigned char *page, int head, int end,
 			case 0x10: case 0x11: case 0x12:	/*  and, mask  */
 			case 0x13: case 0x16: case 0x17:	/*  or  */
 			case 0x1f:				/*  cmp imm  */
-				reads = 1 << s1;
-				writes = 1 << d;
+				reads = (uint32_t)1 << s1;
+				writes = (uint32_t)1 << d;
 				break;
 			case 0x3d:
 				if ((w & 0xfc00fc00) != 0xf4007c00)
 					return false;		/*  cmp  */
-				reads = (1 << s1) | (1 << s2);
-				writes = 1 << d;
+				reads = ((uint32_t)1 << s1) |
+				    ((uint32_t)1 << s2);
+				writes = (uint32_t)1 << d;
 				break;
 			case 0x34: case 0x35: case 0x36:	/*  bb0, bb1  */
 			case 0x37: case 0x3a: case 0x3b:	/*  bcnd  */
 			{
 				int target = a + 4 * (int16_t)(w & 0xffff);
 				if (op6 >= 0x3a)
-					reads = 1 << s1;	/*  bcnd  */
+					reads = (uint32_t)1 << s1;	/*  bcnd  */
 				else
-					reads = 1 << s1;	/*  bb  */
+					reads = (uint32_t)1 << s1;	/*  bb  */
 				if (a == end) {
 					if (target != head)
 						return false;
@@ -2013,7 +2494,7 @@ X(to_be_translated)
 	uint32_t addr, low_pc, iword;
 	unsigned char *page;
 	unsigned char ib[4];
-	uint32_t op26, op10, d, s1, s2, cr6, imm16;
+	uint32_t op26, op10, op8, d, s1, s2, cr6, imm16;
 	int32_t d16, d26; //, simm16;
 	int offset, shift;
 	int in_crosspage_delayslot = 0;
@@ -2096,8 +2577,15 @@ X(to_be_translated)
 
 	switch (op26) {
 
-	case 0x00:
-	case 0x01:
+	case 0x00:	/*  xmem.bu  */
+	case 0x01:	/*  xmem     */
+		/*  The MC88110 has no xmem with an immediate index. (User's
+		    Manual, page 10-90.) There, these are ld.d and ld into the
+		    extended registers (page 10-48).
+		    TODO: The extended registers are not implemented.  */
+		if (cpu->cd.m88k.cpu_type.type == 88110)
+			goto bad;
+
 		/*  (Also with r0, and also the all-zero word: these still
 		    access memory.)  */
 		ic->f = instr(xmem_slow);
@@ -2134,11 +2622,12 @@ X(to_be_translated)
 			case 0x0b: store = 1; opsize = 0; break;
 			}
 
-			if (opsize == 3 && d == 31) {
-				fatal_error(SUBSYS_CPU, "cpu", "m88k load/store of register pair r31/r0"
-				    " is not yet implemented\n");
+			/*  MC88110: an odd-numbered register pair causes an
+			    unimplemented opcode exception. (User's Manual,
+			    2.3.2.)  */
+			if (opsize == 3 && d & 1 &&
+			    cpu->cd.m88k.cpu_type.type == 88110)
 				goto bad;
-			}
 
 			ls = opsize
 			    + (store? M88K_LOADSTORE_STORE : 0)
@@ -2147,12 +2636,19 @@ X(to_be_translated)
 			       M88K_LOADSTORE_ENDIANNESS : 0);
 			ic->f = m88k_loadstore[ls];
 
-			if (!store && d == 0) {
+			if (!store && d == 0)
 				ic->arg[0] = (size_t) &cpu->cd.m88k.zero_scratch;
-				if (opsize == 3) {
-					ic->f = instr(ld_d_r0);
-					ic->arg[0] = ls + M88K_LOADSTORE_NO_PC_SYNC;
-				}
+			if (!store && opsize == 3 && (d == 0 || d == 31)) {
+				ic->f = instr(ld_d_r0);
+				ic->arg[0] = (ls + M88K_LOADSTORE_NO_PC_SYNC) |
+				    (d << 16);
+			}
+
+			if (cpu->cd.m88k.cpu_type.type == 88110 &&
+			    imm16 & 0x8000) {
+				ic->f = instr(loadstore_simm);
+				ic->arg[0] = (ls + M88K_LOADSTORE_NO_PC_SYNC) |
+				    (d << 16);
 			}
 		}
 		break;
@@ -2192,6 +2688,14 @@ X(to_be_translated)
 		case 0x1e: ic->f = instr(div_imm); break;
 		case 0x1f: ic->f = instr(cmp_imm); break;
 		}
+		if (cpu->cd.m88k.cpu_type.type == 88110 && imm16 & 0x8000) {
+			switch (op26) {
+			case 0x1c: ic->f = instr(add_simm); break;
+			case 0x1d: ic->f = instr(sub_simm); break;
+			case 0x1e: ic->f = instr(div_simm); break;
+			case 0x1f: ic->f = instr(cmp_simm); break;
+			}
+		}
 
 		ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
 		ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
@@ -2214,8 +2718,16 @@ X(to_be_translated)
 				ic->f = instr(dec_reg);
 		}
 
-		if (d == M88K_ZERO_REG)
-			ic->f = instr(nop);
+		/*  With r0 as the destination, the instructions which can
+		    cause an exception still have to run: divu, mul, add, sub,
+		    and div.  */
+		if (d == M88K_ZERO_REG) {
+			if (op26 >= 0x1a && op26 <= 0x1e)
+				ic->arg[0] = (size_t)
+				    &cpu->cd.m88k.zero_scratch;
+			else
+				ic->f = instr(nop);
+		}
 		break;
 
 	case 0x20:
@@ -2250,6 +2762,9 @@ X(to_be_translated)
 			ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = cr6;
+			if (d == M88K_ZERO_REG)
+				ic->arg[0] = (size_t)
+				    &cpu->cd.m88k.zero_scratch;
 			if (s1 != s2)
 				goto bad;
 		} else if ((iword & 0x0000f800) == 0x0000c800) {
@@ -2341,7 +2856,7 @@ X(to_be_translated)
 		}
 
 		ic->arg[0] = (size_t) &cpu->cd.m88k.r[s1];
-		ic->arg[1] = (uint32_t) (1 << d);
+		ic->arg[1] = (uint32_t)1 << d;
 
 		offset = (addr & 0xffc) + d16;
 		ic->arg[2] = offset;
@@ -2432,7 +2947,7 @@ X(to_be_translated)
 
 		case 0x34:	/*  tb0  */
 		case 0x36:	/*  tb1  */
-			ic->arg[0] = 1 << d;
+			ic->arg[0] = (uint32_t)1 << d;
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = iword & 0x1ff;
 			switch (op10) {
@@ -2459,6 +2974,15 @@ X(to_be_translated)
 		break;
 
 	case 0x3d:
+		op8 = (iword >> 8) & 0xff;
+
+		/*  The MC88100 doesn't decode bits 9 and 8 of divu, mul, div,
+		    and cmp (0x68, 0x6c, 0x78, and 0x7c). (User's Manual, 2nd
+		    ed., table 3-9.) On the MC88110, some of those are other
+		    instructions.  */
+		if (cpu->cd.m88k.cpu_type.type == 88100 && (op8 & 0xe8) == 0x68)
+			op8 &= 0xfc;
+
 		if ((iword & 0xf000) <= 0x3fff ) {
 			/*  Load, Store, xmem, and lda:  */
 			int op = 0, opsize, user = 0, wt = 0;
@@ -2530,19 +3054,19 @@ X(to_be_translated)
 				    + M88K_LOADSTORE_REGISTEROFFSET;
 				ic->f = m88k_loadstore[ls];
 
-				if (d == M88K_ZERO_REG && op == 0) {
-					ic->arg[0] = (size_t)&cpu->cd.m88k.zero_scratch;
-					if (opsize == 3) {
-						ic->f = instr(ld_d_r0);
-						ic->arg[0] = ls +
-						    M88K_LOADSTORE_NO_PC_SYNC;
-					}
-				}
-
-				if (opsize == 3 && d == 31) {
-					fatal_error(SUBSYS_CPU, "cpu", "m88k load/store of register "
-					    "pair r31/r0: TODO\n");
+				/*  (As with the immediate index.)  */
+				if (opsize == 3 && d & 1 &&
+				    cpu->cd.m88k.cpu_type.type == 88110)
 					goto bad;
+
+				if (d == M88K_ZERO_REG && op == 0)
+					ic->arg[0] = (size_t)&cpu->cd.m88k.zero_scratch;
+				if (op == 0 && opsize == 3 &&
+				    (d == 0 || d == 31)) {
+					ic->f = instr(ld_d_r0);
+					ic->arg[0] = (ls +
+					    M88K_LOADSTORE_NO_PC_SYNC) |
+					    (d << 16);
 				}
 			} else if (op == 2) {
 				/*  lda:  */
@@ -2563,7 +3087,7 @@ X(to_be_translated)
 				ic->f = instr(xmem_slow);
 				ic->arg[0] = iword;
 			}
-		} else switch ((iword >> 8) & 0xff) {
+		} else switch (op8) {
 		case 0x40:	/*  and    */
 		case 0x44:	/*  and.c  */
 		case 0x50:	/*  xor    */
@@ -2600,7 +3124,7 @@ X(to_be_translated)
 			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
 			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
 
-			switch ((iword >> 8) & 0xff) {
+			switch (op8) {
 			case 0x40: ic->f = instr(and);   break;
 			case 0x44: ic->f = instr(and_c); break;
 			case 0x50: ic->f = instr(xor);   break;
@@ -2651,21 +3175,45 @@ X(to_be_translated)
 			 *  register.
 			 */
 			if (d == M88K_ZERO_REG) {
-				int opc = (iword >> 8) & 0xff;
+				int opc = op8;
 				if (opc != 0x61 /* addu.co */ && opc != 0x63 /* addu.cio */ &&
 				    opc != 0x65 /* subu.co */ && opc != 0x67 /* subu.cio */ &&
 				    opc != 0x71 /*  add.co */ && opc != 0x73 /*  add.cio */ &&
 				    opc != 0x75 /*  sub.co */ && opc != 0x77 /*  sub.cio */ &&
-				    opc != 0x68 /*  divu   */ && opc != 0x69 /* divu.d   */ &&
-				    opc != 0x6c /*  mul    */ && opc != 0x6d /* mulu.d   */ &&
-				    opc != 0x6e /*  muls   */ && opc != 0x78 /*  div     */ &&
+				    opc != 0x68 /*  divu   */ && opc != 0x6c /*  mul     */ &&
 				    opc != 0x70 /*  add    */ && opc != 0x72 /*  add.ci  */ &&
-				    opc != 0x74 /*  sub    */ && opc != 0x76 /*  sub.ci  */)
+				    opc != 0x74 /*  sub    */ && opc != 0x76 /*  sub.ci  */ &&
+				    opc != 0x78 /*  div    */)
 					ic->f = instr(nop);
 				else
 					ic->arg[0] = (size_t)
 					    &cpu->cd.m88k.zero_scratch;
 			}
+			break;
+		case 0x69:	/*  divu.d  */
+		case 0x6d:	/*  mulu.d  */
+		case 0x6e:	/*  muls    */
+			ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
+			ic->arg[1] = (size_t) &cpu->cd.m88k.r[s1];
+			ic->arg[2] = (size_t) &cpu->cd.m88k.r[s2];
+
+			switch (op8) {
+			case 0x69: ic->f = instr(divu_d); break;
+			case 0x6d: ic->f = instr(mulu_d); break;
+			case 0x6e: ic->f = instr(muls); break;
+			}
+
+			/*  Odd-numbered register pairs cause an unimplemented
+			    opcode exception. (MC88110 User's Manual, 2.3.2.)  */
+			if ((ic->f != instr(muls) && (d & 1)) ||
+			    (ic->f == instr(divu_d) && (s1 & 1)))
+				goto bad;
+
+			/*  The overflow exception is also taken with r0 as
+			    the destination. (The others handle r0:r1.)  */
+			if (ic->f == instr(muls) && d == M88K_ZERO_REG)
+				ic->arg[0] = (size_t)
+				    &cpu->cd.m88k.zero_scratch;
 			break;
 		case 0xc0:	/*  jmp    */
 		case 0xc4:	/*  jmp.n  */

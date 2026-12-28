@@ -47,6 +47,7 @@
 #include "cpu.h"
 #include "cpu_mips.h"
 #include "diskimage.h"
+#include "guest_time.h"
 #include "machine.h"
 #include "machine_arc.h"
 #include "memory.h"
@@ -1557,7 +1558,7 @@ int arcbios_emul(struct cpu *cpu)
 		break;
 	case 0x54:		/*  GetRelativeTime()  */
 		debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_DEBUG, "[ ARCBIOS GetRelativeTime() ]\n");
-		cpu->cd.mips.gpr[MIPS_GPR_V0] = (int64_t)(int32_t)time(NULL);
+		cpu->cd.mips.gpr[MIPS_GPR_V0] = (int64_t)(int32_t)guest_time();
 		break;
 	case 0x5c:  /*  Open(char *path, uint32_t mode, uint32_t *fileID)  */
 		debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_DEBUG, "[ ARCBIOS Open(\"");
@@ -2296,8 +2297,8 @@ void set_env(struct envstrings* env, const char* name, const char* value)
 		env->value[found] = strdup(value);
 	} else {
 		if (env->n == 0) {
-			env->name = malloc(0);
-			env->value = malloc(0);
+			env->name = NULL;
+			env->value = NULL;
 		}
 
 		env->n ++;

@@ -98,16 +98,33 @@
 #define	IOCTL_COMM_RX		(0x040 >> 4)
 #define	IOCTL_PRT_TX		(0x050 >> 4)
 #define	IOCTL_PRT_RX		(0x060 >> 4)
+#define	IOCTL_ISDN_TX		(0x080 >> 4)	/*  ISDN DMA pointers  */
+#define	IOCTL_ISDN_TX_NEXT	(0x090 >> 4)
+#define	IOCTL_ISDN_RX		(0x0a0 >> 4)
+#define	IOCTL_ISDN_RX_NEXT	(0x0b0 >> 4)
 #define	IOCTL_SSR		(0x100 >> 4)
 #define	IOCTL_SIR		(0x110 >> 4)
 #define	IOCTL_SIMR		(0x120 >> 4)
 #define	IOCTL_SAR		(0x130 >> 4)
+#define	IOCTL_ISDN_TX_DATA	(0x140 >> 4)
+#define	IOCTL_ISDN_RX_DATA	(0x150 >> 4)
 #define	N_IOCTL_REGS		32
 
 #define	SSR_ROM_SINGLE		(1 << 26)
 #define	SSR_ROM_SELECT		(1 << 9)	/*  TODO: and <7>?  */
 #define	SSR_LANCE_DMA		(1 << 16)
+#define	SSR_ISDN_TX_DMA		(1 << 20)
+#define	SSR_ISDN_RX_DMA		(1 << 19)
+#define	SIR_ISDN_TX_LOAD	(1 << 22)
+#define	SIR_ISDN_RX_LOAD	(1 << 21)
+#define	SIR_ISDN_OVERRUN	(1 << 20)
 #define	SIR_ALT_CONSOLE		(1 << 3)
+#define	SIR_ISDN		13		/*  79C30A INT  */
+
+/*  79C30A D channel FIFOs: transmit, as in the chip; receive, a whole
+    packet (the chip's has 8 bytes, emptied while the packet comes in).  */
+#define	ISDN_DTX_SIZE		8
+#define	ISDN_DRX_SIZE		300
 
 /*
  *  SCC DMA, for channel B of SCC 0 (communication port) and of SCC 1
@@ -155,6 +172,8 @@ struct dec3000_data {
 	/*  IOCTL:  */
 	uint32_t		ioctl_reg[N_IOCTL_REGS];
 	uint32_t		sir_dev;	/*  SIR<15:0>, from devices  */
+	int			isdn_next_valid[2];	/*  TX, RX  */
+	int			isdn_dma_wait[2];
 	unsigned char		esar[32];
 	void			*scc[2];
 	struct cpu		*cpu;		/*  for DMA  */
@@ -173,10 +192,18 @@ struct dec3000_data {
 	uint32_t		tcds_dud0[2], tcds_dud1[2];
 	uint32_t		tcds_buf[2][32];
 
-	/*  AMD 79C30A (ISDN/audio), registers only:  */
+	/*  AMD 79C30A (ISDN/audio):  */
 	uint8_t			isdn_cr;		/*  indirect address  */
 	int			isdn_idx;
 	uint8_t			isdn_ind[256][16];
+	uint8_t			isdn_brx[2];		/*  BBRB, BCRB  */
+	uint8_t			isdn_ir;		/*  interrupt register  */
+	uint8_t			isdn_dsr1, isdn_dsr2, isdn_der;
+	uint8_t			isdn_dtx[ISDN_DTX_SIZE];	/*  DCTB  */
+	int			isdn_dtx_n;
+	uint8_t			isdn_drx[ISDN_DRX_SIZE];	/*  DCRB  */
+	int			isdn_drx_n;
+	int			isdn_drx_end;	/*  bytes up to a packet's end  */
 
 };
 
@@ -427,6 +454,8 @@ static void scc_dma(struct dec3000_data *d, int rx_max)
 }
 
 
+static void isdn_dma_frame(struct dec3000_data *d);
+
 DEVICE_TICK(dec3000)
 {
 	struct dec3000_data *d = (struct dec3000_data *) extra;
@@ -434,6 +463,10 @@ DEVICE_TICK(dec3000)
 	if (d->ioctl_reg[IOCTL_SSR] & (scc_dma_bits[0].rx_en |
 	    scc_dma_bits[1].rx_en))
 		scc_dma(d, 1);
+
+	/*  One 125 us ISDN frame per tick (16K instructions).  */
+	if (d->ioctl_reg[IOCTL_SSR] & (SSR_ISDN_TX_DMA | SSR_ISDN_RX_DMA))
+		isdn_dma_frame(d);
 }
 
 
@@ -487,6 +520,16 @@ static void ioctl_regs_access(struct dec3000_data *d, uint32_t off,
 		break;
 	case IOCTL_SAR:
 		break;
+	case IOCTL_ISDN_TX_NEXT:
+	case IOCTL_ISDN_RX_NEXT:
+		d->ioctl_reg[r] = *val;
+		d->isdn_next_valid[r == IOCTL_ISDN_RX_NEXT] = 1;
+		break;
+	case IOCTL_ISDN_TX:
+	case IOCTL_ISDN_RX:
+		d->ioctl_reg[r] = *val;
+		d->isdn_dma_wait[r == IOCTL_ISDN_RX] = 0;
+		break;
 	default:
 		d->ioctl_reg[r] = *val;
 	}
@@ -501,18 +544,412 @@ static void ioctl_regs_access(struct dec3000_data *d, uint32_t off,
 
 
 /*
- *  The AMD 79C30A's registers, so that they can be written and read back:
- *  direct registers 0..7 at 4-byte steps; CR (0) selects an indirect
- *  register, whose bytes are then read and written through DR (1). The
- *  data is on byte lane 1 (IOBUS HI), but reads give it on lanes 0 and 1,
- *  and a write with nothing on lane 1 takes lane 0. TODO: the codec, the
- *  D channel, interrupts.
+ *  The 79C30A's indirect registers and their sizes in bytes (Am79C30A/32A
+ *  data sheet, "Microprocessor Access Guide for Indirect Registers"), and
+ *  the "perform operations n-m" commands, which go through a range of
+ *  them in turn. Unknown commands are taken as 16 bytes.
+ */
+static const struct {
+	uint8_t		cmd, len;
+} isdn_regs[] = {
+	{ 0x20, 1 }, { 0x21, 1 },			/*  INIT2, INIT  */
+	{ 0x41, 1 }, { 0x42, 1 }, { 0x43, 1 }, { 0x44, 1 }, /*  MCR1-4  */
+	{ 0x61, 16 }, { 0x62, 16 },			/*  X, R coeff.  */
+	{ 0x63, 2 }, { 0x64, 2 }, { 0x65, 2 }, { 0x66, 2 }, /*  GX..STG  */
+	{ 0x67, 2 }, { 0x68, 2 },			/*  FTGR, ATGR  */
+	{ 0x69, 1 }, { 0x6a, 1 },			/*  MMR1, MMR2  */
+	{ 0x6c, 1 }, { 0x6d, 1 }, { 0x6e, 1 },		/*  MMR3, STRA, STRF  */
+	{ 0x70, 2 }, { 0x71, 2 },			/*  PEAKX, PEAKR  */
+	{ 0x81, 3 }, { 0x82, 3 },			/*  FRAR1-3, SRAR1-3  */
+	{ 0x83, 2 }, { 0x84, 2 }, { 0x85, 2 },		/*  TAR, DRLR, DTCR  */
+	{ 0x86, 1 }, { 0x87, 1 },			/*  DMR1, DMR2  */
+	{ 0x89, 2 },					/*  DRCR  */
+	{ 0x8a, 1 }, { 0x8b, 1 },			/*  RNGR1, RNGR2  */
+	{ 0x8c, 1 }, { 0x8d, 1 },			/*  FRAR4, SRAR4  */
+	{ 0x8e, 1 }, { 0x8f, 1 },			/*  DMR3, DMR4  */
+	{ 0x91, 1 }, { 0x92, 1 },			/*  ASR, EFCR  */
+	{ 0xa1, 1 }, { 0xa2, 1 }, { 0xa3, 1 }, { 0xa4, 1 }, /*  LSR..LMR2  */
+	{ 0xa6, 1 }, { 0xa7, 1 }, { 0xa8, 1 }		/*  MF, MFSB, MFQB  */
+};
+static const struct {
+	uint8_t		cmd, first, last;
+} isdn_groups[] = {
+	{ 0x45, 0x41, 0x44 },	/*  MCR1-4  */
+	{ 0x6b, 0x61, 0x6a },	/*  MAP 1-10  */
+	{ 0x88, 0x81, 0x87 },	/*  DLC 1-7  */
+	{ 0x90, 0x8c, 0x8f },	/*  DLC 12-15  */
+	{ 0xa5, 0xa2, 0xa4 }	/*  LIU 2-4  */
+};
+
+static int isdn_reg_len(int cmd)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(isdn_regs) / sizeof(isdn_regs[0]); i++)
+		if (isdn_regs[i].cmd == cmd)
+			return isdn_regs[i].len;
+	return 16;
+}
+
+/*
+ *  The byte that DR reaches as byte idx after CR = cmd, and the number of
+ *  bytes of the command. After the last byte, DR goes on with the first
+ *  again: the console's register test writes a one-byte register through
+ *  DR and reads it back without loading CR again.
+ */
+static uint8_t *isdn_byte(struct dec3000_data *d, int cmd, int idx,
+	int *total)
+{
+	size_t g;
+	int c;
+
+	for (g = 0; g < sizeof(isdn_groups) / sizeof(isdn_groups[0]); g++)
+		if (isdn_groups[g].cmd == cmd)
+			break;
+
+	if (g == sizeof(isdn_groups) / sizeof(isdn_groups[0])) {
+		*total = isdn_reg_len(cmd);
+		return &d->isdn_ind[cmd][idx % *total];
+	}
+
+	*total = 0;
+	for (c = isdn_groups[g].first; c <= isdn_groups[g].last; c++)
+		*total += isdn_reg_len(c);
+	idx %= *total;
+	for (c = isdn_groups[g].first; idx >= isdn_reg_len(c); c++)
+		idx -= isdn_reg_len(c);
+	return &d->isdn_ind[c][idx];
+}
+
+
+/*
+ *  Whether a byte written to the Bb (chan 4) or Bc (5) transmit buffer
+ *  comes back in its receive buffer through the MAP's analog loopback:
+ *  the chip is active (INIT), MMR3<2> is set, and one of MCR1-3 connects
+ *  the channel with the MAP's channel Ba (3). This is what the console's
+ *  ANALOG_LOOP test sets up (MMR3 = 04, sidetone off, GX/GR/GER/X/R
+ *  bypassed (0 dB, flat), high pass filter and ADC auto-zero off, MCR1 =
+ *  43); it then writes the u-law codes 10, 20 and 30 and accepts a code
+ *  from 2 below to 10 above. With all gains at 0 dB, the code comes back
+ *  as it was. Without the loopback, nothing is received (the receive
+ *  buffer keeps its value).
+ */
+static int isdn_map_loop(struct dec3000_data *d, int chan)
+{
+	int i;
+
+	if (!(d->isdn_ind[0x21][0] & 3) || !(d->isdn_ind[0x6c][0] & 0x04))
+		return 0;
+
+	for (i = 0x41; i <= 0x43; i++) {
+		int p1 = d->isdn_ind[i][0] >> 4, p2 = d->isdn_ind[i][0] & 15;
+		if ((p1 == 3 && p2 == chan) || (p1 == chan && p2 == 3))
+			return 1;
+	}
+	return 0;
+}
+
+
+/*
+ *  The 79C30A's D channel data link controller (DLC), as far as the
+ *  console's D channel loopback test needs it, and its interrupts.
+ *
+ *  Indirect registers used: INIT (0x21), LMR2 (0xa4), DMR1-4 (0x86, 0x87,
+ *  0x8e, 0x8f), TAR (0x83), DTCR (0x85), FRAR/SRAR (0x81, 0x82, 0x8c,
+ *  0x8d), DRCR (0x89, read only) and ASR (0x91, read only).
+ *
+ *  Loading the MSB of DTCR sends a packet at once: the TAR bytes (if
+ *  DMR1<2>), then DTCR bytes from the transmit FIFO (DCTB). Nothing is
+ *  on the S interface, so the packet is only received again in one of
+ *  the D channel loopbacks (LMR2<1:0>); it is then taken if its address
+ *  matches an enabled FRAR/SRAR pair (DMR1<7:4>, compared as DMR4<7:5>
+ *  says) or if none is enabled, and its bytes (with the FCS if DMR3<7>)
+ *  go into the receive FIFO (DCRB) at once.
+ *
+ *  IR bits are set by events whose interrupts are enabled, and cleared
+ *  by reading IR; INT (IOCTL SIR<13>) is IR != 0 unless INIT<2>. The
+ *  receive threshold interrupt (IR<1>, DMR1<1>) is set again after a
+ *  read from DCRB which leaves the threshold (DMR4<1:0>) or more bytes:
+ *  the console takes one interrupt per received byte.
+ */
+static void isdn_update_irq(struct dec3000_data *d)
+{
+	int on = d->isdn_ir != 0 && !(d->isdn_ind[0x21][0] & 0x04);
+
+	if (on == !!(d->sir_dev & (1 << SIR_ISDN)))
+		return;
+	if (on)
+		d->sir_dev |= 1 << SIR_ISDN;
+	else
+		d->sir_dev &= ~(1 << SIR_ISDN);
+	update_ioctl_irq(d);
+}
+
+/*  DSR1 and DSR2 events, which set IR<2> and IR<6> if enabled:  */
+static void isdn_dsr1_event(struct dec3000_data *d, uint8_t bits)
+{
+	uint8_t dmr1 = d->isdn_ind[0x86][0], dmr3 = d->isdn_ind[0x8e][0];
+
+	d->isdn_dsr1 |= bits;
+	if (((bits & 0x01) && (dmr3 & 0x01)) ||
+	    ((bits & 0x02) && (dmr1 & 0x08)) ||
+	    ((bits & 0x40) && (dmr3 & 0x02)))
+		d->isdn_ir |= 0x04;
+}
+
+static void isdn_dsr2_event(struct dec3000_data *d, uint8_t bits)
+{
+	static const uint8_t enable[8] = { 0x04, 0x08, 0x40, 0x10, 0x20 };
+	uint8_t dmr3 = d->isdn_ind[0x8e][0];
+	int i;
+
+	d->isdn_dsr2 |= bits;
+	for (i = 0; i < 5; i++)
+		if ((bits & (1 << i)) && (dmr3 & enable[i]))
+			d->isdn_ir |= 0x40;
+}
+
+/*  Receive threshold reached: DSR2<1> and IR<1>.  */
+static void isdn_drx_check(struct dec3000_data *d)
+{
+	int threshold = 1 << (d->isdn_ind[0x8f][0] & 3);
+
+	if (d->isdn_drx_n == 0)
+		return;
+	isdn_dsr2_event(d, 0x02);
+	if (d->isdn_drx_n >= threshold && (d->isdn_ind[0x86][0] & 0x02))
+		d->isdn_ir |= 0x02;
+}
+
+/*  The HDLC frame check sequence (CRC-16 of X.25), sent LSB first.  */
+static uint16_t isdn_fcs(const uint8_t *buf, int len)
+{
+	uint16_t fcs = 0xffff;
+	int i, bit;
+
+	for (i = 0; i < len; i++) {
+		fcs ^= buf[i];
+		for (bit = 0; bit < 8; bit++)
+			fcs = (fcs & 1)? (fcs >> 1) ^ 0x8408 : fcs >> 1;
+	}
+	return fcs ^ 0xffff;
+}
+
+static void isdn_d_receive(struct dec3000_data *d, const uint8_t *buf,
+	int len)
+{
+	uint8_t dmr1 = d->isdn_ind[0x86][0], dmr4 = d->isdn_ind[0x8f][0];
+	uint8_t asr = 0;
+	uint16_t fcs;
+	int n, i;
+
+	if (len < 2)
+		return;
+
+	/*  Address recognition: FRARn/SRARn, enabled by DMR1<4+n-1>.  */
+	if (dmr1 & 0xf0) {
+		for (n = 0; n < 4; n++) {
+			uint8_t frar = n < 3? d->isdn_ind[0x81][n] :
+			    d->isdn_ind[0x8c][0];
+			uint8_t srar = n < 3? d->isdn_ind[0x82][n] :
+			    d->isdn_ind[0x8d][0];
+			uint8_t mask = (dmr4 & 0x40)? 0xff : 0xfd;
+			int first = ((buf[0] ^ frar) & mask) == 0;
+			int second = buf[1] == srar;
+
+			if (!(dmr1 & (0x10 << n)))
+				continue;
+			if (!(dmr4 & 0x20)? (first && second) :
+			    (dmr4 & 0x80)? second : first)
+				asr |= 1 << n;
+		}
+		if (asr == 0)
+			return;
+	}
+
+	n = len + ((d->isdn_ind[0x8e][0] & 0x80)? 2 : 0);
+	if (d->isdn_drx_n + n > ISDN_DRX_SIZE) {
+		isdn_dsr2_event(d, 0x04);	/*  packet lost  */
+		return;
+	}
+	for (i = 0; i < len; i++)
+		d->isdn_drx[d->isdn_drx_n++] = buf[i];
+	if (n > len) {
+		fcs = isdn_fcs(buf, len);
+		d->isdn_drx[d->isdn_drx_n++] = fcs;
+		d->isdn_drx[d->isdn_drx_n++] = fcs >> 8;
+	}
+	d->isdn_drx_end = d->isdn_drx_n;
+
+	d->isdn_ind[0x91][0] = asr;
+	d->isdn_ind[0x89][0] = n;
+	d->isdn_ind[0x89][1] = n >> 8;
+	isdn_dsr1_event(d, 0x01 | 0x02);	/*  valid address, end  */
+	isdn_drx_check(d);
+}
+
+/*  DTCR's MSB was loaded: send the packet.  */
+static void isdn_d_transmit(struct dec3000_data *d)
+{
+	uint8_t pkt[2 + ISDN_DTX_SIZE];
+	int count = d->isdn_ind[0x85][0] | (d->isdn_ind[0x85][1] << 8);
+	int len = 0, i;
+
+	if (!(d->isdn_ind[0x21][0] & 3))
+		return;
+
+	if (d->isdn_ind[0x86][0] & 0x04) {
+		pkt[len++] = d->isdn_ind[0x83][0];
+		pkt[len++] = d->isdn_ind[0x83][1];
+	}
+	if (count > d->isdn_dtx_n)
+		count = d->isdn_dtx_n;
+	for (i = 0; i < count; i++)
+		pkt[len++] = d->isdn_dtx[i];
+	memmove(d->isdn_dtx, d->isdn_dtx + count, d->isdn_dtx_n - count);
+	d->isdn_dtx_n -= count;
+	d->isdn_ind[0x85][0] = d->isdn_ind[0x85][1] = 0;
+
+	d->isdn_dsr1 &= ~0xc0;
+	isdn_dsr2_event(d, 0x08 | 0x10);	/*  last byte sent, room  */
+	isdn_dsr1_event(d, 0x40);		/*  end of packet sent  */
+	if (d->isdn_ind[0x86][0] & 0x01)
+		d->isdn_ir |= 0x01;		/*  transmit threshold  */
+
+	if (d->isdn_ind[0xa4][0] & 0x03)
+		isdn_d_receive(d, pkt, len);
+}
+
+/*  INIT was written: idle mode resets the DLC.  */
+static void isdn_init_written(struct dec3000_data *d)
+{
+	if (d->isdn_ind[0x21][0] & 3)
+		return;
+	d->isdn_dtx_n = d->isdn_drx_n = d->isdn_drx_end = 0;
+	d->isdn_dsr1 = d->isdn_dsr2 = d->isdn_der = 0;
+	d->isdn_ir = 0;
+}
+
+
+/*
+ *  What the MUX sends out on serial port channel chan (6 Bd, 7 Be, 8 Bf),
+ *  given the bytes in[] that came in on Bd, Be and Bf. A channel gets
+ *  its data from the highest MCR that names it (MCR3 first); a channel
+ *  named in both halves of an MCR is looped back. Only connections
+ *  between serial port channels are modelled: others send ff (idle).
+ */
+static uint8_t isdn_sp_out(struct dec3000_data *d, int chan,
+	const uint8_t *in)
+{
+	int i, src;
+
+	if (!(d->isdn_ind[0x21][0] & 3))
+		return 0xff;
+	for (i = 0x43; i >= 0x41; i--) {
+		int p1 = d->isdn_ind[i][0] >> 4, p2 = d->isdn_ind[i][0] & 15;
+		if (p1 == chan)
+			src = p2;
+		else if (p2 == chan)
+			src = p1;
+		else
+			continue;
+		return (src >= 6 && src <= 8)? in[src - 6] : 0xff;
+	}
+	return 0xff;
+}
+
+/*
+ *  ISDN DMA in the IOCTL: the 79C30A's serial port (Bd, Be, Bf) to and
+ *  from memory, one longword each way per 125 us frame, Bd in <23:16>,
+ *  Be in <15:8>, Bf in <7:0>. Each direction (SSR<20> transmit, SSR<19>
+ *  receive) has a pointer and a next pointer. At the end of a 4 KB page
+ *  the next pointer is loaded and SIR<22> (transmit) or SIR<21> (receive)
+ *  is set, asking for a new next pointer. If none was written since the
+ *  last load, SIR<20> (overrun) is set and that direction waits, losing
+ *  frames, until software writes its pointer or next pointer.
+ */
+static int isdn_dma_step(struct dec3000_data *d, int rx)
+{
+	uint32_t *ptr = &d->ioctl_reg[rx? IOCTL_ISDN_RX : IOCTL_ISDN_TX];
+	uint32_t next = d->ioctl_reg[rx? IOCTL_ISDN_RX_NEXT :
+	    IOCTL_ISDN_TX_NEXT];
+	uint32_t load = rx? SIR_ISDN_RX_LOAD : SIR_ISDN_TX_LOAD;
+
+	if (!d->isdn_dma_wait[rx])
+		return 1;
+	if (!d->isdn_next_valid[rx])
+		return 0;
+	*ptr = next;
+	d->isdn_next_valid[rx] = 0;
+	d->isdn_dma_wait[rx] = 0;
+	d->ioctl_reg[IOCTL_SIR] |= load;
+	return 1;
+}
+
+static void isdn_dma_advance(struct dec3000_data *d, int rx)
+{
+	uint32_t *ptr = &d->ioctl_reg[rx? IOCTL_ISDN_RX : IOCTL_ISDN_TX];
+	uint64_t addr = dma_ptr_to_addr(*ptr) + 4;
+
+	*ptr = dma_addr_to_ptr(addr);
+	if ((addr & 0xfff) != 0)
+		return;
+	d->isdn_dma_wait[rx] = 1;
+	if (!isdn_dma_step(d, rx))
+		d->ioctl_reg[IOCTL_SIR] |= SIR_ISDN_OVERRUN;
+}
+
+static void isdn_dma_frame(struct dec3000_data *d)
+{
+	uint32_t ssr = d->ioctl_reg[IOCTL_SSR], w;
+	unsigned char word[4];
+	uint8_t in[3];
+	int i;
+
+	if (d->cpu == NULL)
+		return;
+
+	if ((ssr & SSR_ISDN_TX_DMA) && isdn_dma_step(d, 0)) {
+		d->cpu->memory_rw(d->cpu, d->cpu->mem,
+		    dma_ptr_to_addr(d->ioctl_reg[IOCTL_ISDN_TX]), word,
+		    sizeof(word), MEM_READ, NO_EXCEPTIONS | PHYSICAL);
+		d->ioctl_reg[IOCTL_ISDN_TX_DATA] = word[0] | (word[1] << 8) |
+		    (word[2] << 16) | ((uint32_t)word[3] << 24);
+		isdn_dma_advance(d, 0);
+	}
+
+	w = d->ioctl_reg[IOCTL_ISDN_TX_DATA];
+	for (i = 0; i < 3; i++)
+		in[i] = w >> (16 - 8 * i);
+	w = 0;
+	for (i = 0; i < 3; i++)
+		w |= isdn_sp_out(d, 6 + i, in) << (16 - 8 * i);
+	d->ioctl_reg[IOCTL_ISDN_RX_DATA] = w;
+
+	if ((ssr & SSR_ISDN_RX_DMA) && isdn_dma_step(d, 1)) {
+		word[0] = w; word[1] = w >> 8; word[2] = w >> 16; word[3] = 0;
+		d->cpu->memory_rw(d->cpu, d->cpu->mem,
+		    dma_ptr_to_addr(d->ioctl_reg[IOCTL_ISDN_RX]), word,
+		    sizeof(word), MEM_WRITE, NO_EXCEPTIONS | PHYSICAL);
+		isdn_dma_advance(d, 1);
+	}
+
+	update_ioctl_irq(d);
+}
+
+
+/*
+ *  The AMD 79C30A's registers: direct registers 0..7 at 4-byte steps; CR
+ *  (0) selects an indirect register, whose bytes are then read and
+ *  written through DR (1). The data is on byte lane 1 (IOBUS HI), but
+ *  reads give it on lanes 0 and 1, and a write with nothing on lane 1
+ *  takes lane 0. TODO: the codec, the LIU, the B channels' timing.
  */
 static void isdn_access(struct dec3000_data *d, uint32_t off, uint32_t *val,
 	int writeflag)
 {
-	int reg = (off >> 2) & 7;
-	uint8_t b = 0;
+	int reg = (off >> 2) & 7, total;
+	uint8_t b = 0, *p;
 
 	if (writeflag)
 		b = (*val & 0xff00)? (*val >> 8) : *val;
@@ -522,20 +959,77 @@ static void isdn_access(struct dec3000_data *d, uint32_t off, uint32_t *val,
 		if (writeflag) {
 			d->isdn_cr = b;
 			d->isdn_idx = 0;
-		} else
-			b = 0;
+		} else {
+			b = d->isdn_ir;
+			d->isdn_ir = 0;
+		}
 		break;
 	case 1:	/*  DR  */
-		if (writeflag)
-			d->isdn_ind[d->isdn_cr][d->isdn_idx] = b;
-		else
-			b = d->isdn_ind[d->isdn_cr][d->isdn_idx];
-		d->isdn_idx = (d->isdn_idx + 1) & 15;
+		p = isdn_byte(d, d->isdn_cr, d->isdn_idx, &total);
+		d->isdn_idx = (d->isdn_idx + 1) % total;
+		if (!writeflag) {
+			b = *p;
+			break;
+		}
+		if (p == &d->isdn_ind[0x89][0] || p == &d->isdn_ind[0x89][1] ||
+		    p == &d->isdn_ind[0x91][0] || p == &d->isdn_ind[0xa1][0])
+			break;		/*  read only  */
+		*p = b;
+		if (p == &d->isdn_ind[0x85][1])
+			isdn_d_transmit(d);
+		if (p == &d->isdn_ind[0x21][0])
+			isdn_init_written(d);
 		break;
-	default:
-		/*  Status and buffer registers: nothing pending.  */
-		b = 0;
+	case 2:	/*  R: DSR1  */
+		if (!writeflag) {
+			uint8_t lmr2 = d->isdn_ind[0xa4][0];
+			b = d->isdn_dsr1 | ((lmr2 & 7) << 3);
+			d->isdn_dsr1 &= ~0xc3;
+		}
+		break;
+	case 3:	/*  R: DER  */
+		if (!writeflag) {
+			b = d->isdn_der;
+			d->isdn_der = 0;
+		}
+		break;
+	case 4:	/*  W: DCTB, R: DCRB  */
+		if (writeflag) {
+			if (d->isdn_dtx_n < ISDN_DTX_SIZE)
+				d->isdn_dtx[d->isdn_dtx_n++] = b;
+			if (d->isdn_dtx_n == ISDN_DTX_SIZE)
+				d->isdn_dsr2 &= ~0x10;
+			break;
+		}
+		if (d->isdn_drx_n == 0)
+			break;
+		b = d->isdn_drx[0];
+		memmove(d->isdn_drx, d->isdn_drx + 1, --d->isdn_drx_n);
+		if (d->isdn_drx_end > 0 && --d->isdn_drx_end == 0)
+			isdn_dsr2_event(d, 0x01);	/*  last byte  */
+		if (d->isdn_drx_n == 0)
+			d->isdn_dsr2 &= ~0x02;
+		else
+			isdn_drx_check(d);
+		break;
+	case 5:	/*  W: BBTB, R: BBRB  */
+	case 6:	/*  W: BCTB, R: BCRB  */
+		if (writeflag) {
+			if (isdn_map_loop(d, reg - 1))
+				d->isdn_brx[reg - 5] = b;
+		} else
+			b = d->isdn_brx[reg - 5];
+		break;
+	case 7:	/*  R: DSR2  */
+		if (!writeflag) {
+			b = d->isdn_dsr2 | (d->isdn_drx_n? 0x02 : 0) |
+			    (d->isdn_dtx_n < ISDN_DTX_SIZE? 0x10 : 0);
+			d->isdn_dsr2 &= ~0x0d;
+		}
+		break;
 	}
+
+	isdn_update_irq(d);
 
 	if (!writeflag)
 		*val = b | (b << 8);
@@ -1147,6 +1641,17 @@ DEVICE_ACCESS(dec3000_io)
 	int slot = (pa >> 29) & 7, sparse = (pa >> 28) & 1;
 	uint32_t off = pa & 0x0fffffff, tc, val;
 	int ok = 1;
+
+	/*
+	 *  The 21064 has no lock flag of its own: LDx_L and STx_C go to the
+	 *  system, which keeps the lock flag and address and decides whether
+	 *  a STx_C succeeds. On the DEC 3000, a CPU write to I/O space
+	 *  clears the lock: the console's memory test (LLSC) expects a STx_C
+	 *  to fail after a write to the IOCTL's SSR between LDx_L and STx_C,
+	 *  and to succeed after a load or store to another memory block.
+	 */
+	if (writeflag == MEM_WRITE && cpu != NULL)
+		cpu->cd.alpha.ll_flag = 0;
 
 	if (sparse) {
 		/*  Even longwords: data, at the dense offset * 2. Odd

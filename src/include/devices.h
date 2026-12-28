@@ -291,9 +291,12 @@ int dev_bt459_access(struct cpu *cpu, struct memory *mem,
 	uint64_t relative_addr, unsigned char *data, size_t len,
 	int writeflag, void *);
 struct vfb_data;
-void dev_bt459_init(struct machine *machine, struct memory *mem,
-	uint64_t baseaddr, uint64_t baseaddr_irq, struct vfb_data *vfb_data,
-	int color_fb_flag, const char *irq_path, int type);
+struct bt459_data;
+struct bt459_data *dev_bt459_init(struct machine *machine,
+	struct memory *mem, uint64_t baseaddr, uint64_t baseaddr_irq,
+	struct vfb_data *vfb_data, int color_fb_flag, const char *irq_path,
+	int type);
+void dev_bt459_vretrace(struct bt459_data *);
 
 /*  dev_colorplanemask.c:  */
 #define	DEV_COLORPLANEMASK_LENGTH	0x0000000000000010

@@ -1,0 +1,127 @@
+# Builds on Linux with several compilers and runs "make check", also with the
+# sanitizers, and runs the boot suite. The boot suite's assets can't be on
+# GitHub, so there it only checks the harness and the guest files; run it
+# locally before a pull request.
+#
+# The commands can be run by hand: replace ${{ matrix.cc }} by the compiler,
+# and set the variables under "env".
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older runs; other runs are kept:
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (${{ matrix.cc }})
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc-13, gcc-14, clang-18]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make ${{ matrix.cc }} libsdl2-dev zlib1g-dev
+      - name: Configure
+        run: |
+          CC=${{ matrix.cc }} ./configure
+          grep -E '^CWARNINGS=.* -Werror( |$)' Makefile
+      - name: Build
+        run: make -j"$(nproc)"
+      # Prints the logs of failed tests:
+      - name: Check
+        run: make -j"$(nproc)" check
+
+  sanitizers:
+    name: sanitizers (${{ matrix.cc }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc-14
+            packages: gcc-14
+          - cc: clang-18
+            packages: clang-18 libclang-rt-18-dev
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # gxemul doesn't free everything at exit:
+      ASAN_OPTIONS: detect_leaks=0
+      # Without this, undefined behaviour is only printed:
+      UBSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make ${{ matrix.packages }} libsdl2-dev zlib1g-dev
+      - name: Configure
+        run: |
+          CC=${{ matrix.cc }} CFLAGS="-fsanitize=address,undefined" ./configure
+          grep -E '^CWARNINGS=.* -Werror( |$)' Makefile
+          grep -E '^COPTIM=.*-fsanitize=address,undefined( |$)' Makefile
+      - name: Build
+        run: make -j"$(nproc)"
+      # Prints the logs of failed tests:
+      - name: Check
+        run: make -j"$(nproc)" check
+
+  boot:
+    name: boot suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make gcc libsdl2-dev zlib1g-dev
+      - name: Configure
+        run: |
+          ./configure
+          grep -E '^CWARNINGS=.* -Werror( |$)' Makefile
+      - name: Build
+        run: make -j"$(nproc)"
+      # Exit code 77 means that all guests were skipped, which is fine:
+      - name: Boot suite
+        id: boot
+        run: |
+          mkdir -p test/out
+          rc=0
+          test/boot.sh --all > test/out/summary.txt 2>&1 || rc=$?
+          cat test/out/summary.txt
+          case $rc in
+            0)  result="passed" ;;
+            77) result="SKIPPED: no assets, so no guest was booted" ;;
+            *)  result="FAILED (exit code $rc)" ;;
+          esac
+          {
+            echo "### Boot suite: $result"
+            echo '```'
+            cat test/out/summary.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+          [ $rc = 0 ] || [ $rc = 77 ]
+      - name: Show the logs of failed guests
+        if: failure() && steps.boot.outcome == 'failure'
+        run: |
+          for f in test/out/*.log; do
+            if [ -f "$f" ]; then
+              echo "== $f"
+              cat "$f"
+            fi
+          done

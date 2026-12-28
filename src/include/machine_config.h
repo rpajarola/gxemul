@@ -108,6 +108,8 @@ struct machine_config {
 	char		*nvram;		/*  the RTC's NVRAM file, "" = none  */
 	bool		skip_failing_tests;	/*  patch the ROMs' tests  */
 	bool		populate_ecu;		/*  pre-populate ECU / NVRAM configuration (e.g. Jensen)  */
+	char		*date;		/*  the guest's clock starts with this
+					    (see guest_time.c), "" = the host's  */
 
 	/*  Drives:  */
 	int		n_drives;

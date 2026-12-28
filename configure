@@ -99,6 +99,8 @@ if [ z"$*" != z ]; then
 			NOSDL=YES
 		else if [ z$a = z--debug ]; then
 			DEBUG=YES
+		else if [ z$a = z--no-werror ]; then
+			NOWERROR=YES
 		else if [ z$a = z--help ]; then
 			printf "usage: $0 [options]\n\n"
 			echo "  --disable-sdl         don't include framebuffer"\
@@ -107,7 +109,8 @@ if [ z"$*" != z ]; then
 			    "(--disable-x does the same)"
 			echo "  --debug               configure for a" \
 				"debug build (turn off optimizations,"
-			echo "                        try enabling -Werror etc.)"
+			echo "                        turn on -g, disable NDEBUG)"
+			echo "  --no-werror           don't treat warnings as errors"
 			echo
 			echo "If the PREFIX environment variable is set," \
 			    "it will override the default"
@@ -128,7 +131,7 @@ if [ z"$*" != z ]; then
 			echo "Run  $0 --help  to get a list of" \
 			    "available options."
 			exit
-		fi; fi; fi
+		fi; fi; fi; fi
 	done
 fi
 
@@ -461,7 +464,7 @@ if [ -x _testprog$EXEEXT ]; then
 	printf "yes\n"
 	CWARNINGS="-Wall $CWARNINGS"
 
-	if [ z"$DEBUG" = zYES ]; then
+	if [ z"$NOWERROR" != zYES ]; then
 		printf "checking whether -Werror can be used... "
 		rm -f _testprog _testprog$EXEEXT
 		$CC $CWARNINGS $CFLAGS _testprog.c -o _testprog -Werror 2> _testprog.err
@@ -780,7 +783,6 @@ if [ ! -x _tests$EXEEXT ]; then
 	printf "missing, using mystrlcpy\n"
 	printf "#define strlcpy mystrlcpy\n" >> config.h
 	printf "#define strlcat mystrlcat\n" >> config.h
-	printf "#define USE_STRLCPY_REPLACEMENTS\n" >> config.h
 else
 	printf "found\n"
 fi
@@ -824,11 +826,11 @@ printf "#include <stdlib.h>
 #include <stdio.h>
 #include <sys/types.h>
 int main(int argc, char *argv[]) { fseeko(NULL, 0, 0); return 0;}\n" > _tests.c
-$CC $CFLAGS $CWARNINGS _tests.c -o _tests 2> /dev/null
+$CC $CFLAGS _tests.c -o _tests 2> /dev/null
 if [ ! -x _tests$EXEEXT ]; then
 	# Try with _LARGEFILE_SOURCE (hack to make fseeko
 	# work on 64-bit Linux):
-	$CC $CFLAGS -D_LARGEFILE_SOURCE $CWARNINGS _tests.c -o _tests 2> /dev/null
+	$CC $CFLAGS -D_LARGEFILE_SOURCE _tests.c -o _tests 2> /dev/null
 	if [ ! -x _tests$EXEEXT ]; then
 		printf "missing\n"
 		printf "WARNING! fseeko missing from libc. Using a hack, "
@@ -923,7 +925,7 @@ else
 			printf "#include <stdio.h>\n#include <inttypes.h>\nint main(int argc, char *argv[]){
 			    printf(\"%%llx\\\n\", (int64_t)128);return 0;}\n" > _testpri.c
 			rm -f _testpri _testpri$EXEEXT
-			$CC $CFLAGS $CWARNINGS _testpri.c -o _testpri 2> /dev/null
+			$CC $CFLAGS _testpri.c -o _testpri 2> /dev/null
 			if [ z`run_test _testpri | tr -d "\r"` = z80 ]; then
 				printf "PRIx64=llx\n"
 				printf "#define NO_C99_64BIT_LONGLONG\n" >> config.h
@@ -932,7 +934,7 @@ else
 				printf "#include <stdio.h>\n#include <inttypes.h>\nint main(int argc, char *argv[]){
 				    printf(\"%%lx\\\n\", (int64_t)128);return 0;}\n" > _testpri.c
 				rm -f _testpri _testpri$EXEEXT
-				$CC $CFLAGS $CWARNINGS _testpri.c -o _testpri 2> _testpri.result
+				$CC $CFLAGS _testpri.c -o _testpri 2> _testpri.result
 				if [ z`run_test _testpri | tr -d "\r"` = z80 ]; then
 					printf "PRIx64=lx\n"
 				else

@@ -53,7 +53,7 @@
 
 MACHINE_SETUP(macppc)
 {
-	char tmpstr[300];
+	char tmpstr[300], command_line[256];
 	struct pci_data *pci_data;
 	struct vfb_data *fb;
 	uint64_t b, a;
@@ -113,7 +113,11 @@ MACHINE_SETUP(macppc)
 	cpu->cd.ppc.gpr[3] = a;
 	store_16bit_word(cpu, a + 0x0000, 1);	/*  revision  */
 	store_16bit_word(cpu, a + 0x0002, 2);	/*  version  */
-	store_buf(cpu, a + 0x0004, machine->boot_string_argument, 256);
+	/*  256 bytes of command line, including the terminating NUL:  */
+	memset(command_line, 0, sizeof(command_line));
+	snprintf(command_line, sizeof(command_line), "%s",
+	    machine->boot_string_argument);
+	store_buf(cpu, a + 0x0004, command_line, sizeof(command_line));
 	/*  26 dram banks; "long base; long size"  */
 	store_32bit_word(cpu, a + 0x0104, 0);	/*  base  */
 	store_32bit_word(cpu, a + 0x0108, machine->physical_ram_in_mb

@@ -121,9 +121,19 @@ void LS_GENERIC_N(struct cpu *cpu, struct mips_instr_call *ic)
 	x = (int32_t)x;
 #endif
 #endif
+#ifdef LS_8
+	/*  (64 bits, also on 32-bit CPUs: used by ldc1.)  */
+	*((uint64_t *)ic->arg[0]) = x;
+#else
 	reg(ic->arg[0]) = x;
+#endif
 #else	/*  LS_STORE:  */
+#ifdef LS_8
+	/*  (64 bits, also on 32-bit CPUs: used by sdc1.)  */
+	memory_writemax64(cpu, data, LS_SIZE, *((uint64_t *)ic->arg[0]));
+#else
 	memory_writemax64(cpu, data, LS_SIZE, reg(ic->arg[0]));
+#endif
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, sizeof(data),
 	    MEM_WRITE, CACHE_DATA)) {
 		/*  Exception.  */
@@ -224,13 +234,14 @@ void LS_N(struct cpu *cpu, struct mips_instr_call *ic)
 #ifdef HOST_BIG_ENDIAN
 	    ( *(uint32_t *)(p + addr) );
 #else
-	    ((p[addr]<<24) + (p[addr+1]<<16) + (p[addr+2]<<8) + p[addr+3]);
+	    (((uint32_t)p[addr]<<24) + (p[addr+1]<<16) + (p[addr+2]<<8) + p[addr+3]);
 #endif
 #else
 #ifdef HOST_LITTLE_ENDIAN
 	    ( *(uint32_t *)(p + addr) );
 #else
-	    (p[addr] + (p[addr+1]<<8) + (p[addr+2]<<16) + (p[addr+3]<<24));
+	    (p[addr] + (p[addr+1]<<8) + (p[addr+2]<<16) +
+	    ((uint32_t)p[addr+3]<<24));
 #endif
 #endif
 #endif	/*  LS_4  */

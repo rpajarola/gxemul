@@ -323,13 +323,13 @@ void LS_N(struct cpu *cpu, struct m88k_instr_call *ic)
 #ifdef HOST_BIG_ENDIAN
 	    ( *(uint32_t *)(p + addr) );
 #else
-	    ((p[addr]<<24) + (p[addr+1]<<16) + (p[addr+2]<<8) + p[addr+3]);
+	    (((uint32_t)p[addr]<<24) + (p[addr+1]<<16) + (p[addr+2]<<8) + p[addr+3]);
 #endif
 #else
 #ifdef HOST_LITTLE_ENDIAN
 	    ( *(uint32_t *)(p + addr) );
 #else
-	    (p[addr] + (p[addr+1]<<8) + (p[addr+2]<<16) + (p[addr+3]<<24));
+	    (p[addr] + (p[addr+1]<<8) + (p[addr+2]<<16) + ((uint32_t)p[addr+3]<<24));
 #endif
 #endif
 #endif	/*  LS_4  */
@@ -342,13 +342,13 @@ void LS_N(struct cpu *cpu, struct m88k_instr_call *ic)
 #ifdef HOST_BIG_ENDIAN
 	    ( *(uint32_t *)(p + addr) );
 #else
-	    ((p[addr]<<24) + (p[addr+1]<<16) + (p[addr+2]<<8) + p[addr+3]);
+	    (((uint32_t)p[addr]<<24) + (p[addr+1]<<16) + (p[addr+2]<<8) + p[addr+3]);
 #endif
 #else
 #ifdef HOST_LITTLE_ENDIAN
 	    ( *(uint32_t *)(p + addr + 4) );
 #else
-	    (p[addr+4] + (p[addr+5]<<8) + (p[addr+6]<<16) + (p[addr+7]<<24));
+	    (p[addr+4] + (p[addr+5]<<8) + (p[addr+6]<<16) + ((uint32_t)p[addr+7]<<24));
 #endif
 #endif
 
@@ -358,13 +358,13 @@ void LS_N(struct cpu *cpu, struct m88k_instr_call *ic)
 #ifdef HOST_BIG_ENDIAN
 	    ( *(uint32_t *)(p + addr + 4) );
 #else
-	    ((p[addr+4]<<24) + (p[addr+5]<<16) + (p[addr+6]<<8) + p[addr+7]);
+	    (((uint32_t)p[addr+4]<<24) + (p[addr+5]<<16) + (p[addr+6]<<8) + p[addr+7]);
 #endif
 #else
 #ifdef HOST_LITTLE_ENDIAN
 	    ( *(uint32_t *)(p + addr) );
 #else
-	    (p[addr] + (p[addr+1]<<8) + (p[addr+2]<<16) + (p[addr+3]<<24));
+	    (p[addr] + (p[addr+1]<<8) + (p[addr+2]<<16) + ((uint32_t)p[addr+3]<<24));
 #endif
 #endif
 

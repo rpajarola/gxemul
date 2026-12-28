@@ -1,0 +1,51 @@
+# Guest definition: DECstation 5000/200 (KN02) with its own PROM, OSF/1 1.0
+#
+# The system was installed with a framebuffer (PMAG-BA in slot 0). Here, the
+# console is the serial line instead. The installed kernel works with it, but
+# /etc/inittab has the login on the console commented out (xdm has the one on
+# the framebuffer). It is turned on in single-user mode, in the overlay, not in
+# the original.
+#
+# The disk wasn't shut down cleanly. The root file system can't be made
+# writable before it is repaired: the check in the multi-user boot then fails
+# ("COULD NOT UPDATE HOT ROOT") and reboots. So /sbin/bcheckrc, which does this
+# check, is run by hand first: it repairs both file systems and mounts them.
+# The multi-user boot runs it again, and says that /usr is busy; that is
+# harmless.
+#
+# The PROM needs the ROM of the SCSI controller in slot 5 (PMAZ-AA) to boot
+# from the disk. The root password isn't known, so "login:" is the last
+# milestone.
+#
+# Whether this guest passes depends on its clock (which test/boot.sh sets). The
+# kernel's driver for the serial lines (dc) hangs up the console in dcscan(),
+# which kills the single-user shell, when it first sees the carrier, if
+# dc_cd_down() says that the carrier was away for more than 2 seconds. That
+# subtracts the time when the carrier went away, which is 0 as it never did, and
+# computes the microseconds in 32 bits: seconds since 1970 * 1000000, modulo
+# 2^32. As a signed number, that is over 2000000 in one half of each period of
+# 71.6 minutes (the guest's year is 1991, from its file system), and negative in
+# the other half, when it works.
+NAME="DECstation 5000/200 - OSF/1 1.0"
+MACHINE_JSON="decstation-osf1-1.0.json"
+NVRAM="disks/decstation_osf1-1.0/nvram.bin"
+
+expect "KN02-AA V5.3s" 30
+expect ">>" 60
+send "boot 5/rz0/vmunix\r"
+expect "OSF boot" 30
+expect "DEC OSF/1 V1.0" 30
+expect "rz0 at asc0" 30
+expect "INIT: SINGLE-USER MODE" 30
+expect "# " 30
+send "/sbin/bcheckrc\r"
+expect "/dev/rrz0a: SUMMARY INFORMATION BAD" 30
+expect "/dev/rz0g on /usr type ufs" 60
+expect "# " 30
+send "ed - /etc/inittab\r/^#cons:/s/#//p\rw\rq\r"
+expect "cons:1234:respawn:" 30
+expect "# " 30
+send "exit\r"
+expect "INIT: New run level: 3" 30
+expect "The system is ready." 120
+expect "login: " 30

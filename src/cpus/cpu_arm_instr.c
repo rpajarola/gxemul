@@ -1158,6 +1158,19 @@ Y(uxtah)
 
 
 /*
+ *  bitfield_mask():
+ *
+ *  Returns a mask of the width lowest bits, for ubfx, sbfx, and bfi. The width
+ *  is 32 for a whole register. It isn't positive for a bfi with msb < lsb, which
+ *  is unpredictable.  XXX guess: that one doesn't change anything.
+ */
+static uint32_t bitfield_mask(int width)
+{
+	return width > 0 ? 0xffffffff >> (32 - width) : 0;
+}
+
+
+/*
  *  ubfx:  Unsigned Bit-Field Extract.
  *
  *  arg[0] = ptr to rd
@@ -1171,7 +1184,7 @@ X(ubfx)
 	int lsb = (uint8_t)ic->arg[2];
 	int width = ic->arg[2] >> 16;
 
-	uint32_t mask = (1 << width) - 1;
+	uint32_t mask = bitfield_mask(width);
 
 	x >>= lsb;
 	x &= mask;
@@ -1195,11 +1208,11 @@ X(sbfx)
 	int lsb = (uint8_t)ic->arg[2];
 	int width = ic->arg[2] >> 16;
 
-	uint32_t mask = (1 << width) - 1;
+	uint32_t mask = bitfield_mask(width);
 	x >>= lsb;
 	x &= mask;
 
-	uint32_t topBitMask = 1 << (width-1);
+	uint32_t topBitMask = (uint32_t)1 << (width-1);
 	if (x & topBitMask && width < 32)
 		x |= ~mask;
 
@@ -1225,7 +1238,7 @@ X(bfi)
 
 	x <<= lsb;
 
-	uint32_t mask = (1 << width) - 1;
+	uint32_t mask = bitfield_mask(width);
 
 	mask <<= lsb;
 
@@ -1258,7 +1271,7 @@ X(swp)
 		fatal_error(SUBSYS_CPU, "cpu", "swp: load failed\n");
 		return;
 	}
-	data = d[0] + (d[1] << 8) + (d[2] << 16) + (d[3] << 24);
+	data = d[0] + (d[1] << 8) + (d[2] << 16) + ((uint32_t)d[3] << 24);
 	data2 = reg(ic->arg[1]);
 	d[0] = data2; d[1] = data2 >> 8; d[2] = data2 >> 16; d[3] = data2 >> 24;
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
@@ -1401,11 +1414,11 @@ void arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 			if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
 				value = data[0] +
 				    (data[1] << 8) + (data[2] << 16)
-				    + (data[3] << 24);
+				    + ((uint32_t)data[3] << 24);
 			} else {
 				value = data[3] +
 				    (data[2] << 8) + (data[1] << 16)
-				    + (data[0] << 24);
+				    + ((uint32_t)data[0] << 24);
 			}
 		}
 
@@ -1707,10 +1720,10 @@ X(ldrex)
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 		reg(ic->arg[0]) = word[0] + (word[1] << 8)
-		    + (word[2] << 16) + (word[3] << 24);
+		    + (word[2] << 16) + ((uint32_t)word[3] << 24);
 	else
 		reg(ic->arg[0]) = word[3] + (word[2] << 8)
-		    + (word[1] << 16) + (word[0] << 24);
+		    + (word[1] << 16) + ((uint32_t)word[0] << 24);
 }
 Y(ldrex)
 /*
@@ -2111,7 +2124,8 @@ X(netbsd_copyin)
 	uint32_t r0 = cpu->cd.arm.r[0], ofs = (r0 & 0xffc), index = r0 >> 12;
 	unsigned char *p = cpu->cd.arm.host_load[index];
 	uint32_t *p32 = (uint32_t *) p, *q32;
-	int ok = cpu->cd.arm.is_userpage[index >> 5] & (1 << (index & 31));
+	int ok = cpu->cd.arm.is_userpage[index >> 5] &
+	    ((uint32_t)1 << (index & 31));
 
 	if (ofs > 0x1000 - 6*4 || !ok || p == NULL) {
 		instr(load_w1_word_u1_p0_imm)(cpu, ic);
@@ -2146,7 +2160,8 @@ X(netbsd_copyout)
 	uint32_t r1 = cpu->cd.arm.r[1], ofs = (r1 & 0xffc), index = r1 >> 12;
 	unsigned char *p = cpu->cd.arm.host_store[index];
 	uint32_t *p32 = (uint32_t *) p, *q32;
-	int ok = cpu->cd.arm.is_userpage[index >> 5] & (1 << (index & 31));
+	int ok = cpu->cd.arm.is_userpage[index >> 5] &
+	    ((uint32_t)1 << (index & 31));
 
 	if (ofs > 0x1000 - 6*4 || !ok || p == NULL) {
 		instr(store_w1_word_u1_p0_imm)(cpu, ic);
@@ -2996,9 +3011,9 @@ X(to_be_translated)
 	}
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		iword = ib[0] + (ib[1]<<8) + (ib[2]<<16) + (ib[3]<<24);
+		iword = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t)ib[3] << 24);
 	else
-		iword = ib[3] + (ib[2]<<8) + (ib[1]<<16) + (ib[0]<<24);
+		iword = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t)ib[0] << 24);
 
 
 #define DYNTRANS_TO_BE_TRANSLATED_HEAD
@@ -3582,10 +3597,10 @@ X(to_be_translated)
 				} else {
 					if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 						x = cbuf[0] + (cbuf[1]<<8) +
-						    (cbuf[2]<<16) + (cbuf[3]<<24);
+						    (cbuf[2]<<16) + ((uint32_t)cbuf[3] << 24);
 					else
 						x = cbuf[3] + (cbuf[2]<<8) +
-						    (cbuf[1]<<16) + (cbuf[0]<<24);
+						    (cbuf[1]<<16) + ((uint32_t)cbuf[0] << 24);
 				}
 				
 				ic->arg[1] = x;

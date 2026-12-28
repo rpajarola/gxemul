@@ -53,6 +53,12 @@
 
 #define	BOOTARG_BUFLEN		2000
 
+/*  Where argv's strings are, relative to argv:  */
+#define	ARGV_BOOT		0x10
+#define	ARGV_BOOTPATH		0x70
+#define	ARGV_ARGS		0xe0
+#define	BOOTPATH_MAXLEN		(ARGV_ARGS - ARGV_BOOTPATH - 1)
+
 
 MACHINE_SETUP(pmax)
 {
@@ -788,11 +794,11 @@ abort();
 	store_32bit_word(cpu, INITIAL_STACK_POINTER + 0x14, BOOTINFO_ADDR);
 
 	store_32bit_word(cpu, DEC_PROM_INITIAL_ARGV,
-	    (DEC_PROM_INITIAL_ARGV + 0x10));
+	    (DEC_PROM_INITIAL_ARGV + ARGV_BOOT));
 	store_32bit_word(cpu, DEC_PROM_INITIAL_ARGV+4,
-	    (DEC_PROM_INITIAL_ARGV + 0x70));
+	    (DEC_PROM_INITIAL_ARGV + ARGV_BOOTPATH));
 	store_32bit_word(cpu, DEC_PROM_INITIAL_ARGV+8,
-	    (DEC_PROM_INITIAL_ARGV + 0xe0));
+	    (DEC_PROM_INITIAL_ARGV + ARGV_ARGS));
 	store_32bit_word(cpu, DEC_PROM_INITIAL_ARGV+12, 0);
 
 	/*
@@ -834,15 +840,19 @@ abort();
 	CHECK_ALLOCATION(machine->bootarg = (char *) malloc(BOOTARG_BUFLEN));
 	strlcpy(machine->bootarg, init_bootpath, BOOTARG_BUFLEN);
 	if (strlcat(machine->bootarg, machine->boot_kernel_filename,
-	    BOOTARG_BUFLEN) > BOOTARG_BUFLEN) {
-		fatal_error(SUBSYS_MACHINE, "pmax", "bootarg truncated?");
+	    BOOTARG_BUFLEN) > BOOTPATH_MAXLEN) {
+		/*  It would be overwritten by the arguments.  */
+		fatal_error(SUBSYS_MACHINE, "pmax", "The boot file's name is "
+		    "too long (max %i characters). The -j option can be used "
+		    "to set a shorter name.", BOOTPATH_MAXLEN -
+		    (int) strlen(init_bootpath));
 	}
 
 	machine->bootstr = strdup("boot");
 
-	store_string(cpu, DEC_PROM_INITIAL_ARGV+0x10, machine->bootstr);
-	store_string(cpu, DEC_PROM_INITIAL_ARGV+0x70, machine->bootarg);
-	store_string(cpu, DEC_PROM_INITIAL_ARGV+0xe0,
+	store_string(cpu, DEC_PROM_INITIAL_ARGV + ARGV_BOOT, machine->bootstr);
+	store_string(cpu, DEC_PROM_INITIAL_ARGV + ARGV_BOOTPATH, machine->bootarg);
+	store_string(cpu, DEC_PROM_INITIAL_ARGV + ARGV_ARGS,
 	    machine->boot_string_argument);
 
 	/*  Decrease the nr of args, if there are no args :-)  */
@@ -854,9 +864,15 @@ abort();
 		strlcat(machine->bootarg, " ", BOOTARG_BUFLEN);
 		if (strlcat(machine->bootarg, machine->boot_string_argument,
 		    BOOTARG_BUFLEN) >= BOOTARG_BUFLEN) {
-			fatal_error(SUBSYS_MACHINE, "pmax", "bootstr truncated?");
+			fatal_error(SUBSYS_MACHINE, "pmax", "The boot "
+			    "arguments are too long (max %i characters).",
+			    BOOTARG_BUFLEN - 2 - (int) (strlen(init_bootpath)
+			    + strlen(machine->boot_kernel_filename)));
 		}
 	}
+
+	/*  Don't let bytes of the host's stack into the guest's memory:  */
+	memset(&xx, 0, sizeof(xx));
 
 	xx.a.common.next = (char *)&xx.b - (char *)&xx;
 	xx.a.common.type = BTINFO_MAGIC;

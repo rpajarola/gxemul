@@ -1,0 +1,18 @@
+{
+	"gxemul": 1,
+	"name": "DECstation 5000/133 - Ultrix 4.5",
+	"machine": { "type": "decstation", "model": "3min", "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/decstation_5000_133/kn02_ba_5.7j.bin",
+		"nvram": "nvram.bin",
+		"skip_failing_tests": true
+	},
+	"drives": [
+		{ "file": "disks/decstation_5000_133_ultrix-4.5/rz0.dsk",
+		  "kind": "disk", "id": 0, "overlay": true },
+		{ "file": "disks/decstation_5000_133_ultrix-4.5/rz1.dsk",
+		  "kind": "disk", "id": 1, "overlay": true }
+	],
+	"network": { "mac": "08:00:2b:b6:03:6d", "nat": true }
+}

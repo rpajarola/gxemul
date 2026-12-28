@@ -162,15 +162,19 @@ X(to_be_translated)
 	/*  Read the instruction word from memory:  */
 	uint8_t* page = cpu->cd.i960.host_load[(uint32_t)addr >> 12];
 
-	unsigned char ib[4];
+	/*  One word, or two if there is a displacement word. (The second word
+	    is only used by the disassembler so far.)  */
+	unsigned char ib[8];
+	const size_t wordlen = sizeof(uint32_t);
+	memset(ib, 0, sizeof(ib));
 
 	if (page != NULL) {
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION HIT!\n");  */
-		memcpy(ib, page + (addr & 0xffc), sizeof(ib));
+		memcpy(ib, page + (addr & 0xffc), wordlen);
 	} else {
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS!\n");  */
 		if (!cpu->memory_rw(cpu, cpu->mem, addr, ib,
-		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+		    wordlen, MEM_READ, CACHE_INSTRUCTION)) {
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "to_be_translated(): read failed: TODO\n");
 			goto bad;
 		}
@@ -179,11 +183,15 @@ X(to_be_translated)
 	uint32_t iw;
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + (ib[3]<<24);
+		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t) ib[3]<<24);
 	else
-		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + (ib[0]<<24);
+		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t) ib[0]<<24);
 
 	const int opcode = iw >> 24;
+
+	if (i960_has_displacement_word(iw))
+		cpu->memory_rw(cpu, cpu->mem, addr + wordlen, ib + wordlen,
+		    wordlen, MEM_READ, CACHE_NONE | NO_EXCEPTIONS);
 
 
 #define DYNTRANS_TO_BE_TRANSLATED_HEAD

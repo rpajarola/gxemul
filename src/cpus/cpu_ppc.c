@@ -59,6 +59,8 @@ void ppc32_pc_to_pointers(struct cpu *);
 
 void ppc_irq_interrupt_assert(struct interrupt *interrupt);
 void ppc_irq_interrupt_deassert(struct interrupt *interrupt);
+static int ppc_run_or_trace(struct cpu *cpu);
+static int ppc32_run_or_trace(struct cpu *cpu);
 
 
 /*
@@ -120,14 +122,14 @@ int ppc_cpu_new(struct cpu *cpu, struct memory *mem, struct machine *machine,
 	cpu->is_32bit = (cpu->cd.ppc.bits == 32)? 1 : 0;
 
 	if (cpu->is_32bit) {
-		cpu->run_instr = ppc32_run_instr;
+		cpu->run_instr = ppc32_run_or_trace;
 		cpu->update_translation_table = ppc32_update_translation_table;
 		cpu->invalidate_translation_caches =
 		    ppc32_invalidate_translation_caches;
 		cpu->invalidate_code_translation =
 		    ppc32_invalidate_code_translation;
 	} else {
-		cpu->run_instr = ppc_run_instr;
+		cpu->run_instr = ppc_run_or_trace;
 		cpu->update_translation_table = ppc_update_translation_table;
 		cpu->invalidate_translation_caches =
 		    ppc_invalidate_translation_caches;
@@ -260,6 +262,116 @@ void ppc_cpu_dumpinfo(struct cpu *cpu, bool verbose)
 
 
 /*
+ *  invalidate_if_relocation_changed():
+ *
+ *  The translation caches don't know whether an entry was made with address
+ *  translation turned on or off, so they can't be used after a change of MSR[IR]
+ *  or MSR[DR]. With translation, the access rights also depend on MSR[PR].
+ */
+static void invalidate_if_relocation_changed(struct cpu *cpu, uint64_t old_msr)
+{
+	uint64_t changed = old_msr ^ cpu->cd.ppc.msr;
+
+	if (changed & (PPC_MSR_IR | PPC_MSR_DR) || (changed & PPC_MSR_PR &&
+	    old_msr & (PPC_MSR_IR | PPC_MSR_DR)))
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*
+ *  switch_tgpr():
+ *
+ *  603: gpr 0..3 are replaced by the temporary ones while MSR[TGPR] is set. (Other
+ *  CPUs don't have them. The same bit is CE on the 405.)
+ */
+static void switch_tgpr(struct cpu *cpu, uint64_t old_msr)
+{
+	int i;
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_603) ||
+	    !((old_msr ^ cpu->cd.ppc.msr) & PPC_MSR_TGPR))
+		return;
+
+	for (i=0; i<PPC_N_TGPRS; i++) {
+		uint64_t t = cpu->cd.ppc.gpr[i];
+		cpu->cd.ppc.gpr[i] = cpu->cd.ppc.tgpr[i];
+		cpu->cd.ppc.tgpr[i] = t;
+	}
+}
+
+
+/*
+ *  ppc_trace_bits():
+ *
+ *  Returns the bits of the MSR which are set and which turn on the Trace
+ *  exception: SE for all instructions, and BE for branches. The 601 doesn't have
+ *  BE. (PowerPC 601 User's Manual, 2.3.1.) The 405 has other bits there, and
+ *  debug events instead.
+ *
+ *  The Trace exception is optional. XXX guess: all other CPUs have it.
+ */
+static uint64_t ppc_trace_bits(struct cpu *cpu)
+{
+	int flags = cpu->cd.ppc.cpu_type.flags;
+
+	if (flags & PPC_NOFP)
+		return 0;
+	return cpu->cd.ppc.msr & (flags & PPC_601 ? PPC_MSR_SE :
+	    PPC_MSR_SE | PPC_MSR_BE);
+}
+
+
+/*
+ *  ppc_trace_exception():
+ *
+ *  Called with the PC at the next instruction, after iword has been executed with
+ *  these trace bits set, without causing an exception. This causes the Trace
+ *  exception, if there should be one.
+ *
+ *  rfi isn't traced. If an mtmsr clears SE, then this ends immediately. (PowerPC
+ *  Programming Environments Manual, 6.4.11 in the 32-bit and 6.4.13 in the 64-bit
+ *  edition; 601 manual, 5.4.12. XXX guess: the latter is so on the others too.)
+ *
+ *  The 603e and the 750 don't trace isync either. (4.5.11 in the manuals of both.
+ *  XXX guess: the 603 doesn't, and the others do, as the architecture says.)
+ */
+static void ppc_trace_exception(struct cpu *cpu, uint32_t iword,
+	uint64_t trace_bits)
+{
+	int main_opcode = iword >> 26, xo = (iword >> 1) & 1023;
+	int pvr = cpu->cd.ppc.cpu_type.pvr >> 16;
+	int branch = main_opcode == PPC_HI6_B || main_opcode == PPC_HI6_BC ||
+	    (main_opcode == PPC_HI6_19 && (xo == PPC_19_BCLR ||
+	    xo == PPC_19_BCCTR));
+
+	trace_bits &= ppc_trace_bits(cpu);
+	if (!(trace_bits & PPC_MSR_SE) && !(trace_bits & PPC_MSR_BE && branch))
+		return;
+
+	if (main_opcode == PPC_HI6_19 && (xo == PPC_19_RFI || xo == PPC_19_RFID
+	    || (xo == PPC_19_ISYNC && (pvr == 8 ||
+	    cpu->cd.ppc.cpu_type.flags & PPC_603))))
+		return;
+
+	ppc_exception(cpu, cpu->cd.ppc.cpu_type.flags & PPC_601 ?
+	    PPC_EXCEPTION_TRACE_601 : PPC_EXCEPTION_TRACE);
+}
+
+
+/*  The instruction word at the PC, or 0 if it can't be read:  */
+static uint32_t ppc_iword_at_pc(struct cpu *cpu)
+{
+	unsigned char buf[4];
+
+	if (cpu->memory_rw(cpu, cpu->mem, cpu->pc, buf, sizeof(buf), MEM_READ,
+	    CACHE_INSTRUCTION | NO_EXCEPTIONS) != MEMORY_ACCESS_OK)
+		return 0;
+	return ((uint32_t)buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) |
+	    buf[3];
+}
+
+
+/*
  *  reg_access_msr():
  */
 void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
@@ -274,16 +386,9 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 
 	if (writeflag) {
 		cpu->cd.ppc.msr = *valuep;
+		invalidate_if_relocation_changed(cpu, old);
 
-		/*  Switching between temporary and real gpr 0..3?  */
-		if ((old & PPC_MSR_TGPR) != (cpu->cd.ppc.msr & PPC_MSR_TGPR)) {
-			int i;
-			for (i=0; i<PPC_N_TGPRS; i++) {
-				uint64_t t = cpu->cd.ppc.gpr[i];
-				cpu->cd.ppc.gpr[i] = cpu->cd.ppc.tgpr[i];
-				cpu->cd.ppc.tgpr[i] = t;
-			}
-		}
+		switch_tgpr(cpu, old);
 
 		if (cpu->cd.ppc.msr & PPC_MSR_IP) {
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "\n[ Reboot hack for NetBSD/prep. TODO: "
@@ -314,27 +419,84 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 
 /*
  *  ppc_exception():
+ *
+ *  SRR1 is a copy of the MSR, except for bits 1-4 and 10-15 (33-36 and 42-47 of
+ *  a 64-bit CPU), which tell the cause of some exceptions. They are cleared
+ *  here; the caller can set them afterwards.
+ *
+ *  All exceptions change the MSR in the same way: address translation, the FPU,
+ *  and everything else is turned off, except for ILE, ME, and IP, which aren't
+ *  changed. A 64-bit CPU switches to 64-bit mode.
+ *
+ *  (PowerPC Programming Environments Manual, 6.2.2, and 6.4 with table 6-6, in
+ *  both the 32-bit and the 64-bit edition. MPC750 RISC Microprocessor Family
+ *  User's Manual, table 4-7, about the bits which the former leave open.)
+ *
+ *  The 405 has other MSR bits, SRR1 is a copy of all of them, and CE and DE
+ *  aren't changed. Its vectors are at EVPR[0:15]. (PPC405 Core User's Manual,
+ *  5.5.1, 5.5.4, and tables 5-7 to 5-15.)
+ *
+ *  A TLB miss of the 603 sets TGPR, and has CR0 and other information in SRR1.
+ *  All other exceptions clear TGPR. (MPC603e & EC603e RISC Microprocessors
+ *  User's Manual, tables 4-4 and 4-7, and 5.5.2.1.)
+ *
+ *  AltiVec: VEC is cleared. (PowerPC Microprocessor Family: AltiVec Technology
+ *  Programming Environments Manual, table 5-1.)
+ *
+ *  XXX guess: no 64-bit CPU has the optional MSR[ISF] bit, which selects the
+ *  mode for exceptions.
+ *
+ *  TODO: LE should be set to ILE, but the emulated CPU can't change its byte
+ *  order.
  */
 void ppc_exception(struct cpu *cpu, int exception_nr)
 {
+	uint64_t old_msr = cpu->cd.ppc.msr;
+	uint64_t srr1_clear = 0x783f0000, srr1_set = 0;
+	uint64_t msr_clear = PPC_MSR_POW | PPC_MSR_EE | PPC_MSR_PR | PPC_MSR_FP |
+	    PPC_MSR_FE0 | PPC_MSR_SE | PPC_MSR_BE | PPC_MSR_FE1 | PPC_MSR_IR |
+	    PPC_MSR_DR | PPC_MSR_PMM | PPC_MSR_RI;
+	uint64_t msr_set = cpu->is_32bit ? 0 : PPC_MSR_SF;
+
+	cpu->cd.ppc.exception_taken = 1;
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		/*  405:  */
+		srr1_clear = 0;
+		msr_clear |= PPC405_MSR_AP | PPC405_MSR_APE;
+		msr_clear &= ~(uint64_t)PPC405_MSR_DE;
+	}
+	if (cpu->cd.ppc.cpu_type.altivec)
+		msr_clear |= PPC_MSR_VEC;
+	if (cpu->cd.ppc.cpu_type.flags & PPC_603) {
+		msr_clear |= PPC_MSR_TGPR;
+		if (exception_nr >= PPC_EXCEPTION_ITLBMISS &&
+		    exception_nr <= PPC_EXCEPTION_DTLBMISS_S) {
+			srr1_clear |= 0xf0000000;
+			srr1_set = cpu->cd.ppc.cr & 0xf0000000;
+			msr_set = PPC_MSR_TGPR;
+		}
+	}
+
 	/*  Save PC and MSR:  */
 	cpu->cd.ppc.spr[SPR_SRR0] = cpu->pc;
 
-	if (exception_nr >= 0x10 && exception_nr <= 0x13)
-		cpu->cd.ppc.spr[SPR_SRR1] = (cpu->cd.ppc.msr & 0xffff)
-		    | (cpu->cd.ppc.cr & 0xf0000000);
-	else
-		cpu->cd.ppc.spr[SPR_SRR1] = (cpu->cd.ppc.msr & 0x87c0ffff);
+	cpu->cd.ppc.spr[SPR_SRR1] = (old_msr & ~srr1_clear) | srr1_set;
 
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ PPC Exception 0x%x; pc=0x%" PRIx64" ]",
 		    exception_nr, cpu->pc);
 
-	/*  Disable External Interrupts, Recoverable Interrupt Mode,
-	    and go to Supervisor mode  */
-	cpu->cd.ppc.msr &= ~(PPC_MSR_EE | PPC_MSR_RI | PPC_MSR_PR);
+	cpu->cd.ppc.msr &= ~msr_clear;
+	cpu->cd.ppc.msr |= msr_set;
+	switch_tgpr(cpu, old_msr);
+	invalidate_if_relocation_changed(cpu, old_msr);
 
-	cpu->pc = exception_nr * 0x100;
-	if (cpu->cd.ppc.msr & PPC_MSR_IP)
+	cpu->pc = exception_nr;
+	if (exception_nr != PPC_EXCEPTION_VEC)
+		cpu->pc *= 0x100;
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		cpu->pc += cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000;
+	else if (cpu->cd.ppc.msr & PPC_MSR_IP)
 		cpu->pc += 0xfff00000ULL;
 
 	if (cpu->is_32bit)
@@ -623,7 +785,7 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 		printf("%016" PRIx64, (uint64_t) dumpaddr);
 
 	/*  NOTE: Fixed to big-endian.  */
-	iword = (instr[0] << 24) + (instr[1] << 16) + (instr[2] << 8)
+	iword = ((uint32_t)instr[0] << 24) + (instr[1] << 16) + (instr[2] << 8)
 	    + instr[3];
 
 	printf(": %08" PRIx32, iword);
@@ -1494,7 +1656,13 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 		imm = (int16_t)(iword & 0xffff);
 		fpreg = 0;
 		switch (hi6) {
-		case PPC_HI6_LD:  load=1; wlen = 8; mnem = "ld"; break;
+		case PPC_HI6_LD:  load=1; wlen = 8; mnem = "ld";
+			if ((iword & 3) == 1)
+				mnem = "ldu";
+			else if ((iword & 3) == 2) {
+				mnem = "lwa"; wlen = 4;
+			}
+			imm &= ~3; break;
 		case PPC_HI6_LWZ:  load=1; wlen = 4;
 			mnem = power? "l" : "lwz"; break;
 		case PPC_HI6_LWZU: load=1; wlen = 4;
@@ -1513,7 +1681,9 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 			mnem = "lbzu"; break;
 		case PPC_HI6_LFD:  load=1; fpreg=1; wlen=8; mnem = "lfd"; break;
 		case PPC_HI6_LFS:  load=1; fpreg=1; wlen=4; mnem = "lfs"; break;
-		case PPC_HI6_STD:  wlen=8; mnem = "std"; break;
+		case PPC_HI6_STD:  wlen=8;
+			mnem = (iword & 3) == 1? "stdu" : "std";
+			imm &= ~3; break;
 		case PPC_HI6_STW:  wlen=4; mnem = power? "st" : "stw"; break;
 		case PPC_HI6_STWU: wlen=4; mnem = power? "stu" : "stwu"; break;
 		case PPC_HI6_STH:  wlen=2; mnem = "sth"; break;
@@ -1797,12 +1967,16 @@ static void debug_spr_usage(uint64_t pc, int spr)
  *  update_cr0():
  *
  *  Sets the top 4 bits of the CR register.
+ *
+ *  A 64-bit CPU in 32-bit mode compares only the low 32 bits of the value with
+ *  zero. (PowerPC Programming Environments Manual, 64-bit edition, 4.1.2 and
+ *  4.2.1.1.)
  */
 void update_cr0(struct cpu *cpu, uint64_t value)
 {
 	int c;
 
-	if (cpu->cd.ppc.bits == 64) {
+	if (cpu->cd.ppc.bits == 64 && cpu->cd.ppc.msr & PPC_MSR_SF) {
 		if ((int64_t)value < 0)
 			c = 8;
 		else if ((int64_t)value > 0)
@@ -1827,8 +2001,81 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 
 
 #include "memory_ppc.c"
+#include "cpu_ppc_fp.c"
 
 
 #include "tmp_ppc_tail.c"
 
 
+/*
+ *  run_or_trace():
+ *
+ *  This is cpu->run_instr. While a trace bit is set in the MSR, the instructions
+ *  are executed one at a time, by instr(trace). ("run" ends before that, or
+ *  starts it itself, if a trace bit is set while it runs.)
+ */
+static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
+	void (*trace)(struct cpu *, struct ppc_instr_call *))
+{
+	uint64_t trace_bits = ppc_trace_bits(cpu);
+	uint32_t iword, old;
+	int n = 0;
+
+	if (trace_bits == 0)
+		return run(cpu);
+
+	if (single_step || cpu->machine->instruction_trace ||
+	    cpu->machine->register_dump) {
+		/*  "run" executes only one instruction now:  */
+		iword = ppc_iword_at_pc(cpu);
+		cpu->cd.ppc.exception_taken = 0;
+		n = run(cpu);
+		if (!cpu->cd.ppc.exception_taken && cpu->running)
+			ppc_trace_exception(cpu, iword, trace_bits);
+		return n;
+	}
+
+	/*  Interrupts have priority. "run" starts with them.  */
+	if (cpu->cd.ppc.msr & PPC_MSR_EE && (cpu->cd.ppc.dec_intr_pending ||
+	    cpu->cd.ppc.irq_asserted))
+		return run(cpu);
+
+	/*  SE causes an exception after the first instruction, but with BE, there
+	    may be many until the next branch. Stop early for a device event, like
+	    "run".  */
+	cpu->n_translated_instrs = 0;
+	cpu->dyntrans_chunk = 100;
+	if (cpu->machine->events.n > 0) {
+		int64_t left = (int64_t) (cpu->machine->events.next -
+		    cpu->ninstrs);
+		if (left < cpu->dyntrans_chunk)
+			cpu->dyntrans_chunk = left < 1 ? 1 : left;
+	}
+	do {
+		trace(cpu, NULL);
+		n ++;
+	} while (n < cpu->dyntrans_chunk && cpu->running &&
+	    ppc_trace_bits(cpu) != 0);
+
+	/*  The same as at the end of "run":  */
+	old = cpu->cd.ppc.spr[SPR_DEC];
+	cpu->cd.ppc.spr[SPR_DEC] = (uint32_t) (old - n);
+	if ((old >> 31) == 0 && (cpu->cd.ppc.spr[SPR_DEC] >> 31) == 1 &&
+	    !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC))
+		cpu->cd.ppc.dec_intr_pending = 1;
+	old = cpu->cd.ppc.spr[SPR_TBL];
+	cpu->cd.ppc.spr[SPR_TBL] = (uint32_t) (old + n);
+	if (cpu->cd.ppc.spr[SPR_TBL] < old)
+		cpu->cd.ppc.spr[SPR_TBU] ++;
+	cpu->ninstrs += n;
+	cpu->n_translated_instrs = 0;
+	return n;
+}
+static int ppc_run_or_trace(struct cpu *cpu)
+{
+	return run_or_trace(cpu, ppc_run_instr, ppc_instr_trace);
+}
+static int ppc32_run_or_trace(struct cpu *cpu)
+{
+	return run_or_trace(cpu, ppc32_run_instr, ppc32_instr_trace);
+}

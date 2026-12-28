@@ -151,18 +151,18 @@ void A__NAME__general(struct cpu *cpu, struct arm_instr_call *ic)
 #ifndef A__LDRD
 	reg(ic->arg[2]) =
 		cpu->byte_order == EMUL_LITTLE_ENDIAN
-		? data[0] + (data[1] << 8) + (data[2] << 16) + (data[3] << 24)
-		: data[3] + (data[2] << 8) + (data[1] << 16) + (data[0] << 24);
+		? data[0] + (data[1] << 8) + (data[2] << 16) + ((uint32_t)data[3] << 24)
+		: data[3] + (data[2] << 8) + (data[1] << 16) + ((uint32_t)data[0] << 24);
 #else
 	// TODO: Double-check if this is correct
 	reg(ic->arg[2]) =
 		cpu->byte_order == EMUL_LITTLE_ENDIAN
-		? data[0] + (data[1] << 8) + (data[2] << 16) + (data[3] << 24)
-		: data[7] + (data[1] << 6) + (data[5] << 16) + (data[4] << 24);
+		? data[0] + (data[1] << 8) + (data[2] << 16) + ((uint32_t)data[3] << 24)
+		: data[7] + (data[1] << 6) + (data[5] << 16) + ((uint32_t)data[4] << 24);
 	reg(((uint32_t *)ic->arg[2]) + 1) =
 		cpu->byte_order == EMUL_LITTLE_ENDIAN
-		? data[4] + (data[5] << 8) + (data[6] << 16) + (data[7] << 24)
-		: data[0] + (data[1] << 8) + (data[2] << 16) + (data[3] << 24);
+		? data[4] + (data[5] << 8) + (data[6] << 16) + ((uint32_t)data[7] << 24)
+		: data[0] + (data[1] << 8) + (data[2] << 16) + ((uint32_t)data[3] << 24);
 #endif
 #endif
 #endif
@@ -262,7 +262,7 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 	 *  generic function.
 	 */
 	uint32_t x = cpu->cd.arm.is_userpage[addr >> 17];
-	if (!(x & (1 << ((addr >> 12) & 31))))
+	if (!(x & ((uint32_t)1 << ((addr >> 12) & 31))))
 		A__NAME__general(cpu, ic);
 	else
 #endif
@@ -294,12 +294,12 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 			reg(ic->arg[2]) = page[addr & 0xfff] +
 			    (page[(addr & 0xfff) + 1] << 8) +
 			    (page[(addr & 0xfff) + 2] << 16) +
-			    (page[(addr & 0xfff) + 3] << 24);
+			    ((uint32_t)page[(addr & 0xfff) + 3] << 24);
 		else
 			reg(ic->arg[2]) = page[(addr & 0xfff) + 3] +
 			    (page[(addr & 0xfff) + 2] << 8) +
 			    (page[(addr & 0xfff) + 1] << 16) +
-			    (page[(addr & 0xfff) + 0] << 24);
+			    ((uint32_t)page[(addr & 0xfff) + 0] << 24);
 #endif
 #endif
 #else

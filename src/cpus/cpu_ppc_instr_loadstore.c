@@ -52,7 +52,12 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #else
 	    (int32_t)ic->arg[2];
 #endif
+#ifdef LS_UPDATE
+	MODE_uint_t new_addr = addr;	/*  including the high half  */
+#endif
 	unsigned char data[LS_SIZE];
+
+	addr = EA(addr);
 
 	/*  Synchronize the PC:  */
 	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
@@ -99,7 +104,7 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #ifdef LS_W
 	reg(ic->arg[0]) =
 #ifdef LS_BYTEREVERSE
-	    ((data[3] << 24) + (data[2] << 16) +
+	    (((uint32_t)data[3] << 24) + (data[2] << 16) +
 	    (data[1] << 8) + data[0]);
 #else  /* !LS_BYTEREVERSE  */
 #ifndef LS_ZERO
@@ -107,7 +112,7 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #else
 	    (uint32_t)
 #endif
-	    ((data[0] << 24) + (data[1] << 16) +
+	    (((uint32_t)data[0] << 24) + (data[1] << 16) +
 	    (data[2] << 8) + data[3]);
 #endif /* !LS_BYTEREVERSE */
 #endif
@@ -167,7 +172,7 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #endif
 
 #ifdef LS_UPDATE
-	reg(ic->arg[1]) = addr;
+	reg(ic->arg[1]) = new_addr;
 #endif
 }
 #endif
@@ -246,7 +251,7 @@ void LS_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #ifdef LS_W
 		reg(ic->arg[0]) =
 #ifdef LS_BYTEREVERSE
-		    ((page[addr+3] << 24) + (page[addr+2] << 16) +
+		    (((uint32_t)page[addr+3] << 24) + (page[addr+2] << 16) +
 		    (page[addr+1] << 8) + page[addr]);
 #else  /*  !LS_BYTEREVERSE  */
 #ifndef LS_ZERO
@@ -254,7 +259,7 @@ void LS_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #else
 		    (uint32_t)
 #endif
-		    ((page[addr] << 24) + (page[addr+1] << 16) +
+		    (((uint32_t)page[addr] << 24) + (page[addr+1] << 16) +
 		    (page[addr+2] << 8) + page[addr+3]);
 #endif  /*  !LS_BYTEREVERSE  */
 #endif	/*  LS_W  */

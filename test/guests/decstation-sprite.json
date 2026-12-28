@@ -1,0 +1,17 @@
+{
+	"gxemul": 1,
+	"name": "DECstation 5000/200 - Sprite",
+	"machine": { "type": "decstation", "model": "3max", "memory_mb": 64 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/decstation_5000_200/kn02_aa_5.3s.bin",
+		"nvram": "nvram.bin",
+		"skip_failing_tests": true
+	},
+	"drives": [
+		{ "file": "disks/decstation_sprite/rz0.dsk",
+		  "kind": "disk", "id": 0, "overlay": true }
+	],
+	"slots": { "5": "roms/decstation_5000_200/pmaz_aa_5.3d.bin" },
+	"network": { "enabled": false, "mac": "08:00:2b:02:ed:6a" }
+}

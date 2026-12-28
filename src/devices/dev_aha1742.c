@@ -127,6 +127,18 @@
 
 #define	AHA_COMPLETION_QUEUE_LEN	64
 
+/*
+ *  How long after a command its interrupt comes, in instructions.
+ *
+ *  Commands are executed at once, but a real adapter needs much longer than
+ *  the CPU needs to get on after it gave the command. The Jensen firmware's
+ *  power-up test ("Testing SCSI") depends on it: an interrupt before it waits
+ *  for one makes it fail, see DE422_INIT_INSTRS in dev_de422.c.
+ *
+ *  XXX guess: long enough for that test (about 40 instructions).
+ */
+#define	AHA_IRQ_INSTRS		400
+
 struct aha1742_data {
 	struct machine		*machine;
 	struct interrupt	irq[16];
@@ -228,6 +240,15 @@ static int aha1742_dma(struct cpu *cpu, struct memory *mem, uint64_t addr,
 	return MEMORY_ACCESS_OK;
 }
 
+/*  The interrupt of a command, unless the host has cleared it already:  */
+static void aha1742_irq_event(struct cpu *cpu, void *extra)
+{
+	struct aha1742_data *d = (struct aha1742_data *) extra;
+
+	if ((d->g2stat & G2STAT_INT_PEND) && !d->irq_asserted)
+		aha1742_assert_irq(d);
+}
+
 static void aha1742_present(struct aha1742_data *d, uint32_t mboxin,
 	uint8_t intst, int set_mboxin)
 {
@@ -235,7 +256,6 @@ static void aha1742_present(struct aha1742_data *d, uint32_t mboxin,
 		d->mboxin = mboxin;
 	d->g2intst = intst;
 	d->g2stat |= G2STAT_INT_PEND;
-	aha1742_assert_irq(d);
 }
 
 /*
@@ -250,7 +270,12 @@ static void aha1742_complete(struct aha1742_data *d, uint32_t mboxin,
 	d->g2stat |= G2STAT_MBOX_EMPTY;
 
 	if (!(d->g2stat & G2STAT_INT_PEND)) {
+		struct cpu *cpu0 = d->machine->cpus[0];
+
 		aha1742_present(d, mboxin, intst, set_mboxin);
+		machine_add_event(d->machine, cpu0->ninstrs +
+		    cpu0->n_translated_instrs + AHA_IRQ_INSTRS,
+		    aha1742_irq_event, d);
 		return;
 	}
 
@@ -662,6 +687,7 @@ DEVICE_ACCESS(aha1742)
 					aha1742_present(d, d->cq[i].mboxin,
 					    d->cq[i].intst,
 					    d->cq[i].set_mboxin);
+					aha1742_assert_irq(d);
 				}
 			}
 			if (idata & G2CNTRL_HARD_RESET) {
