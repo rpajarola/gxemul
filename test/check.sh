@@ -552,6 +552,13 @@ ELF=test/FileLoader_ELF_MIPS
 TESTMIPS="-q -A -E testmips -V"
 Z=$(printf %0200d 0)
 
+run "unknown machine type (-E)" 'emulation "nosuch" is unknown' \
+    -q -A -E nosuch -V $ELF
+run "unknown machine type and subtype (-E -e)" \
+    'emulation "nosuch" (subtype "nosuch2") is unknown' \
+    -q -A -E nosuch -e nosuch2 -V $ELF
+run "machine subtype without a type (-e)" "GXemul> quit" \
+    -q -A -e 3max -V $ELF
 run "long assignment (-c)" 0xffffffff80011234 \
     $TESTMIPS -c "pc=0x${Z}ffffffff80011234" $ELF
 run "long boot file name (pmax -j)" "name is too long" \
