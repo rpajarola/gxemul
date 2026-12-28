@@ -1463,10 +1463,10 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		case SPECIAL2_MADDU:
 		case SPECIAL2_MSUB:
 		case SPECIAL2_MSUBU:
-			if (rd != MIPS_GPR_ZERO) {
-				printf("WEIRD_NONZERO_RD(%s),",
-				    regnames[rd]);
-			}
+			if (rd != MIPS_GPR_ZERO)
+				printf(mips_has_mult_rd(
+				    &cpu->cd.mips.cpu_type) ? "%s," :
+				    "WEIRD_NONZERO_RD(%s),", regnames[rd]);
 			printf("%s,%s", regnames[rs], regnames[rt]);
 			break;
 
@@ -1924,6 +1924,41 @@ int mips_has_pref(const struct mips_cpu_type_def *type)
 
 
 /*
+ *  mips_has_lwc3():
+ *
+ *  Returns 1 if the opcode of LWC3 is a load to coprocessor 3, which causes a
+ *  Coprocessor Unusable exception if that isn't usable:  in MIPS I and II (MIPS
+ *  IV Instruction Set, rev 3.2, tables A-37 and A-38, and p. A-190).  It is a
+ *  Reserved Instruction in MIPS III (table A-39), and on a TX39 (TX39 Family
+ *  Core Architecture User's Manual, p. 71 and 196).
+ *
+ *  XXX guess: also on the Allegrex.
+ */
+int mips_has_lwc3(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level <= 2 && !mips_is_tx39(type) &&
+	    !mips_is_allegrex(type);
+}
+
+
+/*
+ *  mips_has_mad():
+ *
+ *  Returns 1 for the CPUs before MIPS32 that have mad, madu, and mul in SPECIAL2:
+ *  the R4650 (IDT79R4640/R4650 Hardware User's Manual, p. A-89, A-90, A-99, and
+ *  A-154), RM5200, and RM7000 (RM7000A data sheet, PMC-2002227, p. 17 to 19;
+ *  the RM5200 family's data sheets say the same).
+ *
+ *  XXX guess: the data sheets have no opcodes; they are the R4650's.
+ */
+static int mips_has_mad(const struct mips_cpu_type_def *type)
+{
+	return (type->rev == MIPS_R4650 && type->isa_level == 3) ||
+	    type->rev == MIPS_RM5200 || type->rev == MIPS_RM7000;
+}
+
+
+/*
  *  mips_vr5432_mult_name():
  *
  *  The VR5432 has other multiplications in the place of mult and multu, with a
@@ -2091,12 +2126,66 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 
 
 /*
+ *  mips_has_cop0_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.  (Not for those with bit 25,
+ *  such as tlbr: they are checked in to_be_translated.)
+ */
+static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	int level = type->isa_level;
+	int release2 = level >= 32 && type->isa_revision >= 2;
+
+	switch ((iword >> 21) & 0x1f) {
+
+	case COPz_MFCz:		case COPz_MTCz:
+		return 1;
+
+	case COPz_DMFCz:	case COPz_DMTCz:
+		return type->rev != MIPS_R5900 && type->rev != MIPS_TX7900;
+
+	case COPz_CFCz:		case COPz_CTCz:
+		/*
+		 *  Reserved, or "not valid" for coprocessor 0 (MIPS R4000
+		 *  Microprocessor User's Manual, 2nd ed., p. A-48 and A-50;
+		 *  IDT R30xx Family Software Reference Manual, p. A-22 and
+		 *  A-24).  XXX guess: the latter are reserved, too, and the
+		 *  Allegrex has them.
+		 */
+		return mips_is_allegrex(type);
+
+	case COPz_BCzc:
+		/*
+		 *  Not in MIPS32/64.  The R5000 and R10000 cause a Reserved
+		 *  Instruction exception (VR5000/VR10000 Instruction manual,
+		 *  p. 13).  XXX guess: so do the other MIPS IV CPUs, except
+		 *  the VR5432, whose opcode table (vol. 2, p. 565) has them.
+		 */
+		if (level >= 4 && type->rev != MIPS_R5400)
+			return 0;
+		/*  bc0fl and bc0tl:  */
+		if (iword & 0x20000 && level < 2 && !mips_is_tx39(type))
+			return 0;
+		return ((iword >> 18) & 7) == 0;
+
+	case 0x0a:		/*  rdpgpr  */
+	case COPz_MFMCz:	/*  ei, di  */
+	case 0x0e:		/*  wrpgpr  */
+		return release2;
+	}
+
+	return 0;
+}
+
+
+/*
  *  mips_has_instruction():
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
- *  SPECIAL3, REGIMM, COP1, or COP1X class, a branch likely, ll, sc, lld, scd,
- *  ldc1, sdc1, dmfc0, or dmtc0.  (For SPECIAL2 and SPECIAL3: whether it has the
- *  class, except on the Allegrex.)  If not, it causes an exception, as on a real
+ *  SPECIAL3, REGIMM, COP0 (without bit 25), COP1, or COP1X class, a branch
+ *  likely, ll, sc, lld, scd, ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3 of
+ *  MIPS32/64 and the R5900: whether it has the class.)  If not, it causes an exception, as on a real
  *  CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved(), and for
  *  COP0, cop0_reserved in cpu_mips_instr.c).  If it does, but it
  *  isn't implemented, the emulation stops, which shows it to the user.
@@ -2108,13 +2197,14 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *	MIPS IV Instruction Set, rev 3.2: tables A-37 to A-41, and
  *	B-23 to B-27.
  *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3,
- *	A.4, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
- *	VR4100 Series Architecture User's Manual, p. 33 and 383; VR4100 User's
+ *	A.4, A.11, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
+ *	MIPS R4000 Microprocessor User's Manual, 2nd ed., p. A-181, A-182.
+ *	VR4100 Series Architecture User's Manual, p. 33, 383, and 384; VR4100 User's
  *	Manual, 3rd ed., p. 433 and 442; VR4102 User's Manual, 2nd ed., p. 115
  *	and 674.
  *	VR5432 User's Manual, vol. 2: p. 565, and table 16-7, p. 332 (MIPS IV
  *	instructions which are not in the figure on p. 565).
- *	TX39 Family Core Architecture User's Manual, p. 196.
+ *	TX39 Family Core Architecture User's Manual, p. 196, 197.
  *	TX79 Core Architecture User's Manual, p. A-141, A-142, C-41, D-40,
  *	D-41.
  *	EE Core Instruction Set Manual, p. 396 to 398, 404, and 406 to 408
@@ -2233,8 +2323,22 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			return 0;
 		}
 
-		/*  TODO: is this correct? Or are there other non-MIPS32/64
-		    MIPS processors that have support for SPECIAL2 opcodes?  */
+		/*
+		 *  XXX guess: the TX39's others are reserved.  (They are
+		 *  "invalid", but don't cause this exception: User's Manual,
+		 *  p. 197, 198.)
+		 */
+		switch (iword & 0x3f) {
+		case SPECIAL2_MADD:
+		case SPECIAL2_MADDU:
+			if (is_tx39 || mips_has_mad(type))
+				return 1;
+			break;
+		case SPECIAL2_MUL:
+			if (mips_has_mad(type))
+				return 1;
+			break;
+		}
 		return level >= 32 || type->rev == MIPS_R5900;
 
 	case HI6_SQ_SPECIAL3:
@@ -2268,11 +2372,7 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 		return level >= 2 && !is_r5900 && type->rev != MIPS_R4100;
 
 	case HI6_COP0:
-		switch ((iword >> 21) & 0x1f) {
-		case COPz_DMFCz:	case COPz_DMTCz:
-			return !is_r5900;
-		}
-		return 1;		/*  (The others aren't checked.)  */
+		return mips_has_cop0_instruction(type, iword);
 
 	case HI6_LDC1:
 	case HI6_SDC1:			/*  (the TX79 has them)  */

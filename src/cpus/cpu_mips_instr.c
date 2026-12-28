@@ -157,6 +157,34 @@ X(cop0_reserved)
 
 
 /*
+ *  cop0_unimplemented:  A coprocessor 0 instruction which the CPU has, but the
+ *  emulator doesn't.  The emulation stops, except where coprocessor 0 isn't
+ *  usable: that causes the same exception as for the others.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop0_unimplemented)
+{
+	int low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
+	    / sizeof(struct mips_instr_call);
+
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
+	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
+	    << MIPS_INSTR_ALIGNMENT_SHIFT);
+	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
+	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED COP0 instruction"
+	    " %08" PRIx32, (uint32_t) ic->arg[0]);
+
+	/*  Don't go on with the branch, if this is its delay slot:  */
+	if (cpu->delay_slot)
+		cpu->delay_slot |= EXCEPTION_IN_DELAY_SLOT;
+	cpu->cd.mips.next_ic = &nothing_call;
+}
+
+
+/*
  *  cpu:  Cause a CoProcessor Unusable exception.
  *
  *  arg[0] = the number of the coprocessor
@@ -1326,14 +1354,15 @@ X(ins)
  *  arg[0] = pointer to rt
  *  arg[1] = pointer to rs
  *  arg[2] = (msbd << 5) + lsb
+ *
+ *  The result is "unpredictable" if lsb + msbd > 31 (MIPS32 Architecture For
+ *  Programmers, vol. II-A, rev 3.02, p. 123); here, the missing bits are 0.
  */
 X(ext)
 {
 	int msbd = ic->arg[2] >> 5, lsb = ic->arg[2] & 0x1f;
-	int size = msbd + 1;
 	uint32_t rs = reg(ic->arg[1]);
-	uint32_t x = (rs << (32-lsb-size)) >> (32-lsb-size);
-	reg(ic->arg[0]) = (int32_t) (x >> lsb);
+	reg(ic->arg[0]) = (int32_t) ((rs >> lsb) & (0xffffffffU >> (31-msbd)));
 }
 
 
@@ -1343,14 +1372,14 @@ X(ext)
  *  arg[0] = pointer to rt
  *  arg[1] = pointer to rs
  *  arg[2] = (msbd << 6) + lsb
+ *
+ *  (As for ext, bits that rs doesn't have are 0.)
  */
 X(dext)
 {
 	int msbd = ic->arg[2] >> 6, lsb = ic->arg[2] & 0x3f;
-	int size = msbd + 1;
 	uint64_t rs = reg(ic->arg[1]);
-	uint64_t x = (rs << (uint64_t)(64-lsb-size)) >> (uint64_t)(64-lsb-size);
-	reg(ic->arg[0]) = x >> lsb;
+	reg(ic->arg[0]) = (rs >> lsb) & (~(uint64_t)0 >> (63 - msbd));
 }
 
 
@@ -1805,7 +1834,7 @@ X(dsra) { reg(ic->arg[2]) = (int64_t)reg(ic->arg[0]) >> (int64_t)ic->arg[1]; }
 X(dsrav){ int64_t sa = reg(ic->arg[1]) & 63;
 	 reg(ic->arg[2]) = (int64_t)reg(ic->arg[0]) >> sa; }
 X(mul) { reg(ic->arg[2]) = (int32_t)
-	( (int32_t)reg(ic->arg[0]) * (int32_t)reg(ic->arg[1]) ); }
+	( (uint32_t)reg(ic->arg[0]) * (uint32_t)reg(ic->arg[1]) ); }
 X(movn) { if (reg(ic->arg[1])) reg(ic->arg[2]) = reg(ic->arg[0]); }
 X(movz) { if (!reg(ic->arg[1])) reg(ic->arg[2]) = reg(ic->arg[0]); }
 
@@ -1890,12 +1919,12 @@ X(pextlw)
  *
  *  arg[0] = ptr to rs
  *  arg[1] = ptr to rt
- *  arg[2] = ptr to rd (only used on R5900/TX79)
+ *  arg[2] = ptr to rd (only for madd_rd and maddu_rd: R5900, TX79, and TX39)
  */
 X(madd)
 {
 	int64_t rs = (int32_t)reg(ic->arg[0]), rt = (int32_t)reg(ic->arg[1]);
-	int64_t sum = rs * rt,
+	uint64_t sum = rs * rt,
 	    hilo = (cpu->cd.mips.hi << 32) | (uint32_t)(cpu->cd.mips.lo);
 	hilo += sum;
 	cpu->cd.mips.hi = (int32_t)(hilo>>32); cpu->cd.mips.lo = (int32_t)hilo;
@@ -1903,7 +1932,7 @@ X(madd)
 X(madd_rd)
 {
 	int64_t rs = (int32_t)reg(ic->arg[0]), rt = (int32_t)reg(ic->arg[1]);
-	int64_t sum = rs * rt,
+	uint64_t sum = rs * rt,
 	    hilo = (cpu->cd.mips.hi << 32) | (uint32_t)(cpu->cd.mips.lo);
 	hilo += sum;
 	cpu->cd.mips.hi = (int32_t)(hilo>>32); cpu->cd.mips.lo = (int32_t)hilo;
@@ -1912,23 +1941,23 @@ X(madd_rd)
 X(msub)
 {
 	int64_t rs = (int32_t)reg(ic->arg[0]), rt = (int32_t)reg(ic->arg[1]);
-	int64_t sum = rs * rt,
+	uint64_t sum = rs * rt,
 	    hilo = (cpu->cd.mips.hi << 32) | (uint32_t)(cpu->cd.mips.lo);
 	hilo -= sum;
 	cpu->cd.mips.hi = (int32_t)(hilo>>32); cpu->cd.mips.lo = (int32_t)hilo;
 }
 X(maddu)
 {
-	int64_t rs = (uint32_t)reg(ic->arg[0]), rt = (uint32_t)reg(ic->arg[1]);
-	int64_t sum = rs * rt,
+	uint64_t rs = (uint32_t)reg(ic->arg[0]), rt = (uint32_t)reg(ic->arg[1]);
+	uint64_t sum = rs * rt,
 	    hilo = (cpu->cd.mips.hi << 32) | (uint32_t)(cpu->cd.mips.lo);
 	hilo += sum;
 	cpu->cd.mips.hi = (int32_t)(hilo>>32); cpu->cd.mips.lo = (int32_t)hilo;
 }
 X(maddu_rd)
 {
-	int64_t rs = (uint32_t)reg(ic->arg[0]), rt = (uint32_t)reg(ic->arg[1]);
-	int64_t sum = rs * rt,
+	uint64_t rs = (uint32_t)reg(ic->arg[0]), rt = (uint32_t)reg(ic->arg[1]);
+	uint64_t sum = rs * rt,
 	    hilo = (cpu->cd.mips.hi << 32) | (uint32_t)(cpu->cd.mips.lo);
 	hilo += sum;
 	cpu->cd.mips.hi = (int32_t)(hilo>>32); cpu->cd.mips.lo = (int32_t)hilo;
@@ -1936,8 +1965,8 @@ X(maddu_rd)
 }
 X(msubu)
 {
-	int64_t rs = (uint32_t)reg(ic->arg[0]), rt = (uint32_t)reg(ic->arg[1]);
-	int64_t sum = rs * rt,
+	uint64_t rs = (uint32_t)reg(ic->arg[0]), rt = (uint32_t)reg(ic->arg[1]);
+	uint64_t sum = rs * rt,
 	    hilo = (cpu->cd.mips.hi << 32) | (uint32_t)(cpu->cd.mips.lo);
 	hilo -= sum;
 	cpu->cd.mips.hi = (int32_t)(hilo>>32); cpu->cd.mips.lo = (int32_t)hilo;
@@ -2209,6 +2238,9 @@ X(cop0_bc)
 	MODE_int_t old_pc = cpu->pc;
 	int x = 1;
 
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
 	/*  Branch on false? Then invert the truth value.  */
 	if (!(ic->arg[1] & 1))
 		x ^= 1;
@@ -2467,6 +2499,9 @@ X(tlbr)
  */
 X(ei_or_di)
 {
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
 	reg(ic->arg[0]) = cpu->cd.mips.coproc[0]->reg[COP0_STATUS];
 	if (ic->arg[1])
 		cpu->cd.mips.coproc[0]->reg[COP0_STATUS] |= STATUS_IE;
@@ -2664,11 +2699,62 @@ static void instr(linked_unaligned)(struct cpu *cpu,
 
 
 /*
+ *  Helper for ll and lld, after a load from addr:  Starts the sequence.
+ *
+ *  LLAddr is for diagnostics only.  It has bits 35..4 of the physical address
+ *  (MIPS R4000 Microprocessor User's Manual, 2nd ed., p. 93; VR4300 User's
+ *  Manual, p. 154), but on the SB-1 the whole address (SB-1 User's Manual, p.
+ *  127).  An R10000 doesn't change the register (VR10000 Series User's Manual,
+ *  p. 231).
+ *
+ *  XXX guess: the others are like the R4000.  (In MIPS32/64, the format
+ *  depends on the implementation.)
+ */
+static void instr(set_linked)(struct cpu *cpu, MODE_int_t addr, int len)
+{
+	uint64_t paddr;
+
+	cpu->cd.mips.rmw = 1;
+	cpu->cd.mips.rmw_addr = addr;
+	cpu->cd.mips.rmw_len = len;
+
+	if (cpu->cd.mips.cpu_type.mmu_model == MMU10K ||
+	    !cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+		return;
+
+	if (cpu->cd.mips.cpu_type.rev == 0x400 + MIPS_SB1)
+		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] = paddr;
+	else
+		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] =
+		    (paddr >> 4) & 0xffffffffULL;
+}
+
+
+/*
+ *  Helper for sc and scd, when the store fails:  The address is translated
+ *  nevertheless, and that may cause an exception (MIPS IV Instruction Set, rev
+ *  3.2, p. A-121 and A-124).  Otherwise, rt is set to 0.
+ */
+static void instr(sc_fails)(struct cpu *cpu, struct mips_instr_call *ic,
+	MODE_int_t addr)
+{
+	uint64_t paddr;
+
+	if (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_WRITEFLAG)) {
+		/*  An exception occurred.  */
+		return;
+	}
+
+	reg(ic->arg[0]) = 0;
+	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
+	cpu->cd.mips.rmw = 0;
+}
+
+
+/*
  *  Load linked / store conditional:
  *
  *  A Load-linked instruction initiates a RMW (read-modify-write) sequence.
- *  COP0_LLADDR is updated for diagnostic purposes, except for CPUs in the
- *  R10000 family.
  *
  *  A Store-conditional instruction ends the sequence.
  *
@@ -2704,14 +2790,7 @@ X(ll)
 		return;
 	}
 
-	cpu->cd.mips.rmw = 1;
-	cpu->cd.mips.rmw_addr = addr;
-	cpu->cd.mips.rmw_len = sizeof(word);
-	/*  (An R10000 doesn't change the register: VR10000 Series User's
-	    Manual, p. 231.)  */
-	if (cpu->cd.mips.cpu_type.mmu_model != MMU10K)
-		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] =
-		    (addr >> 4) & 0xffffffffULL;
+	instr(set_linked)(cpu, addr, sizeof(word));
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 		reg(ic->arg[0]) = (int32_t) (word[0] + (word[1] << 8)
@@ -2744,12 +2823,7 @@ X(lld)
 		return;
 	}
 
-	cpu->cd.mips.rmw = 1;
-	cpu->cd.mips.rmw_addr = addr;
-	cpu->cd.mips.rmw_len = sizeof(word);
-	if (cpu->cd.mips.cpu_type.mmu_model != MMU10K)
-		cpu->cd.mips.coproc[0]->reg[COP0_LLADDR] =
-		    (addr >> 4) & 0xffffffffULL;
+	instr(set_linked)(cpu, addr, sizeof(word));
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 		reg(ic->arg[0]) = word[0] + (word[1] << 8)
@@ -2791,9 +2865,7 @@ X(sc)
 	    to by someone else.)  */
 	if (cpu->cd.mips.rmw == 0 || (MODE_int_t)cpu->cd.mips.rmw_addr != addr
 	    || cpu->cd.mips.rmw_len != sizeof(word)) {
-		reg(ic->arg[0]) = 0;
-		cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
-		cpu->cd.mips.rmw = 0;
+		instr(sc_fails)(cpu, ic, addr);
 		return;
 	}
 
@@ -2853,9 +2925,7 @@ X(scd)
 	    to by someone else.)  */
 	if (cpu->cd.mips.rmw == 0 || (MODE_int_t)cpu->cd.mips.rmw_addr != addr
 	    || cpu->cd.mips.rmw_len != sizeof(word)) {
-		reg(ic->arg[0]) = 0;
-		cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
-		cpu->cd.mips.rmw = 0;
+		instr(sc_fails)(cpu, ic, addr);
 		return;
 	}
 
@@ -4562,7 +4632,7 @@ X(to_be_translated)
 				if (cpu->cd.mips.cpu_type.rev != MIPS_RM5200 &&
 				    cpu->cd.mips.cpu_type.isa_level < 32) {
 					static int warned = 0;
-					ic->f = instr(reserved);
+					ic->f = instr(cop0_reserved);
 					if (!warned &&
 					    !cpu->translation_readahead) {
 						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "{ WARNING: Attempt to "
@@ -4579,7 +4649,7 @@ X(to_be_translated)
 				ic->f = instr(wait);
 				if (cpu->cd.mips.cpu_type.rev != MIPS_R4100) {
 					static int warned = 0;
-					ic->f = instr(reserved);
+					ic->f = instr(cop0_reserved);
 					if (!warned &&
 					    !cpu->translation_readahead) {
 						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "{ WARNING: Attempt to "
@@ -4592,23 +4662,30 @@ X(to_be_translated)
 				break;
 			case COP0_HIBERNATE:
 				/*  TODO  */
-				goto bad;
+				ic->f = instr(cop0_unimplemented);
+				ic->arg[0] = iword;
+				if (cpu->cd.mips.cpu_type.rev != MIPS_R4100)
+					ic->f = instr(cop0_reserved);
+				break;
 			case COP0_SUSPEND:
 				/*  Used by NetBSD on HPCmips (VR41xx) to
 				    halt the machine.  */
 				ic->f = instr(reboot);
+				if (cpu->cd.mips.cpu_type.rev != MIPS_R4100)
+					ic->f = instr(cop0_reserved);
 				break;
 			case COP0_EI:
-				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
-					ic->f = instr(ei_r5900);
-				} else
-					goto bad;
-				break;
 			case COP0_DI:
-				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
-					ic->f = instr(di_r5900);
-				} else
-					goto bad;
+				/*  TODO: The TX79 has them, too (TX79 Core
+				    Architecture User's Manual, p. C-42), but
+				    its EIE bit isn't implemented.  */
+				ic->f = instr(cop0_reserved);
+				ic->arg[0] = iword;
+				if (cpu->cd.mips.cpu_type.rev == MIPS_TX7900)
+					ic->f = instr(cop0_unimplemented);
+				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900)
+					ic->f = (iword & 0xff) == COP0_EI ?
+					    instr(ei_r5900) : instr(di_r5900);
 				break;
 			default:ic->f = instr(cop0_reserved);
 			}
@@ -4623,7 +4700,7 @@ X(to_be_translated)
 
 		/*  rs contains the coprocessor opcode!  */
 		switch (rs) {
-		case COPz_CFCz:
+		case COPz_CFCz:		/*  (Allegrex)  */
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
 			ic->arg[1] = rd + ((iword & 7) << 5);
 			ic->arg[2] = addr & 0xffc;
@@ -4668,42 +4745,19 @@ X(to_be_translated)
 
 			break;
 		case COPz_MFMCz:
-			if ((iword & 0xffdf) == 0x6000) {
-				/*  MIPS32/64 rev 2 "ei" or "di":   */
-				if (cpu->cd.mips.cpu_type.isa_level < 32 ||
-				    cpu->cd.mips.cpu_type.isa_revision < 2) {
-					static int warning_ei_di = 0;
-					if (!warning_ei_di &&
-					    !cpu->translation_readahead) {
-						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING! MIPS32/64 "
-						    "revision 2 di or ei opcode"
-						    " used, but the %s process"
-						    "or does not implement "
-						    "such instructions. Only "
-						    "printing this "
-						    "warning once. ]",
-						    cpu->cd.mips.cpu_type.name);
-						warning_ei_di = 1;
-					}
-					ic->f = instr(reserved);
-					break;
-				}
-				ic->f = instr(ei_or_di);
-				ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
-				if (rt == MIPS_GPR_ZERO)
-					ic->arg[0] =
-					    (size_t)&cpu->cd.mips.scratch;
-				ic->arg[1] = iword & 0x20;
-			} else {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Unimplemented COP0_MFMCz\n");
-				goto bad;
-			}
+			/*  MIPS32/64 rev 2 "ei" or "di":   */
+			if ((iword & 0xffdf) != 0x6000)
+				goto unimplemented_cop0;
+			ic->f = instr(ei_or_di);
+			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
+			if (rt == MIPS_GPR_ZERO)
+				ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
+			ic->arg[1] = iword & 0x20;
 			break;
 		case COPz_BCzc:
 			if (iword == 0x4100ffff) {
 				/*  R2020 DECstation write-loop thingy.  */
-				ic->f = instr(nop);
+				ic->f = instr(cop0_nop);
 			} else if (cpu->cd.mips.cpu_type.isa_level <= 1 &&
 			    !cpu->delay_slot) {
 				/*  BC0F, BC0T: the write buffer is empty.  */
@@ -4712,16 +4766,14 @@ X(to_be_translated)
 				ic->arg[2] = (int32_t) ((imm <<
 				    MIPS_INSTR_ALIGNMENT_SHIFT) +
 				    (addr & 0xffc) + 4);
-			} else {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Unimplemented COP0_BCzc\n");
-				goto bad;
-			}
+			} else
+				goto unimplemented_cop0;
 			break;
-		
-		default:if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "UNIMPLEMENTED cop0 (rs = %i)", rs);
-			goto bad;
+
+		default:
+unimplemented_cop0:
+			ic->f = instr(cop0_unimplemented);
+			ic->arg[0] = iword;
 		}
 		break;
 
@@ -4899,7 +4951,8 @@ X(to_be_translated)
 			ic->f = instr(reserved);
 			break;
 		}
-		if (cpu->cd.mips.cpu_type.isa_level < 32)
+		/*  The Allegrex's own ones aren't implemented:  */
+		if (mips_is_allegrex(&cpu->cd.mips.cpu_type))
 			goto bad;
 
 		/*  SPECIAL2:  */
@@ -4916,6 +4969,12 @@ X(to_be_translated)
 			case SPECIAL2_MADDU:ic->f = instr(maddu); break;
 			case SPECIAL2_MSUB: ic->f = instr(msub); break;
 			case SPECIAL2_MSUBU:ic->f = instr(msubu); break;
+			}
+			if (rd != MIPS_GPR_ZERO &&
+			    mips_has_mult_rd(&cpu->cd.mips.cpu_type)) {
+				ic->arg[2] = (size_t)&cpu->cd.mips.gpr[rd];
+				ic->f = s6 == SPECIAL2_MADD ?
+				    instr(madd_rd) : instr(maddu_rd);
 			}
 			break;
 
@@ -5054,7 +5113,6 @@ X(to_be_translated)
 	case HI6_SW:
 	case HI6_LD:
 	case HI6_SD:
-		/*  TODO: LWU should probably also be x64=1?  */
 		size = 2; signedness = 0; store = 0;
 		switch (main_opcode) {
 		case HI6_LB:  size = 0; signedness = 1; break;
@@ -5062,7 +5120,7 @@ X(to_be_translated)
 		case HI6_LH:  size = 1; signedness = 1; break;
 		case HI6_LHU: size = 1; break;
 		case HI6_LW:  signedness = 1; break;
-		case HI6_LWU: break;
+		case HI6_LWU: x64 = 1; break;
 		case HI6_LD:  size = 3; x64 = 1; break;
 		case HI6_SB:  store = 1; size = 0; break;
 		case HI6_SH:  store = 1; size = 1; break;
@@ -5182,11 +5240,12 @@ X(to_be_translated)
 		if (mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			/*  Treat as nop for now:  */
 			ic->f = instr(nop);
-		} else {
-			if (!cpu->translation_readahead)
-				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: lwc3 not implemented yet\n");
-			goto bad;
-		}
+		} else if (mips_has_lwc3(&cpu->cd.mips.cpu_type)) {
+			/*  Nothing here has a coprocessor 3 to load:  */
+			ic->f = instr(cpu);
+			ic->arg[0] = 3;
+		} else
+			ic->f = instr(reserved);
 		break;
 
 	case HI6_LQ_MDMX:
