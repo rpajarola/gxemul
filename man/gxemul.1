@@ -267,6 +267,9 @@ along to the boot program. Useful names are "bsd" for OpenBSD/pmax,
 "vmunix" for Ultrix, or "vmsprite" for Sprite.)
 .It Fl L Ar tapdev
 Enable tap networking using device 'tapdev', on systems that support it.
+On Linux, use the name of an existing, administratively up TAP interface
+(for example, tap0); the process must have permission to attach to it.
+Other host interface names are bridged using libpcap.
 .It Fl M Ar m
 Emulate
 .Ar m

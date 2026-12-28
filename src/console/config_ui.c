@@ -2393,6 +2393,8 @@ static void bridge_field(void)
 		mu_label(ctx, "");
 #ifdef _WIN32
 		mu_label(ctx, "(an interface's name or number)");
+#elif defined(__linux__)
+		mu_label(ctx, "(an interface's name, e.g. eth0 or tap0)");
 #else
 		mu_label(ctx, "(an interface's name, e.g. eth0, or a tap device, "
 		    "e.g. /dev/tap0)");
