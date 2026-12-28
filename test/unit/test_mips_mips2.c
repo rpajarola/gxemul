@@ -23,6 +23,8 @@
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
  *  o)  cache.
+ *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
+ *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
  *  o)  lwc3 and lwu.
  *  o)  ext, dext, dextm, and dextu.
  *  o)  LLAddr, and TLB exceptions of an sc or scd that fails.
@@ -39,6 +41,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "console.h"
@@ -66,6 +69,7 @@
 
 #define	CU0		0x10000000	/*  in the Status register  */
 #define	CU1		0x20000000
+#define	CU3		0x80000000
 
 extern struct settings *global_settings;
 extern bool emul_executing;
@@ -2326,6 +2330,108 @@ static void test_cache(void)
 }
 
 
+/*  An exception in kernel and in user mode. For coproc, see below.  */
+static void test_undefined(const char *name, uint32_t iword, int coproc)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int bd;
+
+	for (bd = 0; bd <= 1; bd++) {
+		test_exception(name, iword, CODE, bd, 0,
+		    coproc ? EXCEPTION_CPU : EXCEPTION_RI);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
+		    coproc);
+		test_exception_at(name, iword, CODE, USER_CODE, bd,
+		    user_mode(), coproc ? EXCEPTION_CPU : EXCEPTION_RI);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
+		    coproc);
+	}
+}
+
+
+/*
+ *  Loads and stores of coprocessors that don't exist are Coprocessor Unusable,
+ *  where the opcode is one (ISA, tables A-37 to A-40, and p. A-190; VR4100 Series
+ *  Architecture User's Manual, p. 383; TX39 Family Core Architecture User's
+ *  Manual, p. 71 and 196; TX79 Core Architecture User's Manual, p. A-141; EE Core
+ *  Instruction Set Manual, p. 396). Other opcodes are reserved, such as jalx
+ *  without MIPS16 (VR4100, p. 57), and SPECIAL2 functions in MIPS32 (vol. II-A,
+ *  rev 3.02, tables A.2 and A.5), also sdbbp without EJTAG.
+ */
+static void test_undefined_opcodes(void)
+{
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int has_cop3 = cpu_in(" R3000 R6000 ");
+	int no_lwc2 = cpu_in(" TX3920 TX7901 R5900 ");
+	int no_ldc2 = level < 2 || cpu_in(" TX7901 ");
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int f, i;
+
+	map_user_code();
+	gpr[RS] = DATA;
+	put_mem(DATA, 8, 0x89abcdef01234567ULL);
+
+	test_undefined("lwc2", 0xc8850000, no_lwc2 ? 0 : 2);
+	test_undefined("swc2", 0xe8850000, no_lwc2 ? 0 : 2);
+	test_undefined("ldc2", 0xd8850000, no_ldc2 ? 0 : 2);
+	test_undefined("sdc2", 0xf8850000, no_ldc2 ? 0 : 2);
+	test_undefined("swc3", 0xec850000, has_cop3 ? 3 : 0);
+	test_undefined("0x1d", 0x74850000, 0);
+	if (cpu_in(" R5900 TX7901 "))
+		test_stop("lq", 0x78850000, 0);
+	else
+		test_undefined("0x1e", 0x78850000, 0);
+
+	CHECK_EQ(get_mem(DATA, 8), 0x89abcdef01234567ULL);
+
+	if (level < 32)
+		return;
+
+	for (f = 0; f < 0x40; f++) {
+		/*  madd, maddu, mul, msub, msubu, clz, clo, dclz, and dclo:  */
+		if ((f < 6 && f != 3) || (f >= 0x20 && f < 0x26 &&
+		    f != 0x22 && f != 0x23))
+			continue;
+
+		/*  The other fields don't matter:  */
+		for (i = 0; i <= 1; i++) {
+			gpr[6] = OLD_WORD;
+			test_undefined("special2", 0x70000000 |
+			    (i ? 0x3ffffc0 : 0x853000) | f, 0);
+			CHECK_EQ(gpr[6], OLD_WORD);
+		}
+	}
+}
+
+
+/*
+ *  A DECstation has a coprocessor 3, a write buffer. Instructions for it are
+ *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), except for the one
+ *  which waits for the buffer. With CU3, they aren't implemented.
+ */
+static void test_cop3(void)
+{
+	static const uint32_t iwords[] = { 0x4c056000, 0x4c856000, 0x4e000001,
+	    0x4d000003, 0x4d010003 };
+	size_t i;
+
+	if (!cpu_in(" R3000 R4400 "))
+		return;
+
+	map_user_code();
+	cpu->cd.mips.coproc[3] = mips_coproc_new(cpu, 3);
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++) {
+		test_undefined("cop3", iwords[i], 3);
+		test_stop("cop3", iwords[i], CU3);
+	}
+	test_exceptions("bc3f .", 0x4d00ffff, -1);
+
+	free(cpu->cd.mips.coproc[3]);
+	cpu->cd.mips.coproc[3] = NULL;
+}
+
+
 /*
  *  lwu is a 64-bit instruction (ISA, p. A-104, and table A-41).
  */
@@ -2642,6 +2748,8 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_ei_di();
 	test_bc0();
 	test_cache();
+	test_undefined_opcodes();
+	test_cop3();
 	test_lwu();
 	test_ext();
 	test_sc_tlb();

@@ -48,7 +48,7 @@
 		    << MIPS_INSTR_ALIGNMENT_SHIFT);			\
 		cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);	\
 		if (!(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] &	\
-		    ((1 << cpnr) << STATUS_CU_SHIFT)) ) {		\
+		    ((uint32_t)1 << (STATUS_CU_SHIFT + cpnr))) ) {		\
 			mips_cpu_exception(cpu, EXCEPTION_CPU,		\
 			    0, 0, cpnr, 0, 0, 0);			\
 			return;						\
@@ -157,30 +157,44 @@ X(cop0_reserved)
 
 
 /*
- *  cop0_unimplemented:  A coprocessor 0 instruction which the CPU has, but the
- *  emulator doesn't.  The emulation stops, except where coprocessor 0 isn't
- *  usable: that causes the same exception as for the others.
+ *  unimplemented:  An instruction which the CPU has, but the emulator doesn't.
+ *  The emulation stops.
+ *
+ *  This is for those which cause an exception in some modes.  For the others,
+ *  to_be_translated does it.
  *
  *  arg[0] = the instruction word
  */
-X(cop0_unimplemented)
+X(unimplemented)
 {
 	int low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
 	    / sizeof(struct mips_instr_call);
 
-	if (!cop0_availability_check(cpu, ic))
-		return;
-
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
 	    << MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
-	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED COP0 instruction"
+	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED instruction"
 	    " %08" PRIx32, (uint32_t) ic->arg[0]);
 
 	/*  Don't go on with the branch, if this is its delay slot:  */
 	if (cpu->delay_slot)
 		cpu->delay_slot |= EXCEPTION_IN_DELAY_SLOT;
 	cpu->cd.mips.next_ic = &nothing_call;
+}
+
+
+/*
+ *  cop0_unimplemented:  The same for a coprocessor 0 instruction, except where
+ *  coprocessor 0 isn't usable: that causes an exception, as for the others.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop0_unimplemented)
+{
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
+	instr(unimplemented)(cpu, ic);
 }
 
 
@@ -2371,6 +2385,22 @@ X(cop1x)
 	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED COP1X instruction"
 	    " %08" PRIx32, (uint32_t) ic->arg[0]);
 	cpu->cd.mips.next_ic = &nothing_call;
+}
+
+
+/*
+ *  cop3:  An instruction for coprocessor 3, on a machine that has one.
+ *
+ *  TODO: The write buffers which are coprocessor 3 only have its condition, for
+ *  bc3f and bc3t.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop3)
+{
+	COPROC_AVAILABILITY_CHECK(3);
+
+	instr(unimplemented)(cpu, ic);
 }
 
 
@@ -4879,9 +4909,8 @@ unimplemented_cop0:
 			    on MIPSMATE.  */
 			ic->f = instr(nop);
 		} else {
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "COP3 iword=0x%08x", iword);
-			goto bad;
+			ic->f = instr(cop3);
+			ic->arg[0] = iword;
 		}
 		break;
 
@@ -5239,31 +5268,37 @@ unimplemented_cop0:
 		}
 		break;
 
+	case HI6_LWC2:
 	case HI6_LWC3:
+	case HI6_LDC2:
+	case HI6_SWC2:
+	case HI6_SWC3:
+	case HI6_SDC2:
 		/*  PREF (prefetch) on ISA IV and MIPS32/64, and some others:  */
-		if (mips_has_pref(&cpu->cd.mips.cpu_type)) {
+		if (main_opcode == HI6_LWC3 &&
+		    mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			/*  Treat as nop for now:  */
 			ic->f = instr(nop);
-		} else if (mips_has_lwc3(&cpu->cd.mips.cpu_type)) {
-			/*  Nothing here has a coprocessor 3 to load:  */
-			ic->f = instr(cpu);
-			ic->arg[0] = 3;
-		} else
+			break;
+		}
+
+		/*  Nothing here has a coprocessor 2 or 3 to load or store:  */
+		ic->f = instr(cpu);
+		ic->arg[0] = mips_loadstore_coproc(&cpu->cd.mips.cpu_type,
+		    main_opcode);
+		if (ic->arg[0] == 0)
 			ic->f = instr(reserved);
 		break;
 
 	case HI6_LQ_MDMX:
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
-			if (!cpu->translation_readahead)
-				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: R5900 128-bit loads\n");
-			goto bad;
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
 		}
 
 		if (!cpu->translation_readahead)
-			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: MDMX\n");
-
+			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: R5900 128-bit loads\n");
 		goto bad;
-		/*  break  */
 
 	case HI6_SQ_SPECIAL3:
 		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
@@ -5432,7 +5467,11 @@ unimplemented_cop0:
 		ic->f = instr(cache);
 		break;
 
-	default:goto bad;
+	default:/*  0x1d is jalx on CPUs with MIPS16, which is disabled here (see
+		    m16 in cpu_mips_coproc.c).  Then it is reserved, as it is
+		    on the others (VR4100 Series Architecture User's Manual, p.
+		    57, 383, and 385; MIPS32, vol. II-A, rev 3.02, table A.2).  */
+		ic->f = instr(reserved);
 	}
 
 
