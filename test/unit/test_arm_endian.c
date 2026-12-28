@@ -192,6 +192,47 @@ static void test_loads_stores(void)
 }
 
 
+/*  swp and swpb exchange r6 with memory, here through r7:  */
+static void test_swaps(void)
+{
+	static const uint32_t swp = 0xe1047096;		/*  swp r7,r6,[r4]  */
+	static const uint32_t swpb = 0xe1447096;	/*  swpb r7,r6,[r4]  */
+	uint32_t *r = cpu->cd.arm.r;
+	int pass;
+
+	program(&swp, 1);
+	for (pass = 0; pass < 2; pass++) {
+		int failed = unit_n_failed;
+
+		fill(1);
+		r[4] = PAGE;
+		r[6] = w[4];
+		r[7] = 0x42;
+		run();
+		CHECK_EQ(r[7], w[0]);
+		CHECK_EQ(get(PAGE, 4), w[4]);
+		CHECK_EQ(get(PAGE + 4, 4), w[1]);
+		failed_in(failed, "swp", pass);
+	}
+
+	program(&swpb, 1);
+	for (pass = 0; pass < 2; pass++) {
+		int failed = unit_n_failed;
+
+		fill(1);
+		r[4] = PAGE;
+		r[6] = w[4];
+		r[7] = 0x42;
+		run();
+		CHECK_EQ(r[7], cpu->byte_order == EMUL_BIG_ENDIAN ?
+		    0x89 : 0xef);
+		CHECK_EQ(get(PAGE, 1), w[4] & 0xff);
+		CHECK_EQ(get(PAGE + 4, 4), w[1]);
+		failed_in(failed, "swpb", pass);
+	}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -229,6 +270,7 @@ int main(void)
 	for (i = 0; i < 2; i++) {
 		cpu->byte_order = orders[i];
 		test_loads_stores();
+		test_swaps();
 	}
 
 	return unit_result();

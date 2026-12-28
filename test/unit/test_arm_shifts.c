@@ -139,16 +139,13 @@ static void test_loads(uint32_t w)
 	CHECK_EQ(r[6], w);
 	CHECK_EQ(r[7], ~w);
 
-	/*  TODO: swp with a big endian CPU.  */
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
-		/*  swp r5,r6,[r4]  */
-		r[5] = 0x42;
-		r[6] = ~w;
-		run_one(0xe1045096);
-		CHECK_EQ(r[5], w);
-		CHECK_EQ(get(PAGE31), ~w);
-		put(PAGE31, w);
-	}
+	/*  swp r5,r6,[r4]  */
+	r[5] = 0x42;
+	r[6] = ~w;
+	run_one(0xe1045096);
+	CHECK_EQ(r[5], w);
+	CHECK_EQ(get(PAGE31), ~w);
+	put(PAGE31, w);
 
 	/*  The disassembler, also of an instruction which it gets the loaded
 	    word for:  */

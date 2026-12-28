@@ -1271,9 +1271,18 @@ X(swp)
 		fatal_error(SUBSYS_CPU, "cpu", "swp: load failed\n");
 		return;
 	}
-	data = d[0] + (d[1] << 8) + (d[2] << 16) + ((uint32_t)d[3] << 24);
 	data2 = reg(ic->arg[1]);
-	d[0] = data2; d[1] = data2 >> 8; d[2] = data2 >> 16; d[3] = data2 >> 24;
+	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
+		data = d[0] + (d[1] << 8) + (d[2] << 16)
+		    + ((uint32_t)d[3] << 24);
+		d[0] = data2;       d[1] = data2 >> 8;
+		d[2] = data2 >> 16; d[3] = data2 >> 24;
+	} else {
+		data = d[3] + (d[2] << 8) + (d[1] << 16)
+		    + ((uint32_t)d[0] << 24);
+		d[3] = data2;       d[2] = data2 >> 8;
+		d[1] = data2 >> 16; d[0] = data2 >> 24;
+	}
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
 	    CACHE_DATA)) {
 		fatal_error(SUBSYS_CPU, "cpu", "swp: store failed\n");
