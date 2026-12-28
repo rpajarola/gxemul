@@ -756,6 +756,13 @@ unassemble 0xffffffff80011000" \
     '48000000    cop2	0x48000000 (coprocessor not available)' \
     '46802104    sqrt.w	r4,r4'
 
+commands "bit field instructions (unassemble)" barearm \
+    0x20000:0:0x20000:test/FileLoader_NonsenseFile \
+    "put w 0x20000, 0xe7c7321f
+put w 0x20004, 0xe7c73216
+unassemble 0x20000 0x20008" \
+    'e7c7321fbfc	r3,4,4' 'e7c73216bfi	r3,r6,4,4'
+
 #  Disassembly doesn't execute the instruction, or cause an exception:
 commands "coprocessor instructions, without an FPU (unassemble)" baremips \
     "-C VR4181 $ELF" \

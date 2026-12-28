@@ -1160,9 +1160,10 @@ Y(uxtah)
 /*
  *  bitfield_mask():
  *
- *  Returns a mask of the width lowest bits, for ubfx, sbfx, and bfi. The width
- *  is 32 for a whole register. It isn't positive for a bfi with msb < lsb, which
- *  is unpredictable.  XXX guess: that one doesn't change anything.
+ *  Returns a mask of the width lowest bits, for ubfx, sbfx, bfi, and bfc. The
+ *  width is 32 for a whole register. It isn't positive for a bfi or bfc with
+ *  msb < lsb, which is unpredictable.  XXX guess: that one doesn't change
+ *  anything.
  */
 static uint32_t bitfield_mask(int width)
 {
@@ -1246,6 +1247,22 @@ X(bfi)
 	reg(ic->arg[0]) |= (x & mask);
 }
 Y(bfi)
+
+
+/*
+ *  bfc:  Bit-Field Clear.
+ *
+ *  arg[0] = ptr to rd
+ *  arg[2] = (msb << 16) + lsb
+ */
+X(bfc)
+{
+	int lsb = (uint8_t)ic->arg[2];
+	int msb = ic->arg[2] >> 16;
+
+	reg(ic->arg[0]) &= ~(bitfield_mask(msb - lsb + 1) << lsb);
+}
+Y(bfc)
 
 
 /*
@@ -3527,7 +3544,12 @@ X(to_be_translated)
 					goto bad;
 				}
 			} else if ((iword & 0x0fe00070) == 0x07c00010) {
-				ic->f = cond_instr(bfi);
+				/*  With r15 as the source, it is bfc (ARM DDI
+				    0406C.d, A8.8.19 and A8.8.20).  */
+				if (rm == ARM_PC)
+					ic->f = cond_instr(bfc);
+				else
+					ic->f = cond_instr(bfi);
 				ic->arg[0] = (size_t)(&cpu->cd.arm.r[rd]);
 				ic->arg[1] = (size_t)(&cpu->cd.arm.r[rm]);
 				int lsb = (iword >> 7) & 31;

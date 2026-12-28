@@ -292,14 +292,23 @@ static void test_bitfields(uint32_t x)
 			CHECK_EQ(r[RD], (old & ~(mask << lsb)) |
 			    ((x & mask) << lsb));
 
+			/*  bfc r5,#lsb,#width  */
+			r[RD] = x;
+			r[ARM_PC] = 0xffffffff;
+			run_one(0xe7c0001f | ((lsb + width - 1) << 16) |
+			    (RD << 12) | (lsb << 7));
+			CHECK_EQ(r[RD], x & ~(mask << lsb));
+
 			if (unit_n_failed != failed)
 				printf("    ^ bit field of 0x%08x, lsb %i, "
 				    "width %i\n", (int) x, lsb, width);
 		}
 
-	/*  bfi r5,r6 with msb = 0 and lsb = 31 is unpredictable.  */
+	/*  bfi r5,r6 and bfc r5 with msb = 0 and lsb = 31 are unpredictable.  */
 	r[RD] = old;
 	run_one(0xe7c00010 | (RD << 12) | (31 << 7) | RM);
+	CHECK_EQ(r[RD], old);
+	run_one(0xe7c0001f | (RD << 12) | (31 << 7));
 	CHECK_EQ(r[RD], old);
 }
 

@@ -2213,11 +2213,16 @@ int arm_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 		}
 
 		if ((iw & 0x0fe00070) == 0x07c00010) {
-			/*  bfi rd,rn,#lsb,#width:  */
-			printf("bfi%s\t%s,%s",
-				condition,
-				arm_regname[r12],
-				arm_regname[iw & 15]);
+			/*  bfi rd,rn,#lsb,#width, or bfc rd,#lsb,#width:  */
+			if ((iw & 15) == ARM_PC)
+				printf("bfc%s\t%s",
+					condition,
+					arm_regname[r12]);
+			else
+				printf("bfi%s\t%s,%s",
+					condition,
+					arm_regname[r12],
+					arm_regname[iw & 15]);
 			int lsb = (iw >> 7) & 31;
 			int msb = (iw >> 16) & 31;
 			int width = msb - lsb + 1;
