@@ -301,12 +301,134 @@ static void switch_tgpr(struct cpu *cpu, uint64_t old_msr)
 
 
 /*
+ *  ppc405_debug_events():
+ *
+ *  Returns DBCR0 if debug events cause debug interrupts, or 0 otherwise.
+ *
+ *  TODO: Without "internal debug mode", debug events should still be recorded in
+ *  DBSR; and there is an external debug mode, where the CPU is stopped. (PPC405
+ *  Core User's Manual, 8.5.6.) If MSR[DE] is 0 in internal debug mode, then
+ *  DBSR[IDE] should be set by some of them. DAC, DVC, and unconditional events
+ *  aren't implemented.
+ */
+static uint32_t ppc405_debug_events(struct cpu *cpu)
+{
+	uint32_t dbcr0 = cpu->cd.ppc.spr[SPR_DBCR0];
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP) || !(dbcr0 & DBCR0_IDM) ||
+	    !(cpu->cd.ppc.msr & PPC405_MSR_DE))
+		return 0;
+	return dbcr0;
+}
+
+
+/*
+ *  ppc405_debug_interrupt():
+ *
+ *  Critical interrupts use SRR2 and SRR3, and clear CE and DE too. (PPC405 Core
+ *  User's Manual, 5.21 and table 5-23.) SRR2 is the PC. dbsr are the bits which
+ *  tell the cause.
+ */
+static void ppc405_debug_interrupt(struct cpu *cpu, uint32_t dbsr)
+{
+	uint64_t old_msr = cpu->cd.ppc.msr;
+
+	cpu->cd.ppc.exception_taken = 1;
+	cpu->cd.ppc.spr[SPR_DBSR] |= dbsr;
+	cpu->cd.ppc.spr[SPR_SRR2] = cpu->pc;
+	cpu->cd.ppc.spr[SPR_SRR3] = old_msr;
+	cpu->cd.ppc.msr &= ~(uint64_t)(PPC405_MSR_AP | PPC405_MSR_APE |
+	    PPC405_MSR_WE | PPC405_MSR_CE | PPC405_MSR_DWE | PPC405_MSR_DE |
+	    PPC_MSR_EE | PPC_MSR_PR | PPC_MSR_FP | PPC_MSR_FE0 | PPC_MSR_FE1 |
+	    PPC_MSR_IR | PPC_MSR_DR);
+	invalidate_if_relocation_changed(cpu, old_msr);
+
+	cpu->pc = (cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000) + 0x2000;
+	ppc32_pc_to_pointers(cpu);
+}
+
+
+/*
+ *  ppc405_iac_match():
+ *
+ *  Instruction address compare: returns the DBSR bits for one pair of registers.
+ *  Range compares can be inverted after each match. (PPC405 Core User's Manual,
+ *  8.5.12.)
+ *
+ *  XXX guess: the bit which selects range compares is IA12 or IA34, as in 8.5.12.2.
+ *  8.5.12.1 names IA12X (and IA23X) instead.
+ */
+static uint32_t ppc405_iac_match(struct cpu *cpu, uint32_t enabled, int spr,
+	uint32_t range, uint32_t exclusive, uint32_t toggle, uint32_t dbsr1,
+	uint32_t dbsr2)
+{
+	uint32_t pc = cpu->pc, a = cpu->cd.ppc.spr[spr] & ~3U;
+	uint32_t b = cpu->cd.ppc.spr[spr + 1] & ~3U;
+	uint32_t dbcr0 = cpu->cd.ppc.spr[SPR_DBCR0];
+	int inside = a <= pc && pc < b;
+
+	if (!(dbcr0 & range))
+		return enabled & ((pc == a? dbsr1 : 0) | (pc == b? dbsr2 : 0));
+	if (enabled == 0 || inside == !!(dbcr0 & exclusive))
+		return 0;
+	if (dbcr0 & toggle)
+		cpu->cd.ppc.spr[SPR_DBCR0] ^= exclusive;
+	return enabled;
+}
+
+
+/*
+ *  ppc405_debug_before():
+ *
+ *  Debug events which occur before the instruction at the PC, which is iword: a
+ *  match of its address, and a branch which will be taken. Returns 1 if there was
+ *  an interrupt. (PPC405 Core User's Manual, table 8-1.)
+ */
+static int ppc405_debug_before(struct cpu *cpu, uint32_t iword)
+{
+	uint32_t dbcr0 = ppc405_debug_events(cpu), dbsr;
+	int main_opcode = iword >> 26, xo = (iword >> 1) & 1023;
+	int bo = (iword >> 21) & 31, bi = (iword >> 16) & 31, taken = 0;
+
+	if (dbcr0 == 0)
+		return 0;
+
+	dbsr = ppc405_iac_match(cpu, (dbcr0 & DBCR0_IA1? DBSR_IA1 : 0) |
+	    (dbcr0 & DBCR0_IA2? DBSR_IA2 : 0), SPR_IAC1, DBCR0_IA12,
+	    DBCR0_IA12X, DBCR0_IA12T, DBSR_IA1, DBSR_IA2) |
+	    ppc405_iac_match(cpu, (dbcr0 & DBCR0_IA3? DBSR_IA3 : 0) |
+	    (dbcr0 & DBCR0_IA4? DBSR_IA4 : 0), SPR_IAC3, DBCR0_IA34,
+	    DBCR0_IA34X, DBCR0_IA34T, DBSR_IA3, DBSR_IA4);
+
+	if (dbcr0 & DBCR0_BT) {
+		if (main_opcode == PPC_HI6_B)
+			taken = 1;
+		else if (main_opcode == PPC_HI6_BC || (main_opcode == PPC_HI6_19
+		    && (xo == PPC_19_BCLR || xo == PPC_19_BCCTR))) {
+			uint32_t ctr = cpu->cd.ppc.spr[SPR_CTR] - 1;
+			int cond = (cpu->cd.ppc.cr >> (31 - bi)) & 1;
+
+			taken = (bo & 16 || cond == ((bo >> 3) & 1)) &&
+			    (bo & 4 || (ctr != 0) == !(bo & 2));
+		}
+		if (taken)
+			dbsr |= DBSR_BT;
+	}
+
+	if (dbsr == 0)
+		return 0;
+	ppc405_debug_interrupt(cpu, dbsr);
+	return 1;
+}
+
+
+/*
  *  ppc_trace_bits():
  *
  *  Returns the bits of the MSR which are set and which turn on the Trace
  *  exception: SE for all instructions, and BE for branches. The 601 doesn't have
- *  BE. (PowerPC 601 User's Manual, 2.3.1.) The 405 has other bits there, and
- *  debug events instead.
+ *  BE. (PowerPC 601 User's Manual, 2.3.1.) The 405 has debug events instead, so
+ *  these are bits of DBCR0 there.
  *
  *  The Trace exception is optional. XXX guess: all other CPUs have it.
  */
@@ -315,7 +437,8 @@ static uint64_t ppc_trace_bits(struct cpu *cpu)
 	int flags = cpu->cd.ppc.cpu_type.flags;
 
 	if (flags & PPC_NOFP)
-		return 0;
+		return ppc405_debug_events(cpu) & (DBCR0_IC | DBCR0_BT |
+		    DBCR0_IA1 | DBCR0_IA2 | DBCR0_IA3 | DBCR0_IA4);
 	return cpu->cd.ppc.msr & (flags & PPC_601 ? PPC_MSR_SE :
 	    PPC_MSR_SE | PPC_MSR_BE);
 }
@@ -345,6 +468,14 @@ static void ppc_trace_exception(struct cpu *cpu, uint32_t iword,
 	    xo == PPC_19_BCCTR));
 
 	trace_bits &= ppc_trace_bits(cpu);
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		/*  "Instruction complete" (PPC405 manual, 8.5.7):  */
+		if (trace_bits & DBCR0_IC)
+			ppc405_debug_interrupt(cpu, DBSR_IC);
+		return;
+	}
+
 	if (!(trace_bits & PPC_MSR_SE) && !(trace_bits & PPC_MSR_BE && branch))
 		return;
 
@@ -498,6 +629,13 @@ void ppc_exception(struct cpu *cpu, int exception_nr)
 		cpu->pc += cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000;
 	else if (cpu->cd.ppc.msr & PPC_MSR_IP)
 		cpu->pc += 0xfff00000ULL;
+
+	/*  The debug event "exception taken", for the noncritical ones. SRR2 is
+	    the address of the vector. (PPC405 manual, 8.5.9 and table 5-22.)  */
+	if (ppc405_debug_events(cpu) & DBCR0_EDE) {
+		ppc405_debug_interrupt(cpu, DBSR_EDE);
+		return;
+	}
 
 	if (cpu->is_32bit)
 		ppc32_pc_to_pointers(cpu);
@@ -2029,6 +2167,7 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 		/*  "run" executes only one instruction now:  */
 		iword = ppc_iword_at_pc(cpu);
 		cpu->cd.ppc.exception_taken = 0;
+		ppc405_debug_before(cpu, iword);
 		n = run(cpu);
 		if (!cpu->cd.ppc.exception_taken && cpu->running)
 			ppc_trace_exception(cpu, iword, trace_bits);

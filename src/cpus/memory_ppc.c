@@ -346,6 +346,111 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 
 
 /*
+ *  ppc405_tlb_lookup():
+ *
+ *  Returns the number of the valid TLB entry which translates an address for the
+ *  current process, or -1. TID = 0 is for all processes. (PPC405 Core User's Manual,
+ *  7.3.2.1.)
+ */
+int ppc405_tlb_lookup(struct cpu *cpu, uint32_t vaddr)
+{
+	int i;
+
+	for (i = 0; i < PPC405_TLB_ENTRIES; i++) {
+		struct ppc405_tlb_entry *e = &cpu->cd.ppc.tlb405[i];
+		int size = (e->hi >> PPC405_TLBHI_SIZE_SHIFT) & 7;
+		uint32_t offset_mask = (0x400U << (2 * size)) - 1;
+
+		if (e->hi & PPC405_TLBHI_V && !((e->hi ^ vaddr) & ~offset_mask)
+		    && (e->tid == 0 ||
+		    e->tid == (cpu->cd.ppc.spr[SPR_PID] & 0xff)))
+			return i;
+	}
+	return -1;
+}
+
+
+/*
+ *  ppc405_translate():
+ *
+ *  Address translation on the 405, which has no segments, BATs, or page table: the
+ *  exception handlers load the TLB. (PPC405 Core User's Manual, 7.2 to 7.7, 5.8,
+ *  5.9, 5.19, and 5.20.)
+ *
+ *  The return value is that of ppc_translate_v2p().
+ *
+ *  TODO: Instruction fetches from 1 KB pages. dyntrans has only one physical
+ *  address for each 4 KB, so this works only if the other 1 KB pages within the
+ *  same 4 KB are mapped in the same way.
+ */
+static int ppc405_translate(struct cpu *cpu, uint32_t vaddr,
+	uint64_t *return_paddr, int flags, int user)
+{
+	int instr = flags & FLAG_INSTR, writeflag = flags & FLAG_WRITEFLAG;
+	int i = ppc405_tlb_lookup(cpu, vaddr), zone, size, ok;
+	uint32_t esr = 0, lo, offset_mask;
+
+	if (i < 0) {
+		if (flags & FLAG_NOEXCEPTIONS)
+			return 0;
+		if (!instr) {
+			/*  An instruction TLB miss doesn't change ESR.  */
+			cpu->cd.ppc.spr[SPR_DEAR] = vaddr;
+			cpu->cd.ppc.spr[SPR_ESR] &= ESR_MCI;
+			if (writeflag)
+				cpu->cd.ppc.spr[SPR_ESR] |= ESR_DST;
+		}
+		ppc_exception(cpu, instr? PPC_EXCEPTION_ITLBMISS_405 :
+		    PPC_EXCEPTION_DTLBMISS_405);
+		return 0;
+	}
+
+	lo = cpu->cd.ppc.tlb405[i].lo;
+	size = (cpu->cd.ppc.tlb405[i].hi >> PPC405_TLBHI_SIZE_SHIFT) & 7;
+	offset_mask = (0x400U << (2 * size)) - 1;
+	*return_paddr = (lo & PPC405_TLBLO_RPN & ~offset_mask) |
+	    (vaddr & offset_mask);
+
+	/*
+	 *  The zone field in ZPR: 0 = no access in user mode, 3 = all access, and
+	 *  otherwise EX and WR tell. 2 is also all access for the supervisor.
+	 *  (7.7.1.4.)
+	 */
+	zone = (cpu->cd.ppc.spr[SPR_ZPR] >> (30 - 2 * ((lo >>
+	    PPC405_TLBLO_ZSEL_SHIFT) & 15))) & 3;
+	ok = 2;
+	if (user && zone == 0) {
+		ok = 0;
+		esr = PPC405_ESR_DIZ;
+	} else if (zone != 3 && !(zone == 2 && !user)) {
+		if (instr && !(lo & PPC405_TLBLO_EX))
+			ok = 0;
+		if (!instr && !(lo & PPC405_TLBLO_WR))
+			ok = writeflag? 0 : 1;
+	}
+
+	/*  WIMG is in the same order as in a PTE:  */
+	if (!instr)
+		cpu->cd.ppc.wimg = (lo & PPC405_TLBLO_WIMG) * PTE_G;
+	else if ((lo & PPC405_TLBLO_WIMG) * PTE_G & PTE_G)
+		ok = 0;		/*  Guarded  */
+
+	if (ok > 0)
+		return size == 0? ok | MEMORY_NOT_FULL_PAGE : ok;
+	if (flags & FLAG_NOEXCEPTIONS)
+		return 0;
+
+	if (writeflag)
+		esr |= ESR_DST;
+	if (!instr)
+		cpu->cd.ppc.spr[SPR_DEAR] = vaddr;
+	cpu->cd.ppc.spr[SPR_ESR] = (cpu->cd.ppc.spr[SPR_ESR] & ESR_MCI) | esr;
+	ppc_exception(cpu, instr? PPC_EXCEPTION_ISI : PPC_EXCEPTION_DSI);
+	return 0;
+}
+
+
+/*
  *  ppc_real_mode_wimg():
  *
  *  The storage attributes for data accesses without address translation. On the
@@ -418,6 +523,9 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 			cpu->cd.ppc.wimg = ppc_real_mode_wimg(cpu, vaddr);
 		return 2;
 	}
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		return ppc405_translate(cpu, vaddr, return_paddr, flags, user);
 
 	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
 		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "ppc_translate_v2p(): TODO: 601\n");
@@ -539,7 +647,7 @@ static uint64_t ppc_effective_address(struct cpu *cpu, uint64_t addr)
  *  ppc_data_access():
  *
  *  A load or store of len bytes, which may cross a page boundary. (memory_rw
- *  can't do that.) The PC must be that of the instruction.
+ *  can't do that. The smallest page is 1 KB on the 405.) The PC must be that of the instruction.
  *
  *  Returns 1, or 0 if there was an exception. Then nothing has been stored, and
  *  DAR is the first address which can't be accessed.
@@ -547,7 +655,8 @@ static uint64_t ppc_effective_address(struct cpu *cpu, uint64_t addr)
 int ppc_data_access(struct cpu *cpu, uint64_t addr, unsigned char *data,
 	size_t len, int writeflag)
 {
-	size_t first = 0x1000 - (addr & 0xfff);
+	size_t page = cpu->cd.ppc.cpu_type.flags & PPC_NOFP? 0x400 : 0x1000;
+	size_t first = page - (addr & (page - 1));
 	uint64_t addr2, paddr;
 
 	addr = ppc_effective_address(cpu, addr);

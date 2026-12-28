@@ -61,6 +61,31 @@ static inline void run(uint64_t pc, uint64_t msr)
 }
 
 
+/*  405: Writes a TLB entry, with the instructions tlbwehi and tlbwelo. (PPC405 Core
+    User's Manual, page 9-188.) CODE is overwritten.  */
+static inline void write_tlb_405(int nr, uint32_t hi, uint32_t lo, int tid)
+{
+	uint64_t *gpr = cpu->cd.ppc.gpr, *spr = cpu->cd.ppc.spr;
+	uint64_t old4 = gpr[4], old5 = gpr[5], old6 = gpr[6];
+	uint64_t old_pid = spr[SPR_PID], old_msr = cpu->cd.ppc.msr;
+
+	gpr[4] = nr;
+	gpr[5] = hi;
+	gpr[6] = lo;
+	spr[SPR_PID] = tid;
+	put(CODE, 0x7ca407a4);		/*  tlbwe r5,r4,0  */
+	put(CODE + 4, 0x7cc40fa4);	/*  tlbwe r6,r4,1  */
+	put(CODE + 8, B_SELF);
+	run(CODE, PPC_MSR_ME);
+	CHECK_EQ(cpu->pc, CODE + 8);
+	gpr[4] = old4;
+	gpr[5] = old5;
+	gpr[6] = old6;
+	spr[SPR_PID] = old_pid;
+	cpu->cd.ppc.msr = old_msr;
+}
+
+
 static void ppc_init(void)
 {
 	debugmsg_init();

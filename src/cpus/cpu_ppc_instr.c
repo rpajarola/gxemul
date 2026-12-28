@@ -280,8 +280,16 @@ static void instr(trap_if)(struct cpu *cpu, struct ppc_instr_call *ic,
 	if ((to & 0x10 && a < b) || (to & 0x08 && a > b) ||
 	    (to & 0x04 && a == b) ||
 	    (to & 0x02 && (uint64_t)a < (uint64_t)b) ||
-	    (to & 0x01 && (uint64_t)a > (uint64_t)b))
+	    (to & 0x01 && (uint64_t)a > (uint64_t)b)) {
+		/*  405: The debug event replaces the exception. (PPC405 Core
+		    User's Manual, 8.5.10.)  */
+		if (ppc405_debug_events(cpu) & DBCR0_TDE) {
+			instr(sync_pc)(cpu, ic);
+			ppc405_debug_interrupt(cpu, DBSR_TIE);
+			return;
+		}
 		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_TRAP);
+	}
 }
 X(tw)
 {
@@ -2207,6 +2215,12 @@ X(mtspr_translation) {
 		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 	}
 }
+X(mtspr_clear_bits) {
+	/*  A status register, whose bits are cleared by writing ones. (PPC405
+	    Core User's Manual, 5.18 and 8.5.2.)  */
+	CHECK_PRIVILEGE;
+	reg(ic->arg[1]) &= ~reg(ic->arg[0]);
+}
 X(mtlr) {
 	cpu->cd.ppc.spr[SPR_LR] = reg(ic->arg[0]);
 }
@@ -2237,6 +2251,8 @@ X(trace)
 		return;
 
 	iword = ppc_iword_at_pc(cpu);
+	if (ppc405_debug_before(cpu, iword))
+		return;
 	ic = cpu->cd.ppc.next_ic ++;
 	ic->f(cpu, ic);
 	if (cpu->cd.ppc.exception_taken || !cpu->running)
@@ -2277,7 +2293,8 @@ X(trace)
  *  cleared; the same bit in SRR1 is something else. (MPC603e & EC603e RISC
  *  Microprocessors User's Manual, tables 2-1 and 4-4.)
  */
-static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask)
+static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask,
+	uint64_t pc, uint64_t srr1)
 {
 	uint64_t tmp, old_msr = cpu->cd.ppc.msr;
 
@@ -2286,12 +2303,12 @@ static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask)
 
 	reg_access_msr(cpu, &tmp, 0, 0);
 	tmp &= ~mask;
-	tmp |= (cpu->cd.ppc.spr[SPR_SRR1] & mask);
+	tmp |= srr1 & mask;
 	if (cpu->cd.ppc.cpu_type.flags & PPC_603)
 		tmp &= ~(uint64_t)PPC_MSR_TGPR;
 	reg_access_msr(cpu, &tmp, 1, 0);
 
-	cpu->pc = EA(cpu->cd.ppc.spr[SPR_SRR0]) &
+	cpu->pc = EA(pc) &
 	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 	if (ppc_fp_msr_changed(cpu, old_msr))
 		return;
@@ -2310,12 +2327,21 @@ X(rfi)
 		mask = 0xffffffff;
 	if (!cpu->is_32bit)
 		mask |= PPC_MSR_SF;
-	instr(return_from_interrupt)(cpu, mask);
+	instr(return_from_interrupt)(cpu, mask, cpu->cd.ppc.spr[SPR_SRR0],
+	    cpu->cd.ppc.spr[SPR_SRR1]);
 }
 X(rfid)
 {
 	CHECK_PRIVILEGE;
-	instr(return_from_interrupt)(cpu, 0x800000000000ff73ULL);
+	instr(return_from_interrupt)(cpu, 0x800000000000ff73ULL,
+	    cpu->cd.ppc.spr[SPR_SRR0], cpu->cd.ppc.spr[SPR_SRR1]);
+}
+X(rfci)
+{
+	/*  405: the return from a critical interrupt.  */
+	CHECK_PRIVILEGE;
+	instr(return_from_interrupt)(cpu, 0xffffffff,
+	    cpu->cd.ppc.spr[SPR_SRR2], cpu->cd.ppc.spr[SPR_SRR3]);
 }
 
 
@@ -2389,12 +2415,13 @@ X(mtmsr)
 
 
 /*
- *  wrteei:  Write EE immediate  (on PPC405GP)
+ *  wrtee, wrteei:  Write EE [Immediate]  (on PPC405GP)
  *
- *  arg[0] = either 0 or 0x8000
+ *  arg[0] = pointer to source register, or for wrteei: either 0 or 0x8000
  *  arg[1] = page offset of the next instruction
  */
-X(wrteei)
+static void instr(write_ee)(struct cpu *cpu, struct ppc_instr_call *ic,
+	uint32_t ee)
 {
 	MODE_uint_t old_pc;
 	uint64_t x;
@@ -2406,12 +2433,41 @@ X(wrteei)
 	old_pc = cpu->pc;
 
 	reg_access_msr(cpu, &x, 0, 0);
-	x = (x & ~0x8000) | ic->arg[0];
+	x = (x & ~(uint64_t)PPC_MSR_EE) | (ee & PPC_MSR_EE);
 	reg_access_msr(cpu, &x, 1, 1);
 
 	/*  If there was no exception, go back again, as in mtmsr above:  */
 	if ((MODE_uint_t)cpu->pc == old_pc)
 		cpu->pc -= 4;
+}
+X(wrtee)
+{
+	instr(write_ee)(cpu, ic, reg(ic->arg[0]));
+}
+X(wrteei)
+{
+	instr(write_ee)(cpu, ic, ic->arg[0]);
+}
+
+
+/*
+ *  mtspr DBCR0:  (405 only)
+ *
+ *  This may turn on debug events, so it is similar to mtmsr.
+ *
+ *  arg[0] = pointer to source register
+ *  arg[2] = page offset of the next instruction
+ */
+X(mtspr_dbcr0)
+{
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_DBCR0] = (uint32_t)reg(ic->arg[0]);
+
+	/*  (If it is traced already, then instr(trace) does this.)  */
+	if (ppc_trace_bits(cpu) != 0) {
+		cpu->pc = (cpu->pc & ~0xfff) + ic->arg[2];
+		cpu->cd.ppc.next_ic = &instr(trace_call);
+	}
 }
 
 
@@ -3677,6 +3733,13 @@ X(tlbia)
 {
 	CHECK_PRIVILEGE;
 	debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbia ]\n");
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		int i;
+
+		/*  405: only the V bits are changed. (Its manual, 7.5.3.)  */
+		for (i = 0; i < PPC405_TLB_ENTRIES; i++)
+			cpu->cd.ppc.tlb405[i].hi &= ~PPC405_TLBHI_V;
+	}
 	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 }
 
@@ -3775,15 +3838,94 @@ X(openfirmware)
 
 
 /*
- *  tlbsx_dot: TLB scan
+ *  tlbsx[.]:  TLB Search Indexed  (405 only)
+ *  tlbre:  TLB Read Entry
+ *  tlbwe:  TLB Write Entry
+ *
+ *  The WS field, where other instructions have rb, selects the high (0) or low
+ *  (1) half of the entry. TID is in the PID register. (PPC405 Core User's Manual,
+ *  7.5 and pages 9-184 to 9-189.)
+ *
+ *  XXX guess: only the lowest bit of WS matters. If tlbsx finds nothing, then rt
+ *  isn't changed.
+ *
+ *  arg[0] = copy of the instruction word
  */
-X(tlbsx_dot)
+X(tlbsx)
 {
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31, i;
+
 	CHECK_PRIVILEGE;
-	/*  TODO  */
-	cpu->cd.ppc.cr &= ~(0xf0000000);
-	cpu->cd.ppc.cr |= 0x20000000;
-	cpu->cd.ppc.cr |= ((cpu->cd.ppc.spr[SPR_XER] >> 3) & 0x10000000);
+	i = ppc405_tlb_lookup(cpu, (ra == 0? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb]);
+	if (i >= 0)
+		cpu->cd.ppc.gpr[rt] = i;
+	if (iw & 1) {
+		cpu->cd.ppc.cr &= 0x0fffffff;
+		if (i >= 0)
+			cpu->cd.ppc.cr |= 0x20000000;
+		if (cpu->cd.ppc.spr[SPR_XER] & PPC_XER_SO)
+			cpu->cd.ppc.cr |= 0x10000000;
+	}
+}
+X(tlbre)
+{
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31;
+	struct ppc405_tlb_entry *e;
+
+	CHECK_PRIVILEGE;
+	e = &cpu->cd.ppc.tlb405[cpu->cd.ppc.gpr[ra] & (PPC405_TLB_ENTRIES-1)];
+	if (iw & 0x800) {
+		cpu->cd.ppc.gpr[rt] = e->lo;
+		return;
+	}
+	cpu->cd.ppc.gpr[rt] = e->hi;
+	if (cpu->cd.ppc.spr[SPR_PID] != e->tid) {
+		cpu->cd.ppc.spr[SPR_PID] = e->tid;
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	}
+}
+X(tlbwe)
+{
+	uint32_t iw = ic->arg[0];
+	int rs = (iw >> 21) & 31, ra = (iw >> 16) & 31;
+	struct ppc405_tlb_entry *e;
+
+	CHECK_PRIVILEGE;
+	e = &cpu->cd.ppc.tlb405[cpu->cd.ppc.gpr[ra] & (PPC405_TLB_ENTRIES-1)];
+	if (iw & 0x800)
+		e->lo = cpu->cd.ppc.gpr[rs];
+	else {
+		e->hi = cpu->cd.ppc.gpr[rs] & PPC405_TLBHI_MASK;
+		e->tid = cpu->cd.ppc.spr[SPR_PID];
+	}
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
+/*
+ *  dcread:  Data Cache Read  (405 only)
+ *
+ *  The address must be word-aligned. (PPC405 Core User's Manual, table 5-10.)
+ *  There is no cache. XXX guess: rt is 0.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(dcread)
+{
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31;
+	uint32_t addr = (ra == 0? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb];
+
+	CHECK_PRIVILEGE;
+	instr(sync_pc)(cpu, ic);
+	if (addr & 3)
+		ppc_alignment_exception(cpu, addr);
+	else
+		cpu->cd.ppc.gpr[rt] = 0;
 }
 
 
@@ -3859,9 +4001,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 	case 4:			/*  AltiVec, or the 405's multiply-add  */
 		return type->altivec || is_405;
 
-	case 19:
-		return xo == 51 && is_405;	/*  rfci  */
-
 	case 31:
 		switch (xo) {
 
@@ -3876,10 +4015,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		case 135: case 167: case 199:
 			return type->altivec;
 
-		/*  wrtee, icbt, dccci, dcread, tlbre, iccci, icread  */
-		case 131: case 262: case 454: case 486:
-		case 946: case 966: case 998:
-			return is_405;
 		}
 		return 0;
 	}
@@ -3925,11 +4060,8 @@ static int ppc_unimplemented_altivec_instr(struct cpu *cpu, uint32_t iword)
  */
 static int ppc_unimplemented_supervisor_instr(struct cpu *cpu, uint32_t iword)
 {
-	int is_405 = cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
 	int is_64bit = cpu->cd.ppc.cpu_type.bits == 64;
 
-	if (iword >> 26 == PPC_HI6_19)
-		return ((iword >> 1) & 1023) == 51 && is_405;	/*  rfci  */
 	if (iword >> 26 != PPC_HI6_31)
 		return 0;
 
@@ -3947,10 +4079,6 @@ static int ppc_unimplemented_supervisor_instr(struct cpu *cpu, uint32_t iword)
 	case 82: case 114: case 274: case 402: case 434: case 498: case 851:
 	case 915:
 		return is_64bit;
-
-	/*  wrtee, dccci, dcread, tlbre, iccci, icread  */
-	case 131: case 454: case 486: case 946: case 966: case 998:
-		return is_405;
 	}
 
 	return 0;
@@ -4467,6 +4595,12 @@ X(to_be_translated)
 			ic->f = instr(rfi);
 			break;
 
+		case PPC_19_RFCI:
+			if (!is_405)
+				goto unknown;
+			ic->f = instr(rfci);
+			break;
+
 		case PPC_19_RFID:
 			if (cpu->cd.ppc.bits == 32)
 				goto unknown;
@@ -4687,6 +4821,8 @@ mfspr:
 			debug_spr_usage(cpu->pc, spr);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[spr]);
+			ic->f = spr & PPC_SPR_SUPERVISOR?
+			    instr(mtspr_supervisor) : instr(mtspr);
 			switch (spr) {
 			case SPR_LR:
 				ic->f = instr(mtlr);
@@ -4706,9 +4842,23 @@ mfspr:
 			case SPR_SDR1:
 				ic->f = instr(mtspr_translation);
 				break;
-			default:ic->f = spr & PPC_SPR_SUPERVISOR?
-				    instr(mtspr_supervisor) : instr(mtspr);
-				if (spr >= SPR_IBAT0U && spr <= SPR_DBAT3L)
+			case SPR_PID:
+			case SPR_ZPR:
+				if (is_405)
+					ic->f = instr(mtspr_translation);
+				break;
+			case SPR_DBSR:
+			case SPR_TSR:
+				if (is_405)
+					ic->f = instr(mtspr_clear_bits);
+				break;
+			case SPR_DBCR0:
+				if (is_405) {
+					ic->f = instr(mtspr_dbcr0);
+					ic->arg[2] = (addr & 0xfff) + 4;
+				}
+				break;
+			default:if (spr >= SPR_IBAT0U && spr <= SPR_DBAT3L)
 					ic->f = instr(mtspr_translation);
 			}
 			break;
@@ -4842,6 +4992,12 @@ mfspr:
 			break;
 
 		case PPC_31_DCBI:
+		case PPC_31_DCCCI:
+			/*  dccci, which only the 405 has, is a store too, even
+			    though it isn't address-specific. (405 manual,
+			    7.7.2)  */
+			if (xo == PPC_31_DCCCI && !is_405)
+				goto unknown;
 			ra = (iword >> 16) & 31;
 			rb = (iword >> 11) & 31;
 			ic->arg[0] = ra == 0? (size_t)(&cpu->cd.ppc.zero) :
@@ -4907,6 +5063,12 @@ mfspr:
 			break;
 
 		case PPC_31_TLBLD:	/*  takes an arg  */
+			if (is_405) {
+				/*  The same opcode is tlbwe there.  */
+				ic->arg[0] = iword;
+				ic->f = instr(tlbwe);
+				break;
+			}
 			if (!(cpu->cd.ppc.cpu_type.flags & PPC_603))
 				goto unknown;
 			rb = (iword >> 11) & 31;
@@ -4925,8 +5087,15 @@ mfspr:
 		case PPC_31_TLBSX_DOT:
 			if (!is_405)
 				goto unknown;
-			/*  TODO  */
-			ic->f = instr(tlbsx_dot);
+			ic->arg[0] = iword;
+			ic->f = instr(tlbsx);
+			break;
+
+		case PPC_31_TLBRE:
+			if (!is_405)
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(tlbre);
 			break;
 
 		case PPC_31_MFTB:
@@ -4997,6 +5166,33 @@ mfspr:
 		case PPC_31_STSWX:
 			ic->arg[0] = iword;
 			ic->f = xo == PPC_31_LSWX? instr(lswx) : instr(stswx);
+			break;
+
+		case PPC_31_DCREAD:
+			if (!is_405)
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(dcread);
+			break;
+
+		case PPC_31_ICBT:
+		case PPC_31_ICCCI:
+		case PPC_31_ICREAD:
+			/*  No cache is emulated. XXX guess: the TLB miss which
+			    iccci can cause doesn't matter. (405 manual, 7.7.2) */
+			if (!is_405)
+				goto unknown;
+			ic->f = xo == PPC_31_ICBT? instr(nop) :
+			    instr(nop_supervisor);
+			break;
+
+		case PPC_31_WRTEE:
+			if (!is_405)
+				goto unknown;
+			rs = (iword >> 21) & 31;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
+			ic->arg[1] = (addr & 0xfff) + 4;
+			ic->f = instr(wrtee);
 			break;
 
 		case PPC_31_WRTEEI:

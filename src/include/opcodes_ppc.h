@@ -52,6 +52,7 @@
 #define	  PPC_19_RFID		  18
 #define	  PPC_19_CRNOR		  33
 #define	  PPC_19_RFI		  50
+#define	  PPC_19_RFCI		  51	/*  405  */
 #define	  PPC_19_RFSVC		  82
 #define	  PPC_19_CRANDC		  129
 #define	  PPC_19_ISYNC		  150
@@ -105,6 +106,7 @@
 #define	  PPC_31_CLF		  118
 #define	  PPC_31_LBZUX		  119
 #define	  PPC_31_NOR		  124
+#define	  PPC_31_WRTEE		  131	/*  405  */
 #define	  PPC_31_SUBFE		  136
 #define	  PPC_31_ADDE		  138
 #define	  PPC_31_MTCRF		  144
@@ -128,6 +130,7 @@
 #define	  PPC_31_MTSRIN		  242
 #define	  PPC_31_DCBTST		  246
 #define	  PPC_31_STBUX		  247
+#define	  PPC_31_ICBT		  262	/*  405  */
 #define	  PPC_31_ADD		  266
 #define	  PPC_31_DCBT		  278
 #define	  PPC_31_LHZX		  279
@@ -157,6 +160,7 @@
 #define	  PPC_31_MTSPR		  467
 #define	  PPC_31_DCBI		  470
 #define	  PPC_31_NAND		  476
+#define	  PPC_31_DCREAD		  486	/*  405  */
 #define	  PPC_31_STVXL		  487
 #define	  PPC_31_DIVW		  491
 #define	  PPC_31_SLBIA		  498
@@ -203,6 +207,7 @@
 #define	  PPC_31_TLBSX_DOT	  914
 #define	  PPC_31_STHBRX		  918
 #define	  PPC_31_EXTSH		  922
+#define	  PPC_31_TLBRE		  946	/*  405  */
 #define	  PPC_31_EXTSB		  954
 #define	  PPC_31_ICCCI		  966
 #define	  PPC_31_DIVWUO		  971
@@ -210,6 +215,7 @@
 #define	  PPC_31_ICBI		  982
 #define	  PPC_31_STFIWX		  983
 #define	  PPC_31_EXTSW		  986
+#define	  PPC_31_ICREAD		  998	/*  405  */
 #define	  PPC_31_DIVWO		  1003
 #define	  PPC_31_TLBLI		  1010
 #define	  PPC_31_DCBZ		  1014
