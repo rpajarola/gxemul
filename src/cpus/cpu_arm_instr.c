@@ -3661,9 +3661,11 @@ X(to_be_translated)
 		 *  the list is scanned linearly.
 		 *
 		 *  The optimized functions do not support show_trace_tree,
-		 *  but it's ok to use the unoptimized version in that case.
+		 *  or a CPU with another byte order than the host's, but
+		 *  it's ok to use the unoptimized version in that case.
 		 */
-		if (!cpu->machine->show_trace_tree) {
+		if (!cpu->machine->show_trace_tree &&
+		    cpu->byte_order == EMUL_LITTLE_ENDIAN) {
 			int i = 0, j = iword;
 			j = ((j & 0x00800000) >> 16) | ((j & 0x00100000) >> 14)
 			  | ((j & 0x00040000) >> 13) | ((j & 0x00010000) >> 12)

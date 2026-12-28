@@ -233,6 +233,100 @@ static void test_swaps(void)
 }
 
 
+/*
+ *  ldm and stm. Those which are listed in src/cpus/cpu_arm_multi.txt have a fast
+ *  variant of their own. The lowest register is always at the lowest address
+ *  (ARM DDI 0100I, A4.1.20 and A4.1.97).
+ */
+static void test_multiple(uint32_t ldm, uint32_t stm, int n)
+{
+	uint32_t *r = cpu->cd.arm.r;
+	uint32_t code[2] = { ldm, stm };
+	int pass, reg, i;
+
+	/*  ldmia r1!,{...}; stmia r0!,{...}  */
+	program(code, 2);
+	for (pass = 0; pass < 2; pass++) {
+		int failed = unit_n_failed;
+
+		fill(1);
+		for (i = 0; i < n; i++)
+			put(PAGE + 0x100 + 4 * i, 0x42424242, 4);
+		r[0] = PAGE + 0x100;
+		r[1] = PAGE;
+		for (reg = 0, i = 0; reg < 15; reg++)
+			if ((ldm >> reg) & 1)
+				r[reg] = 0x42;
+		run();
+		CHECK_EQ(r[0], PAGE + 0x100u + 4 * n);
+		CHECK_EQ(r[1], PAGE + 4u * n);
+		for (reg = 0, i = 0; reg < 15; reg++)
+			if ((ldm >> reg) & 1)
+				CHECK_EQ(r[reg], w[i++]);
+		for (i = 0; i < n; i++)
+			CHECK_EQ(get(PAGE + 0x100 + 4 * i, 4), w[i]);
+		failed_in(failed, n == 4 ? "ldm and stm of 4 registers" :
+		    "ldm and stm of 2 registers", pass);
+	}
+}
+
+
+/*
+ *  The inner loops of NetBSD's memcpy and memset, which are combined into one
+ *  when the branch at the end is translated:
+ */
+static void test_combinations(void)
+{
+	static const uint32_t copy[] = { 0xe8b15018, 0xe8a05018, 0xe8b15018,
+	    0xe8a05018, 0xe2522020, 0xaafffff9 };
+	uint32_t set[18], *r = cpu->cd.arm.r;
+	int pass, i;
+
+	program(copy, 6);
+	for (pass = 0; pass < 2; pass++) {
+		int failed = unit_n_failed;
+
+		for (i = 0; i < 24; i++) {
+			put(PAGE + 4 * i, w[i % N_WORDS] + i, 4);
+			put(PAGE + 0x100 + 4 * i, 0x42424242, 4);
+		}
+		r[0] = PAGE + 0x100;
+		r[1] = PAGE;
+		r[2] = 64 - 32;		/*  2 times 32 bytes  */
+		run();
+		CHECK_EQ(r[0], PAGE + 0x100 + 64u);
+		CHECK_EQ(r[1], PAGE + 64u);
+		for (i = 0; i < 24; i++)
+			CHECK_EQ(get(PAGE + 0x100 + 4 * i, 4), i < 16 ?
+			    w[i % N_WORDS] + i : 0x42424242);
+		failed_in(failed, "memcpy", pass);
+	}
+
+	/*  Twice with zeros, and then with something else:  */
+	set[0] = 0xe2511080;				/*  subs r1,r1,#128  */
+	for (i = 1; i <= 16; i++)
+		set[i] = 0xa8ac000c;			/*  stmgeia ip!,{r2,r3}  */
+	set[17] = 0xcaffffed;				/*  bgt  */
+	program(set, 18);
+	for (pass = 0; pass < 3; pass++) {
+		int failed = unit_n_failed;
+
+		r[1] = 256;
+		r[2] = pass < 2 ? 0 : w[0];
+		r[3] = pass < 2 ? 0 : w[1];
+		r[12] = PAGE;
+		for (i = 0; i < 65; i++)
+			put(PAGE + 4 * i, 0x42424242, 4);
+		run();
+		CHECK_EQ(r[12], PAGE + 256u);
+		for (i = 0; i < 65; i++)
+			CHECK_EQ(get(PAGE + 4 * i, 4), i == 64 ? 0x42424242 :
+			    pass < 2 ? 0 : w[i & 1]);
+		failed_in(failed, "memset", pass);
+	}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -271,6 +365,10 @@ int main(void)
 		cpu->byte_order = orders[i];
 		test_loads_stores();
 		test_swaps();
+		/*  {r3,r4,ip,lr}, and {r4,r5}, which has no fast variant:  */
+		test_multiple(0xe8b15018, 0xe8a05018, 4);
+		test_multiple(0xe8b10030, 0xe8a00030, 2);
+		test_combinations();
 	}
 
 	return unit_result();
