@@ -327,18 +327,16 @@ static uint32_t ppc405_debug_events(struct cpu *cpu)
 
 
 /*
- *  ppc405_debug_interrupt():
+ *  ppc405_critical_interrupt():
  *
  *  Critical interrupts use SRR2 and SRR3, and clear CE and DE too. (PPC405 Core
- *  User's Manual, 5.21 and table 5-23.) SRR2 is the PC. dbsr are the bits which
- *  tell the cause.
+ *  User's Manual, 5.18, 5.21, and tables 5-19 and 5-23.) SRR2 is the PC.
  */
-static void ppc405_debug_interrupt(struct cpu *cpu, uint32_t dbsr)
+static void ppc405_critical_interrupt(struct cpu *cpu, uint32_t vector)
 {
 	uint64_t old_msr = cpu->cd.ppc.msr;
 
 	cpu->cd.ppc.exception_taken = 1;
-	cpu->cd.ppc.spr[SPR_DBSR] |= dbsr;
 	cpu->cd.ppc.spr[SPR_SRR2] = cpu->pc;
 	cpu->cd.ppc.spr[SPR_SRR3] = old_msr;
 	cpu->cd.ppc.msr &= ~(uint64_t)(PPC405_MSR_AP | PPC405_MSR_APE |
@@ -347,8 +345,197 @@ static void ppc405_debug_interrupt(struct cpu *cpu, uint32_t dbsr)
 	    PPC_MSR_IR | PPC_MSR_DR);
 	invalidate_if_relocation_changed(cpu, old_msr);
 
-	cpu->pc = (cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000) + 0x2000;
+	cpu->pc = (cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000) + vector;
 	ppc32_pc_to_pointers(cpu);
+}
+
+
+/*
+ *  ppc405_debug_interrupt():
+ *
+ *  dbsr are the bits which tell the cause.
+ */
+static void ppc405_debug_interrupt(struct cpu *cpu, uint32_t dbsr)
+{
+	cpu->cd.ppc.spr[SPR_DBSR] |= dbsr;
+	ppc405_critical_interrupt(cpu, PPC405_VECTOR_DEBUG);
+}
+
+
+/*
+ *  ppc405_timer_interrupt():
+ *
+ *  Causes the interrupt of a timer, if one is pending and enabled. Returns 1 if there
+ *  was one. The watchdog timer has the highest priority, and the external interrupt,
+ *  which the caller handles, comes before FIT and PIT. The bits in TSR stay set until
+ *  the guest clears them. (PPC405 Core User's Manual, 5.16 to 5.18, and table 5-1.)
+ */
+static int ppc405_timer_interrupt(struct cpu *cpu)
+{
+	uint32_t tsr = cpu->cd.ppc.spr[SPR_TSR], tcr = cpu->cd.ppc.spr[SPR_TCR];
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+		return 0;
+
+	if (tsr & TSR_WIS && tcr & TCR_WIE && cpu->cd.ppc.msr & PPC405_MSR_CE)
+		ppc405_critical_interrupt(cpu, PPC405_VECTOR_WATCHDOG);
+	else if (!(cpu->cd.ppc.msr & PPC_MSR_EE) || cpu->cd.ppc.irq_asserted)
+		return 0;
+	else if (tsr & TSR_FIS && tcr & TCR_FIE)
+		ppc_exception(cpu, PPC_EXCEPTION_FIT_405);
+	else if (tsr & TSR_PIS && tcr & TCR_PIE)
+		ppc_exception(cpu, PPC_EXCEPTION_PIT_405);
+	else
+		return 0;
+	return 1;
+}
+
+
+/*
+ *  ppc405_watchdog_reset():
+ *
+ *  What a reset by the watchdog timer does to the CPU. type is 1 for a core, 2 for a
+ *  chip, and 3 for a system reset. All other registers are undefined, or unchanged.
+ *  (PPC405 Core User's Manual, 3.1, 3.2, and tables 3-1 and 3-2.)
+ *
+ *  TODO: A chip or system reset should reset the devices too.
+ */
+static void ppc405_watchdog_reset(struct cpu *cpu, int type)
+{
+	uint64_t *spr = cpu->cd.ppc.spr;
+
+	debugmsg_cpu(cpu, SUBSYS_CPU, "watchdog", VERBOSITY_WARNING,
+	    "%s reset", type == 1? "core" : type == 2? "chip" : "system");
+
+	spr[SPR_CCR0] = 0x00700000;
+	spr[SPR_DBCR0] &= ~(uint64_t)(DBCR0_EDM | DBCR0_RST_MASK);
+	spr[SPR_DBCR1] = 0;
+	spr[SPR_DBSR] = (spr[SPR_DBSR] & ~(uint64_t)DBSR_MRR) | (type << 8);
+	spr[SPR_DCCR] = spr[SPR_DCWR] = spr[SPR_ICCR] = 0;
+	spr[SPR_ESR] = 0;
+	spr[SPR_SGR] = 0xffffffff;
+	spr[SPR_SLER] = spr[SPR_SU0R] = 0;
+	spr[SPR_TCR] &= ~(uint64_t)(TCR_WRC_MASK | TCR_ARE);
+	spr[SPR_TSR] = (spr[SPR_TSR] & ~(uint64_t)TSR_WRS_MASK) | (type << 28);
+	cpu->cd.ppc.msr = 0;
+	cpu->cd.ppc.ll_bit = 0;
+	cpu->cd.ppc.exception_taken = 1;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+
+	cpu->pc = 0xfffffffc;
+	ppc32_pc_to_pointers(cpu);
+}
+
+
+/*
+ *  ppc405_time_base_events():
+ *
+ *  FIT and the watchdog timer, whose events are the changes of a bit in TBL from 0
+ *  to 1. TCR selects the bits. n_fit and n_watchdog are the numbers of these changes.
+ *  (PPC405 Core User's Manual, 6.2.1, 6.3, and figure 6-5.)
+ */
+static void ppc405_time_base_events(struct cpu *cpu, int n_fit, int n_watchdog)
+{
+	uint64_t *spr = cpu->cd.ppc.spr;
+
+	if (n_fit > 0)
+		spr[SPR_TSR] |= TSR_FIS;
+
+	/*  After the third one, nothing new happens:  */
+	if (n_watchdog > 3)
+		n_watchdog = 3;
+	while (n_watchdog-- > 0) {
+		int type = (spr[SPR_TCR] & TCR_WRC_MASK) >> 28;
+
+		if (!(spr[SPR_TSR] & TSR_ENW))
+			spr[SPR_TSR] |= TSR_ENW;
+		else if (!(spr[SPR_TSR] & TSR_WIS))
+			spr[SPR_TSR] |= TSR_WIS;
+		else if (type != 0) {
+			ppc405_watchdog_reset(cpu, type);
+			break;
+		}
+	}
+}
+
+/*  The bits of TBL which are selected by TCR: (tables 6-2 and 6-3)  */
+static int ppc405_fit_bit(struct cpu *cpu)
+{
+	return 8 + 4 * ((cpu->cd.ppc.spr[SPR_TCR] & TCR_FP_MASK) >> 24);
+}
+static int ppc405_watchdog_bit(struct cpu *cpu)
+{
+	return 16 + 4 * ((cpu->cd.ppc.spr[SPR_TCR] & TCR_WP_MASK) >> 30);
+}
+
+
+/*
+ *  ppc405_time_base_changed():
+ *
+ *  Called when the time base has been incremented, or before the guest writes to it.
+ */
+static void ppc405_time_base_changed(struct cpu *cpu)
+{
+	uint64_t old = cpu->cd.ppc.timer_tbl, new;
+	uint64_t fit = 1 << ppc405_fit_bit(cpu);
+	uint64_t watchdog = 1 << ppc405_watchdog_bit(cpu);
+
+	/*  (With the carry, if TBL has wrapped.)  */
+	new = old + (uint32_t) (cpu->cd.ppc.spr[SPR_TBL] - old);
+	cpu->cd.ppc.timer_tbl = new;
+
+	ppc405_time_base_events(cpu,
+	    (new + fit) / (2 * fit) - (old + fit) / (2 * fit),
+	    (new + watchdog) / (2 * watchdog) -
+	    (old + watchdog) / (2 * watchdog));
+}
+
+
+/*
+ *  ppc405_write_tbl():
+ *
+ *  "Transitions caused by software alteration of TBL have the same effect as
+ *  transitions caused by normal incrementing of the time base." (PPC405 Core User's
+ *  Manual, 6.1.)
+ */
+void ppc405_write_tbl(struct cpu *cpu, uint32_t value)
+{
+	uint32_t rising;
+
+	ppc405_time_base_changed(cpu);
+	rising = value & ~cpu->cd.ppc.timer_tbl;
+	cpu->cd.ppc.spr[SPR_TBL] = cpu->cd.ppc.timer_tbl = value;
+	ppc405_time_base_events(cpu, (rising >> ppc405_fit_bit(cpu)) & 1,
+	    (rising >> ppc405_watchdog_bit(cpu)) & 1);
+}
+
+
+/*
+ *  ppc405_timers():
+ *
+ *  Called after n ticks of the time base. PIT counts down at the same rate, and an
+ *  event occurs when it would become zero. Then it stops, or starts again at the last
+ *  value that was written to it. (PPC405 Core User's Manual, 6.2.) If several events
+ *  have occurred since the last call, then they are seen as one.
+ *
+ *  TODO: DBCR0[FT], which stops the timers after a debug event.
+ */
+static void ppc405_timers(struct cpu *cpu, uint32_t n)
+{
+	uint64_t *spr = cpu->cd.ppc.spr;
+	uint32_t pit = spr[SPR_PIT];
+
+	if (pit > n)
+		spr[SPR_PIT] = pit - n;
+	else if (pit != 0) {
+		uint32_t reload = spr[SPR_TCR] & TCR_ARE?
+		    cpu->cd.ppc.pit_reload : 0;
+
+		spr[SPR_PIT] = reload == 0? 0 : reload - (n - pit) % reload;
+		spr[SPR_TSR] |= TSR_PIS;
+	}
+
+	ppc405_time_base_changed(cpu);
 }
 
 
@@ -541,6 +728,8 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 	if (!writeflag)
 		*valuep = cpu->cd.ppc.msr;
 
+	if (check_for_interrupts && ppc405_timer_interrupt(cpu))
+		return;
 	if (check_for_interrupts && cpu->cd.ppc.msr & PPC_MSR_EE) {
 		if (cpu->cd.ppc.dec_intr_pending &&
 		    !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC)) {
@@ -627,7 +816,8 @@ void ppc_exception(struct cpu *cpu, int exception_nr)
 	invalidate_if_relocation_changed(cpu, old_msr);
 
 	cpu->pc = exception_nr;
-	if (exception_nr != PPC_EXCEPTION_VEC)
+	if (exception_nr != PPC_EXCEPTION_VEC &&
+	    exception_nr != PPC_EXCEPTION_FIT_405)
 		cpu->pc *= 0x100;
 	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
 		cpu->pc += cpu->cd.ppc.spr[SPR_EVPR] & 0xffff0000;
@@ -2339,6 +2529,9 @@ static void debug_spr_usage(uint64_t pc, int spr)
 	case SPR_RTCL_R:
 	case SPR_RTCU_W:
 	case SPR_RTCL_W:
+	case SPR_TSR:
+	case SPR_TCR:
+	case SPR_PIT:
 		break;
 	default:if (spr >= SPR_IBAT0U && spr <= SPR_DBAT3L) {
 			break;
@@ -2409,6 +2602,8 @@ void update_cr0(struct cpu *cpu, uint64_t value)
  *
  *  XXX guess: if RTCL has been set to a billion or more, then the next second also
  *  starts at once.
+ *
+ *  405: See above.
  */
 static void ppc_timers(struct cpu *cpu, int n)
 {
@@ -2420,7 +2615,8 @@ static void ppc_timers(struct cpu *cpu, int n)
 			spr[SPR_RTCL_W] -= 1000000000;
 			spr[SPR_RTCU_W] = (uint32_t) (spr[SPR_RTCU_W] + 1);
 		}
-	}
+	} else if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		ppc405_timers(cpu, n);
 }
 
 
@@ -2434,10 +2630,15 @@ static void ppc_timers(struct cpu *cpu, int n)
 static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 	void (*trace)(struct cpu *, struct ppc_instr_call *))
 {
-	uint64_t trace_bits = ppc_trace_bits(cpu);
+	uint64_t trace_bits;
 	uint32_t iword, old;
 	int n = 0;
 
+	/*  ("run" does the same for the other interrupts.)  */
+	if (!single_step)
+		ppc405_timer_interrupt(cpu);
+
+	trace_bits = ppc_trace_bits(cpu);
 	if (trace_bits == 0) {
 		n = run(cpu);
 		ppc_timers(cpu, n);

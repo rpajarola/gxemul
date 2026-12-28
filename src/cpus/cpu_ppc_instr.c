@@ -2263,6 +2263,23 @@ X(mtspr_clear_bits) {
 	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) &= ~reg(ic->arg[0]);
 }
+X(mtspr_tbl_405) {
+	CHECK_PRIVILEGE;
+	instr(sync_pc)(cpu, ic);
+	ppc405_write_tbl(cpu, reg(ic->arg[0]));
+}
+X(mtspr_tcr) {
+	/*  405: WRC can't be cleared, other than by a reset. (PPC405 Core User's
+	    Manual, 6.5.)  */
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_TCR] = (uint32_t)reg(ic->arg[0]) |
+	    (cpu->cd.ppc.spr[SPR_TCR] & TCR_WRC_MASK);
+}
+X(mtspr_pit) {
+	/*  405: This also writes to the reload register. (6.2.)  */
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_PIT] = cpu->cd.ppc.pit_reload = reg(ic->arg[0]);
+}
 X(mtlr) {
 	cpu->cd.ppc.spr[SPR_LR] = reg(ic->arg[0]);
 }
@@ -4988,6 +5005,18 @@ mfspr:
 			case SPR_TSR:
 				if (is_405)
 					ic->f = instr(mtspr_clear_bits);
+				break;
+			case SPR_TBL:
+				if (is_405)
+					ic->f = instr(mtspr_tbl_405);
+				break;
+			case SPR_TCR:
+				if (is_405)
+					ic->f = instr(mtspr_tcr);
+				break;
+			case SPR_PIT:
+				if (is_405)
+					ic->f = instr(mtspr_pit);
 				break;
 			case SPR_DBCR0:
 				if (is_405) {

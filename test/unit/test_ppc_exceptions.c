@@ -1491,7 +1491,7 @@ static void test_privileged(void)
 		/*  These are changed by the exception, or by the time:  */
 		changes = n == SPR_SRR0 || n == SPR_SRR1 || n == SPR_ESR ||
 		    n == SPR_DEC || n == SPR_TBL ||
-		    (is_601 && n == SPR_RTCL_W);
+		    (is_601 && n == SPR_RTCL_W) || (is_405 && n == SPR_PIT);
 		if (!changes && n != SPR_EVPR)
 			spr[n] = 0x5678;
 		cpu->cd.ppc.gpr[6] = ~spr[n];
