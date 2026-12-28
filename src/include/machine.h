@@ -49,8 +49,6 @@ struct isa_pic_data {
 	struct pic8259_data	*pic1;
 	struct pic8259_data	*pic2;
 
-	int			last_int;
-
 	/*  The 8254, for port 61h (counter 2's gate and output):  */
 	struct pit8253_data	*pit;
 };

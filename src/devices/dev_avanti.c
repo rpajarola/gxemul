@@ -554,17 +554,12 @@ struct avanti_data *dev_avanti_init(struct machine *machine,
 
 	/*
 	 *  The PALcode acknowledges ISA interrupts with an interrupt
-	 *  acknowledge cycle (dev_apecs.c), so requests that arrive while
-	 *  the same IRQ is in service must survive the EOI, as on a real
-	 *  8259 (Tru64's floppy driver starts the next command before the
-	 *  EOI of the last one); the cascade input is a level.
+	 *  acknowledge cycle (dev_apecs.c). The cascade input is a level (see
+	 *  also dev_isadma.c).
 	 */
 	if (machine->isa_pic_data.pic1 != NULL &&
-	    machine->isa_pic_data.pic2 != NULL) {
-		machine->isa_pic_data.pic1->latch_in_service = 1;
-		machine->isa_pic_data.pic2->latch_in_service = 1;
+	    machine->isa_pic_data.pic2 != NULL)
 		machine->isa_pic_data.pic1->elcr |= 0x04;
-	}
 
 	d->dma = dev_isadma_init(machine, mem, AVANTI_IO_BASE);
 	snprintf(fdc_irq_path, sizeof(fdc_irq_path), "%s.isa.6",
