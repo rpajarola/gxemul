@@ -359,12 +359,21 @@ static void fp_finish_round(struct cpu *cpu, uint64_t *frt, struct ppc_fp x,
 }
 
 
-static struct ppc_fp fp_multiply(struct ppc_fp a, struct ppc_fp b)
+/*  The 128-bit product of two unsigned numbers:  */
+static void fp_multiply_64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
 {
-	uint64_t ah = a.hi >> 32, al = (uint32_t)a.hi;
-	uint64_t bh = b.hi >> 32, bl = (uint32_t)b.hi;
+	uint64_t ah = a >> 32, al = (uint32_t)a;
+	uint64_t bh = b >> 32, bl = (uint32_t)b;
 	uint64_t mid = ah * bl + ((al * bl) >> 32);
 	uint64_t mid2 = al * bh + (uint32_t)mid;
+
+	*hi = ah * bh + (mid >> 32) + (mid2 >> 32);
+	*lo = (mid2 << 32) | (uint32_t)(al * bl);
+}
+
+
+static struct ppc_fp fp_multiply(struct ppc_fp a, struct ppc_fp b)
+{
 	struct ppc_fp x;
 
 	x.negative = a.negative ^ b.negative;
@@ -379,8 +388,7 @@ static struct ppc_fp fp_multiply(struct ppc_fp a, struct ppc_fp b)
 	/*  The operands are 1.xxx, so the product is xx.xxx:  */
 	x.type = PFP_FINITE;
 	x.exp = a.exp + b.exp + 1;
-	x.hi = ah * bh + (mid >> 32) + (mid2 >> 32);
-	x.lo = (mid2 << 32) | (uint32_t)(al * bl);
+	fp_multiply_64(a.hi, b.hi, &x.hi, &x.lo);
 	fp_normalize(&x);
 	return x;
 }
@@ -682,6 +690,52 @@ static int ppc_fp_reciprocal_sqrt(struct cpu *cpu, uint64_t *frt, uint64_t b)
 
 
 /*
+ *  fsqrt, fsqrts: The square root of b. That of -0 is -0. (Chapter 8, tables 8-9
+ *  and 8-10.)
+ */
+static int ppc_fp_sqrt(struct cpu *cpu, uint64_t *frt, uint64_t b, int single)
+{
+	struct ppc_fp x = fp_unpack(b);
+	uint64_t m, rem = 0, root = 0;
+	int i, odd = x.exp & 1;
+
+	if (x.type == PFP_NAN)
+		fp_finish_nan(cpu, frt, b, 0, 0, 0);
+	else if (x.type == PFP_ZERO)
+		fp_finish_special(cpu, frt, PFP_ZERO, x.negative, 0);
+	else if (x.negative)
+		fp_finish_nan(cpu, frt, 0, 0, 0, PPC_FPSCR_VXSQRT);
+	else if (x.type == PFP_INFINITE)
+		fp_finish_special(cpu, frt, PFP_INFINITE, 0, 0);
+	else {
+		/*
+		 *  b is m / 2^52 * 2^(x.exp - odd), where m has 53 or 54 bits.
+		 *  This calculates the root of m * 2^60, one bit at a time, as on
+		 *  paper: each step appends the next two bits of m to the
+		 *  remainder. The root has 57 bits. That is more than needed, and
+		 *  the remainder tells whether it is exact.
+		 */
+		m = x.hi >> (11 - odd);
+		for (i = 0; i < 57; i++) {
+			rem = rem << 2 | (m >> 52 & 3);
+			m = (m << 2) & ((1ULL << 54) - 1);
+			root <<= 1;
+			if (rem >= (root << 1 | 1)) {
+				rem -= root << 1 | 1;
+				root |= 1;
+			}
+		}
+
+		x.hi = root << 7;
+		x.lo = rem != 0;
+		x.exp = (x.exp - odd) / 2;
+		fp_finish_round(cpu, frt, x, single);
+	}
+	return ppc_fp_exception_enabled(cpu);
+}
+
+
+/*
  *  frsp: Round to single precision. A NaN loses the bits which single precision
  *  doesn't have.
  */
@@ -697,20 +751,23 @@ static int ppc_fp_round_single(struct cpu *cpu, uint64_t *frt, uint64_t b)
 
 
 /*
- *  fctiw, fctiwz: Convert to an integer, with rounding mode rn. (Table 3-12, and
- *  C.4.2.)
+ *  fctiw, fctid, fctiwz, fctidz: Convert to an integer with 32 or 64 bits, with
+ *  rounding mode rn. (Table 3-12, and C.4.2.)
  *
  *  FPRF is undefined; it isn't changed here. The high half of the register is
- *  undefined too; it is cleared.
+ *  undefined too if there are 32 bits; it is cleared.
  */
-static int ppc_fp_to_int32(struct cpu *cpu, uint64_t *frt, uint64_t b, int rn)
+static int ppc_fp_to_int(struct cpu *cpu, uint64_t *frt, uint64_t b, int rn,
+	int nbits)
 {
+	const uint64_t min = 1ULL << (nbits - 1);	/*  the lowest number  */
 	struct ppc_fp x = fp_unpack(b);
 	uint32_t bits = 0, fprf = (cpu->cd.ppc.fpscr & PPC_FPSCR_FPRF) >>
 	    PPC_FPSCR_FPCC_SHIFT;
 	uint64_t result = 0, rest;
+	int invalid = x.type == PFP_NAN || x.type == PFP_INFINITE;
 
-	if (x.type == PFP_FINITE && x.exp < 32) {
+	if (x.type == PFP_FINITE && x.exp < nbits) {
 		if (x.exp >= 0) {
 			result = x.hi >> (63 - x.exp);
 			rest = x.hi << 1 << x.exp;
@@ -723,20 +780,36 @@ static int ppc_fp_to_int32(struct cpu *cpu, uint64_t *frt, uint64_t b, int rn)
 			bits |= PPC_FPSCR_FR;
 			result ++;
 		}
-	} else if (x.type != PFP_ZERO)
-		result = 1ULL << 32;	/*  too large  */
+		invalid = result > (x.negative ? min : min - 1);
+	} else if (x.type == PFP_FINITE)
+		invalid = 1;	/*  too large  */
 
-	if (x.type == PFP_NAN || result > (x.negative ? 0x80000000 :
-	    0x7fffffff)) {
+	if (invalid) {
 		bits = PPC_FPSCR_VXCVI;
 		if (fp_is_snan(b))
 			bits |= PPC_FPSCR_VXNAN;
-		result = x.type == PFP_NAN || x.negative ? 0x80000000 :
-		    0x7fffffff;
+		result = x.type == PFP_NAN || x.negative ? min : min - 1;
 	} else if (x.negative)
-		result = (uint32_t)-result;
+		result = nbits == 32 ? (uint32_t)-result : -result;
 
 	fp_finish(cpu, frt, result, fprf, bits);
+	return ppc_fp_exception_enabled(cpu);
+}
+
+
+/*  fcfid: Convert a signed 64-bit integer to double precision. (C.4.3.)  */
+static int ppc_fp_from_int64(struct cpu *cpu, uint64_t *frt, uint64_t b)
+{
+	struct ppc_fp x;
+
+	x.type = b == 0 ? PFP_ZERO : PFP_FINITE;
+	x.negative = b >> 63;
+	x.exp = 63;
+	x.hi = x.negative ? -b : b;
+	x.lo = 0;
+	if (b != 0)
+		fp_normalize(&x);
+	fp_finish_round(cpu, frt, x, 0);
 	return ppc_fp_exception_enabled(cpu);
 }
 

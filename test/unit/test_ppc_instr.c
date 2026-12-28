@@ -2116,6 +2116,8 @@ static void test_all_loadstore(void)
 	const uint32_t lwz = 0x80000000, lwbrx = 0x7c00042c | (RB << 11);
 	const uint32_t ld = 0xe8000000, ldu = ld | 1, lwa = ld | 2;
 	const uint32_t std = 0xf8000000, stdu = std | 1;
+	const uint32_t ldx = 0x7c00002a | (RB << 11), ldux = ldx | 0x40;
+	const uint32_t lwax = 0x7c0002aa | (RB << 11), lwaux = lwax | 0x40;
 	const uint64_t d = DATA, old = OLD_DATA;
 
 	/*  Words with the highest bit set are not sign-extended:  */
@@ -2138,6 +2140,15 @@ static void test_all_loadstore(void)
 	test_loadstore("lwa", lwa, d, 0, 0xffffffff89abcdefULL, d, old);
 	test_loadstore("lwa", lwa | 4, d, 0, 0xffffffff81234567ULL, d, old);
 	test_loadstore("lwa", lwa | 0xfffc, d, 0, 0x22222222, d, old);
+
+	/*  The same, indexed:  */
+	test_loadstore("ldx", ldx, d - 8, 8, old, d - 8, old);
+	test_loadstore("ldx", ldx, d + 8, -8, old, d + 8, old);
+	test_loadstore("ldux", ldux, d - 0x12345678, 0x12345678, old, d, old);
+	test_loadstore("lwax", lwax, d - 8, 8, 0xffffffff89abcdefULL, d - 8,
+	    old);
+	test_loadstore("lwax", lwax, d, -4, 0x22222222, d, old);
+	test_loadstore("lwaux", lwaux, d, 4, 0xffffffff81234567ULL, d + 4, old);
 
 	test_loadstore("std", std, d, 0, OLD_RD, d, OLD_RD);
 	test_loadstore("std", std | 0xfff8, d + 8, 0, OLD_RD, d + 8, OLD_RD);
@@ -2380,6 +2391,8 @@ static void test_32bit_addresses(void)
 		{ "lwzux",	0x7cc4286e, 1, 1, 4 },
 		{ "ld",		0xe8c40010, 1, 0, 8 },
 		{ "ldu",	0xe8c40011, 1, 1, 8 },
+		{ "ldx",	0x7cc4282a, 1, 0, 8 },
+		{ "ldux",	0x7cc4286a, 1, 1, 8 },
 		{ "lwarx",	0x7cc42828, 1, 0, 4 },
 		{ "ldarx",	0x7cc428a8, 1, 0, 8 },
 		{ "stw",	0x90c40010, 0, 0, 4 },
@@ -2565,6 +2578,1350 @@ static void test_branches(uint64_t msr)
 }
 
 
+/*
+ *  64-bit CPUs: conversions between integers and floating-point numbers, and
+ *  square roots, f4 = op(f2). The expected results were calculated with exact
+ *  integers and fractions, by a separate program. fctid[z] don't change FPRF, which
+ *  is undefined.
+ */
+#define	FCFID		0xfc80169c
+#define	FCTID		0xfc80165c
+#define	FCTIDZ		0xfc80165e
+#define	FSQRT		0xfc80102c
+#define	FSQRTS		0xec80102c
+#define	MAX64		0x7fffffffffffffffULL
+#define	MIN64		0x8000000000000000ULL
+static const struct {
+	uint32_t	iword;
+	uint64_t	b;
+	uint32_t	old_fpscr;
+	uint64_t	result;
+	uint32_t	fpscr;
+} fp64_tests[] = {
+	{ FCFID, 0, 0, 0, 0x2000 },
+	{ FCFID, 0, 3, 0, 0x2003 },
+
+	/*  Too large, or not a number:  */
+	{ FCTID, 0x43e0000000000000ULL, 0, MAX64, FX | VX | 0x100 },
+	{ FCTID, 0xc3e0000000000001ULL, 0, MIN64, FX | VX | 0x100 },
+	{ FCTID, 0x7fefffffffffffffULL, 2, MAX64, FX | VX | 0x102 },
+	{ FCTID, INF, 0, MAX64, FX | VX | 0x100 },
+	{ FCTID, MINUS_INF, 0, MIN64, FX | VX | 0x100 },
+	{ FCTID, QNAN, 0, MIN64, FX | VX | 0x100 },
+	{ FCTID, SNAN, 0x4000, MIN64, FX | VX | VXSNAN | 0x4100 },
+	{ FCTID, INF, VE, OLD_RD, FX | FEX | VX | VE | 0x100 },
+	{ FCTID, 0, 0x1f000, 0, 0x1f000 },
+	{ FCTID, MINUS_0, 0x60000, 0, 0 },
+	{ FCTIDZ, 0x43e0000000000000ULL, 0, MAX64, FX | VX | 0x100 },
+	{ FCTIDZ, 0xc3e0000000000001ULL, 0, MIN64, FX | VX | 0x100 },
+	{ FCTIDZ, MINUS_INF, 0, MIN64, FX | VX | 0x100 },
+	{ FCTIDZ, SNAN2, 0, MIN64, FX | VX | VXSNAN | 0x100 },
+	{ FCTIDZ, SNAN, VE, OLD_RD, FX | FEX | VX | VXSNAN | VE | 0x100 },
+
+	{ FSQRT, 0, 0, 0, 0x2000 },
+	{ FSQRT, MINUS_0, 0, MINUS_0, 0x12000 },
+	{ FSQRT, INF, 0x60000, INF, 0x5000 },
+	{ FSQRT, MINUS_INF, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FSQRT, ONE | MINUS_0, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FSQRT, MINUS_0 | 1, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FSQRT, ONE | MINUS_0, VE | 0x4000, OLD_RD,
+	    FX | FEX | VX | VXSQRT | VE | 0x4000 },
+	{ FSQRT, QNAN2, 0, QNAN2, 0x11000 },
+	{ FSQRT, SNAN, 0, QNAN | 1, FX | VX | VXSNAN | 0x11000 },
+	{ FSQRT, SNAN, VE, OLD_RD, FX | FEX | VX | VXSNAN | VE },
+	{ FSQRTS, 0, 0, 0, 0x2000 },
+	{ FSQRTS, MINUS_0, 0, MINUS_0, 0x12000 },
+	{ FSQRTS, INF, 0, INF, 0x5000 },
+	{ FSQRTS, MINUS_INF, 0, QNAN, FX | VX | VXSQRT | 0x11000 },
+	{ FSQRTS, QNAN, 0, QNAN, 0x11000 },
+	{ FSQRTS, SNAN, VE, OLD_RD, FX | FEX | VX | VXSNAN | VE },
+
+	/*  Enabled inexact exception:  */
+	{ FSQRT, TWO, 8, 0x3ff6a09e667f3bcdULL, 0xc2064008 },
+	{ FCFID, MAX64, 8, 0x43e0000000000000ULL, 0xc2064008 },
+
+	{ FCFID, 0x1ULL, 0x0,
+	    0x3ff0000000000000ULL, 0x4000 },
+	{ FCFID, 0xffffffffffffffffULL, 0x0,
+	    0xbff0000000000000ULL, 0x8000 },
+	{ FCFID, 0x7fffffffffffffffULL, 0x0,
+	    0x43e0000000000000ULL, 0x82064000 },
+	{ FCFID, 0x8000000000000000ULL, 0x0,
+	    0xc3e0000000000000ULL, 0x8000 },
+	{ FCFID, 0x20000000000001ULL, 0x0,
+	    0x4340000000000000ULL, 0x82024000 },
+	{ FCFID, 0xffdfffffffffffffULL, 0x0,
+	    0xc340000000000000ULL, 0x82028000 },
+	{ FCFID, 0x20000000000003ULL, 0x0,
+	    0x4340000000000002ULL, 0x82064000 },
+	{ FCFID, 0x4000000000000200ULL, 0x0,
+	    0x43d0000000000000ULL, 0x82024000 },
+	{ FCFID, 0x4000000000000201ULL, 0x0,
+	    0x43d0000000000001ULL, 0x82064000 },
+	{ FCFID, 0xbffffffffffffa00ULL, 0x0,
+	    0xc3d0000000000002ULL, 0x82068000 },
+	{ FCFID, 0x3fffffffffffffULL, 0x0,
+	    0x4350000000000000ULL, 0x82064000 },
+	{ FSQRT, 0x4000000000000000ULL, 0x0,
+	    0x3ff6a09e667f3bcdULL, 0x82064000 },
+	{ FSQRT, 0x3ff0000000000001ULL, 0x0,
+	    0x3ff0000000000000ULL, 0x82024000 },
+	{ FSQRT, 0x3fefffffffffffffULL, 0x0,
+	    0x3fefffffffffffffULL, 0x82024000 },
+	{ FSQRT, 0x7fefffffffffffffULL, 0x0,
+	    0x5fefffffffffffffULL, 0x82024000 },
+	{ FSQRT, 0x1ULL, 0x0,
+	    0x1e60000000000000ULL, 0x4000 },
+	{ FSQRT, 0x2ULL, 0x0,
+	    0x1e66a09e667f3bcdULL, 0x82064000 },
+	{ FSQRT, 0x3ULL, 0x0,
+	    0x1e6bb67ae8584caaULL, 0x82024000 },
+	{ FSQRT, 0x10000000000000ULL, 0x0,
+	    0x2000000000000000ULL, 0x4000 },
+	{ FSQRT, 0xfffffffffffffULL, 0x0,
+	    0x1fffffffffffffffULL, 0x82064000 },
+	{ FSQRT, 0x4059000000000000ULL, 0x0,
+	    0x4024000000000000ULL, 0x4000 },
+	{ FSQRT, 0x3fd5555555555555ULL, 0x0,
+	    0x3fe279a74590331cULL, 0x82024000 },
+	{ FSQRT, 0x4340000000000001ULL, 0x0,
+	    0x4196a09e667f3bcdULL, 0x82024000 },
+	{ FSQRTS, 0x4000000000000000ULL, 0x0,
+	    0x3ff6a09e60000000ULL, 0x82024000 },
+	{ FSQRTS, 0x3ff0000020000001ULL, 0x0,
+	    0x3ff0000000000000ULL, 0x82024000 },
+	{ FSQRTS, 0x3ff0000040000001ULL, 0x0,
+	    0x3ff0000020000000ULL, 0x82064000 },
+	{ FSQRTS, 0x4010000000000000ULL, 0x0,
+	    0x4000000000000000ULL, 0x4000 },
+	{ FSQRTS, 0x7fefffffffffffffULL, 0x0,
+	    0x7ff0000000000000ULL, 0x92025000 },
+	{ FSQRTS, 0x1ULL, 0x0,
+	    0x0ULL, 0x8a022000 },
+	{ FSQRTS, 0x36a0000000000000ULL, 0x0,
+	    0x3b46a09e60000000ULL, 0x82024000 },
+	{ FSQRTS, 0x3690000000000001ULL, 0x0,
+	    0x3b40000000000000ULL, 0x82024000 },
+	{ FSQRTS, 0x10000000000000ULL, 0x0,
+	    0x0ULL, 0x8a022000 },
+	{ FSQRTS, 0x3700000000000001ULL, 0x0,
+	    0x3b76a09e60000000ULL, 0x82024000 },
+	{ FSQRTS, 0x3ff0000020000000ULL, 0x0,
+	    0x3ff0000000000000ULL, 0x82024000 },
+	{ FCTID, 0x4004000000000000ULL, 0x0,
+	    0x2ULL, 0x82020000 },
+	{ FCTIDZ, 0x4004000000000000ULL, 0x0,
+	    0x2ULL, 0x82020000 },
+	{ FCTID, 0xc004000000000000ULL, 0x0,
+	    0xfffffffffffffffeULL, 0x82020000 },
+	{ FCTIDZ, 0xc004000000000000ULL, 0x0,
+	    0xfffffffffffffffeULL, 0x82020000 },
+	{ FCTID, 0x3ff8000000000000ULL, 0x0,
+	    0x2ULL, 0x82060000 },
+	{ FCTIDZ, 0x3ff8000000000000ULL, 0x0,
+	    0x1ULL, 0x82020000 },
+	{ FCTID, 0x3fe0000000000000ULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTIDZ, 0x3fe0000000000000ULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTID, 0xbfe0000000000000ULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTIDZ, 0xbfe0000000000000ULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTID, 0x3fdfffffffffffffULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTIDZ, 0x3fdfffffffffffffULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTID, 0xbfe0000000000001ULL, 0x0,
+	    0xffffffffffffffffULL, 0x82060000 },
+	{ FCTIDZ, 0xbfe0000000000001ULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTID, 0x1ULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTIDZ, 0x1ULL, 0x0,
+	    0x0ULL, 0x82020000 },
+	{ FCTID, 0x4330000000000001ULL, 0x0,
+	    0x10000000000001ULL, 0x0 },
+	{ FCTIDZ, 0x4330000000000001ULL, 0x0,
+	    0x10000000000001ULL, 0x0 },
+	{ FCTID, 0x432fffffffffffffULL, 0x0,
+	    0x10000000000000ULL, 0x82060000 },
+	{ FCTIDZ, 0x432fffffffffffffULL, 0x0,
+	    0xfffffffffffffULL, 0x82020000 },
+	{ FCTID, 0xc32fffffffffffffULL, 0x0,
+	    0xfff0000000000000ULL, 0x82060000 },
+	{ FCTIDZ, 0xc32fffffffffffffULL, 0x0,
+	    0xfff0000000000001ULL, 0x82020000 },
+	{ FCTID, 0x43dfffffffffffffULL, 0x0,
+	    0x7ffffffffffffc00ULL, 0x0 },
+	{ FCTIDZ, 0x43dfffffffffffffULL, 0x0,
+	    0x7ffffffffffffc00ULL, 0x0 },
+	{ FCTID, 0xc3e0000000000000ULL, 0x0,
+	    0x8000000000000000ULL, 0x0 },
+	{ FCTIDZ, 0xc3e0000000000000ULL, 0x0,
+	    0x8000000000000000ULL, 0x0 },
+	{ FCTID, 0x41e0000000000000ULL, 0x0,
+	    0x80000000ULL, 0x0 },
+	{ FCTIDZ, 0x41e0000000000000ULL, 0x0,
+	    0x80000000ULL, 0x0 },
+	{ FCFID, 0x1ULL, 0x1,
+	    0x3ff0000000000000ULL, 0x4001 },
+	{ FCFID, 0xffffffffffffffffULL, 0x1,
+	    0xbff0000000000000ULL, 0x8001 },
+	{ FCFID, 0x7fffffffffffffffULL, 0x1,
+	    0x43dfffffffffffffULL, 0x82024001 },
+	{ FCFID, 0x8000000000000000ULL, 0x1,
+	    0xc3e0000000000000ULL, 0x8001 },
+	{ FCFID, 0x20000000000001ULL, 0x1,
+	    0x4340000000000000ULL, 0x82024001 },
+	{ FCFID, 0xffdfffffffffffffULL, 0x1,
+	    0xc340000000000000ULL, 0x82028001 },
+	{ FCFID, 0x20000000000003ULL, 0x1,
+	    0x4340000000000001ULL, 0x82024001 },
+	{ FCFID, 0x4000000000000200ULL, 0x1,
+	    0x43d0000000000000ULL, 0x82024001 },
+	{ FCFID, 0x4000000000000201ULL, 0x1,
+	    0x43d0000000000000ULL, 0x82024001 },
+	{ FCFID, 0xbffffffffffffa00ULL, 0x1,
+	    0xc3d0000000000001ULL, 0x82028001 },
+	{ FCFID, 0x3fffffffffffffULL, 0x1,
+	    0x434fffffffffffffULL, 0x82024001 },
+	{ FSQRT, 0x4000000000000000ULL, 0x1,
+	    0x3ff6a09e667f3bccULL, 0x82024001 },
+	{ FSQRT, 0x3ff0000000000001ULL, 0x1,
+	    0x3ff0000000000000ULL, 0x82024001 },
+	{ FSQRT, 0x3fefffffffffffffULL, 0x1,
+	    0x3fefffffffffffffULL, 0x82024001 },
+	{ FSQRT, 0x7fefffffffffffffULL, 0x1,
+	    0x5fefffffffffffffULL, 0x82024001 },
+	{ FSQRT, 0x1ULL, 0x1,
+	    0x1e60000000000000ULL, 0x4001 },
+	{ FSQRT, 0x2ULL, 0x1,
+	    0x1e66a09e667f3bccULL, 0x82024001 },
+	{ FSQRT, 0x3ULL, 0x1,
+	    0x1e6bb67ae8584caaULL, 0x82024001 },
+	{ FSQRT, 0x10000000000000ULL, 0x1,
+	    0x2000000000000000ULL, 0x4001 },
+	{ FSQRT, 0xfffffffffffffULL, 0x1,
+	    0x1ffffffffffffffeULL, 0x82024001 },
+	{ FSQRT, 0x4059000000000000ULL, 0x1,
+	    0x4024000000000000ULL, 0x4001 },
+	{ FSQRT, 0x3fd5555555555555ULL, 0x1,
+	    0x3fe279a74590331cULL, 0x82024001 },
+	{ FSQRT, 0x4340000000000001ULL, 0x1,
+	    0x4196a09e667f3bcdULL, 0x82024001 },
+	{ FSQRTS, 0x4000000000000000ULL, 0x1,
+	    0x3ff6a09e60000000ULL, 0x82024001 },
+	{ FSQRTS, 0x3ff0000020000001ULL, 0x1,
+	    0x3ff0000000000000ULL, 0x82024001 },
+	{ FSQRTS, 0x3ff0000040000001ULL, 0x1,
+	    0x3ff0000000000000ULL, 0x82024001 },
+	{ FSQRTS, 0x4010000000000000ULL, 0x1,
+	    0x4000000000000000ULL, 0x4001 },
+	{ FSQRTS, 0x7fefffffffffffffULL, 0x1,
+	    0x47efffffe0000000ULL, 0x92024001 },
+	{ FSQRTS, 0x1ULL, 0x1,
+	    0x0ULL, 0x8a022001 },
+	{ FSQRTS, 0x36a0000000000000ULL, 0x1,
+	    0x3b46a09e60000000ULL, 0x82024001 },
+	{ FSQRTS, 0x3690000000000001ULL, 0x1,
+	    0x3b40000000000000ULL, 0x82024001 },
+	{ FSQRTS, 0x10000000000000ULL, 0x1,
+	    0x0ULL, 0x8a022001 },
+	{ FSQRTS, 0x3700000000000001ULL, 0x1,
+	    0x3b76a09e60000000ULL, 0x82024001 },
+	{ FSQRTS, 0x3ff0000020000000ULL, 0x1,
+	    0x3ff0000000000000ULL, 0x82024001 },
+	{ FCTID, 0x4004000000000000ULL, 0x1,
+	    0x2ULL, 0x82020001 },
+	{ FCTID, 0xc004000000000000ULL, 0x1,
+	    0xfffffffffffffffeULL, 0x82020001 },
+	{ FCTID, 0x3ff8000000000000ULL, 0x1,
+	    0x1ULL, 0x82020001 },
+	{ FCTID, 0x3fe0000000000000ULL, 0x1,
+	    0x0ULL, 0x82020001 },
+	{ FCTID, 0xbfe0000000000000ULL, 0x1,
+	    0x0ULL, 0x82020001 },
+	{ FCTID, 0x3fdfffffffffffffULL, 0x1,
+	    0x0ULL, 0x82020001 },
+	{ FCTID, 0xbfe0000000000001ULL, 0x1,
+	    0x0ULL, 0x82020001 },
+	{ FCTID, 0x1ULL, 0x1,
+	    0x0ULL, 0x82020001 },
+	{ FCTID, 0x4330000000000001ULL, 0x1,
+	    0x10000000000001ULL, 0x1 },
+	{ FCTID, 0x432fffffffffffffULL, 0x1,
+	    0xfffffffffffffULL, 0x82020001 },
+	{ FCTID, 0xc32fffffffffffffULL, 0x1,
+	    0xfff0000000000001ULL, 0x82020001 },
+	{ FCTID, 0x43dfffffffffffffULL, 0x1,
+	    0x7ffffffffffffc00ULL, 0x1 },
+	{ FCTID, 0xc3e0000000000000ULL, 0x1,
+	    0x8000000000000000ULL, 0x1 },
+	{ FCTID, 0x41e0000000000000ULL, 0x1,
+	    0x80000000ULL, 0x1 },
+	{ FCFID, 0x1ULL, 0x2,
+	    0x3ff0000000000000ULL, 0x4002 },
+	{ FCFID, 0xffffffffffffffffULL, 0x2,
+	    0xbff0000000000000ULL, 0x8002 },
+	{ FCFID, 0x7fffffffffffffffULL, 0x2,
+	    0x43e0000000000000ULL, 0x82064002 },
+	{ FCFID, 0x8000000000000000ULL, 0x2,
+	    0xc3e0000000000000ULL, 0x8002 },
+	{ FCFID, 0x20000000000001ULL, 0x2,
+	    0x4340000000000001ULL, 0x82064002 },
+	{ FCFID, 0xffdfffffffffffffULL, 0x2,
+	    0xc340000000000000ULL, 0x82028002 },
+	{ FCFID, 0x20000000000003ULL, 0x2,
+	    0x4340000000000002ULL, 0x82064002 },
+	{ FCFID, 0x4000000000000200ULL, 0x2,
+	    0x43d0000000000001ULL, 0x82064002 },
+	{ FCFID, 0x4000000000000201ULL, 0x2,
+	    0x43d0000000000001ULL, 0x82064002 },
+	{ FCFID, 0xbffffffffffffa00ULL, 0x2,
+	    0xc3d0000000000001ULL, 0x82028002 },
+	{ FCFID, 0x3fffffffffffffULL, 0x2,
+	    0x4350000000000000ULL, 0x82064002 },
+	{ FSQRT, 0x4000000000000000ULL, 0x2,
+	    0x3ff6a09e667f3bcdULL, 0x82064002 },
+	{ FSQRT, 0x3ff0000000000001ULL, 0x2,
+	    0x3ff0000000000001ULL, 0x82064002 },
+	{ FSQRT, 0x3fefffffffffffffULL, 0x2,
+	    0x3ff0000000000000ULL, 0x82064002 },
+	{ FSQRT, 0x7fefffffffffffffULL, 0x2,
+	    0x5ff0000000000000ULL, 0x82064002 },
+	{ FSQRT, 0x1ULL, 0x2,
+	    0x1e60000000000000ULL, 0x4002 },
+	{ FSQRT, 0x2ULL, 0x2,
+	    0x1e66a09e667f3bcdULL, 0x82064002 },
+	{ FSQRT, 0x3ULL, 0x2,
+	    0x1e6bb67ae8584cabULL, 0x82064002 },
+	{ FSQRT, 0x10000000000000ULL, 0x2,
+	    0x2000000000000000ULL, 0x4002 },
+	{ FSQRT, 0xfffffffffffffULL, 0x2,
+	    0x1fffffffffffffffULL, 0x82064002 },
+	{ FSQRT, 0x4059000000000000ULL, 0x2,
+	    0x4024000000000000ULL, 0x4002 },
+	{ FSQRT, 0x3fd5555555555555ULL, 0x2,
+	    0x3fe279a74590331dULL, 0x82064002 },
+	{ FSQRT, 0x4340000000000001ULL, 0x2,
+	    0x4196a09e667f3bceULL, 0x82064002 },
+	{ FSQRTS, 0x4000000000000000ULL, 0x2,
+	    0x3ff6a09e80000000ULL, 0x82064002 },
+	{ FSQRTS, 0x3ff0000020000001ULL, 0x2,
+	    0x3ff0000020000000ULL, 0x82064002 },
+	{ FSQRTS, 0x3ff0000040000001ULL, 0x2,
+	    0x3ff0000020000000ULL, 0x82064002 },
+	{ FSQRTS, 0x4010000000000000ULL, 0x2,
+	    0x4000000000000000ULL, 0x4002 },
+	{ FSQRTS, 0x7fefffffffffffffULL, 0x2,
+	    0x7ff0000000000000ULL, 0x92025002 },
+	{ FSQRTS, 0x1ULL, 0x2,
+	    0x36a0000000000000ULL, 0x8a074002 },
+	{ FSQRTS, 0x36a0000000000000ULL, 0x2,
+	    0x3b46a09e80000000ULL, 0x82064002 },
+	{ FSQRTS, 0x3690000000000001ULL, 0x2,
+	    0x3b40000020000000ULL, 0x82064002 },
+	{ FSQRTS, 0x10000000000000ULL, 0x2,
+	    0x36a0000000000000ULL, 0x8a074002 },
+	{ FSQRTS, 0x3700000000000001ULL, 0x2,
+	    0x3b76a09e80000000ULL, 0x82064002 },
+	{ FSQRTS, 0x3ff0000020000000ULL, 0x2,
+	    0x3ff0000020000000ULL, 0x82064002 },
+	{ FCTID, 0x4004000000000000ULL, 0x2,
+	    0x3ULL, 0x82060002 },
+	{ FCTIDZ, 0x4004000000000000ULL, 0x2,
+	    0x2ULL, 0x82020002 },
+	{ FCTID, 0xc004000000000000ULL, 0x2,
+	    0xfffffffffffffffeULL, 0x82020002 },
+	{ FCTIDZ, 0xc004000000000000ULL, 0x2,
+	    0xfffffffffffffffeULL, 0x82020002 },
+	{ FCTID, 0x3ff8000000000000ULL, 0x2,
+	    0x2ULL, 0x82060002 },
+	{ FCTIDZ, 0x3ff8000000000000ULL, 0x2,
+	    0x1ULL, 0x82020002 },
+	{ FCTID, 0x3fe0000000000000ULL, 0x2,
+	    0x1ULL, 0x82060002 },
+	{ FCTIDZ, 0x3fe0000000000000ULL, 0x2,
+	    0x0ULL, 0x82020002 },
+	{ FCTID, 0xbfe0000000000000ULL, 0x2,
+	    0x0ULL, 0x82020002 },
+	{ FCTIDZ, 0xbfe0000000000000ULL, 0x2,
+	    0x0ULL, 0x82020002 },
+	{ FCTID, 0x3fdfffffffffffffULL, 0x2,
+	    0x1ULL, 0x82060002 },
+	{ FCTIDZ, 0x3fdfffffffffffffULL, 0x2,
+	    0x0ULL, 0x82020002 },
+	{ FCTID, 0xbfe0000000000001ULL, 0x2,
+	    0x0ULL, 0x82020002 },
+	{ FCTIDZ, 0xbfe0000000000001ULL, 0x2,
+	    0x0ULL, 0x82020002 },
+	{ FCTID, 0x1ULL, 0x2,
+	    0x1ULL, 0x82060002 },
+	{ FCTIDZ, 0x1ULL, 0x2,
+	    0x0ULL, 0x82020002 },
+	{ FCTID, 0x4330000000000001ULL, 0x2,
+	    0x10000000000001ULL, 0x2 },
+	{ FCTIDZ, 0x4330000000000001ULL, 0x2,
+	    0x10000000000001ULL, 0x2 },
+	{ FCTID, 0x432fffffffffffffULL, 0x2,
+	    0x10000000000000ULL, 0x82060002 },
+	{ FCTIDZ, 0x432fffffffffffffULL, 0x2,
+	    0xfffffffffffffULL, 0x82020002 },
+	{ FCTID, 0xc32fffffffffffffULL, 0x2,
+	    0xfff0000000000001ULL, 0x82020002 },
+	{ FCTIDZ, 0xc32fffffffffffffULL, 0x2,
+	    0xfff0000000000001ULL, 0x82020002 },
+	{ FCTID, 0x43dfffffffffffffULL, 0x2,
+	    0x7ffffffffffffc00ULL, 0x2 },
+	{ FCTIDZ, 0x43dfffffffffffffULL, 0x2,
+	    0x7ffffffffffffc00ULL, 0x2 },
+	{ FCTID, 0xc3e0000000000000ULL, 0x2,
+	    0x8000000000000000ULL, 0x2 },
+	{ FCTIDZ, 0xc3e0000000000000ULL, 0x2,
+	    0x8000000000000000ULL, 0x2 },
+	{ FCTID, 0x41e0000000000000ULL, 0x2,
+	    0x80000000ULL, 0x2 },
+	{ FCTIDZ, 0x41e0000000000000ULL, 0x2,
+	    0x80000000ULL, 0x2 },
+	{ FCFID, 0x1ULL, 0x3,
+	    0x3ff0000000000000ULL, 0x4003 },
+	{ FCFID, 0xffffffffffffffffULL, 0x3,
+	    0xbff0000000000000ULL, 0x8003 },
+	{ FCFID, 0x7fffffffffffffffULL, 0x3,
+	    0x43dfffffffffffffULL, 0x82024003 },
+	{ FCFID, 0x8000000000000000ULL, 0x3,
+	    0xc3e0000000000000ULL, 0x8003 },
+	{ FCFID, 0x20000000000001ULL, 0x3,
+	    0x4340000000000000ULL, 0x82024003 },
+	{ FCFID, 0xffdfffffffffffffULL, 0x3,
+	    0xc340000000000001ULL, 0x82068003 },
+	{ FCFID, 0x20000000000003ULL, 0x3,
+	    0x4340000000000001ULL, 0x82024003 },
+	{ FCFID, 0x4000000000000200ULL, 0x3,
+	    0x43d0000000000000ULL, 0x82024003 },
+	{ FCFID, 0x4000000000000201ULL, 0x3,
+	    0x43d0000000000000ULL, 0x82024003 },
+	{ FCFID, 0xbffffffffffffa00ULL, 0x3,
+	    0xc3d0000000000002ULL, 0x82068003 },
+	{ FCFID, 0x3fffffffffffffULL, 0x3,
+	    0x434fffffffffffffULL, 0x82024003 },
+	{ FSQRT, 0x4000000000000000ULL, 0x3,
+	    0x3ff6a09e667f3bccULL, 0x82024003 },
+	{ FSQRT, 0x3ff0000000000001ULL, 0x3,
+	    0x3ff0000000000000ULL, 0x82024003 },
+	{ FSQRT, 0x3fefffffffffffffULL, 0x3,
+	    0x3fefffffffffffffULL, 0x82024003 },
+	{ FSQRT, 0x7fefffffffffffffULL, 0x3,
+	    0x5fefffffffffffffULL, 0x82024003 },
+	{ FSQRT, 0x1ULL, 0x3,
+	    0x1e60000000000000ULL, 0x4003 },
+	{ FSQRT, 0x2ULL, 0x3,
+	    0x1e66a09e667f3bccULL, 0x82024003 },
+	{ FSQRT, 0x3ULL, 0x3,
+	    0x1e6bb67ae8584caaULL, 0x82024003 },
+	{ FSQRT, 0x10000000000000ULL, 0x3,
+	    0x2000000000000000ULL, 0x4003 },
+	{ FSQRT, 0xfffffffffffffULL, 0x3,
+	    0x1ffffffffffffffeULL, 0x82024003 },
+	{ FSQRT, 0x4059000000000000ULL, 0x3,
+	    0x4024000000000000ULL, 0x4003 },
+	{ FSQRT, 0x3fd5555555555555ULL, 0x3,
+	    0x3fe279a74590331cULL, 0x82024003 },
+	{ FSQRT, 0x4340000000000001ULL, 0x3,
+	    0x4196a09e667f3bcdULL, 0x82024003 },
+	{ FSQRTS, 0x4000000000000000ULL, 0x3,
+	    0x3ff6a09e60000000ULL, 0x82024003 },
+	{ FSQRTS, 0x3ff0000020000001ULL, 0x3,
+	    0x3ff0000000000000ULL, 0x82024003 },
+	{ FSQRTS, 0x3ff0000040000001ULL, 0x3,
+	    0x3ff0000000000000ULL, 0x82024003 },
+	{ FSQRTS, 0x4010000000000000ULL, 0x3,
+	    0x4000000000000000ULL, 0x4003 },
+	{ FSQRTS, 0x7fefffffffffffffULL, 0x3,
+	    0x47efffffe0000000ULL, 0x92024003 },
+	{ FSQRTS, 0x1ULL, 0x3,
+	    0x0ULL, 0x8a022003 },
+	{ FSQRTS, 0x36a0000000000000ULL, 0x3,
+	    0x3b46a09e60000000ULL, 0x82024003 },
+	{ FSQRTS, 0x3690000000000001ULL, 0x3,
+	    0x3b40000000000000ULL, 0x82024003 },
+	{ FSQRTS, 0x10000000000000ULL, 0x3,
+	    0x0ULL, 0x8a022003 },
+	{ FSQRTS, 0x3700000000000001ULL, 0x3,
+	    0x3b76a09e60000000ULL, 0x82024003 },
+	{ FSQRTS, 0x3ff0000020000000ULL, 0x3,
+	    0x3ff0000000000000ULL, 0x82024003 },
+	{ FCTID, 0x4004000000000000ULL, 0x3,
+	    0x2ULL, 0x82020003 },
+	{ FCTIDZ, 0x4004000000000000ULL, 0x3,
+	    0x2ULL, 0x82020003 },
+	{ FCTID, 0xc004000000000000ULL, 0x3,
+	    0xfffffffffffffffdULL, 0x82060003 },
+	{ FCTIDZ, 0xc004000000000000ULL, 0x3,
+	    0xfffffffffffffffeULL, 0x82020003 },
+	{ FCTID, 0x3ff8000000000000ULL, 0x3,
+	    0x1ULL, 0x82020003 },
+	{ FCTIDZ, 0x3ff8000000000000ULL, 0x3,
+	    0x1ULL, 0x82020003 },
+	{ FCTID, 0x3fe0000000000000ULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTIDZ, 0x3fe0000000000000ULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTID, 0xbfe0000000000000ULL, 0x3,
+	    0xffffffffffffffffULL, 0x82060003 },
+	{ FCTIDZ, 0xbfe0000000000000ULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTID, 0x3fdfffffffffffffULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTIDZ, 0x3fdfffffffffffffULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTID, 0xbfe0000000000001ULL, 0x3,
+	    0xffffffffffffffffULL, 0x82060003 },
+	{ FCTIDZ, 0xbfe0000000000001ULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTID, 0x1ULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTIDZ, 0x1ULL, 0x3,
+	    0x0ULL, 0x82020003 },
+	{ FCTID, 0x4330000000000001ULL, 0x3,
+	    0x10000000000001ULL, 0x3 },
+	{ FCTIDZ, 0x4330000000000001ULL, 0x3,
+	    0x10000000000001ULL, 0x3 },
+	{ FCTID, 0x432fffffffffffffULL, 0x3,
+	    0xfffffffffffffULL, 0x82020003 },
+	{ FCTIDZ, 0x432fffffffffffffULL, 0x3,
+	    0xfffffffffffffULL, 0x82020003 },
+	{ FCTID, 0xc32fffffffffffffULL, 0x3,
+	    0xfff0000000000000ULL, 0x82060003 },
+	{ FCTIDZ, 0xc32fffffffffffffULL, 0x3,
+	    0xfff0000000000001ULL, 0x82020003 },
+	{ FCTID, 0x43dfffffffffffffULL, 0x3,
+	    0x7ffffffffffffc00ULL, 0x3 },
+	{ FCTIDZ, 0x43dfffffffffffffULL, 0x3,
+	    0x7ffffffffffffc00ULL, 0x3 },
+	{ FCTID, 0xc3e0000000000000ULL, 0x3,
+	    0x8000000000000000ULL, 0x3 },
+	{ FCTIDZ, 0xc3e0000000000000ULL, 0x3,
+	    0x8000000000000000ULL, 0x3 },
+	{ FCTID, 0x41e0000000000000ULL, 0x3,
+	    0x80000000ULL, 0x3 },
+	{ FCTIDZ, 0x41e0000000000000ULL, 0x3,
+	    0x80000000ULL, 0x3 },
+};
+
+
+static void test_fp64(void)
+{
+	size_t i;
+
+	for (i = 0; i < 2 * sizeof(fp64_tests) / sizeof(fp64_tests[0]); i++) {
+		int e = i / 2, rc = i & 1, failed = unit_n_failed;
+
+		put(CODE, fp64_tests[e].iword | rc);
+		put(CODE + 4, B_SELF);
+		cpu->cd.ppc.fpr[2] = fp64_tests[e].b;
+		cpu->cd.ppc.fpr[4] = OLD_RD;
+		cpu->cd.ppc.fpscr = fp64_tests[e].old_fpscr;
+		cpu->cd.ppc.cr = OLD_CR;
+		run(CODE, PPC_MSR_FP);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.fpr[4], fp64_tests[e].result);
+		CHECK_EQ(cpu->cd.ppc.fpr[2], fp64_tests[e].b);
+		CHECK_EQ(cpu->cd.ppc.fpscr, fp64_tests[e].fpscr);
+		CHECK_EQ(cpu->cd.ppc.cr, cr1(fp64_tests[e].fpscr, rc));
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: 0x%08x, 0x%" PRIx64 " (old fpscr "
+			    "0x%x)\n", cpu->name, (int) fp64_tests[e].iword,
+			    fp64_tests[e].b, (int) fp64_tests[e].old_fpscr);
+	}
+}
+
+
+/*
+ *  After run_integer() of an instruction whose destination is dst instead of r6:
+ *  moves the result to r6, for check_integer().
+ */
+static void result_from(int dst)
+{
+	cpu->cd.ppc.gpr[RD] = cpu->cd.ppc.gpr[dst];
+}
+
+
+/*  srd, srad, sradi, and cntlzd, with all counts:  */
+static void test_shift_doubleword(void)
+{
+	static const uint64_t values[] = { 0x8123456789abcdefULL, MIN64,
+	    0x7edcba9876543210ULL, ~0ULL, 1, 0, 0xffffffff00000000ULL,
+	    0x80000000ULL };
+	int v, sh, k, failed;
+
+	/*  Examples, so that not everything depends on the reference:  */
+	run_integer(0x7c000436 | (RA << 21) | (RD << 16) | (RB << 11),
+	    0x8123456789abcdefULL, 8, 0, PPC_MSR_SF);
+	check_integer(0x008123456789abcdULL, 0, 0);
+	run_integer(0x7c000634 | (RA << 21) | (RD << 16) | (RB << 11),
+	    0x8123456789abcdefULL, 8, 0, PPC_MSR_SF);
+	check_integer(0xff8123456789abcdULL, XER_CA, 0);
+
+	for (v = 0; v < 8; v++)
+	    for (sh = 0, failed = unit_n_failed; sh < 128; sh++)
+		for (k = (v ^ sh) & 1; k < 8; k += 2) {
+			uint64_t s = values[v], srd = 0, srad = 0;
+			uint64_t msr = k & 1 ? PPC_MSR_SF : 0;
+			uint32_t xer = k & 2 ? XER_SO | XER_CA : XER_OV;
+			uint32_t new_xer = xer & ~XER_CA;
+			uint32_t regs = (RA << 21) | (RB << 11) | (k >> 2);
+			int i, dst = k == 5 ? RA : k == 6 ? RB : RD;
+
+			/*  Bit by bit:  */
+			for (i = 0; i < 64; i++) {
+				if (i + sh < 64) {
+					srd |= (s >> (i + sh) & 1) << i;
+					srad |= (s >> (i + sh) & 1) << i;
+				} else
+					srad |= (s >> 63) << i;
+				if (i < sh && s >> 63 && s >> i & 1)
+					new_xer |= XER_CA;
+			}
+
+			/*  The other bits of rB are ignored:  */
+			run_integer(0x7c000436 | regs | (dst << 16), s,
+			    sh | 0xffffffffffffff80ULL, xer, msr);
+			result_from(dst);
+			check_integer(srd, xer, k >> 2);
+			run_integer(0x7c000634 | regs | (dst << 16), s,
+			    sh | 0x5a5a5a00, xer, msr);
+			result_from(dst);
+			check_integer(srad, new_xer, k >> 2);
+
+			if (sh < 64) {
+				run_integer(0x7c000674 | (RA << 21) |
+				    (dst << 16) | ((sh & 31) << 11) |
+				    (sh >> 5 << 1) | (k >> 2), s, 0, xer, msr);
+				result_from(dst);
+				check_integer(srad, new_xer, k >> 2);
+			}
+
+			/*  cntlzd of a number with this many zeroes:  */
+			s = sh < 64 ? (values[v] | MIN64) >> sh : 0;
+			run_integer(0x7c000074 | (RA << 21) | (dst << 16) |
+			    (k >> 2), s, 0, xer, msr);
+			result_from(dst);
+			check_integer(sh < 64 ? sh : 64, xer, k >> 2);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: srd, srad, sradi, or cntlzd, "
+				    "0x%" PRIx64 ", %i\n", cpu->name,
+				    values[v], sh);
+				sh = k = 128;
+			}
+		}
+}
+
+
+/*  rldic, rldcl, and rldcr, with all shift amounts and masks:  */
+static void test_rotate_doubleword_2(void)
+{
+	static const char *names[] = { "rldic", "rldcl", "rldcr" };
+	static const int bits[] = { 2 << 2, 8 << 1, 9 << 1 };
+	int op, sh, m, failed;
+
+	/*  Examples: rldic rD,rA,8,16; rldcl rD,rA,rB,56  */
+	run_integer(0x78000008 | (RA << 21) | (RD << 16) | (8 << 11) |
+	    (16 << 6), 0x8123456789abcdefULL, 0, 0, PPC_MSR_SF);
+	check_integer(0x00006789abcdef00ULL, 0, 0);
+	run_integer(0x78000010 | (RA << 21) | (RD << 16) | (RB << 11) |
+	    (24 << 6) | 0x20, 0x8123456789abcdefULL, 16, 0, PPC_MSR_SF);
+	check_integer(0x23, 0, 0);
+
+	for (op = 0; op < 3; op++)
+	    for (sh = 0, failed = unit_n_failed; sh < 64; sh++)
+		for (m = sh % 5; m < 64; m += 5) {
+			uint64_t s = rotate_values[(sh ^ m) & 3];
+			int rc = m & 1;
+			uint32_t iword = (30U << 26) | (RA << 21) | (RD << 16) |
+			    ((m & 31) << 6) | (m & 32) | bits[op] | rc;
+
+			if (op == 0)
+				iword |= ((sh & 31) << 11) | (sh >> 5 << 1);
+			else
+				iword |= RB << 11;
+
+			run_integer(iword, s, sh | 0xffffffffffffffc0ULL,
+			    XER_SO, PPC_MSR_SF);
+			check_integer(rotate_and_mask(s, 64, sh,
+			    op == 2 ? 0 : m,
+			    op == 0 ? 63 - sh : op == 1 ? 63 : m, 0), XER_SO,
+			    rc);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s 0x%" PRIx64 ", %i, %i\n",
+				    cpu->name, names[op], s, sh, m);
+				sh = m = 64;
+			}
+		}
+}
+
+
+/*
+ *  mulld, mulhd, mulhdu, divd, and divdu, in both modes. OV is that of the 64-bit
+ *  result. The expected results are from a separate program.
+ */
+static const struct {
+	uint64_t	a, b, mulld, mulhd, mulhdu;
+	int		mulld_ov;
+	uint64_t	divd, divdu;
+} int64_tests[] = {
+	{ 0x3ULL, 0x5ULL, 0xfULL, 0x0ULL,
+	    0x0ULL, 0, 0x0ULL, 0x0ULL },
+	{ 0xfffffffffffffff9ULL, 0x5ULL, 0xffffffffffffffddULL, 0xffffffffffffffffULL,
+	    0x4ULL, 0, 0xffffffffffffffffULL, 0x3333333333333331ULL },
+	{ 0x7fffffffffffffffULL, 0x2ULL, 0xfffffffffffffffeULL, 0x0ULL,
+	    0x0ULL, 1, 0x3fffffffffffffffULL, 0x3fffffffffffffffULL },
+	{ 0x7fffffffffffffffULL, 0x7fffffffffffffffULL, 0x1ULL, 0x3fffffffffffffffULL,
+	    0x3fffffffffffffffULL, 1, 0x1ULL, 0x1ULL },
+	{ 0x8000000000000000ULL, 0x1ULL, 0x8000000000000000ULL, 0xffffffffffffffffULL,
+	    0x0ULL, 0, 0x8000000000000000ULL, 0x8000000000000000ULL },
+	{ 0x8000000000000000ULL, 0x2ULL, 0x0ULL, 0xffffffffffffffffULL,
+	    0x1ULL, 1, 0xc000000000000000ULL, 0x4000000000000000ULL },
+	{ 0x8000000000000000ULL, 0x8000000000000000ULL, 0x0ULL, 0x4000000000000000ULL,
+	    0x4000000000000000ULL, 1, 0x1ULL, 0x1ULL },
+	{ 0xffffffffffffffffULL, 0xffffffffffffffffULL, 0x1ULL, 0x0ULL,
+	    0xfffffffffffffffeULL, 0, 0x1ULL, 0x1ULL },
+	{ 0x100000000ULL, 0x100000000ULL, 0x0ULL, 0x1ULL,
+	    0x1ULL, 1, 0x1ULL, 0x1ULL },
+	{ 0x100000000ULL, 0x80000000ULL, 0x8000000000000000ULL, 0x0ULL,
+	    0x0ULL, 1, 0x2ULL, 0x2ULL },
+	{ 0x100000000ULL, 0x7fffffffULL, 0x7fffffff00000000ULL, 0x0ULL,
+	    0x0ULL, 0, 0x2ULL, 0x2ULL },
+	{ 0xffffffff00000000ULL, 0x80000000ULL, 0x8000000000000000ULL, 0xffffffffffffffffULL,
+	    0x7fffffffULL, 0, 0xfffffffffffffffeULL, 0x1fffffffeULL },
+	{ 0xffffffff00000000ULL, 0x80000001ULL, 0x7fffffff00000000ULL, 0xffffffffffffffffULL,
+	    0x80000000ULL, 1, 0xffffffffffffffffULL, 0x1fffffffaULL },
+	{ 0x123456789abcdef0ULL, 0xfedcba9876543210ULL, 0x236d88fe5618cf00ULL, 0xffeb49923cc09532ULL,
+	    0x121fa00ad77d7422ULL, 1, 0xfffffffffffffff1ULL, 0x0ULL },
+	{ 0x0ULL, 0x123456789abcdefULL, 0x0ULL, 0x0ULL,
+	    0x0ULL, 0, 0x0ULL, 0x0ULL },
+	{ 0x8000000000000001ULL, 0xffffffffffffffffULL, 0x7fffffffffffffffULL, 0x0ULL,
+	    0x8000000000000000ULL, 0, 0x7fffffffffffffffULL, 0x0ULL },
+	{ 0xffffffff80000000ULL, 0xffffffffffffffffULL, 0x80000000ULL, 0x0ULL,
+	    0xffffffff7fffffffULL, 0, 0x80000000ULL, 0x0ULL },
+	{ 0x123456789abcdefULL, 0x12345ULL, 0x6666666666652e6bULL, 0x14bULL,
+	    0x14bULL, 1, 0x100005b0020ULL, 0x100005b0020ULL },
+	{ 0x5ULL, 0x123456789ULL, 0x5b05b05adULL, 0x0ULL,
+	    0x0ULL, 0, 0x0ULL, 0x0ULL },
+};
+
+static void test_doubleword_op(const char *name, int xo, uint64_t a, uint64_t b,
+	uint64_t result, int ov)
+{
+	int k, failed = unit_n_failed;
+
+	/*  ov is -1 if there is no OE bit:  */
+	for (k = 0; k < 48; k++) {
+		int rc = k & 1, oe = k >> 1 & 1, dst = RA + k / 16;
+		uint64_t msr = k & 4 ? PPC_MSR_SF : 0;
+		uint32_t xer = k & 8 ? XER_SO | XER_CA : XER_OV | 0x7f;
+		uint32_t new_xer = xer;
+
+		if (oe && ov < 0)
+			continue;
+		if (oe)
+			new_xer = (xer & ~XER_OV) | (ov ? XER_OV | XER_SO : 0);
+
+		run_integer((31U << 26) | (dst << 21) | (RA << 16) |
+		    (RB << 11) | (oe << 10) | (xo << 1) | rc, a, b, xer, msr);
+		result_from(dst);
+		check_integer(result, new_xer, rc);
+	}
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s 0x%" PRIx64 ", 0x%" PRIx64 "\n", cpu->name,
+		    name, a, b);
+}
+
+static void test_doubleword_arithmetic(void)
+{
+	static const uint64_t undefined[][2] = { { MIN64, ~0ULL }, { MIN64, 0 },
+	    { ~0ULL, 0 }, { 0, 0 }, { 5, 0 } };
+	size_t i;
+	int k;
+
+	for (i = 0; i < sizeof(int64_tests) / sizeof(int64_tests[0]); i++) {
+		uint64_t a = int64_tests[i].a, b = int64_tests[i].b;
+
+		test_doubleword_op("mulld", 233, a, b, int64_tests[i].mulld,
+		    int64_tests[i].mulld_ov);
+		test_doubleword_op("mulhd", 73, a, b, int64_tests[i].mulhd, -1);
+		test_doubleword_op("mulhdu", 9, a, b, int64_tests[i].mulhdu,
+		    -1);
+		test_doubleword_op("divd", 489, a, b, int64_tests[i].divd, 0);
+		test_doubleword_op("divdu", 457, a, b, int64_tests[i].divdu, 0);
+	}
+	test_doubleword_op("divdu", 457, MIN64, ~0ULL, 0, 0);
+
+	/*  The result and CR0 are undefined, but not OV and SO, and there is no
+	    exception:  */
+	for (i = 0; i < sizeof(undefined) / sizeof(undefined[0]); i++)
+		for (k = 0; k < 8; k++) {
+			int divdu = k >> 1 & 1, oe = k >> 2;
+
+			if (divdu && undefined[i][1] != 0)
+				continue;
+			run_integer((31U << 26) | (RD << 21) | (RA << 16) |
+			    (RB << 11) | (oe << 10) |
+			    ((divdu ? 457 : 489) << 1) | (k & 1),
+			    undefined[i][0], undefined[i][1], XER_CA,
+			    PPC_MSR_SF);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_XER], XER_CA |
+			    (oe ? XER_OV | XER_SO : 0));
+			CHECK_EQ(cpu->cd.ppc.cr & 0x0fffffff, 0x05555555);
+		}
+}
+
+
+/*
+ *  601: POWER arithmetic. compare_mq is 1 if CR0 is that of MQ. (601 manual,
+ *  chapter 10.) The expected results are from a separate program.
+ */
+static const struct {
+	const char	*name;
+	int		xo;
+	uint32_t	a, b, old_mq, result, mq;
+	int		ov;
+	int		compare_mq;
+} power_tests[] = {
+	{ "abs", 360, 0x0, 0x5, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "nabs", 488, 0x0, 0x5, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "abs", 360, 0x1, 0x5, 0x89abcdef,
+	    0x1, 0x89abcdef, 0, 0 },
+	{ "nabs", 488, 0x1, 0x5, 0x89abcdef,
+	    0xffffffff, 0x89abcdef, 0, 0 },
+	{ "abs", 360, 0x7fffffff, 0x5, 0x89abcdef,
+	    0x7fffffff, 0x89abcdef, 0, 0 },
+	{ "nabs", 488, 0x7fffffff, 0x5, 0x89abcdef,
+	    0x80000001, 0x89abcdef, 0, 0 },
+	{ "abs", 360, 0x80000000, 0x5, 0x89abcdef,
+	    0x80000000, 0x89abcdef, 1, 0 },
+	{ "nabs", 488, 0x80000000, 0x5, 0x89abcdef,
+	    0x80000000, 0x89abcdef, 0, 0 },
+	{ "abs", 360, 0x80000001, 0x5, 0x89abcdef,
+	    0x7fffffff, 0x89abcdef, 0, 0 },
+	{ "nabs", 488, 0x80000001, 0x5, 0x89abcdef,
+	    0x80000001, 0x89abcdef, 0, 0 },
+	{ "abs", 360, 0xffffffff, 0x5, 0x89abcdef,
+	    0x1, 0x89abcdef, 0, 0 },
+	{ "nabs", 488, 0xffffffff, 0x5, 0x89abcdef,
+	    0xffffffff, 0x89abcdef, 0, 0 },
+	{ "abs", 360, 0x12345678, 0x5, 0x89abcdef,
+	    0x12345678, 0x89abcdef, 0, 0 },
+	{ "nabs", 488, 0x12345678, 0x5, 0x89abcdef,
+	    0xedcba988, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x0, 0x0, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x3, 0x5, 0x89abcdef,
+	    0x2, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x5, 0x3, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0xffffffff, 0x5, 0x89abcdef,
+	    0x6, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x5, 0xffffffff, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0xfffffffb, 0xfffffffd, 0x89abcdef,
+	    0x2, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0xfffffffd, 0xfffffffb, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x80000000, 0x7fffffff, 0x89abcdef,
+	    0xffffffff, 0x89abcdef, 1, 0 },
+	{ "doz", 264, 0xffffffff, 0x7fffffff, 0x89abcdef,
+	    0x80000000, 0x89abcdef, 1, 0 },
+	{ "doz", 264, 0xfffffffe, 0x7ffffffd, 0x89abcdef,
+	    0x7fffffff, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x7fffffff, 0x80000000, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x80000000, 0xffffffff, 0x89abcdef,
+	    0x7fffffff, 0x89abcdef, 0, 0 },
+	{ "doz", 264, 0x80000000, 0x0, 0x89abcdef,
+	    0x80000000, 0x89abcdef, 1, 0 },
+	{ "doz", 264, 0x80000000, 0x80000000, 0x89abcdef,
+	    0x0, 0x89abcdef, 0, 0 },
+	{ "mul", 107, 0x3, 0x5, 0x89abcdef,
+	    0x0, 0xf, 0, 1 },
+	{ "mul", 107, 0xfffffffd, 0x5, 0x89abcdef,
+	    0xffffffff, 0xfffffff1, 0, 1 },
+	{ "mul", 107, 0x0, 0xffffffff, 0x89abcdef,
+	    0x0, 0x0, 0, 1 },
+	{ "mul", 107, 0x7fffffff, 0x7fffffff, 0x89abcdef,
+	    0x3fffffff, 0x1, 1, 1 },
+	{ "mul", 107, 0x80000000, 0x80000000, 0x89abcdef,
+	    0x40000000, 0x0, 1, 1 },
+	{ "mul", 107, 0x80000000, 0xffffffff, 0x89abcdef,
+	    0x0, 0x80000000, 1, 1 },
+	{ "mul", 107, 0x10000, 0x8000, 0x89abcdef,
+	    0x0, 0x80000000, 1, 1 },
+	{ "mul", 107, 0x10000, 0x10000, 0x89abcdef,
+	    0x1, 0x0, 1, 1 },
+	{ "mul", 107, 0xffff0000, 0x8000, 0x89abcdef,
+	    0xffffffff, 0x80000000, 0, 1 },
+	{ "mul", 107, 0xffff0000, 0x8001, 0x89abcdef,
+	    0xffffffff, 0x7fff0000, 1, 1 },
+	{ "mul", 107, 0x12345678, 0xf89abcdf, 0x89abcdef,
+	    0xff795e36, 0x8f477288, 1, 1 },
+	{ "mul", 107, 0x10000, 0x7fff, 0x89abcdef,
+	    0x0, 0x7fff0000, 0, 1 },
+	{ "div", 331, 0x0, 0x5, 0x11,
+	    0x3, 0x2, 0, 1 },
+	{ "div", 331, 0xffffffff, 0x5, 0xffffffef,
+	    0xfffffffd, 0xfffffffe, 0, 1 },
+	{ "div", 331, 0x0, 0xfffffffb, 0x11,
+	    0xfffffffd, 0x2, 0, 1 },
+	{ "div", 331, 0xffffffff, 0xfffffffb, 0xffffffef,
+	    0x3, 0xfffffffe, 0, 1 },
+	{ "div", 331, 0x0, 0x5, 0xf,
+	    0x3, 0x0, 0, 1 },
+	{ "div", 331, 0xffffffff, 0x5, 0xfffffff1,
+	    0xfffffffd, 0x0, 0, 1 },
+	{ "div", 331, 0xffffffff, 0x5, 0xfffffffd,
+	    0x0, 0xfffffffd, 0, 1 },
+	{ "div", 331, 0x0, 0xfffffffb, 0x3,
+	    0x0, 0x3, 0, 1 },
+	{ "div", 331, 0x1234567, 0x7fffffff, 0x89abcdef,
+	    0x2468acf, 0xbf258be, 0, 1 },
+	{ "div", 331, 0x3fffffff, 0x80000000, 0xffffffff,
+	    0x80000001, 0x7fffffff, 0, 1 },
+	{ "div", 331, 0x3fffffff, 0x80000000, 0xffffffff,
+	    0x80000001, 0x7fffffff, 0, 1 },
+	{ "div", 331, 0xfffffe0b, 0x3e8, 0xfffffc19,
+	    0x80000000, 0xfffffc19, 0, 1 },
+	{ "div", 331, 0x1f3, 0x3e8, 0xffffffff,
+	    0x7fffffff, 0x3e7, 0, 1 },
+	{ "div", 331, 0xffffffff, 0x1, 0x80000000,
+	    0x80000000, 0x0, 0, 1 },
+	{ "div", 331, 0x0, 0xffffffff, 0x7fffffff,
+	    0x80000001, 0x0, 0, 1 },
+	{ "div", 331, 0x1, 0x3, 0x0,
+	    0x55555555, 0x1, 0, 1 },
+	{ "div", 331, 0xfffffffe, 0x7, 0xffffffff,
+	    0xdb6db6dc, 0xfffffffb, 0, 1 },
+	{ "div", 331, 0xffffffff, 0xffffffff, 0x80000000,
+	    0x80000000, 0x0, 1, 1 },
+	{ "divs", 363, 0x11, 0x5, 0x89abcdef,
+	    0x3, 0x2, 0, 1 },
+	{ "divs", 363, 0xffffffef, 0x5, 0x89abcdef,
+	    0xfffffffd, 0xfffffffe, 0, 1 },
+	{ "divs", 363, 0x11, 0xfffffffb, 0x89abcdef,
+	    0xfffffffd, 0x2, 0, 1 },
+	{ "divs", 363, 0xffffffef, 0xfffffffb, 0x89abcdef,
+	    0x3, 0xfffffffe, 0, 1 },
+	{ "divs", 363, 0xf, 0x5, 0x89abcdef,
+	    0x3, 0x0, 0, 1 },
+	{ "divs", 363, 0xfffffff1, 0x5, 0x89abcdef,
+	    0xfffffffd, 0x0, 0, 1 },
+	{ "divs", 363, 0xfffffffd, 0x5, 0x89abcdef,
+	    0x0, 0xfffffffd, 0, 1 },
+	{ "divs", 363, 0x3, 0xfffffffb, 0x89abcdef,
+	    0x0, 0x3, 0, 1 },
+	{ "divs", 363, 0x0, 0x7, 0x89abcdef,
+	    0x0, 0x0, 0, 1 },
+	{ "divs", 363, 0x80000000, 0x1, 0x89abcdef,
+	    0x80000000, 0x0, 0, 1 },
+	{ "divs", 363, 0x80000000, 0x3, 0x89abcdef,
+	    0xd5555556, 0xfffffffe, 0, 1 },
+	{ "divs", 363, 0x80000000, 0x80000000, 0x89abcdef,
+	    0x1, 0x0, 0, 1 },
+	{ "divs", 363, 0x7fffffff, 0xffffffff, 0x89abcdef,
+	    0x80000001, 0x0, 0, 1 },
+	{ "divs", 363, 0x80000001, 0xffffffff, 0x89abcdef,
+	    0x7fffffff, 0x0, 0, 1 },
+	{ "divs", 363, 0x5, 0x80000000, 0x89abcdef,
+	    0x0, 0x5, 0, 1 },
+	{ "divs", 363, 0x80000000, 0xffffffff, 0x89abcdef,
+	    0x80000000, 0x0, 1, 1 },
+};
+
+static void test_power_arithmetic(void)
+{
+	/*  dividend (high half), divisor, MQ:  */
+	static const uint32_t overflows[][3] = {
+	    { 0, 0, 5 }, { 5, 0, 0 }, { 0x80000000, 0, 0 },
+	    { 0x80000000, 0xffffffff, 0 }, { 0x80000000, 1, 0 },
+	    { 1, 1, 0 }, { 0, 1, 0x80000000 }, { 0x7fffffff, 1, 0xffffffff } };
+	size_t i;
+	int k;
+
+	for (i = 0; i < sizeof(power_tests) / sizeof(power_tests[0]); i++) {
+		int failed = unit_n_failed;
+
+		for (k = 0; k < 24; k++) {
+			int rc = k & 1, oe = k >> 1 & 1, dst = RA + k / 8;
+			uint32_t xer = k & 4 ? XER_SO | XER_CA : XER_OV;
+			uint32_t new_xer = xer;
+
+			if (oe)
+				new_xer = (xer & ~XER_OV) |
+				    (power_tests[i].ov ? XER_OV | XER_SO : 0);
+			cpu->cd.ppc.spr[SPR_MQ] = power_tests[i].old_mq;
+			run_integer((31U << 26) | (dst << 21) | (RA << 16) |
+			    (RB << 11) | (oe << 10) | (power_tests[i].xo << 1) |
+			    rc, power_tests[i].a, power_tests[i].b, xer, 0);
+
+			CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[dst],
+			    power_tests[i].result);
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_MQ], power_tests[i].mq);
+			result_from(dst);
+			if (power_tests[i].compare_mq)
+				cpu->cd.ppc.gpr[RD] = power_tests[i].mq;
+			check_integer(power_tests[i].compare_mq ?
+			    power_tests[i].mq : power_tests[i].result, new_xer,
+			    rc);
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s 0x%x, 0x%x (mq 0x%x)\n", cpu->name,
+			    power_tests[i].name, (int) power_tests[i].a,
+			    (int) power_tests[i].b, (int) power_tests[i].old_mq);
+	}
+
+	/*  dozi has neither OE nor Rc:  */
+	for (i = 0; i < sizeof(power_tests) / sizeof(power_tests[0]); i++) {
+		uint32_t b = power_tests[i].b;
+
+		if (power_tests[i].xo != 264 || b != (uint32_t)(int16_t) b)
+			continue;
+		run_integer((9U << 26) | (RD << 21) | (RA << 16) | (b & 0xffff),
+		    power_tests[i].a, 0, XER_OV, 0);
+		check_integer(power_tests[i].result, XER_OV, 0);
+	}
+
+	/*  The other quotients which don't fit: only OV and SO are defined.  */
+	for (i = 0; i < sizeof(overflows) / sizeof(overflows[0]); i++)
+		for (k = 0; k < 8; k++) {
+			int divs = k & 1, oe = k >> 2;
+
+			if (divs && overflows[i][1] != 0)
+				continue;
+			cpu->cd.ppc.spr[SPR_MQ] = overflows[i][2];
+			run_integer((31U << 26) | (RD << 21) | (RA << 16) |
+			    (RB << 11) | (oe << 10) |
+			    ((divs ? 363 : 331) << 1) | (k >> 1 & 1),
+			    overflows[i][0], overflows[i][1], XER_CA, 0);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], XER_CA |
+			    (oe ? XER_OV | XER_SO : 0));
+			CHECK_EQ(cpu->cd.ppc.cr & 0x0fffffff, 0x05555555);
+		}
+
+	/*  clcs: 64 for all valid values, which are 12 to 15 (page 10-24):  */
+	for (i = 12; i < 16; i++) {
+		cpu->cd.ppc.gpr[i] = i;
+		run_integer(0x7c000426 | (RD << 21) | (i << 16), 0, 0, XER_CA,
+		    0);
+		check_integer(64, XER_CA, 0);
+	}
+}
+
+
+/*
+ *  601: the shifts with MQ, as they are described in chapter 10 of its manual (and
+ *  for sllq, in table 3-9). The immediate forms have the count in the instruction.
+ */
+enum { SH_ZERO, SH_MQ, SH_SIGN, SH_LONG };
+
+static const struct {
+	const char	*name;
+	int		xo;
+	int		right;
+	int		fill;		/*  which bits are shifted in  */
+	int		count_bits;	/*  bits of rB which are used  */
+	int		immediate;
+} mq_shifts[] = {
+	{ "sle",   153, 0, SH_ZERO, 5, 0 },
+	{ "sleq",  217, 0, SH_MQ,   5, 0 },
+	{ "sliq",  184, 0, SH_ZERO, 5, 1 },
+	{ "slliq", 248, 0, SH_MQ,   5, 1 },
+	{ "slq",   152, 0, SH_ZERO, 6, 0 },
+	{ "sllq",  216, 0, SH_LONG, 6, 0 },
+	{ "sre",   665, 1, SH_ZERO, 5, 0 },
+	{ "sreq",  729, 1, SH_MQ,   5, 0 },
+	{ "sriq",  696, 1, SH_ZERO, 5, 1 },
+	{ "srliq", 760, 1, SH_MQ,   5, 1 },
+	{ "srq",   664, 1, SH_ZERO, 6, 0 },
+	{ "srlq",  728, 1, SH_LONG, 6, 0 },
+	{ "srea",  921, 1, SH_SIGN, 5, 0 },
+	{ "sraiq", 952, 1, SH_SIGN, 5, 1 },
+	{ "sraq",  920, 1, SH_SIGN, 6, 0 },
+};
+
+static void run_mq_shift(int op, uint32_t s, int count, uint32_t mq, int rc,
+	int dst, uint32_t xer)
+{
+	cpu->cd.ppc.spr[SPR_MQ] = mq;
+	run_integer((31U << 26) | (RA << 21) | (dst << 16) |
+	    ((mq_shifts[op].immediate ? count : RB) << 11) |
+	    (mq_shifts[op].xo << 1) | rc, s, count | 0xffffffc0, xer, 0);
+}
+
+static void test_mq_shifts(void)
+{
+	static const uint32_t values[] = { 0x81234567, 0x7edcba98, 0xffffffff,
+	    0x80000000, 1, 0 };
+	int op, sh, k, failed;
+
+	/*  Examples:  */
+	run_mq_shift(1, 0x12345678, 8, 0xaabbccdd, 0, RD, 0);	/*  sleq  */
+	check_integer(0x345678dd, 0, 0);
+	CHECK_EQ(cpu->cd.ppc.spr[SPR_MQ], 0x34567812);
+	run_mq_shift(9, 0x12345678, 8, 0xaabbccdd, 0, RD, 0);	/*  srliq  */
+	check_integer(0xaa123456, 0, 0);
+	CHECK_EQ(cpu->cd.ppc.spr[SPR_MQ], 0x78123456);
+	run_mq_shift(12, 0x92345678, 8, 0xaabbccdd, 0, RD, 0);	/*  srea  */
+	check_integer(0xff923456, XER_CA, 0);
+	CHECK_EQ(cpu->cd.ppc.spr[SPR_MQ], 0x78923456);
+
+	for (op = 0; op < 15; op++)
+	    for (sh = 0, failed = unit_n_failed; sh < 64; sh++)
+		for (k = sh % 5; k < 36; k += 5) {
+			uint32_t s = values[k / 6], mq = 0x5a69c3f0;
+			uint32_t xer = k & 1 ? XER_SO : XER_OV | XER_CA;
+			uint32_t result = 0, rotated = 0, new_xer = xer;
+			int i, rc = k >> 1 & 1, dst = RA + k % 3;
+			int n = sh & 31, bits = mq_shifts[op].count_bits;
+			int count = sh & ((1 << bits) - 1);
+			int fill = mq_shifts[op].fill;
+
+			if (mq_shifts[op].immediate && sh >= 32)
+				continue;
+			if (fill == SH_SIGN)
+				new_xer &= ~XER_CA;
+
+			/*  Bit by bit, where bit 0 is the lowest one here:  */
+			for (i = 0; i < 32; i++) {
+				int from = mq_shifts[op].right ? i + n : i - n;
+				int valid = from >= 0 && from < 32, bit;
+
+				bit = s >> (from & 31) & 1;
+				rotated |= (uint32_t) bit << i;
+
+				if (fill == SH_SIGN && s >> 31 &&
+				    (!valid || count >= 32) && bit)
+					new_xer |= XER_CA;
+
+				if (fill == SH_LONG && count >= 32)
+					bit = valid ? mq >> i & 1 : 0;
+				else if (!valid || count >= 32)
+					bit = fill == SH_ZERO ? 0 :
+					    fill == SH_SIGN ? s >> 31 :
+					    mq >> i & 1;
+				result |= (uint32_t) bit << i;
+			}
+
+			run_mq_shift(op, s, sh, mq, rc, dst, xer);
+			result_from(dst);
+			check_integer(result, new_xer, rc);
+			CHECK_EQ(cpu->cd.ppc.spr[SPR_MQ], fill == SH_LONG ? mq :
+			    rotated);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: %s 0x%x, %i\n", cpu->name,
+				    mq_shifts[op].name, (int) s, sh);
+				sh = k = 64;
+			}
+		}
+}
+
+
+/*
+ *  601: what these shifts are made for, which is to shift two words. The first
+ *  instruction leaves the bits for the second one in MQ.
+ */
+static void test_mq_long_shifts(void)
+{
+	const uint64_t value = 0x8123456789abcdefULL;
+	int sh, failed = unit_n_failed;
+
+	for (sh = 0; sh < 64; sh++) {
+		int i;
+
+		for (i = 0; i < 3; i++) {
+			static const uint32_t ops[3][2] = {
+			    /*  slq r7,r5,r3; sllq r6,r4,r3  */
+			    { 0x7ca71930, 0x7c8619b0 },
+			    /*  srq r6,r4,r3; srlq r7,r5,r3  */
+			    { 0x7c861d30, 0x7ca71db0 },
+			    /*  sraq r6,r4,r3; srlq r7,r5,r3. This is only for
+				counts below 32, since srlq shifts zeroes in.  */
+			    { 0x7c861f30, 0x7ca71db0 } };
+			uint64_t result = i == 0 ? value << sh : value >> sh;
+
+			if (i == 2 && sh >= 32)
+				continue;
+			if (i == 2 && sh > 0)
+				result |= ~0ULL << (64 - sh);
+
+			put(CODE, ops[i][0]);
+			put(CODE + 4, ops[i][1]);
+			put(CODE + 8, B_SELF);
+			cpu->cd.ppc.gpr[3] = sh;
+			cpu->cd.ppc.gpr[4] = value >> 32;
+			cpu->cd.ppc.gpr[5] = (uint32_t) value;
+			run(CODE, 0);
+			CHECK_EQ(cpu->pc, CODE + 8);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[6], result >> 32);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[7],
+			    (uint32_t) result);
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: long shift %i, %i\n",
+				    cpu->name, i, sh);
+				return;
+			}
+		}
+	}
+}
+
+
+/*  601: maskg, maskir, rrib, and rlmi (table 3-8, and chapter 10)  */
+static void test_masks(void)
+{
+	const uint32_t old = (uint32_t) OLD_RD;
+	int i, m, failed = unit_n_failed;
+
+	/*  A mask of all ones, but only of one bit if both are equal:  */
+	run_integer(0x7c00003a | (RA << 21) | (RD << 16) | (RB << 11), 8, 7, 0,
+	    0);
+	check_integer(0xffffffff, 0, 0);
+	run_integer(0x7c00003a | (RA << 21) | (RD << 16) | (RB << 11), 8, 8, 0,
+	    0);
+	check_integer(0x00800000, 0, 0);
+
+	for (i = 0; i < 1024; i++) {
+		int mb = i & 31, me = i >> 5, rc = (mb ^ me) & 1;
+		uint32_t regs = (RA << 21) | (RB << 11) | rc;
+		uint32_t s = i & 1 ? 0x81234567 : 0x7edcba98;
+		int dst = RA + i % 3;
+
+		run_integer(0x7c00003a | regs | (dst << 16), mb | 0xffffffe0,
+		    me | 0x5a5a5a40, XER_SO, 0);
+		result_from(dst);
+		check_integer(rotate_and_mask(0xffffffff, 32, 0, mb, me, 0),
+		    XER_SO, rc);
+
+		run_integer(0x7c000432 | regs | (RD << 16), mb & 1 ? s : ~s,
+		    me | 0xffffffe0, XER_SO, 0);
+		check_integer((old & ~(0x80000000U >> me)) |
+		    ((mb & 1 ? s : ~s) & 0x80000000U) >> me, XER_SO, rc);
+
+		for (m = i % 13; m < 32; m += 13) {
+			run_integer((22U << 26) | regs | (RD << 16) | (mb << 6)
+			    | (me << 1), s, m | 0xffffffe0, XER_SO, 0);
+			check_integer(rotate_and_mask(s, 32, m, mb, me, old),
+			    XER_SO, rc);
+		}
+
+		if (unit_n_failed != failed) {
+			printf("    ^ %s: maskg, rrib, or rlmi, %i, %i\n",
+			    cpu->name, mb, me);
+			return;
+		}
+	}
+
+	for (i = 0; i < 2; i++) {
+		run_integer(0x7c00043a | (RA << 21) | (RD << 16) | (RB << 11) |
+		    i, 0x12345678, 0xff00f00f, XER_CA, 0);
+		check_integer((old & ~0xff00f00f) | 0x12005008, XER_CA, i);
+	}
+	if (unit_n_failed != failed)
+		printf("    ^ %s: maskir\n", cpu->name);
+}
+
+
+/*
+ *  601: lscbx is lswx, but it ends after the byte in XER[16-23]. The registers
+ *  after that, and the rest of the last one, are undefined. rA and rB aren't
+ *  loaded. (601 manual, page 10-106.)
+ */
+static void test_lscbx(void)
+{
+	const uint32_t byte = 0xa7, high = XER_SO | XER_CA | (byte << 8);
+	int n, match, first, i, failed = unit_n_failed;
+
+	for (n = 0; n < 128; n += 1 + n / 12)
+	    for (match = 0; match < 140; match += 1 + match / 5)
+		for (first = 1; first < 32; first += 15) {
+			int rc = (n ^ match) & 1, loaded = match < n ? match + 1
+			    : n;
+			uint32_t cr = 0x05555555, xer = high | n;
+
+			for (i = 0; i < 160; i += 4)
+				put(DATA + i, 0x01020304 * (i / 4 % 41 + 1));
+			/*  At DATA + 1 + match, and another one after it:  */
+			for (i = 0; i < 2; i++) {
+				unsigned char b = byte;
+
+				cpu->memory_rw(cpu, cpu->mem, DATA + 1 + match +
+				    3 * i, &b, 1, MEM_WRITE,
+				    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
+			}
+
+			for (i = 0; i < 32; i++)
+				cpu->cd.ppc.gpr[i] = 0x55000000 + i;
+			run_integer(0x7c00022a | (first << 21) | (RA << 16) |
+			    (RB << 11) | rc, DATA + 0x101, -0x100, xer, 0);
+
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER],
+			    high | loaded);
+			if (rc)
+				cr |= (match < n ? 0x30000000 : 0x10000000);
+			if (n > 0 || !rc)
+				CHECK_EQ(cpu->cd.ppc.cr, cr);
+
+			for (i = 0; i < 128; i++) {
+				int r = (first + i / 4) & 31;
+				unsigned char b;
+
+				if (r == RA || r == RB) {
+					CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[r],
+					    r == RA ? DATA + 0x101 :
+					    (uint32_t) -0x100);
+				} else if (i < loaded) {
+					cpu->memory_rw(cpu, cpu->mem,
+					    DATA + 1 + i, &b, 1, MEM_READ,
+					    CACHE_NONE | NO_EXCEPTIONS |
+					    PHYSICAL);
+					CHECK_EQ(cpu->cd.ppc.gpr[r] >>
+					    (24 - 8 * (i & 3)) & 0xff, b);
+				} else if (i / 4 >= (n + 3) / 4 && r != RD)
+					CHECK_EQ(cpu->cd.ppc.gpr[r],
+					    0x55000000U + r);
+			}
+
+			if (unit_n_failed != failed) {
+				printf("    ^ %s: lscbx%s r%i, %i bytes, match "
+				    "%i\n", cpu->name, rc ? "." : "", first, n,
+				    match);
+				return;
+			}
+		}
+
+	/*  If the field of rA is 0, then the address is rB, and r0 is loaded:  */
+	put(DATA, 0x01020304);
+	put(DATA + 4, 0x05060708);
+	cpu->cd.ppc.gpr[0] = 0x100;
+	run_integer(0x7fe02a2a, 0, DATA, 0xff08, 0);	/*  lscbx r31,0,r5  */
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[31], 0x01020304);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.gpr[0], 0x05060708);
+	CHECK_EQ((uint32_t) cpu->cd.ppc.spr[SPR_XER], 0xff08);
+	if (unit_n_failed != failed)
+		printf("    ^ %s: lscbx r31,0,r5\n", cpu->name);
+}
+
+
 /*  Checks that the disassembly of iword contains text:  */
 static void test_disassemble(uint32_t iword, const char *text)
 {
@@ -2640,8 +3997,20 @@ int main(void)
 		test_compare();
 		test_all_shifts();
 		test_rotate_word();
-		if (!cpu->is_32bit)
+		if (!cpu->is_32bit) {
 			test_rotate_doubleword();
+			test_rotate_doubleword_2();
+			test_shift_doubleword();
+			test_doubleword_arithmetic();
+			test_fp64();
+		}
+		if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
+			test_power_arithmetic();
+			test_mq_shifts();
+			test_mq_long_shifts();
+			test_masks();
+			test_lscbx();
+		}
 		test_all_carry();
 		test_all_overflow();
 		test_overflow_word();

@@ -772,6 +772,60 @@ static void test_string_exception(void)
 }
 
 
+/*
+ *  601: lscbx of 16 bytes, where only the first 8 are on a page which is mapped.
+ *  If one of these is the byte to be found, then there is no exception. (601
+ *  manual, page 10-106.)
+ */
+static void test_lscbx_exception(void)
+{
+	const uint32_t data = PAGE_PHYS + 0xff8;
+	uint64_t *spr = cpu->cd.ppc.spr;
+	int match, i, failed = unit_n_failed;
+
+	map_page(0, 2);
+	put(data, 0x10111213);
+	put(data + 4, 0x14151617);
+	put(CODE, 0x7cc42a2b);		/*  lscbx. r6,r4,r5  */
+	put(CODE + 4, B_SELF);
+	put(0x300, B_SELF);
+
+	for (match = 0; match <= 1; match++) {
+		uint32_t xer = (match ? 0x1700 : 0x1800) | 16;
+
+		for (i = 0; i < 4; i++)
+			cpu->cd.ppc.gpr[6 + i] = 0x20212223 + i;
+		cpu->cd.ppc.gpr[4] = UNMAPPED;
+		cpu->cd.ppc.gpr[5] = 0xff8;
+		cpu->cd.ppc.cr = 0xa5a5a5a5;
+		spr[SPR_XER] = xer;
+		spr[SPR_DSISR] = 0;
+		run(CODE, PPC_MSR_ME | PPC_MSR_DR);
+		if (match) {
+			CHECK_EQ(cpu->pc, CODE + 4);
+			CHECK_EQ(spr[SPR_XER], 0x1708);
+			CHECK_EQ(cpu->cd.ppc.cr, 0x25a5a5a5);
+			CHECK_EQ(cpu->cd.ppc.gpr[6], 0x10111213);
+			CHECK_EQ(cpu->cd.ppc.gpr[7], 0x14151617);
+			continue;
+		}
+		CHECK_EQ(cpu->pc, 0x300);
+		CHECK_EQ(spr[SPR_SRR0], CODE);
+		CHECK_EQ(spr[SPR_DAR], UNMAPPED + 0x1000);
+		CHECK_EQ(spr[SPR_DSISR], 0x40000000);
+		CHECK_EQ(spr[SPR_XER], xer);
+		CHECK_EQ(cpu->cd.ppc.cr, 0xa5a5a5a5);
+		for (i = 0; i < 4; i++)
+			CHECK_EQ(cpu->cd.ppc.gpr[6 + i], 0x20212223U + i);
+	}
+	map_page(0, -1);
+	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: lscbx\n", cpu->name);
+}
+
+
 /*  A change of only MSR[PR] with mtmsr changes the access rights:  */
 static void test_user_mode(void)
 {
@@ -848,6 +902,8 @@ static void test_fp_unavailable(void)
 		0xfc801090, 0xfc801050, 0xfc801210, 0xfc801110,	/*  fmr...  */
 		0xfc80048e, 0xfdfe158e,			/*  mffs, mtfsf  */
 		0xfce0004c, 0xfce0008c, 0xfc80110c,	/*  mtfsb1/0, mtfsfi  */
+		0xfc80165c, 0xfc80165e, 0xfc80169c,	/*  fctid[z], fcfid  */
+		0xfc80102c, 0xec80102c,			/*  fsqrt[s]  */
 		0xfc840080, 0xfc011000, 0xfc011040	/*  mcrfs, fcmpu/o  */
 	};
 	/*  The first half are loads, and the second stores:  */
@@ -888,8 +944,10 @@ static void test_fp_unavailable(void)
 		uint32_t iword = ops[i / 2] | (i & 1);
 		uint64_t msr = sf | PPC_MSR_ME;
 
-		/*  The last three have no Rc:  */
-		int illegal = is_405 || (i & 1 && i / 2 >= n - 3);
+		/*  The last three have no Rc, and only 64-bit CPUs have the five
+		    before them:  */
+		int illegal = is_405 || (i & 1 && i / 2 >= n - 3) ||
+		    (cpu->is_32bit && i / 2 >= n - 8 && i / 2 < n - 3);
 
 		cpu->cd.ppc.fpscr = 0x81000001;
 		for (j = 0; j < 5; j++)
@@ -1693,10 +1751,81 @@ static void test_cpu_exceptions(const char *cpu_name)
 		test_access_rights();
 		if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
 			test_string_exception();
+		if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+			test_lscbx_exception();
 		test_user_mode();
 	} else {
 		test_return_mode("rfi", RFI);
 		test_return_mode("rfid", 0x4c000024);
+	}
+}
+
+
+/*  Instructions which only 64-bit CPUs have. The highest bit is set in some of
+    them, which the disassembler must handle.  */
+static const uint32_t instrs_64bit[] = {
+	0x08000000, 0x7c000088,				/*  tdi, td  */
+	0x78000008, 0x78000010, 0x78000012,		/*  rldic, rldcl/r  */
+	0x7c00002a, 0x7c04006a, 0x7c0002aa, 0x7c0402ea,	/*  ld[u]x, lwa[u]x  */
+	0x7c000436, 0x7c000634, 0x7c000674, 0x7c000676,	/*  srd, srad[i]  */
+	0x7c000074,					/*  cntlzd  */
+	0x7c0001d2, 0x7c0005d2, 0x7c000092, 0x7c000012,	/*  mulld[o], mulhd[u]  */
+	0x7c0003d2, 0x7c0007d2, 0x7c000392, 0x7c000792,	/*  divd[o], divdu[o]  */
+	0xfc00069c, 0xfc00065c, 0xfc00065e,		/*  fcfid, fctid[z]  */
+	0xfc00002c, 0xec00002c				/*  fsqrt[s]  */
+};
+
+/*  POWER instructions, which only the 601 has:  */
+static const uint32_t instrs_601[] = {
+	0x24000000, 0x58000000,				/*  dozi, rlmi  */
+	0x7c0002d0, 0x7c0006d0, 0x7c0003d0, 0x7c0007d0,	/*  abs[o], nabs[o]  */
+	0x7c000210, 0x7c000610, 0x7c0000d6, 0x7c0004d6,	/*  doz[o], mul[o]  */
+	0x7c000296, 0x7c000696, 0x7c0002d6, 0x7c0006d6,	/*  div[o], divs[o]  */
+	0x7c000426, 0x7c00022a,				/*  clcs, lscbx  */
+	0x7c00003a, 0x7c00043a, 0x7c000432,		/*  maskg, maskir, rrib  */
+	0x7c000130, 0x7c000132, 0x7c000170,		/*  slq, sle, sliq  */
+	0x7c0001b0, 0x7c0001b2, 0x7c0001f0,		/*  sllq, sleq, slliq  */
+	0x7c000530, 0x7c000532, 0x7c000570,		/*  srq, sre, sriq  */
+	0x7c0005b0, 0x7c0005b2, 0x7c0005f0,		/*  srlq, sreq, srliq  */
+	0x7c000730, 0x7c000732, 0x7c000770		/*  sraq, srea, sraiq  */
+};
+
+
+/*  CPUs which don't have them cause a Program exception. The lowest bit is Rc,
+    except in the first few ones.  */
+static void test_all_illegal(const char *name, const uint32_t *iwords, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < 2 * n; i++)
+		test_places(name, iwords[i / 2] | (i & 1), SRR1_ILLEGAL);
+}
+
+
+/*  td and tdi:  */
+static void test_trap_doubleword(int64_t a, int64_t b)
+{
+	int to, holds, failed = unit_n_failed;
+
+	holds = (a < b ? LT : a > b ? GT : EQ) |
+	    ((uint64_t) a < (uint64_t) b ? LTU : a != b ? GTU : 0);
+
+	for (to = 0; to < 32; to++) {
+		uint32_t cause = to & holds ? SRR1_TRAP : 0;
+
+		cpu->cd.ppc.gpr[RA] = a;
+		cpu->cd.ppc.gpr[RB] = b;
+		test_places("td", (31U << 26) | (to << 21) | (RA << 16) |
+		    (RB << 11) | (68 << 1), cause);
+		if (b == (int16_t) b)
+			test_places("tdi", (2U << 26) | (to << 21) |
+			    (RA << 16) | (b & 0xffff), cause);
+
+		if (unit_n_failed != failed) {
+			printf("    ^ 0x%" PRIx64 ", 0x%" PRIx64 "\n",
+			    (uint64_t) a, (uint64_t) b);
+			return;
+		}
 	}
 }
 
@@ -1735,11 +1864,8 @@ static void test_cpu(const char *cpu_name)
 	/*  64-bit instructions are illegal on 32-bit CPUs (32-bit edition,
 	    4.1.3.3):  */
 	if (cpu->is_32bit) {
-		test_places("tdi", 2U << 26, SRR1_ILLEGAL);
 		test_places("rldicl", 30U << 26, SRR1_ILLEGAL);
 		test_places("extsw", 0x7c0007b4, SRR1_ILLEGAL);
-		test_places("mulld", 0x7c0001d2, SRR1_ILLEGAL);
-		test_places("fcfid", 0xfc00069c, SRR1_ILLEGAL);
 		test_places("ld", 58U << 26, SRR1_ILLEGAL);
 		test_places("lwa", (58U << 26) | 2, SRR1_ILLEGAL);
 		test_places("std", 62U << 26, SRR1_ILLEGAL);
@@ -1751,10 +1877,16 @@ static void test_cpu(const char *cpu_name)
 		test_places("stdcx.", 0x7c0001ad, SRR1_ILLEGAL);
 		test_places("mtmsrd", 0x7c000164, SRR1_ILLEGAL);
 		test_places("rfid", 0x4c000024, SRR1_ILLEGAL);
+		test_all_illegal("64-bit instruction", instrs_64bit,
+		    sizeof(instrs_64bit) / sizeof(instrs_64bit[0]));
 	} else {
-		test_unimplemented("tdi", 2U << 26);
-		test_unimplemented("mulld", 0x7c0001d2);
-		test_unimplemented("srad", 0x7c000634);
+		test_trap_doubleword(5, 5);
+		test_trap_doubleword(-1, 5);
+		test_trap_doubleword(5, -1);
+		test_trap_doubleword(0x100000005LL, 6);
+		test_trap_doubleword(-0x100000000LL, 0);
+		test_trap_doubleword(INT64_MIN, INT64_MAX);
+		test_unimplemented("slbia", 0x7c0003e4);
 	}
 
 	/*  These share their primary opcode with ld and std:  */
@@ -1779,10 +1911,9 @@ static void test_cpu(const char *cpu_name)
 	test_places("tlbli", 0x7c0007e4, SRR1_ILLEGAL);
 
 	/*  POWER instructions, which only the 601 has:  */
-	if (is_601)
-		test_unimplemented("abs", 0x7c0002d0);
-	else
-		test_places("abs", 0x7c0002d0, SRR1_ILLEGAL);
+	if (!is_601)
+		test_all_illegal("POWER instruction", instrs_601,
+		    sizeof(instrs_601) / sizeof(instrs_601[0]));
 
 	/*  Floating-point instructions which the 601 and 405 don't have:  */
 	if (is_601 || is_405) {
@@ -1791,12 +1922,6 @@ static void test_cpu(const char *cpu_name)
 		test_places("fres", 0xec000030, SRR1_ILLEGAL);
 		test_places("frsqrte.", 0xfc000035, SRR1_ILLEGAL);
 	}
-
-	/*  The highest bit is set, which the disassembler must handle:  */
-	if (cpu->is_32bit)
-		test_places("fsqrt", 0xfc00002c, SRR1_ILLEGAL);
-	else
-		test_unimplemented("fsqrt", 0xfc00002c);
 
 	/*  Only the 405 has these:  */
 	if (!is_405) {
