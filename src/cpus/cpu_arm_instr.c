@@ -1393,13 +1393,37 @@ X(cmps_regshort);
 
 
 /*
+ *  Returns false, after an alignment fault, if the address of a load or store of
+ *  multiple registers isn't aligned, and the CPU doesn't ignore that.
+ */
+static bool arm_check_multiple(struct cpu *cpu, uint32_t addr, int p_bit,
+	int u_bit, uint32_t regs)
+{
+	int n = 0;
+
+	if ((addr & 3) == 0)
+		return true;
+
+	/*  Find the lowest address:  */
+	for (regs &= 0xffff; regs != 0; regs &= regs - 1)
+		n ++;
+	if (u_bit)
+		addr += p_bit ? 4 : 0;
+	else
+		addr -= 4 * n - (p_bit ? 0 : 4);
+
+	return arm_multiple_aligned(cpu, addr);
+}
+
+
+/*
  *  Shared between regular ARM and the THUMB encoded 'pop'.
  *
  *  Returns 1 on success, 0 if a load failed; no register is changed then.
  *
- *  The lowest two bits of the address are ignored.
- *  TODO: Alignment faults, if they are enabled. The fast variants in
- *  generate_arm_multi.c need them, too.
+ *  The lowest two bits of the address are ignored, if they don't cause an
+ *  alignment fault. (The fast variants in generate_arm_multi.c leave unaligned
+ *  addresses to this function.)
  */
 int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint32_t iw)
 {
@@ -1408,6 +1432,9 @@ int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int 
 	unsigned char *page;
 	int i, return_flag = 0;
 	uint32_t new_values[16];
+
+	if (!arm_check_multiple(cpu, addr, p_bit, u_bit, iw))
+		return 0;
 
 	if (s_bit) {
 		/*  Load to USR registers:  */
@@ -1582,6 +1609,9 @@ int arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 	uint32_t value, addr = *np;
 	unsigned char data[4];
 	unsigned char *page;
+
+	if (!arm_check_multiple(cpu, addr, p_bit, u_bit, regs))
+		return 0;
 
 	for (i=(u_bit? 0 : 15); i>=0 && i<=15; i+=(u_bit? 1 : -1)) {
 		if (!((regs >> i) & 1)) {
@@ -1894,7 +1924,7 @@ X(netbsd_memset)
 		if ((addr & 0xfff) + 128 > 0x1000)
 			return;
 
-		/*  Not aligned? stm ignores the lowest bits.  */
+		/*  Not aligned? Leave that to the separate stm.  */
 		if (addr & 3)
 			return;
 
@@ -1953,7 +1983,7 @@ X(netbsd_memcpy)
 		/*  printf("addr_r0 = %08x  r1 = %08x\n", addr_r0, addr_r1);  */
 
 		/*  Crossing a page boundary, or not aligned? Then continue
-		    non-combined. (ldm and stm ignore the lowest bits.)  */
+		    non-combined.  */
 		if ((addr_r0 | addr_r1) & 3 ||
 		    (addr_r0 & 0xfff) + 32 > 0x1000 ||
 		    (addr_r1 & 0xfff) + 32 > 0x1000) {

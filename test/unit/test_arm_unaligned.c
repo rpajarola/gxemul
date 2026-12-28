@@ -132,19 +132,25 @@ static void run(uint32_t pc)
 }
 
 
-/*  Check that there was an alignment fault, or that there was none:  */
-static void check_fault(int fault, uint32_t addr)
+/*  Check that there was an alignment fault at pc, or that there was none:  */
+static void check_fault_at(uint32_t pc, int fault, uint32_t addr)
 {
 	if (fault) {
 		CHECK_EQ(cpu->pc, 0x10);
 		CHECK_EQ(cpu->cd.arm.cpsr & ARM_FLAG_MODE, ARM_MODE_ABT32);
-		CHECK_EQ(cpu->cd.arm.r[ARM_LR], CODE + 8);
+		CHECK_EQ(cpu->cd.arm.r[ARM_LR], pc + 8);
 		CHECK_EQ(cpu->cd.arm.fsr, FAULT_ALIGN_0);
 		CHECK_EQ(cpu->cd.arm.far_reg, addr);
 	} else {
 		CHECK_EQ(cpu->cd.arm.cpsr & ARM_FLAG_MODE, ARM_MODE_SVC32);
 		CHECK_EQ(cpu->cd.arm.fsr, 0x42);
 	}
+}
+
+
+static void check_fault(int fault, uint32_t addr)
+{
+	check_fault_at(CODE, fault, addr);
 }
 
 
@@ -425,18 +431,143 @@ static void test_multiple(uint32_t ldm, uint32_t stm, int n)
 }
 
 
+/*  A register in SVC mode, which may be saved, or (with user) the one of user
+    mode:  */
+static uint32_t *svc_reg(int i, int user)
+{
+	if (i >= 13 && user)
+		return &cpu->cd.arm.default_r8_r14[i - 8];
+	if (i >= 13 && (cpu->cd.arm.cpsr & ARM_FLAG_MODE) != ARM_MODE_SVC32)
+		return &cpu->cd.arm.svc_r13_r14[i - 13];
+	return &cpu->cd.arm.r[i];
+}
+
+
+/*
+ *  One ldm or stm, or the Thumb instruction which does the same. Unaligned
+ *  addresses cause an alignment fault with the A bit, and also with the U bit,
+ *  so in ARMv7 always (ARM DDI 0100I, table A2-10; ARM DDI 0406C.d, table A3-1).
+ *  No register and no memory changes then.
+ */
+static void test_multiple_fault(uint32_t iword, int thumb, enum model model)
+{
+	int p = iword >> 24 & 1, u = iword >> 23 & 1, user = iword >> 22 & 1;
+	int w = iword >> 21 & 1, load = iword >> 20 & 1, rn = iword >> 16 & 15;
+	uint32_t base, i, k, n = 0, old[15], start, code = iword | 0xe0000000;
+	int pass;
+
+	for (i = 0; i < 16; i++)
+		n += iword >> i & 1;
+	program(&code, 1);
+	if (thumb) {
+		put(CODE + big(), thumb);
+		put(CODE + !big(), thumb >> 8);
+	}
+
+	for (base = PAGE + 0x80; base < PAGE + 0x84; base++)
+		for (pass = 0; pass < 2; pass++) {
+			int failed = unit_n_failed;
+			int fault = base & 3 && model != ROTATE;
+
+			/*  The lowest address is always that of the register
+			    with the lowest number:  */
+			start = u ? base + 4 * p : base - 4 * n + 4 * !p;
+
+			fill();
+			cpu->cd.arm.cpsr = ARM_MODE_SVC32;
+			for (i = 0; i < 15; i++)
+				old[i] = *svc_reg(i, user) = 0x01010101 * i;
+			old[rn] = *svc_reg(rn, 0) = base;
+			run(CODE | (thumb ? 1 : 0));
+
+			check_fault(fault, start);
+			if (!fault && w)
+				old[rn] += u ? 4 * n : -4 * n;
+			for (i = k = 0; i < 15; i++) {
+				if (iword >> i & 1 && load && !fault)
+					old[i] = value((start & ~3) + 4 * k, 4);
+				if (iword >> i & 1)
+					k ++;
+				CHECK_EQ(*svc_reg(i, user && i != (uint32_t)
+				    rn), old[i]);
+			}
+			for (i = PAGE; i < PAGE + 0x100; i++) {
+				int b = fill_byte(i), j;
+
+				k = (i - (start & ~3)) / 4;
+				if (!load && !fault && i >= (start & ~3) &&
+				    k < n) {
+					for (j = 0; ; j++)
+						if (iword >> j & 1 && k-- == 0)
+							break;
+					b = old[j] >> (8 * (big() ? 3 - (i & 3)
+					    : i & 3)) & 0xff;
+				}
+				CHECK_EQ(get(i), b);
+			}
+			if (unit_n_failed != failed) {
+				printf("    (instruction 0x%x)\n",
+				    thumb ? thumb : (int) code);
+				failed_in(failed, load ? "ldm" : "stm", base,
+				    pass);
+				return;
+			}
+		}
+}
+
+
+static void test_multiple_faults(enum model model)
+{
+	static const uint32_t iwords[] = {
+		/*  These have fast variants, in cpu_arm_multi.txt:  */
+		0x099c0180, 0x09315018, 0x091b6830, 0x08b15018, 0x08930003,
+		0x08110003, 0x09870018, 0x092d4000, 0x092d41f0, 0x09040003,
+		0x08a05018, 0x08ac000c, 0x088d1fff, 0x08040006,
+		/*  These don't:  */
+		0x08b70222, 0x09970222, 0x08170222, 0x09370222, 0x08a70222,
+		0x09870222, 0x08070222, 0x09270222, 0x08900800,
+		/*  ldmia r7,{sp,lr}^ and stmia r7,{sp,lr}^:  */
+		0x08d76000, 0x08c76000
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
+		test_multiple_fault(iwords[i], 0, model);
+
+	/*  push {r1,r6,lr}, push {r3}, pop {r1,r6}, and pop {r3}:  */
+	test_multiple_fault(0x092d4042, 0xb542, model);
+	test_multiple_fault(0x092d0008, 0xb408, model);
+	test_multiple_fault(0x08bd0042, 0xbc42, model);
+	test_multiple_fault(0x08bd0008, 0xbc08, model);
+}
+
+
 /*  The loops of NetBSD's memcpy and memset, and the sequences of copyin and
     copyout, which are combined into one:  */
+static const uint32_t copy[] = { 0xe8b15018, 0xe8a05018, 0xe8b15018,
+    0xe8a05018, 0xe2522020, 0xaafffff9 };
+
+static void program_memset(void)
+{
+	uint32_t set[18];
+	int i;
+
+	set[0] = 0xe2511080;				/*  subs r1,r1,#128  */
+	for (i = 1; i <= 16; i++)
+		set[i] = 0xa8ac000c;			/*  stmgeia ip!,{r2,r3}  */
+	set[17] = 0xcaffffed;				/*  bgt  */
+	program(set, 18);
+}
+
+
 static void test_combinations(void)
 {
-	static const uint32_t copy[] = { 0xe8b15018, 0xe8a05018, 0xe8b15018,
-	    0xe8a05018, 0xe2522020, 0xaafffff9 };
 	static const uint32_t in[] = { 0xe4b0a004, 0xe4b0b004, 0xe4b06004,
 	    0xe4b07004, 0xe4b08004, 0xe4b09004 };
 	static const uint32_t out[] = { 0xe4a18004, 0xe4a19004, 0xe4a1a004,
 	    0xe4a1b004, 0xe4a16004, 0xe4a17004 };
 	static const int regs[] = { 10, 11, 6, 7, 8, 9 };
-	uint32_t set[18], *r = cpu->cd.arm.r;
+	uint32_t *r = cpu->cd.arm.r;
 	int pass, i;
 
 	program(copy, 6);
@@ -456,11 +587,7 @@ static void test_combinations(void)
 		failed_in(failed, "memcpy", PAGE + 1, pass);
 	}
 
-	set[0] = 0xe2511080;				/*  subs r1,r1,#128  */
-	for (i = 1; i <= 16; i++)
-		set[i] = 0xa8ac000c;			/*  stmgeia ip!,{r2,r3}  */
-	set[17] = 0xcaffffed;				/*  bgt  */
-	program(set, 18);
+	program_memset();
 	for (pass = 0; pass < 2; pass++) {
 		int failed = unit_n_failed;
 
@@ -503,6 +630,47 @@ static void test_combinations(void)
 			CHECK_EQ(get(PAGE + i), i < 0 || i >= 24 ?
 			    fill_byte(PAGE + i) : 0x42);
 		failed_in(failed, "copyout", PAGE + 1, pass);
+	}
+}
+
+
+/*  The loops cause the same faults as the separate instructions:  */
+static void test_combination_faults(void)
+{
+	uint32_t *r = cpu->cd.arm.r;
+	int pass, failed;
+
+	program(copy, 6);
+	for (pass = 0; pass < 4; pass++) {
+		/*  The source or the destination:  */
+		int src = pass & 1;
+
+		failed = unit_n_failed;
+		fill();
+		r[0] = PAGE + 0x100 + 2 * !src;
+		r[1] = PAGE + src;
+		r[2] = 64 - 32;
+		run(CODE);
+		check_fault_at(CODE + 4 * !src, 1, src ? r[1] : r[0]);
+		CHECK_EQ(r[0], PAGE + 0x100 + 2 * !src);
+		CHECK_EQ(r[1], src ? PAGE + 1 : PAGE + 16);
+		check_stored(0, 0, 0);
+		failed_in(failed, "memcpy", src ? r[1] : r[0], pass > 1);
+	}
+
+	program_memset();
+	for (pass = 0; pass < 2; pass++) {
+		failed = unit_n_failed;
+		fill();
+		r[1] = 256;
+		r[2] = r[3] = 0;
+		r[12] = PAGE + 3;
+		run(CODE);
+		check_fault_at(CODE + 4, 1, PAGE + 3);
+		CHECK_EQ(r[1], 128);
+		CHECK_EQ(r[12], PAGE + 3);
+		check_stored(0, 0, 0);
+		failed_in(failed, "memset", PAGE + 3, pass);
 	}
 }
 
@@ -587,7 +755,9 @@ int main(void)
 				test_multiple(0xe8b15018, 0xe8a05018, 4);
 				test_multiple(0xe8b10030, 0xe8a00030, 2);
 				test_combinations();
-			}
+			} else
+				test_combination_faults();
+			test_multiple_faults(t[i].model);
 		}
 	}
 

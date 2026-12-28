@@ -28,9 +28,9 @@
  *  Generation of commonly used ARM load/store multiple instructions.
  *
  *  The main idea is to first check whether a load/store would be possible
- *  without going outside a page, and if so, use the host_load or _store
- *  arrays for quick access to emulated RAM. Otherwise, fall back to using
- *  the generic bdt_load() or bdt_store().
+ *  without going outside a page, and is aligned, and if so, use the
+ *  host_load or _store arrays for quick access to emulated RAM. Otherwise,
+ *  fall back to using the generic bdt_load() or bdt_store().
  */
 
 #include <stdio.h>
@@ -48,8 +48,6 @@
  *	o)  On 64-bit hosts, load/store two registers at a time. This
  *	    feature depends both on the alignment of the base register,
  *	    and the specific set of registers being loaded/stored.
- *
- *	o)  Alignment checks. (Optional?)
  *
  *	o)  For accesses that cross page boundaries, use two pages using
  *	    the fast method instead of calling the generic function?
@@ -114,9 +112,9 @@ void generate_opcode(uint32_t opcode)
 	printf("\tpage = cpu->cd.arm.host_%s[addr >> 12];\n",
 	    load? "load" : "store");
 
-	printf("\taddr &= 0xffc;\n");
+	printf("\taddr &= 0xfff;\n");
 
-	printf("\tif (");
+	printf("\tif ((addr & 3) == 0 && ");
 	switch (p*2 + u) {
 	case 0:	/*  post-decrement  */
 		if (n_regs > 1)
