@@ -109,9 +109,7 @@ static bool test(const char *name, uint32_t iw, int rd, struct result x)
 	CHECK_EQ(cpu->pc, (CODE + 2) | 1);
 	CHECK_EQ(cpu->cd.arm.cpsr, ARM_FLAG_I | ARM_FLAG_F | ARM_FLAG_T |
 	    ARM_MODE_SVC32);
-	/*  TODO: C and V, too.  */
-	CHECK_EQ(cpu->cd.arm.flags & (ARM_F_N | ARM_F_Z),
-	    flags & (ARM_F_N | ARM_F_Z));
+	CHECK_EQ(cpu->cd.arm.flags, flags);
 	for (i = 0; i < ARM_PC; i++)
 		CHECK_EQ(r[i], i == rd ? x.value : old[i]);
 
