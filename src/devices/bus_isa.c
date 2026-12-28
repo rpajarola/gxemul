@@ -156,6 +156,8 @@ void isa_interrupt_deassert(struct interrupt *interrupt)
  *				a line of its own, instead of ISA IRQ 8.
  *  BUS_ISA_PIT_COUNTS		The 8254's counters 0 and 2 count down (see
  *				dev_8253.c).
+ *  BUS_ISA_NO_ELCR		Don't include the ELCRs of the 8259s, because
+ *				dev_isadma.c does that.
  *
  *  (*1) For machines with a PCI bus, this flag should not be used. Instead, a
  *       PCI VGA card should be added to the PCI bus.
@@ -234,6 +236,11 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 	} else {
 		bus_isa_flags &= ~BUS_ISA_EXTERNAL_PIC;
 	}
+
+	if (bus_isa_flags & BUS_ISA_NO_ELCR)
+		bus_isa_flags &= ~BUS_ISA_NO_ELCR;
+	else
+		dev_8259_elcr_init(machine, isa_portbase);
 
 	snprintf(tmpstr, sizeof(tmpstr), "8253 irq=%s.isa.%i addr=0x%llx "
 	    "in_use=0%s", interrupt_base_path, 0,

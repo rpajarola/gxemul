@@ -67,5 +67,6 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 #define	BUS_ISA_JENSEN_IRQS		1024
 #define	BUS_ISA_RTC_OWN_IRQ		2048
 #define	BUS_ISA_PIT_COUNTS		4096
+#define	BUS_ISA_NO_ELCR			8192
 
 #endif	/*  BUS_ISA_H  */

@@ -549,8 +549,8 @@ struct avanti_data *dev_avanti_init(struct machine *machine,
 	/*  Behind the SIO: 8259s, 8254, RTC, keyboard, serial ports, LPT,
 	    and the DMA controllers with the floppy (IRQ 6, channel 2).  */
 	bus_isa_init(machine, sio_irq_path, BUS_ISA_LPTBASE_3BC |
-	    BUS_ISA_RTC_OWN_IRQ | BUS_ISA_PIT_COUNTS, AVANTI_IO_BASE,
-	    AVANTI_MEM_BASE);
+	    BUS_ISA_RTC_OWN_IRQ | BUS_ISA_PIT_COUNTS | BUS_ISA_NO_ELCR,
+	    AVANTI_IO_BASE, AVANTI_MEM_BASE);
 
 	/*
 	 *  The PALcode acknowledges ISA interrupts with an interrupt
