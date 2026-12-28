@@ -57,7 +57,6 @@ struct v3_data {
 
 	struct pic8259_data* pic1;
 	struct pic8259_data* pic2;
-	int			*ptr_to_pending_timer_interrupts;
 
 	struct pci_data		*pci_data;
 	uint16_t		lb_map0;
@@ -128,21 +127,14 @@ void v3_isa_interrupt_deassert(struct interrupt *interrupt)
 {
 	struct v3_data *d = (struct v3_data *) interrupt->extra;
 	int line = interrupt->line, mask = 1 << (line & 7);
-	int old_irr1 = d->pic1->irr, old_isa_assert;
+	int old_isa_assert;
 
-	old_isa_assert = old_irr1 & ~d->pic1->ier;
+	old_isa_assert = d->pic1->irr & ~d->pic1->ier;
 
 	if (line < 8)
 		d->pic1->irr &= ~mask;
 	else if (line < 16)
 		d->pic2->irr &= ~mask;
-
-	/*  If IRQ 0 has been cleared, then this is a timer interrupt.
-	    Let's ack it here:  */
-	if (old_irr1 & 1 && !(d->pic1->irr & 1) &&
-	    d->ptr_to_pending_timer_interrupts != NULL &&
-            (*d->ptr_to_pending_timer_interrupts) > 0)
-                (*d->ptr_to_pending_timer_interrupts) --;
 
 	v3_isa_interrupt_common(d, old_isa_assert);
 }
@@ -293,8 +285,6 @@ DEVINIT(v3)
 	    devinit->interrupt_path, (long long)(isa_port_base + 0x20));
 	d->pic1 = devinit->machine->isa_pic_data.pic1 = (struct pic8259_data *)
 	    device_add(devinit->machine, tmpstr);
-	d->ptr_to_pending_timer_interrupts =
-	    devinit->machine->isa_pic_data.pending_timer_interrupts;
 
 	snprintf(tmpstr, sizeof(tmpstr), "8259 irq=%s.v3.isa.2 addr=0x%llx",
 	    devinit->interrupt_path, (long long)(isa_port_base + 0xa0));
