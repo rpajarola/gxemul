@@ -601,7 +601,7 @@ bool net_tap_init(struct net *net, const char *tapdev)
 	char errbuf[PCAP_ERRBUF_SIZE];
 	int idx;
 
-	#ifdef __linux__
+#ifdef __linux__
 	{
 		unsigned int flags;
 		int is_tap = linux_tap_flags(tapdev, &flags);
