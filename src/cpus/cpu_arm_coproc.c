@@ -91,7 +91,16 @@ void arm_coproc_15(struct cpu *cpu, int opcode1, int opcode2, int l_bit,
 		if (l_bit) {
 			/*  Load from the normal/aux control register:  */
 			switch (opcode2) {
-			case 0:	cpu->cd.arm.r[rd] = cpu->cd.arm.control;
+			case 0:	/*
+				 *  The B bit is the byte order (ARM DDI 0100I,
+				 *  B3.4.1), which is selected by the machine or
+				 *  the loaded file here, after the CPU has been
+				 *  created.
+				 */
+				cpu->cd.arm.control &= ~ARM_CONTROL_BIG;
+				if (cpu->byte_order == EMUL_BIG_ENDIAN)
+					cpu->cd.arm.control |= ARM_CONTROL_BIG;
+				cpu->cd.arm.r[rd] = cpu->cd.arm.control;
 				break;
 			case 1:	cpu->cd.arm.r[rd] = cpu->cd.arm.auxctrl;
 				break;

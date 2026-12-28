@@ -24,6 +24,8 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/armreg.h"
+
 #include "unit.h"
 
 #define	CODE		0x20000
@@ -32,6 +34,8 @@
 #define	B_SELF		0xeafffffe	/*  b .  */
 
 extern struct settings *global_settings;
+extern bool emul_executing;
+extern bool fatal_error_dropped;
 
 static struct cpu *cpu;
 
@@ -299,7 +303,39 @@ static void test_combinations(void)
 		for (i = 0; i < 24; i++)
 			CHECK_EQ(get(PAGE + 0x100 + 4 * i, 4), i < 16 ?
 			    w[i % N_WORDS] + i : 0x42424242);
+		/*  The registers have the last 4 words:  */
+		CHECK_EQ(r[3], w[12 % N_WORDS] + 12);
+		CHECK_EQ(r[4], w[13 % N_WORDS] + 13);
+		CHECK_EQ(r[12], w[14 % N_WORDS] + 14);
+		CHECK_EQ(r[14], w[15 % N_WORDS] + 15);
 		failed_in(failed, "memcpy", pass);
+	}
+
+	/*  Overlapping, 8 bytes up: 4 words are loaded, and then stored, at a
+	    time.  */
+	for (pass = 0; pass < 2; pass++) {
+		uint32_t m[24];
+		int j, failed = unit_n_failed;
+
+		for (i = 0; i < 24; i++) {
+			m[i] = w[i % N_WORDS] + i;
+			put(PAGE + 4 * i, m[i], 4);
+		}
+		for (i = 0; i < 16; i += 4) {
+			uint32_t t[4];
+
+			for (j = 0; j < 4; j++)
+				t[j] = m[i + j];
+			for (j = 0; j < 4; j++)
+				m[i + j + 2] = t[j];
+		}
+		r[0] = PAGE + 8;
+		r[1] = PAGE;
+		r[2] = 64 - 32;
+		run();
+		for (i = 0; i < 24; i++)
+			CHECK_EQ(get(PAGE + 4 * i, 4), m[i]);
+		failed_in(failed, "overlapping memcpy", pass);
 	}
 
 	/*  Twice with zeros, and then with something else:  */
@@ -324,6 +360,31 @@ static void test_combinations(void)
 			    pass < 2 ? 0 : w[i & 1]);
 		failed_in(failed, "memset", pass);
 	}
+}
+
+
+/*
+ *  The control register has the B bit set in big-endian mode (ARM DDI 0100I,
+ *  B3.4.1), and can be written back.
+ */
+static void test_control(void)
+{
+	static const uint32_t code[] = {
+		0xee110f10,				/*  mrc p15,0,r0,c1,c0  */
+		0xee010f10,				/*  mcr p15,0,r0,c1,c0  */
+		0xee111f10 };				/*  mrc p15,0,r1,c1,c0  */
+	uint32_t *r = cpu->cd.arm.r;
+	int failed = unit_n_failed;
+
+	fatal_error_dropped = false;
+	program(code, 3);
+	run();
+	CHECK_EQ(r[0] & CPU_CONTROL_BEND_ENABLE,
+	    cpu->byte_order == EMUL_BIG_ENDIAN ? CPU_CONTROL_BEND_ENABLE : 0);
+	CHECK_EQ(r[1], r[0]);
+	CHECK(!fatal_error_dropped);
+	failed_in(failed, "control register", 0);
+	cpu->running = true;
 }
 
 
@@ -361,6 +422,9 @@ int main(void)
 	}
 	cpu = m->cpus[0];
 
+	/*  A fatal error stops the CPU then, instead of the program:  */
+	emul_executing = true;
+
 	for (i = 0; i < 2; i++) {
 		cpu->byte_order = orders[i];
 		test_loads_stores();
@@ -369,6 +433,7 @@ int main(void)
 		test_multiple(0xe8b15018, 0xe8a05018, 4);
 		test_multiple(0xe8b10030, 0xe8a00030, 2);
 		test_combinations();
+		test_control();
 	}
 
 	return unit_result();

@@ -562,6 +562,9 @@ run "unknown machine type (-E)" 'emulation "nosuch" is unknown' \
 run "unknown machine type and subtype (-E -e)" \
     'emulation "nosuch" (subtype "nosuch2") is unknown' \
     -q -A -E nosuch -e nosuch2 -V $ELF
+run "unknown machine type with a known subtype (-E -e)" \
+    'emulation "nosuch" (subtype "5000/200") is unknown' \
+    -q -A -E nosuch -e 5000/200 -V $ELF
 run "machine subtype without a type (-e)" "GXemul> quit" \
     -q -A -e 3max -V $ELF
 run "long assignment (-c)" 0xffffffff80011234 \
@@ -843,6 +846,18 @@ if grep -F 'path is too long' $OUT/log > /dev/null; then
 	pass "long socket path (--mcp)"
 else
 	fail "long socket path (--mcp)" $OUT/log
+fi
+
+#  The list of tools, one per line. (It needs no connection.)
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
+    $TIMEOUT $GXEMUL --mcp unix:$OUT/nosock 2> /dev/null |
+    sed 's/{"name":/\
+&/g' > $OUT/log
+if grep '^{"name":"run_until"' $OUT/log |
+    grep -F 'if written in the result is less' > /dev/null; then
+	pass "run_until's help says how much was typed (--mcp)"
+else
+	fail "run_until's help says how much was typed (--mcp)" $OUT/log
 fi
 
 

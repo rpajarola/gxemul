@@ -125,8 +125,9 @@ int arm_cpu_new(struct cpu *cpu, struct memory *mem,
 	cpu->vaddr_mask = 0x00000000ffffffffULL;
 
 	cpu->cd.arm.cpsr = ARM_FLAG_I | ARM_FLAG_F;
+	/*  (Alignment checking is off at reset; ARM DDI 0100I, B3.4.1.)  */
 	cpu->cd.arm.control = ARM_CONTROL_PROG32 | ARM_CONTROL_DATA32
-	    | ARM_CONTROL_CACHE | ARM_CONTROL_ICACHE | ARM_CONTROL_ALIGN;
+	    | ARM_CONTROL_CACHE | ARM_CONTROL_ICACHE;
 	/*  TODO: default auxctrl contents  */
 
 	if (cpu->machine->prom_emulation) {
@@ -467,8 +468,8 @@ void arm_cpu_register_dump(struct cpu *cpu, int gprs, int coprocs)
 		    cpu->cd.arm.control &
 		    ARM_CONTROL_DATA32? "yes" : "no (using data26)");
 		printf("cpu%i:      endianness:        %s\n", x,
-		    cpu->cd.arm.control &
-		    ARM_CONTROL_BIG? "big endian" : "little endian");
+		    cpu->byte_order == EMUL_BIG_ENDIAN?
+		    "big endian" : "little endian");
 		printf("cpu%i:      high vectors:      %s\n", x,
 		    cpu->cd.arm.control &
 		    ARM_CONTROL_V? "yes (0xffff0000)" : "no");
@@ -592,14 +593,15 @@ void arm_load_register_bank(struct cpu *cpu)
  */
 void arm_exception(struct cpu *cpu, int exception_nr)
 {
-	int oldmode, newmode;
+	int oldmode, newmode, thumb = cpu->cd.arm.cpsr & ARM_FLAG_T;
 	uint32_t retaddr;
 
 	if (exception_nr < 0 || exception_nr >= N_ARM_EXCEPTIONS) {
 		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "arm_exception(): exception_nr = %i", exception_nr);
 	}
 
-	retaddr = cpu->pc;
+	/*  (In Thumb state, the lowest bit of pc is set.)  */
+	retaddr = cpu->pc & ~(thumb ? 1 : 0);
 
 	{
 		debugmsg(SUBSYS_CPU, "cpu_arm", VERBOSITY_DEBUG, "[ arm_exception(): ");
@@ -630,17 +632,26 @@ void arm_exception(struct cpu *cpu, int exception_nr)
 		debugmsg(SUBSYS_CPU, "cpu_arm", VERBOSITY_DEBUG, " ]\n");
 	}
 
+	/*
+	 *  The return address is that of the next instruction for SWI and
+	 *  undefined instructions, but the other offsets are the same in ARM and
+	 *  Thumb state. (ARM DDI 0100I, A2.6.3 to A2.6.9.)
+	 */
 	switch (exception_nr) {
 	case ARM_EXCEPTION_RESET:
 		cpu->running = 0;
 		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "ARM RESET: TODO");
 		break;
-	case ARM_EXCEPTION_DATA_ABT:
-		retaddr += 4;
+	case ARM_EXCEPTION_UND:
+	case ARM_EXCEPTION_SWI:
+		retaddr += (thumb ? 2 : 4);
 		break;
+	case ARM_EXCEPTION_DATA_ABT:
+		retaddr += 8;
+		break;
+	default:
+		retaddr += 4;
 	}
-
-	retaddr += (cpu->cd.arm.cpsr & ARM_FLAG_T ? 2 : 4);
 
 	arm_save_register_bank(cpu);
 
@@ -1068,6 +1079,39 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 
 
 /*
+ *  thumb_access_failed():
+ *
+ *  Called when a data access of a Thumb instruction failed. Returns true if
+ *  there was an exception, or if the CPU was stopped; the pc should not be
+ *  changed then. Otherwise, a device failed, and execution continues with the
+ *  next instruction, as in ARM state.
+ */
+static bool thumb_access_failed(struct cpu *cpu)
+{
+	return !(cpu->cd.arm.cpsr & ARM_FLAG_T) || !cpu->running;
+}
+
+
+/*
+ *  thumb_rw():
+ *
+ *  A data access of a Thumb instruction. Before ARMv6, an unaligned load of a
+ *  word is UNPREDICTABLE (e.g. ARM DDI 0100I, A7.1.28).
+ *  XXX guess: it is rotated, as in ARM state.
+ */
+static int thumb_rw(struct cpu *cpu, uint32_t addr, unsigned char *data,
+	int len, int writeflag)
+{
+	if (addr & (len - 1))
+		return arm_unaligned_rw(cpu, addr, data, len, writeflag,
+		    CACHE_DATA, false);
+
+	return cpu->memory_rw(cpu, cpu->mem, addr, data, len, writeflag,
+	    CACHE_DATA);
+}
+
+
+/*
  *  arm_cpu_interpret_thumb_SLOW():
  *
  *  Slow interpretation of THUMB instructions.
@@ -1090,6 +1134,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, &ib[0],
 			sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+		/*  A prefetch abort? Then continue in its handler.  */
+		if (!(cpu->cd.arm.cpsr & ARM_FLAG_T))
+			return 1;
 		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "arm_cpu_interpret_thumb_SLOW(): could not read "
 			"the instruction\n");
 		return 0;
@@ -1416,9 +1463,10 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			tmp = (addr & ~3) + 4 + (iw & 0xff) * 4;
 
 			if (!cpu->memory_rw(cpu, cpu->mem, tmp, &word[0],
-					sizeof(word), MEM_READ, CACHE_INSTRUCTION)) {
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "arm_cpu_interpret_thumb_SLOW(): could not load pc-relative word\n");
-				return 0;
+					sizeof(word), MEM_READ, CACHE_DATA)) {
+				if (thumb_access_failed(cpu))
+					return 1;
+				break;
 			}
 
 			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
@@ -1441,7 +1489,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 		// Load/Store with immediate offset.
 		len = main_opcode == 6 ? 4 : (main_opcode == 7 ? 1 : 2);
 		isLoad = iw & 0x0800;
-		addr = (cpu->cd.arm.r[r3] + imm6 * len) & ~(len - 1);
+		addr = cpu->cd.arm.r[r3] + imm6 * len;
 		tmp = 0;
 
 		if (!isLoad) {
@@ -1456,10 +1504,11 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			}
 		}
 
-		if (!cpu->memory_rw(cpu, cpu->mem, addr, &word[0],
-				len, isLoad ? MEM_READ : MEM_WRITE, CACHE_DATA)) {
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "arm_cpu_interpret_thumb_SLOW(): could not load with immediate offset\n");
-			return 0;
+		if (!thumb_rw(cpu, addr, &word[0], len,
+				isLoad ? MEM_READ : MEM_WRITE)) {
+			if (thumb_access_failed(cpu))
+				return 1;
+			break;
 		}
 
 		if (isLoad) {
@@ -1483,11 +1532,12 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	case 0x9:
 		// sp-relative load or store
 		if (iw & 0x0800) {
-			addr = (cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4) & ~3;
-			if (!cpu->memory_rw(cpu, cpu->mem, addr, &word[0],
-					sizeof(word), MEM_READ, CACHE_DATA)) {
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "arm_cpu_interpret_thumb_SLOW(): could not load sp-relative word\n");
-				return 0;
+			addr = cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4;
+			if (!thumb_rw(cpu, addr, &word[0], sizeof(word),
+					MEM_READ)) {
+				if (thumb_access_failed(cpu))
+					return 1;
+				break;
 			}
 
 			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
@@ -1506,11 +1556,12 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					word[sizeof(word) - 1 - i] = (tmp >> (8*i));
 			}
 
-			addr = (cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4) & ~3;
-			if (!cpu->memory_rw(cpu, cpu->mem, addr, &word[0],
-					sizeof(word), MEM_WRITE, CACHE_DATA)) {
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "arm_cpu_interpret_thumb_SLOW(): could not store sp-relative word\n");
-				return 0;
+			addr = cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4;
+			if (!thumb_rw(cpu, addr, &word[0], sizeof(word),
+					MEM_WRITE)) {
+				if (thumb_access_failed(cpu))
+					return 1;
+				break;
 			}
 		}
 		break;
@@ -1526,15 +1577,21 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 		case 4:
 		case 5:
 			/*  push, i.e. stmdb sp!, reglist  */
-			arm_push(cpu, &cpu->cd.arm.r[ARM_SP], 1, 0, 0, 1, (iw & 0xff) |
-				(iw & 0x100 ? (1 << ARM_LR) : 0));
+			if (!arm_push(cpu, &cpu->cd.arm.r[ARM_SP], 1, 0, 0, 1, (iw & 0xff) |
+				(iw & 0x100 ? (1 << ARM_LR) : 0)) &&
+			    thumb_access_failed(cpu))
+				return 1;
 			break;
 		case 12:
 		case 13:
 			/*  pop, i.e. ldmia sp!, reglist  */
 			cpu->cd.arm.r[ARM_PC] = cpu->pc;
-			arm_pop(cpu, &cpu->cd.arm.r[ARM_SP], 0, 1, 0, 1, (iw & 0xff) |
-				(iw & 0x100 ? (1 << ARM_PC) : 0));
+			if (!arm_pop(cpu, &cpu->cd.arm.r[ARM_SP], 0, 1, 0, 1, (iw & 0xff) |
+				(iw & 0x100 ? (1 << ARM_PC) : 0))) {
+				if (thumb_access_failed(cpu))
+					return 1;
+				break;
+			}
 			cpu->pc = cpu->cd.arm.r[ARM_PC];
 			if (cpu->pc & 1)
 				cpu->cd.arm.cpsr |= ARM_FLAG_T;

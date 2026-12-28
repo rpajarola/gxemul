@@ -270,6 +270,7 @@ struct arm_cpu {
 #define	ARM_CONTROL_V		0x2000
 #define	ARM_CONTROL_RR		0x4000
 #define	ARM_CONTROL_L4		0x8000
+#define	ARM_CONTROL_U		0x400000	/*  ARMv6: unaligned data  */
 
 /*  Auxiliary Control Register bits:  */
 #define	ARM_AUXCTRL_MD		0x30	/*  MiniData Cache Attribute  */
@@ -323,13 +324,16 @@ void arm_coproc_xscale_14(struct cpu *cpu, int opcode1, int opcode2, int l_bit,
 	int crn, int crm, int rd);
 
 /*  cpu_arm_instr.c:  */
-void arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint16_t regs);
-void arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint32_t iw);
+int arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint16_t regs);
+int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint32_t iw);
 
 /*  memory_arm.c:  */
 int arm_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
 int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
+void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr);
+int arm_unaligned_rw(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
+	int len, int writeflag, int misc_flags, bool swap);
 
 #endif	/*  CPU_ARM_H  */

@@ -289,3 +289,91 @@ exception_return:
 	return 0;
 }
 
+
+/*
+ *  arm_alignment_fault():
+ *
+ *  Causes a data abort for an address which isn't aligned.
+ */
+void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr)
+{
+	debugmsg_cpu(cpu, SUBSYS_CPU, "arm", VERBOSITY_DEBUG,
+	    "alignment fault: vaddr=0x%08x pc=0x%08x", (int) vaddr,
+	    (int) cpu->pc);
+
+	cpu->cd.arm.far_reg = vaddr;
+	cpu->cd.arm.fsr = FAULT_ALIGN_0;
+	arm_exception(cpu, ARM_EXCEPTION_DATA_ABT);
+}
+
+
+/*
+ *  arm_unaligned_rw():
+ *
+ *  Load or store a halfword, word, or doubleword at an address which isn't
+ *  aligned to its size. (With swap, it is one of the accesses of swp.)
+ *
+ *  Before ARMv6, and later if the U bit in the control register is clear, the
+ *  lowest bits of the address are ignored, and a loaded word is rotated. With
+ *  the U bit set (always, in ARMv7), the bytes at the address are accessed. In
+ *  both cases, the A bit causes alignment faults instead. (ARM DDI 0100I, A2.8
+ *  and table A2-10; ARM DDI 0406C.d, A3.2.1.)
+ *
+ *  The return value is the same as for memory_rw().
+ */
+int arm_unaligned_rw(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
+	int len, int writeflag, int misc_flags, bool swap)
+{
+	uint32_t id = cpu->cd.arm.cpu_type.cpu_id, control = cpu->cd.arm.control;
+	unsigned char tmp[4];
+	int i, n, arch = (id >> 16) & 15;
+	bool unaligned_ok, word_aligned = (vaddr & 3) == 0;
+
+	/*
+	 *  The architecture code is 7 for ARMv6, and 15 for later CPUs. ARM7 and
+	 *  older CPUs have something else in those bits. (ARM DDI 0100I, B3.3.1.)
+	 */
+	if ((id & 0xf000) == 0 || (id & 0xf000) == 0x7000)
+		arch = 0;
+	unaligned_ok = arch == 15 || (arch == 7 && control & ARM_CONTROL_U);
+
+	/*  ldrd and strd need only word-alignment with the U bit.  */
+	if ((control & ARM_CONTROL_ALIGN &&
+	    !(unaligned_ok && len == 8 && word_aligned)) ||
+	    (unaligned_ok && (swap || (len == 8 && !word_aligned)))) {
+		arm_alignment_fault(cpu, vaddr);
+		return MEMORY_ACCESS_FAILED;
+	}
+
+	if (unaligned_ok) {
+		/*  The parts may be on two pages, or 1 KB subpages:  */
+		if (writeflag == MEM_READ)
+			memset(data, 0, len);
+		n = 0x400 - (vaddr & 0x3ff);
+		if (n >= len)
+			return cpu->memory_rw(cpu, cpu->mem, vaddr, data, len,
+			    writeflag, misc_flags);
+		return cpu->memory_rw(cpu, cpu->mem, vaddr, data, n, writeflag,
+		    misc_flags) && cpu->memory_rw(cpu, cpu->mem,
+		    (uint32_t) (vaddr + n), data + n, len - n, writeflag,
+		    misc_flags);
+	}
+
+	/*  Halfwords and doublewords are UNPREDICTABLE, but the memory system
+	    sees an aligned address (A2.8).  */
+	if (!cpu->memory_rw(cpu, cpu->mem, vaddr & ~(len - 1), data, len,
+	    writeflag, misc_flags))
+		return MEMORY_ACCESS_FAILED;
+
+	/*  Rotate the value right by 8 * the lowest bits of the address:  */
+	if (writeflag == MEM_READ && len == 4) {
+		n = vaddr & 3;
+		if (cpu->byte_order == EMUL_BIG_ENDIAN)
+			n = 4 - n;
+		memcpy(tmp, data, 4);
+		for (i = 0; i < 4; i++)
+			data[i] = tmp[(i + n) & 3];
+	}
+
+	return MEMORY_ACCESS_OK;
+}
