@@ -694,8 +694,6 @@ void mips_cpu_tlbdump(struct cpu *cpu, int rawflag)
  *  If running is 0, things that depend on the runtime environment (eg.
  *  register contents) will not be shown, and addr will be used instead of
  *  cpu->pc for relative addresses.
- *
- *  NOTE 2:  coprocessor instructions are not decoded nicely yet  (TODO)
  */
 int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	int running, uint64_t dumpaddr)
@@ -758,6 +756,39 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	switch (hi6) {
 	case HI6_SPECIAL:
 		special6 = instr[0] & 0x3f;
+
+		if (mips_is_allegrex(&cpu->cd.mips.cpu_type)) {
+			static const char *names[0x40] = {
+				[ALLEGREX_CLZ] = "clz",
+				[ALLEGREX_CLO] = "clo",
+				[ALLEGREX_MADD] = "madd",
+				[ALLEGREX_MADDU] = "maddu",
+				[ALLEGREX_MAX] = "max",
+				[ALLEGREX_MIN] = "min",
+				[ALLEGREX_MSUB] = "msub",
+				[ALLEGREX_MSUBU] = "msubu",
+			};
+			if (names[special6] != NULL) {
+				rs = ((instr[3] & 3) << 3) +
+				    ((instr[2] >> 5) & 7);
+				rt = instr[2] & 31;
+				rd = (instr[1] >> 3) & 31;
+				printf("%s\t", names[special6]);
+				if (special6 == ALLEGREX_CLZ ||
+				    special6 == ALLEGREX_CLO)
+					printf("%s,%s", regnames[rd],
+					    regnames[rs]);
+				else if (special6 == ALLEGREX_MAX ||
+				    special6 == ALLEGREX_MIN)
+					printf("%s,%s,%s", regnames[rd],
+					    regnames[rs], regnames[rt]);
+				else
+					printf("%s,%s", regnames[rs],
+					    regnames[rt]);
+				break;
+			}
+		}
+
 		switch (special6) {
 		case SPECIAL_SLL:
 		case SPECIAL_SRL:
@@ -1137,7 +1168,13 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 				case BSHFL_WSBH:
 				case BSHFL_SEB:
 				case BSHFL_SEH:
+				case BSHFL_WSBW:	/*  (Allegrex)  */
+				case BSHFL_BITREV:	/*  (Allegrex)  */
 					switch (sub10) {
+					case BSHFL_WSBW: printf("wsbw"); break;
+					case BSHFL_BITREV:
+						printf("bitrev");
+						break;
 					case BSHFL_WSBH: printf("wsbh"); break;
 					case BSHFL_SEB:  printf("seb"); break;
 					case BSHFL_SEH:  printf("seh"); break;
@@ -1256,14 +1293,11 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	case HI6_COP1:
 	case HI6_COP2:
 	case HI6_COP3:
-		imm = (instr[3] << 24) + (instr[2] << 16) +
+		instrword = ((uint32_t) instr[3] << 24) + (instr[2] << 16) +
 		     (instr[1] << 8) + instr[0];
-		imm &= ((1 << 26) - 1);
-
-		/*  Call coproc_function(), but ONLY disassembly, no exec:  */
-		coproc_function(cpu, cpu->cd.mips.coproc[hi6 - HI6_COP0],
-		    hi6 - HI6_COP0, imm, 1, running);
-		return sizeof(instrword);
+		coproc_disassemble(cpu, hi6 - HI6_COP0, instrword, running,
+		    dumpaddr);
+		break;
 
 	case HI6_CACHE:
 		rt   = ((instr[3] & 3) << 3) + (instr[2] >> 5); /*  base  */
@@ -1816,6 +1850,31 @@ void mips_cpu_reset(struct cpu *cpu)
 
 
 /*
+ *  mips_is_allegrex():
+ *
+ *  Returns 1 for the CPU of the Playstation Portable.
+ */
+int mips_is_allegrex(const struct mips_cpu_type_def *type)
+{
+	return type->rev == 0 && type->isa_level == 2;
+}
+
+
+/*
+ *  mips_has_cop1x():
+ *
+ *  Returns 1 if the opcode of COP3 is COP1X:  in MIPS IV, MIPS64, and release 2
+ *  of MIPS32 (MIPS32 Architecture For Programmers, vol. II-A, rev 3.02, table
+ *  A.2; it is COP3 in release 1: vol. I, rev 0.95, table A-2).
+ */
+int mips_has_cop1x(const struct mips_cpu_type_def *type)
+{
+	return type->isa_level >= 4 &&
+	    (type->isa_level != 32 || type->isa_revision >= 2);
+}
+
+
+/*
  *  mips_has_cop1_instruction():
  *
  *  Helper for mips_has_instruction(), which see.
@@ -1837,9 +1896,11 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 	switch (fmt) {
 
 	case COPz_MFCz:		case COPz_MTCz:
-	case COPz_DMFCz:	case COPz_DMTCz:	/*  (64-bit)  */
 	case COPz_CFCz:		case COPz_CTCz:
 		return 1;
+
+	case COPz_DMFCz:	case COPz_DMTCz:	/*  (64-bit)  */
+		return !is_r5900;
 
 	case 0x03:		/*  mfhc1  */
 	case 0x07:		/*  mthc1  */
@@ -1863,20 +1924,25 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 		/*
 		 *  The R5900 has no double precision, and some functions of its
 		 *  own.  The rest is "undefined", not reserved.
-		 *
-		 *  XXX: Double precision, and the others up to 0x0f and from
-		 *  0x20, are accepted here, as if it were a TX79.
 		 */
-		if (is_r5900 && fmt == COP1_FMT_S) {
+		if (is_r5900) {
+			if (fmt == COP1_FMT_D)
+				return 0;
 			switch (function) {
+			case 0x00: case 0x01: case 0x02: case 0x03: /* add... */
+			case 0x04: case 0x05: case 0x06: case 0x07: /* sqrt... */
 			case 0x16:				/*  rsqrt  */
 			case 0x18: case 0x19: case 0x1a:	/*  adda, suba,
 								    mula  */
 			case 0x1c: case 0x1d:		/*  madd, msub  */
 			case 0x1e: case 0x1f:		/*  madda, msuba  */
+			case 0x24:			/*  cvt.w  */
 			case 0x28: case 0x29:		/*  max, min  */
+			case 0x30: case 0x32:		/*  c.f, c.eq  */
+			case 0x34: case 0x36:		/*  c.lt, c.le  */
 				return 1;
 			}
+			return 0;
 		}
 
 		switch (function) {
@@ -1909,6 +1975,8 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 	case COP1_FMT_L:
 		if (fmt == COP1_FMT_L && !has_l)
 			return 0;
+		if (is_r5900)
+			return fmt == COP1_FMT_W && function == 0x20;
 		return function == 0x20 || function == 0x21 ||
 		    (function == 0x26 && fmt == COP1_FMT_W && has_mips3d);
 
@@ -1937,11 +2005,12 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 /*
  *  mips_has_instruction():
  *
- *  Tells whether the emulated CPU has an instruction of the SPECIAL, REGIMM, or
- *  COP1 class, or a branch likely.  If not, it causes an exception, as on a
- *  real CPU (Reserved Instruction, or for COP1, see coproc_cop1_reserved()).
- *  If it does, but it isn't implemented, the emulation stops, which shows it to
- *  the user.
+ *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
+ *  SPECIAL3, REGIMM, COP1, or COP1X class, a branch likely, ll, sc, lld, scd,
+ *  ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3: whether it has the class, except
+ *  on the Allegrex.)  If not, it causes an exception, as on a real CPU (Reserved
+ *  Instruction, or for COP1, see coproc_cop1_reserved()).  If it does, but it
+ *  isn't implemented, the emulation stops, which shows it to the user.
  *
  *  64-bit instructions aren't checked here; see x64 in to_be_translated.
  *
@@ -1956,13 +2025,17 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *	instructions which are not in the figure on p. 565).
  *	TX39 Family Core Architecture User's Manual, p. 196.
  *	TX79 Core Architecture User's Manual, p. A-141, A-142, D-40, D-41.
- *	EE Core Instruction Set Manual, p. 397, 398, 406, 407 (R5900).
+ *	EE Core Instruction Set Manual, p. 396 to 398, and 406 to 408 (R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
  *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
+ *	VR5432 User's Manual, vol. 2, p. 337, 406 to 408, 502, 503 (rotates).
  *
- *  XXX guess: the Allegrex has movz and movn (from memory; no manual), and the
- *  other CPUs without a manual here (RM5200, RM7000, ...) add nothing to these
- *  classes.  In doubt (MIPS-3D on the SR7100), this returns 1.
+ *  XXX guess: there is no manual for the Allegrex.  Its instructions are those
+ *  in the opcode table of the PSP homebrew toolchain's assembler (pspdev's
+ *  binutils), and anything else in SPECIAL2 and SPECIAL3 is reserved.
+ *
+ *  XXX guess: the other CPUs without a manual here (RM5200, RM7000, ...) add
+ *  nothing to these classes.  In doubt (MIPS-3D on the SR7100), this returns 1.
  */
 int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 {
@@ -1971,12 +2044,38 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	int release2 = level >= 32 && type->isa_revision >= 2;
 	int is_r5900 = type->rev == MIPS_R5900 || type->rev == MIPS_TX7900;
 	int is_tx39 = type->rev == MIPS_TX3900 && level == 1;  /*  not R4650  */
-	int is_allegrex = type->rev == 0 && level == 2;
+	int is_allegrex = mips_is_allegrex(type);
+	int has_rotate = release2 || type->rev == MIPS_R5400 || is_allegrex;
 
 	switch (iword >> 26) {
 
 	case HI6_SPECIAL:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case ALLEGREX_CLZ:	case ALLEGREX_CLO:
+			case ALLEGREX_MADD:	case ALLEGREX_MADDU:
+			case ALLEGREX_MSUB:	case ALLEGREX_MSUBU:
+			case ALLEGREX_MAX:	case ALLEGREX_MIN:
+				return 1;
+			}
+		}
+
 		switch (iword & 0x3f) {
+		case SPECIAL_SRL:	case SPECIAL_DSRL:
+		case SPECIAL_DSRL32:
+			/*  With 1 in the rs field, a rotate:  */
+			if (((iword >> 21) & 0x1f) == 1)
+				return has_rotate;
+			/*  Fall-through  */
+		case SPECIAL_SLL:	case SPECIAL_SRA:
+		case SPECIAL_DSLL:	case SPECIAL_DSRA:
+		case SPECIAL_DSLL32:	case SPECIAL_DSRA32:
+			/*  XXX guess: other values are reserved.  (In release
+			    2, the result is "unpredictable".)  */
+			return ((iword >> 21) & 0x1f) == 0 || release2;
+		case SPECIAL_SRLV:	case SPECIAL_DSRLV:
+			/*  XXX guess: reserved without rotates, like srl.  */
+			return ((iword >> 6) & 0x1f) != 1 || has_rotate;
 		case 0x01:		/*  movf, movt  */
 			return level >= 4;
 		case SPECIAL_MOVZ:
@@ -1987,6 +2086,9 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 		case SPECIAL_MFSA:	/*  or madd16, macc  */
 		case SPECIAL_MTSA:	/*  or dmadd16, dmacc  */
 			return is_r5900 || type->rev == MIPS_R4100;
+		case SPECIAL_DMULT:	case SPECIAL_DMULTU:
+		case SPECIAL_DDIV:	case SPECIAL_DDIVU:
+			return !is_r5900;
 		case SPECIAL_SYNC:
 			return level >= 2 || is_tx39;
 		case SPECIAL_TGE:	case SPECIAL_TGEU:
@@ -2026,14 +2128,77 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 		}
 		return 0;
 
+	case HI6_SPECIAL2:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case 0x00:		/*  halt  */
+			case 0x24: case 0x26:	/*  mfic, mtic  */
+			case 0x3d:		/*  mfdr, mtdr  */
+			case 0x3e: case 0x3f:	/*  dret, dbreak  */
+				return 1;
+			}
+			return 0;
+		}
+
+		/*  TODO: is this correct? Or are there other non-MIPS32/64
+		    MIPS processors that have support for SPECIAL2 opcodes?  */
+		return level >= 32 || type->rev == MIPS_R5900;
+
+	case HI6_SQ_SPECIAL3:
+		if (is_allegrex) {
+			switch (iword & 0x3f) {
+			case SPECIAL3_EXT:
+			case SPECIAL3_INS:
+				return 1;
+			case SPECIAL3_BSHFL:
+				switch ((iword >> 6) & 0x1f) {
+				case BSHFL_WSBH:	case BSHFL_WSBW:
+				case BSHFL_SEB:		case BSHFL_SEH:
+				case BSHFL_BITREV:
+					return 1;
+				}
+			}
+			return 0;
+		}
+		return release2 || type->rev == MIPS_R5900;
+
 	case HI6_BEQL:
 	case HI6_BNEL:
 	case HI6_BLEZL:
 	case HI6_BGTZL:
 		return level >= 2 || is_tx39;
 
+	case HI6_LL:
+	case HI6_LLD:
+	case HI6_SC:
+	case HI6_SCD:
+		return level >= 2 && !is_r5900;
+
+	case HI6_LDC1:
+	case HI6_SDC1:			/*  (the TX79 has them)  */
+		return level >= 2 && type->rev != MIPS_R5900;
+
 	case HI6_COP1:
 		return mips_has_cop1_instruction(type, iword);
+
+	case HI6_COP3:
+		if (!mips_has_cop1x(type))
+			return 1;
+		switch (iword & 0x3f) {
+		case 0x00: case 0x01:		/*  lwxc1, ldxc1  */
+		case 0x08: case 0x09:		/*  swxc1, sdxc1  */
+		case 0x0f:			/*  prefx  */
+		case 0x20: case 0x21:		/*  madd.s, .d  */
+		case 0x28: case 0x29:		/*  msub.s, .d  */
+		case 0x30: case 0x31:		/*  nmadd.s, .d  */
+		case 0x38: case 0x39:		/*  nmsub.s, .d  */
+			return 1;
+		case 0x05: case 0x0d:		/*  luxc1, suxc1  */
+		case 0x1e:			/*  alnv.ps  */
+		case 0x26: case 0x2e: case 0x36: case 0x3e:  /*  madd.ps...  */
+			return level == 64 || release2;
+		}
+		return 0;
 	}
 
 	return 1;

@@ -1356,6 +1356,8 @@ X(dext)
  *  dsbh:  Doubleword swap bytes within half-word
  *  dshd:  Doubleword swap half-words within double-word
  *  wsbh:  Word swap bytes within half-word
+ *  wsbw:  Word swap bytes within word (Allegrex)
+ *  bitrev: Reverse the bits of a word (Allegrex)
  *  seb:   Sign-extend byte
  *  seh:   Sign-extend half-word
  *
@@ -1384,6 +1386,20 @@ X(wsbh)
 	x = ((x & 0x00ff00ff) << 8) | ((x & 0xff00ff00) >> 8);
 	reg(ic->arg[1]) = (int32_t) x;
 }
+X(wsbw)
+{
+	uint32_t x = reg(ic->arg[0]);
+	x = (x << 24) | ((x & 0xff00) << 8) | ((x >> 8) & 0xff00) | (x >> 24);
+	reg(ic->arg[1]) = (int32_t) x;
+}
+X(bitrev)
+{
+	uint32_t x = reg(ic->arg[0]), result = 0;
+	int i;
+	for (i = 0; i < 32; i++)
+		result |= ((x >> i) & 1) << (31 - i);
+	reg(ic->arg[1]) = (int32_t) result;
+}
 X(seb) { reg(ic->arg[1]) = (int8_t)reg(ic->arg[0]); }
 X(seh) { reg(ic->arg[1]) = (int16_t)reg(ic->arg[0]); }
 
@@ -1403,6 +1419,11 @@ X(xori) { reg(ic->arg[1]) = reg(ic->arg[0]) ^ (uint32_t)ic->arg[2]; }
 /*
  *  2-register:
  *
+ *  When the lowest number is divided by -1, the quotient is the lowest number
+ *  (the overflow isn't noticed), and the remainder is 0:  EE Core Instruction
+ *  Set Manual, p. 51.
+ *  XXX guess: other CPUs, whose manuals don't say it, do the same.
+ *
  *  arg[0] = ptr to rs
  *  arg[1] = ptr to rt
  */
@@ -1413,7 +1434,7 @@ X(div)
 	if (b == 0)
 		res = 0, rem = a;
 	else if (a == (int32_t)0x80000000U && b == -1)
-		res = 0, rem = 0;
+		res = a, rem = 0;	/*  see above  */
 	else
 		res = a / b, rem = a - b*res;
 	cpu->cd.mips.lo = (int32_t)res;
@@ -1435,12 +1456,11 @@ X(ddiv)
 	int64_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
 	int64_t res, rem;
 	if (b == 0)
-		res = 0;
+		res = 0, rem = a;
 	else if (a == (int64_t)0x8000000000000000ULL && b == -1)
-		res = 0;
+		res = a, rem = 0;	/*  see above  */
 	else
-		res = a / b;
-	rem = a - b*res;
+		res = a / b, rem = a - b*res;
 	cpu->cd.mips.lo = res;
 	cpu->cd.mips.hi = rem;
 }
@@ -1721,7 +1741,7 @@ X(ror)
 	uint32_t result = reg(ic->arg[0]);
 	int sa = ic->arg[1];
 
-	result = (result >> sa) | (result << (32-sa));
+	result = (result >> sa) | (result << (-sa & 31));
 
 	reg(ic->arg[2]) = (int32_t) result;
 }
@@ -1729,11 +1749,37 @@ X(ror)
 X(rorv)
 {
 	uint32_t result = reg(ic->arg[0]);
-	int sa = reg(ic->arg[1]);
+	int sa = reg(ic->arg[1]) & 31;
 
-	result = (result >> sa) | (result << (32-sa));
+	result = (result >> sa) | (result << (-sa & 31));
 
 	reg(ic->arg[2]) = (int32_t) result;
+}
+
+X(dror)
+{
+	uint64_t result = reg(ic->arg[0]);
+	int sa = ic->arg[1];
+
+	result = (result >> sa) | (result << (-sa & 63));
+
+	reg(ic->arg[2]) = result;
+}
+
+/*
+ *  NOTE: The VR5432 User's Manual, vol. 2, p. 408, has only the low 5 bits of
+ *  rs as the amount.
+ *  XXX guess: this is a mistake there, since the VR5432's dsrlv, etc. use 6
+ *  bits, as drotrv of MIPS64 release 2 does.
+ */
+X(drorv)
+{
+	uint64_t result = reg(ic->arg[0]);
+	int sa = reg(ic->arg[1]) & 63;
+
+	result = (result >> sa) | (result << (-sa & 63));
+
+	reg(ic->arg[2]) = result;
 }
 
 
@@ -1822,6 +1868,25 @@ X(msubu)
 	    hilo = (cpu->cd.mips.hi << 32) | (uint32_t)(cpu->cd.mips.lo);
 	hilo -= sum;
 	cpu->cd.mips.hi = (int32_t)(hilo>>32); cpu->cd.mips.lo = (int32_t)hilo;
+}
+
+
+/*
+ *  max, min:  The larger or smaller of two signed numbers (Allegrex).
+ *
+ *  arg[0] = ptr to rs
+ *  arg[1] = ptr to rt
+ *  arg[2] = ptr to rd
+ */
+X(max)
+{
+	int32_t rs = reg(ic->arg[0]), rt = reg(ic->arg[1]);
+	reg(ic->arg[2]) = rs > rt ? rs : rt;
+}
+X(min)
+{
+	int32_t rs = reg(ic->arg[0]), rt = reg(ic->arg[1]);
+	reg(ic->arg[2]) = rs < rt ? rs : rt;
 }
 
 
@@ -2147,7 +2212,7 @@ X(cop1_slow)
 {
 	COPROC_AVAILABILITY_CHECK(1);
 
-	coproc_function(cpu, cpu->cd.mips.coproc[1], 1, ic->arg[0], 0, 1);
+	coproc_function(cpu, cpu->cd.mips.coproc[1], 1, ic->arg[0]);
 }
 
 
@@ -2161,6 +2226,39 @@ X(cop1_reserved)
 	COPROC_AVAILABILITY_CHECK(1);
 
 	coproc_cop1_reserved(cpu, ic->arg[0]);
+}
+
+
+/*
+ *  cop1x:  COP1X instruction, on a CPU that has some.
+ *
+ *  They use coprocessor 1, not 3.  An undefined one is a Reserved Instruction
+ *  (VR10000 Series User's Manual, table 14-4; MIPS32 Architecture For
+ *  Programmers, vol. II-A, rev 3.02, table A.20).
+ *
+ *  XXX guess: this is so on all MIPS IV CPUs.
+ *
+ *  TODO: Implement them.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop1x)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+
+	COPROC_AVAILABILITY_CHECK(1);
+
+	/*  In release 2, they are only legal if FR = 1 (table A.20):  */
+	if (!mips_has_instruction(cpu, ic->arg[0]) ||
+	    (type->isa_level >= 32 && type->isa_revision >= 2 &&
+	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR))) {
+		mips_cpu_exception(cpu, EXCEPTION_RI, 0, 0, 0, 0, 0, 0);
+		return;
+	}
+
+	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED COP1X instruction"
+	    " %08" PRIx32, (uint32_t) ic->arg[0]);
+	cpu->cd.mips.next_ic = &nothing_call;
 }
 
 
@@ -2719,12 +2817,18 @@ X(ldc1)
 {
 	int use_fp_pairs =
 	    !(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & STATUS_FR);
-	uint64_t fpr, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
+	uint64_t fpr, old, *backup_ptr, *regs = cpu->cd.mips.coproc[1]->reg;
 
 	COPROC_AVAILABILITY_CHECK(1);
 
 	backup_ptr = (uint64_t *) ic->arg[0];
 	ic->arg[0] = (size_t) &fpr;
+
+	old = *backup_ptr;
+	if (use_fp_pairs)
+		old = (uint32_t) old |
+		    (regs[(backup_ptr - regs + 1) & 31] << 32);
+	fpr = old;
 
 #ifdef MODE32
 	mips32_loadstore
@@ -2734,7 +2838,11 @@ X(ldc1)
 	    [ (cpu->byte_order == EMUL_LITTLE_ENDIAN? 0 : 16) + 3 * 2 + 1]
 	    (cpu, ic);
 
-	if (use_fp_pairs) {
+	/*  If the load caused an exception, then fpr still has the old value,
+	    and the register isn't changed.  */
+	if (fpr == old) {
+		/*  Nothing to do.  */
+	} else if (use_fp_pairs) {
 		backup_ptr[0] = (int64_t)(int32_t) fpr;
 		regs[(backup_ptr - regs + 1) & 31] = (int64_t)(int32_t) (fpr >> 32);
 	} else {
@@ -3804,6 +3912,39 @@ X(to_be_translated)
 			break;
 		}
 
+		/*  The Allegrex has other instructions instead of some of the
+		    64-bit ones:  */
+		if (mips_is_allegrex(&cpu->cd.mips.cpu_type)) {
+			void (*f)(struct cpu *, struct mips_instr_call *) =
+			    NULL;
+			int has_rd = 1;
+
+			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
+			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rt];
+			ic->arg[2] = (size_t)&cpu->cd.mips.gpr[rd];
+
+			switch (s6) {
+			case ALLEGREX_CLZ:   f = instr(clz); break;
+			case ALLEGREX_CLO:   f = instr(clo); break;
+			case ALLEGREX_MAX:   f = instr(max); break;
+			case ALLEGREX_MIN:   f = instr(min); break;
+			case ALLEGREX_MADD:  f = instr(madd); has_rd = 0; break;
+			case ALLEGREX_MADDU: f = instr(maddu); has_rd = 0;
+					     break;
+			case ALLEGREX_MSUB:  f = instr(msub); has_rd = 0; break;
+			case ALLEGREX_MSUBU: f = instr(msubu); has_rd = 0;
+					     break;
+			}
+			if (f != NULL) {
+				if (s6 == ALLEGREX_CLZ || s6 == ALLEGREX_CLO)
+					ic->arg[1] = ic->arg[2];
+				if (has_rd && rd == MIPS_GPR_ZERO)
+					f = instr(nop);
+				ic->f = f;
+				break;
+			}
+		}
+
 		switch (s6) {
 
 		case SPECIAL_SLL:
@@ -3852,51 +3993,36 @@ X(to_be_translated)
 				ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
 			ic->arg[2] = (size_t)&cpu->cd.mips.gpr[rd];
 
-			/*  Special checks for MIPS32/64 revision 2 opcodes,
-			    such as rotation instructions:  */
+			/*  Rotates have a 1 in the field which is otherwise
+			    unused. (See mips_has_instruction().)  */
 			if (sa >= 0 && rs != 0x00) {
-				if (cpu->cd.mips.cpu_type.isa_level < 32 ||
-				    cpu->cd.mips.cpu_type.isa_revision < 2) {
-					static int warning_rotate = 0;
-					if (!warning_rotate &&
-					    !cpu->translation_readahead) {
-						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING! MIPS32/64 "
-						    "revision 2 rotate opcode"
-						    " used, but the %s process"
-						    "or does not implement "
-						    "such instructions. Only "
-						    "printing this "
-						    "warning once. ]",
-						    cpu->cd.mips.cpu_type.name);
-						warning_rotate = 1;
-					}
-					ic->f = instr(reserved);
+				if (rs != 0x01)
+					goto bad;
+				switch (s6) {
+				case SPECIAL_SRL:	/*  ror (aka. rotr)  */
+					ic->f = instr(ror);
 					break;
-				}
-				switch (rs) {
-				case 0x01:
-					switch (s6) {
-					case SPECIAL_SRL:	/*  ror (aka. rotr?) */
-						ic->f = instr(ror);
-						break;
-					default:goto bad;
-					}
+				case SPECIAL_DSRL:
+				case SPECIAL_DSRL32:	/*  dror, dror32  */
+					ic->f = instr(dror);
 					break;
 				default:goto bad;
 				}
 			}
 			if (sa < 0 && (s10 & 0x1f) != 0) {
-				int orig_sa = (iword >>  6) & 31;
+				int is_rotate = (s10 & 0x1f) == 0x01;
 				switch (s6) {
-				case SPECIAL_SRLV:	/*  rorv (aka. rotrv?) */
-					if (orig_sa == 0x01) {
-						ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rs];
+				case SPECIAL_SRLV:	/*  rorv (aka. rotrv)  */
+					if (is_rotate)
 						ic->f = instr(rorv);
-					}
+					break;
+				case SPECIAL_DSRLV:	/*  drorv  */
+					if (!is_rotate)
+						goto bad;
+					ic->f = instr(drorv);
 					break;
 				default:goto bad;
 				}
-				break;
 			}
 
 			if (rd == MIPS_GPR_ZERO)
@@ -4546,6 +4672,18 @@ X(to_be_translated)
 		break;
 
 	case HI6_COP3:
+		if (mips_has_cop1x(&cpu->cd.mips.cpu_type)) {
+			if (cpu->cd.mips.cpu_type.flags & NOFPU ||
+			    cpu->cd.mips.coproc[1] == NULL) {
+				ic->f = instr(cpu);
+				ic->arg[0] = 1;
+			} else {
+				ic->f = instr(cop1x);
+				ic->arg[0] = iword;
+			}
+			break;
+		}
+
 		/*  Always cause a coprocessor unusable exception if
 		    there is no coprocessor 3:  */
 		if (cpu->cd.mips.coproc[3] == NULL) {
@@ -4631,12 +4769,12 @@ X(to_be_translated)
 			break;
 		}
 
-		/*  TODO: is this correct? Or are there other non-MIPS32/64
-		    MIPS processors that have support for SPECIAL2 opcodes?  */
-		if (cpu->cd.mips.cpu_type.isa_level < 32) {
+		if (!mips_has_instruction(cpu, iword)) {
 			ic->f = instr(reserved);
 			break;
 		}
+		if (cpu->cd.mips.cpu_type.isa_level < 32)
+			goto bad;
 
 		/*  SPECIAL2:  */
 		switch (s6) {
@@ -4834,7 +4972,7 @@ X(to_be_translated)
 	case HI6_SCD:
 		/*  32-bit load-linked/store-condition for ISA II and up:  */
 		/*  (64-bit load-linked/store-condition for ISA III...)  */
-		if (cpu->cd.mips.cpu_type.isa_level < 2) {
+		if (!mips_has_instruction(cpu, iword)) {
 			ic->f = instr(reserved);
 			break;
 		}
@@ -4890,8 +5028,7 @@ X(to_be_translated)
 	case HI6_LDC1:
 	case HI6_SDC1:
 		/*  64-bit floating-point load/store for ISA II and up...  */
-		if ((main_opcode == HI6_LDC1 || main_opcode == HI6_SDC1)
-		    && cpu->cd.mips.cpu_type.isa_level < 2) {
+		if (!mips_has_instruction(cpu, iword)) {
 			ic->f = instr(reserved);
 			break;
 		}
@@ -4947,8 +5084,7 @@ X(to_be_translated)
 			goto bad;
 		}
 
-		if (cpu->cd.mips.cpu_type.isa_level < 32 ||
-		    cpu->cd.mips.cpu_type.isa_revision < 2) {
+		if (!mips_has_instruction(cpu, iword)) {
 			static int warning = 0;
 			if (!warning && !cpu->translation_readahead) {
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING! SPECIAL3 opcode used, but"
@@ -5019,8 +5155,17 @@ X(to_be_translated)
 			case BSHFL_SEH:
 				ic->f = instr(seh);
 				break;
+			case BSHFL_WSBW:
+			case BSHFL_BITREV:
+				if (!mips_is_allegrex(&cpu->cd.mips.cpu_type))
+					goto bad;
+				ic->f = s10 == BSHFL_WSBW ? instr(wsbw)
+				    : instr(bitrev);
+				break;
 			default:goto bad;
 			}
+			if (rd == MIPS_GPR_ZERO)
+				ic->f = instr(nop);
 			break;
 
 		case SPECIAL3_DBSHFL:

@@ -665,6 +665,65 @@ unassemble 0xffffffff80011000" \
     '1500fffe    bne	zr,t0,0xffffffff80010ffc' \
     '0500fffe    bltz	t0,0xffffffff80011000'
 
+#  Disassembly of coprocessor instructions: moves, branches (also with the
+#  address), arithmetic, COP1X, and those of coprocessor 0.
+commands "coprocessor instructions (unassemble)" testmips $ELF \
+    "put w 0xffffffff80011000, 0x40086000
+put w 0xffffffff80011004, 0x40a87000
+put w 0xffffffff80011008, 0x40088001
+put w 0xffffffff8001100c, 0x44082000
+put w 0xffffffff80011010, 0x44c8f800
+put w 0xffffffff80011014, 0x4500fffe
+put w 0xffffffff80011018, 0x45070002
+put w 0xffffffff8001101c, 0x46262080
+put w 0xffffffff80011020, 0x46002087
+put w 0xffffffff80011024, 0x4620218d
+put w 0xffffffff80011028, 0x462021a0
+put w 0xffffffff8001102c, 0x4626203c
+put w 0xffffffff80011030, 0x42000002
+put w 0xffffffff80011034, 0x42000018
+put w 0xffffffff80011038, 0x42000020
+put w 0xffffffff8001103c, 0x46c62080
+put w 0xffffffff80011040, 0x463f20bf
+put w 0xffffffff80011044, 0x4c000000
+put w 0xffffffff80011048, 0x48000000
+put w 0xffffffff8001104c, 0x46802104
+unassemble 0xffffffff80011000" \
+    '40086000    mfc0	t0,status' \
+    '40a87000    dmtc0	t0,epc' \
+    '40088001    mfc0	t0,config,1' \
+    '44082000    mfc1	t0,r4' \
+    '44c8f800    ctc1	t0,r31' \
+    '4500fffe    bc1f	0,0xffffffff80011010' \
+    '45070002    bc1tl	1,0xffffffff80011024' \
+    '46262080    add.d	r2,r4,r6' \
+    '46002087    neg.s	r2,r4' \
+    '4620218d    trunc.w.d	r6,r4' \
+    '462021a0    cvt.s.d	r6,r4' \
+    '4626203c    c.lt.d	cc0,r4,r6' \
+    '42000002    tlbwi' \
+    '42000018    eret' \
+    '42000020    wait' \
+    '46c62080    add.ps	r2,r4,r6' \
+    '463f20bf    c.ngt.d	cc0,r4,r31' \
+    '4c000000    cop1x	0x4c000000 (unimplemented)' \
+    '48000000    cop2	0x48000000 (coprocessor not available)' \
+    '46802104    sqrt.w	r4,r4'
+
+#  Disassembly doesn't execute the instruction, or cause an exception:
+commands "coprocessor instructions, without an FPU (unassemble)" baremips \
+    "-C VR4181 $ELF" \
+    "put w 0xffffffff80011000, 0x46262080
+unassemble 0xffffffff80011000
+print pc" \
+    '46262080    add.d	r2,r4,r6' '0xffffffff800100f8'
+
+#  COP3 isn't COP1X on this one:
+commands "coprocessor 3 (unassemble)" baremips "-C R4400 $ELF" \
+    "put w 0xffffffff80011000, 0x4c000000
+unassemble 0xffffffff80011000" \
+    '4c000000    cop3	0x4c000000 (coprocessor not available)'
+
 #  The date that the guest's clock starts with. The PlayStation 2's is in RAM, as
 #  BCD numbers, and in Japanese time (9 hours later). The minutes and seconds
 #  aren't compared here. TZ is the host's time zone.
