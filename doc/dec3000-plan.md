@@ -241,8 +241,11 @@ Everything below is in `media/` (not in git).
       measurement must use something else (probably counted loop
       iterations against the RTC, i.e. the emulator's speed). Not
       understood yet.
-    - MEM: "test LLSC addr = 00200000" fails (store conditionals now
-      check the locked 32-byte block; not enough).
+    - MEM: OK. The LLSC subtest (0xef398 in V7.0) checks LDL_L/STL_C
+      against the system's lock logic: a STL_C must fail after a write
+      to the IOCTL's SSR between the two, and must succeed after a load
+      and a store to the block 512 KB (the B-cache size) away. The 21064
+      keeps no lock flag; the system does, and an I/O write clears it.
     - SCSI: OK, with a disk and the V1.2 CD attached (drives on a
       DEC 3000 default to SCSI). What it took:
       - dev_asc: reading an empty FIFO returns a byte and leaves it
@@ -268,9 +271,17 @@ Everything below is in `media/` (not in git).
       system machine check (0x660) with the cause from IR and TCEREG:
       TC_TIMEOUT_RD (0x14) for reads, which OSF/1's badaddr() probes
       require (a BIU hard error gives 0x84, and a panic).
-    - ISDN: a register-level 79C30A model is there, but the test's
-      indirect register 0xa2 still reads back 0 (register layout or byte
-      lane not right yet).
+    - ISDN: a register-level 79C30A model. Each indirect register has
+      its size from the data sheet, and DR wraps to its first byte after
+      the last one (the register test writes LPR, 0xa2, and reads it
+      back without loading CR again). MAP analog loopback (Ba to Bb or
+      Bc), the D channel data link controller far enough for the LIU
+      loopback test (TAR, FRAR/SRAR, DSR1/DSR2/DER, receive FIFO, IR and
+      the chip's INT on SIR<13>), and IOCTL ISDN DMA: one longword each
+      way per 16K-instruction tick (a 125 us frame) between memory and
+      the serial port channels Bd/Be/Bf, page-end next pointer loads
+      (SIR<22>/<21>) and overrun (SIR<20>) when no next pointer was
+      written. ISDN self-test: OK.
     - SCC: OK. IOCTL SCC DMA (comm port and printer port, transmit and
       receive, as on the 3MIN's IOASIC but with 34-bit pointers). Needed
       in dev_scc: a reset discards the receive FIFO, a disabled receiver
@@ -329,8 +340,13 @@ Everything below is in `media/` (not in git).
   - **Framebuffer: HX (PMAGB-BA) in the TC option slots.** With the
     display on (`-X`, or `"display": {"enabled": true}`), slot TC0 (and
     TC1/TC2 with more cards) holds an HX, gxemul's `dev_sfb`. The console
-    firmware has its own HX driver (no option ROM code needed; with
-    gxemul's fake ROM the self-test shows `TC0 ?? 300`, harmless) and
+    firmware has its own HX driver (no option ROM code needed; its
+    power-up test of the HX passes: the register test since some SFB
+    registers read back inverted, the Bt459 color (0x64) and cursor
+    (0x18) signature tests since the signature registers are computed
+    from the displayed frames, the copy test (0xf0) since a source load
+    shifts the copy buffer's last quadword in; a failed test would keep
+    AUTO_ACTION BOOT from booting) and
     uses the screen and LK401 keyboard as its console; OSF/1 attaches
     `fb0 at tc0 slot 0` (1280x1024) and the console stays there. Typed
     input goes to the keyboard through the main console (telnet port
@@ -455,9 +471,8 @@ Everything below is in `media/` (not in git).
       offsets; the vector in memory holds the cells' addresses), and
       the PCBs (state at 0x6c), UCBs (status at 0x88, current IRP at
       0x78) and the timer queue can be read with the control socket.
-  - TODO: FEPROM programming, ISDN DMA, the LANCE reset and DMA
-    enable bits in SSR, the real serial ROM version, the HX option ROM's self-test
-    (TC0 ?? 300 with the fake ROM), mouse input under X.
+  - TODO: FEPROM programming, ISDN audio, the LANCE reset and DMA
+    enable bits in SSR, the real serial ROM version, mouse input under X.
 
 ## Things to get from the real machines (when they run)
 
