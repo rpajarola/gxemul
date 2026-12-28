@@ -2767,6 +2767,10 @@ void COMBINE(netbsd_copyin)(struct cpu *cpu,
 	int i, n_back = (low_addr >> ARM_INSTR_ALIGNMENT_SHIFT)
 	    & (ARM_IC_ENTRIES_PER_PAGE-1);
 
+	/*  The words are copied in the byte order of the host:  */
+	if (cpu->byte_order != EMUL_LITTLE_ENDIAN)
+		return;
+
 	if (n_back < 5)
 		return;
 
@@ -2797,6 +2801,10 @@ void COMBINE(netbsd_copyout)(struct cpu *cpu,
 #ifdef HOST_LITTLE_ENDIAN
 	int i, n_back = (low_addr >> ARM_INSTR_ALIGNMENT_SHIFT)
 	    & (ARM_IC_ENTRIES_PER_PAGE-1);
+
+	/*  The words are copied in the byte order of the host:  */
+	if (cpu->byte_order != EMUL_LITTLE_ENDIAN)
+		return;
 
 	if (n_back < 5)
 		return;

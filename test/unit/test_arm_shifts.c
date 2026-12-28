@@ -351,6 +351,8 @@ int main(void)
 		test_loads(words[i]);
 	test_user_loadstore(PAGE30);
 	test_user_loadstore(PAGE31);
+	test_combinations(PAGE30);
+	test_combinations(PAGE31);
 
 	cpu->byte_order = EMUL_LITTLE_ENDIAN;
 	for (i = 0; i < N_WORDS; i++)
