@@ -359,6 +359,7 @@ void mips_cpu_exception(struct cpu *cpu, int exccode, int tlb, uint64_t vaddr,
 int mips_is_allegrex(const struct mips_cpu_type_def *type);
 int mips_has_cop1x(const struct mips_cpu_type_def *type);
 int mips_has_pref(const struct mips_cpu_type_def *type);
+int mips_cache_translates(const struct mips_cpu_type_def *type, int op);
 int mips_loadstore_coproc(const struct mips_cpu_type_def *type, int opcode);
 int mips_has_mult_rd(const struct mips_cpu_type_def *type);
 const char *mips_vr5432_mult_name(const struct mips_cpu_type_def *type,

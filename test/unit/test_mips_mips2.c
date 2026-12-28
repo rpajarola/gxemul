@@ -23,9 +23,12 @@
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
  *  o)  wait, with a code; rfe, eret, and deret.
- *  o)  cache.
+ *  o)  cache, and its exceptions.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
+ *  o)  Undefined SPECIAL3 functions, and rdhwr.
+ *  o)  Instructions of a coprocessor 2.
+ *  o)  Undefined MMI functions of the R5900 and TX79.
  *  o)  The VR5432's debug instructions.
  *  o)  lwc3 and lwu.
  *  o)  ext, dext, dextm, and dextu.
@@ -71,6 +74,7 @@
 
 #define	CU0		0x10000000	/*  in the Status register  */
 #define	CU1		0x20000000
+#define	CU2		0x40000000
 #define	CU3		0x80000000
 
 extern struct settings *global_settings;
@@ -1034,7 +1038,9 @@ static void test_nonzero_ft(void)
 /*
  *  COP1X instructions (ISA, table B-27; MIPS32, vol. II-A, rev 3.02, table
  *  A.20) use coprocessor 1. The emulator doesn't implement them. On other CPUs,
- *  this opcode is for coprocessor 3, which they don't have.
+ *  this opcode is for coprocessor 3, which they don't have, or reserved in MIPS III
+ *  (ISA, p. A-176 and table A-39; R4000, p. A-181; EE Core Instruction Set Manual, p.
+ *  396; TX79 Core Architecture User's Manual, p. A-141).
  */
 static void test_cop1x(void)
 {
@@ -1063,11 +1069,19 @@ static void test_cop1x(void)
 	};
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
 	int has_cop1x = cpu_in(MIPS4 MIPS64 " 4KEc 24KEc ");
+	int is_mips3 = cpu->cd.mips.cpu_type.isa_level == 3;
 	size_t i;
 
 	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		uint32_t iword = (0x13U << 26) | (RS << 21) | (5 << 16) |
 		    tests[i].func;
+
+		if (is_mips3) {
+			test_exceptions("cop3", iword, EXCEPTION_RI);
+			test_exception("cop3", iword, CODE, 0, CU1 | CU3,
+			    EXCEPTION_RI);
+			continue;
+		}
 
 		/*  Coprocessor 1, or 3, unusable:  */
 		test_exception("cop1x", iword, CODE, 1, 0, EXCEPTION_CPU);
@@ -1437,10 +1451,7 @@ static void test_allegrex(void)
 		for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
 			if (tests[i].iword == 0x7c0530e0 ||
 			    tests[i].iword == 0x7c053520) {
-				if (is_release2())
-					test_stop(tests[i].name,
-					    tests[i].iword, 0);
-				else if (!cpu_in(" R5900 "))
+				if (!cpu_in(" R5900 TX7901 "))
 					test_exceptions(tests[i].name,
 					    tests[i].iword, EXCEPTION_RI);
 			}
@@ -2128,6 +2139,18 @@ static void test_user_mode(const char *name, uint32_t iword, int bd,
 
 
 /*
+ *  wait is in MIPS32/64, and on the R5000 (VR5000/VR10000 Instruction manual, p.
+ *  207), R4650 (IDT79R4640/R4650 Hardware User's Manual, p. A-151), RM7000 (RM7000A
+ *  data sheet, section 4.36), and RM5200.
+ */
+static int has_wait(void)
+{
+	return cpu->cd.mips.cpu_type.isa_level >= 32 ||
+	    cpu_in(" R5000 R4650 RM7000 RM5200 ");
+}
+
+
+/*
  *  Coprocessor 0 instructions that a CPU doesn't have, or the emulator doesn't.
  *  In user mode, all are Coprocessor Unusable. The others are reserved (R4000, p.
  *  A-48, A-50, A-181, and A-182; MIPS32, vol. II-A, rev 3.02, tables A.11 and
@@ -2203,8 +2226,7 @@ static void test_cop0_opcodes(void)
 	for (bd = 0; bd <= 1; bd++) {
 		test_user_mode("wait", 0x42000020, bd, 0);
 		test_user_mode("standby", 0x42000021, bd, 0);
-		if (cpu->cd.mips.cpu_type.isa_level < 32 &&
-		    !cpu_in(" RM5200 "))
+		if (!has_wait())
 			test_exception("wait", 0x42000020, CODE, bd, 0,
 			    EXCEPTION_RI);
 		if (!cpu_in(" VR4121 VR4181 "))
@@ -2305,8 +2327,6 @@ static void test_bc0(void)
 static void test_wait_code(void)
 {
 	static const uint32_t codes[] = { 0, 1, 2, 3, 4, 0x40000, 0x7ffff };
-	int has_wait = cpu->cd.mips.cpu_type.isa_level >= 32 ||
-	    cpu_in(" RM5200 ");
 	size_t i;
 
 	map_user_code();
@@ -2315,8 +2335,8 @@ static void test_wait_code(void)
 		uint32_t wait = 0x42000020 | (codes[i] << 6);
 		uint32_t tlbp = 0x42000008 | (codes[i] << 6);
 
-		test_user_mode("wait", wait, 0, has_wait ? 0 : EXCEPTION_RI);
-		if (has_wait) {
+		test_user_mode("wait", wait, 0, has_wait() ? 0 : EXCEPTION_RI);
+		if (has_wait()) {
 			put(CODE, wait);
 			put_loop(CODE + 4);
 			cpu->is_halted = false;
@@ -2386,16 +2406,19 @@ static void test_rfe_eret(void)
  *  cache is Coprocessor Unusable in user mode (VR5000/VR10000 Instruction manual,
  *  p. 72; TX39 Family Core Architecture User's Manual, p. 133). It is reserved in
  *  MIPS I (ISA, table A-37), but not on the TX39 (p. 196). When it does nothing,
- *  it doesn't break the link of an ll, either.
+ *  it doesn't break the link of an ll, either. The address may be unaligned (MIPS32,
+ *  vol. II-A, rev 3.02, p. 92).
  */
 static void test_cache(void)
 {
-	static const uint32_t iwords[] = { 0xbc800000, 0xbc810000, 0xbc950010 };
+	static const uint32_t iwords[] = { 0xbc800000, 0xbc810000, 0xbc950010,
+	    0xbc950001 };
 	int bd, has_cache = !cpu_in(" R3000 ");
 	size_t i;
 
 	map_user_code();
-	cpu->cd.mips.gpr[RS] = DATA;
+	map_page(2, USER_DATA, DATA - KSEG0, 1, 0);
+	cpu->cd.mips.gpr[RS] = USER_DATA;
 
 	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
 	for (bd = 0; bd <= 1; bd++) {
@@ -2412,6 +2435,87 @@ static void test_cache(void)
 		CHECK_EQ(cpu->cd.mips.rmw, !has_cache);
 		test_exception_at("cache", iwords[i], CODE, USER_CODE, bd,
 		    user_mode() | CU0, has_cache ? -1 : EXCEPTION_RI);
+	}
+	cpu->cd.mips.rmw = 0;
+}
+
+
+/*
+ *  Address and TLB exceptions of cache are those of a load, for index operations,
+ *  too, and never TLB Modified (R4000, p. A-43; VR5000/VR10000 Instruction manual,
+ *  p. 72; MIPS32, vol. II-A, rev 3.02, p. 92 and 96). But on the R5900 and TX79,
+ *  only some operations cause them (EE Core Instruction Set Manual, p. 294 to 313),
+ *  on the SB-1 only the hit operations of the data cache (SB-1 Core User Manual, p.
+ *  6-101 to 6-103), and on the TX39 none (TX39 Family Core Architecture User's
+ *  Manual, p. 133 and 134).
+ */
+static void test_cache_exceptions(void)
+{
+	static const struct {
+		const char	*name;
+		uint64_t	addr;
+		int		mapped, valid, user;
+		int		exccode;
+	} tests[] = {
+		{ "refill",	USER_DATA, 0, 0, 0, EXCEPTION_TLBL },
+		{ "invalid",	USER_DATA, 1, 0, 0, EXCEPTION_TLBL },
+		{ "not dirty",	USER_DATA, 1, 1, 0, -1 },
+		{ "unaligned",	USER_DATA + 5, 1, 1, 0, -1 },
+		{ "user, ok",	USER_DATA, 1, 1, 1, -1 },
+		{ "user, kseg0", DATA, 1, 1, 1, EXCEPTION_ADEL },
+	};
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int op, bd, none = cpu_in(" R3000 TX3920 R6000 Allegrex ");
+	size_t i;
+
+	if (cpu_in(" R3000 "))
+		return;
+
+	for (op = 0; op < 32; op++)
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (bd = 0; bd <= 1; bd++) {
+		/*  cache op,-16($4)  */
+		uint32_t iword = 0xbc80fff0 | (op << 16);
+		int failed = unit_n_failed, exccode = tests[i].exccode;
+
+		if (none || (cpu_in(" R5900 TX7901 ") && op != 0x0b &&
+		    op != 0x0e && op != 0x12 && op != 0x18 && op != 0x1a &&
+		    op != 0x1c) || (cpu_in(" SB1 ") && op != 0x11 &&
+		    op != 0x15 && op != 0x19))
+			exccode = -1;
+
+		map_user_code();
+		if (tests[i].mapped)
+			map_page(2, USER_DATA, DATA - KSEG0, tests[i].valid, 0);
+
+		cpu->cd.mips.gpr[RS] = tests[i].addr + 16;
+		cpu->cd.mips.rmw = 1;
+		cop0[COP0_BADVADDR] = 0;
+		if (!tests[i].mapped && exccode >= 0) {
+			/*  This one has a handler of its own:  */
+			put(CODE, bd ? B_3 : iword);
+			put(CODE + 4, bd ? iword : NOP);
+			put_loop(CODE + 8);
+			put_loop(CODE + 16);
+			run(CODE, 0);
+			CHECK(in_loop(KSEG0));
+			CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK) >>
+			    CAUSE_EXCCODE_SHIFT, exccode);
+			CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_BD) != 0, bd);
+			CHECK_EQ(regval(cop0[COP0_EPC]), regval(CODE));
+		} else
+			test_exception_at("cache", iword, CODE,
+			    tests[i].user ? USER_CODE : CODE, bd,
+			    tests[i].user ? user_mode() | CU0 : 0, exccode);
+
+		CHECK_EQ(regval(cop0[COP0_BADVADDR]),
+		    exccode >= 0 ? regval(tests[i].addr) : 0);
+		CHECK_EQ(cpu->cd.mips.rmw, exccode >= 0);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: cache op 0x%02x, %s, delay slot: "
+			    "%i\n", cpu->cd.mips.cpu_type.name, op,
+			    tests[i].name, bd);
 	}
 	cpu->cd.mips.rmw = 0;
 }
@@ -2441,7 +2545,8 @@ static void test_undefined(const char *name, uint32_t iword, int coproc)
  *  where the opcode is one (ISA, tables A-37 to A-40, and p. A-190; VR4100 Series
  *  Architecture User's Manual, p. 383; TX39 Family Core Architecture User's
  *  Manual, p. 71 and 196; TX79 Core Architecture User's Manual, p. A-141; EE Core
- *  Instruction Set Manual, p. 396). Other opcodes are reserved, such as jalx
+ *  Instruction Set Manual, p. 396). ldc3 and sdc3 are only in MIPS II; they are ld
+ *  and sd in MIPS III, and reserved in MIPS I. Others are reserved, such as jalx
  *  without MIPS16 (VR4100, p. 57), and SPECIAL2 functions in MIPS32 (vol. II-A,
  *  rev 3.02, tables A.2 and A.5), also sdbbp without EJTAG.
  */
@@ -2464,9 +2569,14 @@ static void test_undefined_opcodes(void)
 	test_undefined("sdc2", 0xf8850000, no_ldc2 ? 0 : 2);
 	test_undefined("swc3", 0xec850000, has_cop3 ? 3 : 0);
 	test_undefined("0x1d", 0x74850000, 0);
-	if (cpu_in(" R5900 TX7901 "))
+	if (cpu->is_32bit) {
+		test_undefined("ldc3", 0xdc850000, cpu_in(" R6000 ") ? 3 : 0);
+		test_undefined("sdc3", 0xfc850000, cpu_in(" R6000 ") ? 3 : 0);
+	}
+	if (cpu_in(" R5900 TX7901 ")) {
 		test_stop("lq", 0x78850000, 0);
-	else
+		test_stop("sq", 0x7c850000, 0);
+	} else
 		test_undefined("0x1e", 0x78850000, 0);
 
 	CHECK_EQ(get_mem(DATA, 8), 0x89abcdef01234567ULL);
@@ -2492,15 +2602,142 @@ static void test_undefined_opcodes(void)
 
 
 /*
+ *  COP2 is reserved on the TX79 (User's Manual, p. A-141). The R10000 has a CU2 bit
+ *  in Status, but no coprocessor 2: if it is set, all of its instructions are
+ *  reserved (VR10000 Series User's Manual, p. 225 and 327).
+ */
+static void test_cop2(void)
+{
+	/*  mfc2, ctc2, bc2f, and another; lwc2, ldc2, swc2, and sdc2:  */
+	static const uint32_t iwords[] = { 0x48051000, 0x48c51000, 0x49000003,
+	    0x4a000001, 0xc8850000, 0xd8850000, 0xe8850000, 0xf8850000 };
+	size_t i;
+	int bd;
+
+	map_user_code();
+	cpu->cd.mips.gpr[RS] = DATA;
+
+	for (i = 0; i < 4; i++)
+		test_undefined("cop2", iwords[i], cpu_in(" TX7901 ") ? 0 : 2);
+
+	if (!cpu_in(" R10000 "))
+		return;
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
+		for (bd = 0; bd <= 1; bd++) {
+			test_exception("cop2 with CU2", iwords[i], CODE, bd,
+			    CU2, EXCEPTION_RI);
+			test_exception_at("cop2 with CU2", iwords[i], CODE,
+			    USER_CODE, bd, user_mode() | CU2, EXCEPTION_RI);
+		}
+}
+
+
+/*
+ *  Undefined SPECIAL3 functions in release 2 (MIPS64, vol. II, rev 2.50, tables
+ *  A-6 and A-13; the others are "reserved"), and rdhwr (MIPS32, vol. II-A, rev
+ *  3.02, p. 211). The 24KE has the DSP ASE (MIPS32, vol. IV-e, rev 1.00, tables
+ *  5-3 and 5-5 to 5-11), which isn't implemented; its strings here are the rows of
+ *  those tables, for sa = 0..31.
+ */
+static void test_special3(void)
+{
+	static const struct {
+		int		function;
+		const char	*ops;
+	} dsp[] = {
+		{ 0x0a, "x...x.x." "........" "........" "........" },
+		{ 0x0c, "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" },
+		{ 0x10, "xx..xxxx" "..xx..xx" "xxx.x.xx" "....xx.x" },
+		{ 0x11, "xxxxxxx." "xxxxx.xx" "....xx.." "........" },
+		{ 0x12, "..xxxxxx" ".xxxxx.." ".x......" "...xxxxx" },
+		{ 0x13, "xxxx...." "xxxxxxxx" "....xxxx" "........" },
+		{ 0x30, "...xxxxx" "...xxx.x" "x.x.x.x." "........" },
+		{ 0x38, "xxxxxxxx" "..xx..xx" "..xx...." "..xx...x" },
+	};
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int f, sa, rd;
+	size_t i;
+
+	if (!is_release2())
+		return;
+
+	map_user_code();
+	gpr[RS] = DATA;
+	gpr[5] = gpr[6] = OLD_WORD;
+
+	for (f = 0x08; f < 0x40; f++)
+	for (sa = 0; sa < 32; sa++) {
+		uint32_t iword = 0x7c853000 | (sa << 6) | f;
+		int stop = 0;
+
+		/*  wsbh, seb, and seh; dsbh and dshd; rdhwr:  */
+		if ((f == 0x20 && (sa == 2 || sa == 16 || sa == 24)) ||
+		    (f == 0x24 && (sa == 2 || sa == 5)) || f == 0x3b)
+			continue;
+
+		if (cpu_in(" 24KEc "))
+			for (i = 0; i < sizeof(dsp) / sizeof(dsp[0]); i++)
+				if (f == dsp[i].function)
+					stop = dsp[i].ops[sa] == 'x';
+
+		if (stop)
+			test_stop("special3", iword, 0);
+		else
+			test_undefined("special3", iword, 0);
+	}
+
+	/*  The rs field of these isn't decoded:  */
+	for (i = 0; i <= 1; i++) {
+		uint32_t rs = i ? 31 << 21 : 0;
+
+		gpr[5] = 0x12348680;
+		test_exceptions("wsbh", 0x7c0530a0 | rs, -1);
+		CHECK_EQ(regval(gpr[6]), 0x34128086);
+		test_exceptions("seb", 0x7c053420 | rs, -1);
+		CHECK_EQ(regval(gpr[6]), regval(sign_extend(0xffffff80)));
+		test_exceptions("seh", 0x7c053620 | rs, -1);
+		CHECK_EQ(regval(gpr[6]), regval(sign_extend(0xffff8680)));
+		test_exceptions("dsbh", 0x7c0530a4 | rs,
+		    cpu->is_32bit ? EXCEPTION_RI : -1);
+		if (!cpu->is_32bit)
+			CHECK_EQ(gpr[6], 0x34128086);
+		test_exceptions("dshd", 0x7c053164 | rs,
+		    cpu->is_32bit ? EXCEPTION_RI : -1);
+		if (!cpu->is_32bit)
+			CHECK_EQ(gpr[6], 0x8680123400000000ULL);
+	}
+	gpr[5] = gpr[6] = OLD_WORD;
+
+	/*  SYNCI_Step and CCRes, 1 and 3, aren't implemented:  */
+	test_stop("rdhwr $5,$1", 0x7c05083b, 0);
+	test_stop("rdhwr $5,$3", 0x7c05183b, 0);
+	for (rd = 4; rd < 32; rd++) {
+		test_undefined("rdhwr $5", 0x7c05003b | (rd << 11), 0);
+		test_undefined("rdhwr $0", 0x7c00003b | (rd << 11), 0);
+	}
+	CHECK_EQ(gpr[5], OLD_WORD);
+	CHECK_EQ(gpr[6], OLD_WORD);
+
+	test_exceptions("rdhwr $5,$0", 0x7c05003b, -1);
+	CHECK_EQ(regval(gpr[5]), 0);
+}
+
+
+/*
  *  A DECstation has a coprocessor 3, a write buffer. Instructions for it are
- *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), except for the one
- *  which waits for the buffer. With CU3, they aren't implemented.
+ *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), also in kernel mode
+ *  (IDT R30xx Family Software Reference Manual, p. 3-5 and 3-6). With CU3, bc3f and
+ *  bc3t work, as in test_bc0(), and the others aren't implemented. With an R4400,
+ *  they are reserved.
  */
 static void test_cop3(void)
 {
 	static const uint32_t iwords[] = { 0x4c056000, 0x4c856000, 0x4e000001,
-	    0x4d000003, 0x4d010003 };
+	    0x4d000003, 0x4d010003, 0x4d00ffff };
+	uint64_t *gpr = cpu->cd.mips.gpr;
 	size_t i;
+	int j;
 
 	if (!cpu_in(" R3000 R4400 "))
 		return;
@@ -2509,10 +2746,40 @@ static void test_cop3(void)
 	cpu->cd.mips.coproc[3] = mips_coproc_new(cpu, 3);
 
 	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++) {
+		if (cpu_in(" R4400 ")) {
+			test_undefined("cop3", iwords[i], 0);
+			continue;
+		}
 		test_undefined("cop3", iwords[i], 3);
-		test_stop("cop3", iwords[i], CU3);
+		if (i < 3)
+			test_stop("cop3", iwords[i], CU3);
 	}
-	test_exceptions("bc3f .", 0x4d00ffff, -1);
+
+	/*  bc3t at the end of a page, too; in kernel and user mode:  */
+	for (i = 0; i < 4 && cpu_in(" R3000 "); i++) {
+		uint64_t addr = CODE + (i & 1 ? 0xffc : 0x100);
+		uint64_t pc = i & 2 ? addr - CODE + USER_CODE : addr;
+		uint32_t status = CU3 | (i & 2 ? user_mode() : 0);
+
+		if (i & 1)
+			map_page(2, USER_CODE + 0x1000, CODE - KSEG0 + 0x1000,
+			    1, 0);
+		for (j = 0; j <= 1; j++) {
+			test_exception_at("bc3f .", 0x4d00ffff, addr, pc, j,
+			    status, -1);
+			test_exception_at("bc3f", 0x4d000003, addr, pc, j,
+			    status, -1);
+		}
+
+		put(addr, 0x4d010003);
+		put(addr + 4, 0x24a50001);	/*  addiu $5,$5,1  */
+		put_loop(addr + 8);
+		put_loop(addr + 16);
+		gpr[5] = 0;
+		run(pc, status);
+		CHECK(in_loop(pc + 16));
+		CHECK_EQ(regval(gpr[5]), 1);
+	}
 
 	free(cpu->cd.mips.coproc[3]);
 	cpu->cd.mips.coproc[3] = NULL;
@@ -2718,7 +2985,7 @@ static void test_sc_tlb(void)
 /*
  *  Multiplications in SPECIAL2 (op $6,$4,$5): in MIPS32/64; madd and maddu, which
  *  also write lo to rd, on the TX39 (TX39 Family Core Architecture User's Manual,
- *  p. 155, 156, and 197) and R5900; and mad, madu, and mul on the R4650
+ *  p. 155, 156, and 197), R5900, and TX79; and mad, madu, and mul on the R4650
  *  (IDT79R4640/R4650 Hardware User's Manual, p. A-89, A-90, A-99, and A-154),
  *  RM5200, and RM7000 (RM7000A data sheet, p. 17 to 19).
  */
@@ -2736,11 +3003,12 @@ static void test_special2_mult(void)
 	uint64_t *lo = &cpu->cd.mips.lo, *hi = &cpu->cd.mips.hi;
 	int is_mips32 = cpu->cd.mips.cpu_type.isa_level >= 32;
 	int has_mad = cpu_in(" R4650 RM5200 RM7000 ");
-	int madd_writes_rd = cpu_in(" TX3920 R5900 ");
+	int is_r5900 = cpu_in(" R5900 TX7901 ");
+	int madd_writes_rd = is_r5900 || cpu_in(" TX3920 ");
 	int f;
 	size_t i, j;
 
-	/*  (MMI instructions of the R5900 aren't tested here.)  */
+	/*  (For the MMI instructions, see below.)  */
 	if (cpu_in(" Allegrex "))
 		return;
 
@@ -2748,7 +3016,7 @@ static void test_special2_mult(void)
 		int ok = is_mips32 || (has_mad && f <= 2) ||
 		    (madd_writes_rd && f <= 1);
 
-		if (names[f] == NULL || (cpu_in(" R5900 ") && !ok))
+		if (names[f] == NULL || (is_r5900 && !ok))
 			continue;
 		if (!ok) {
 			cpu->cd.mips.gpr[6] = *hi = *lo = OLD_WORD;
@@ -2800,8 +3068,67 @@ static void test_special2_mult(void)
 	}
 
 	/*  The rest of SPECIAL2, such as clz, is MIPS32:  */
-	if (!is_mips32 && !cpu_in(" R5900 "))
+	if (!is_mips32 && !is_r5900)
 		test_exceptions("clz", 0x70803020, EXCEPTION_RI);
+}
+
+
+/*
+ *  The R5900 and TX79 have MMI in the place of SPECIAL2 (EE Core Instruction Set
+ *  Manual, p. 399 to 403; TX79 Core Architecture User's Manual, p. B-163 to B-165).
+ *  The strings are the rows of the tables there. Most of the instructions stop the
+ *  emulator; the others are reserved.
+ */
+static void test_mmi(void)
+{
+	/*  Bits 5..0:  */
+	static const char mmi[] = "xx..x..." "xx......" "xxxx...." "xxxx...."
+	    "xx......" "xx......" "xx..x.xx" "....x.xx";
+	/*  Bits 10..6:  */
+	static const struct {
+		int		function;
+		const char	*ops;
+	} classes[] = {
+		{ 0x08, "xxxx" "xxxx" "xxx." "...." "xxxx" "xxxx" "xxxx" "..xx" },
+		{ 0x28, ".xxx" "xxxx" "..x." "...." "xxx." "xxx." "xxxx" "...." },
+		{ 0x09, "x.xx" "x..." "xxx." "xxx." "xxxx" "xx.." "..xx" "xxxx" },
+		{ 0x29, "x..x" "...." "xxx." "xxx." "..xx" "...." "..xx" "..x." },
+	};
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int f, sa;
+	size_t i;
+
+	if (!cpu_in(" R5900 TX7901 "))
+		return;
+
+	map_user_code();
+	gpr[RS] = 0x0000000200000001ULL;
+	gpr[5] = 0x0000000400000003ULL;
+
+	for (f = 0; f < 0x40; f++)
+	for (sa = 0; sa < 32; sa++) {
+		uint32_t iword = 0x70853000 | (sa << 6) | f;
+		int has = mmi[f] == 'x';
+
+		for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++)
+			if (f == classes[i].function)
+				has = classes[i].ops[sa] == 'x';
+
+		gpr[6] = OLD_WORD;
+		if (!has) {
+			test_undefined("mmi", iword, 0);
+			CHECK_EQ(gpr[6], OLD_WORD);
+		} else if (f == 0x08 && sa == 0x12) {
+			test_exceptions("pextlw", iword, -1);
+			CHECK_EQ(gpr[6], 0x0000000100000003ULL);
+			CHECK_EQ(cpu->cd.mips.gpr_quadhi[6],
+			    0x0000000200000004ULL);
+		} else if (f == 0x29 && sa == 0x12) {
+			test_exceptions("por", iword, -1);
+			CHECK_EQ(gpr[6], 0x0000000600000003ULL);
+		} else if (f > 1)	/*  (not madd and maddu)  */
+			test_stop("mmi", iword, 0);
+	}
 }
 
 
@@ -2950,13 +3277,17 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_wait_code();
 	test_rfe_eret();
 	test_cache();
+	test_cache_exceptions();
 	test_undefined_opcodes();
+	test_special3();
+	test_cop2();
 	test_cop3();
 	test_vr5432_debug();
 	test_lwu();
 	test_ext();
 	test_sc_tlb();
 	test_special2_mult();
+	test_mmi();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)

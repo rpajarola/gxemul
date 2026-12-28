@@ -1228,11 +1228,34 @@ X(jal_trace)
 /*
  *  cache:  Cache operation.  It needs coprocessor 0 (VR5000/VR10000 Instruction
  *  manual, p. 72; TX39 Family Core Architecture User's Manual, p. 133).
+ *
+ *  Most operations translate the address like a load, but a page that isn't dirty is
+ *  ok, and so is an unaligned address (MIPS32, vol. II-A, rev 3.02, p. 92; R4000
+ *  Microprocessor User's Manual, 2nd ed., p. A-43).
+ *
+ *  arg[0] = pointer to rs (the base register)
+ *  arg[1] = nonzero if the address is translated (see mips_cache_translates())
+ *  arg[2] = (int32_t) offset
  */
 X(cache)
 {
 	if (!cop0_availability_check(cpu, ic))
 		return;
+
+	if (ic->arg[1]) {
+		MODE_int_t addr = reg(ic->arg[0]) + (int32_t)ic->arg[2];
+		int low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
+		    / sizeof(struct mips_instr_call);
+		uint64_t paddr;
+
+		/*  Synchronize the PC, since this can cause an exception:  */
+		cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
+		    << MIPS_INSTR_ALIGNMENT_SHIFT);
+		cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
+
+		if (!cpu->translate_v2p(cpu, addr, &paddr, 0))
+			return;
+	}
 
 	/*  TODO: Implement cache operations.  */
 
@@ -2391,8 +2414,8 @@ X(cop1x)
 /*
  *  cop3:  An instruction for coprocessor 3, on a machine that has one.
  *
- *  TODO: The write buffers which are coprocessor 3 only have its condition, for
- *  bc3f and bc3t.
+ *  The write buffers which are coprocessor 3 only have its condition, for bc3f and
+ *  bc3t (see below).
  *
  *  arg[0] = the instruction word
  */
@@ -2401,6 +2424,29 @@ X(cop3)
 	COPROC_AVAILABILITY_CHECK(3);
 
 	instr(unimplemented)(cpu, ic);
+}
+
+
+/*
+ *  bc3f, bc3t:  Branch on the coprocessor 3 condition.
+ *
+ *  As in cop0_bc, it tells that the write buffer is empty, which it always is here:
+ *  bc3t branches, and bc3f doesn't.  Like all coprocessor 3 instructions, they
+ *  need CU3, also in kernel mode (IDT R30xx Family Software Reference Manual, p.
+ *  3-5 and 3-6).
+ *
+ *  arg[0] and arg[1] = pointer to the same register (for bc3t)
+ *  arg[2] = offset from the start of the current page (for bc3t)
+ */
+X(bc3f)
+{
+	COPROC_AVAILABILITY_CHECK(3);
+}
+X(bc3t)
+{
+	COPROC_AVAILABILITY_CHECK(3);
+
+	instr(beq)(cpu, ic);
 }
 
 
@@ -2448,6 +2494,22 @@ X(reboot)
 
 	cpu->running = false;
 	cpu->cd.mips.next_ic = &nothing_call;
+}
+
+
+/*
+ *  cop2_reserved:  An instruction for coprocessor 2 on the R10000, which has a CU2
+ *  bit in the Status register, but no coprocessor 2.  If CU2 is set, it is a
+ *  Reserved Instruction, also the loads and stores (VR10000 Series User's Manual,
+ *  p. 225 and 327).
+ *
+ *  TODO: On the R4400, a COP2 instruction is a nop then (same page).
+ */
+X(cop2_reserved)
+{
+	COPROC_AVAILABILITY_CHECK(2);
+
+	instr(reserved)(cpu, ic);
 }
 
 
@@ -4672,8 +4734,7 @@ X(to_be_translated)
 				break;
 			case COP0_WAIT:
 				ic->f = instr(wait);
-				if (cpu->cd.mips.cpu_type.rev != MIPS_RM5200 &&
-				    cpu->cd.mips.cpu_type.isa_level < 32) {
+				if (!mips_has_instruction(cpu, iword)) {
 					static int warned = 0;
 					ic->f = instr(cop0_reserved);
 					if (!warned &&
@@ -4681,8 +4742,7 @@ X(to_be_translated)
 						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "{ WARNING: Attempt to "
 						    "execute the WAIT instruct"
 					            "ion, but the emulated CPU "
-						    "is neither RM52xx, nor "
-						    "MIPS32/64! }\n");
+						    "doesn't have it! }\n");
 						warned = 1;
 					}
 				}
@@ -4880,11 +4940,18 @@ unimplemented_cop0:
 		break;
 
 	case HI6_COP2:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		/*  Always cause a coprocessor unusable exception if
 		    there is no coprocessor 2:  */
 		if (cpu->cd.mips.coproc[2] == NULL) {
 			ic->f = instr(cpu);
 			ic->arg[0] = 2;
+			if (cpu->cd.mips.cpu_type.mmu_model == MMU10K)
+				ic->f = instr(cop2_reserved);
 			break;
 		}
 		if (!cpu->translation_readahead)
@@ -4905,6 +4972,11 @@ unimplemented_cop0:
 			break;
 		}
 
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		/*  Always cause a coprocessor unusable exception if
 		    there is no coprocessor 3:  */
 		if (cpu->cd.mips.coproc[3] == NULL) {
@@ -4913,10 +4985,16 @@ unimplemented_cop0:
 			break;
 		}
 
-		if (iword == 0x4d00ffff) {
-			/*  R2020 writeback thing, used by e.g. NetBSD/pmax
-			    on MIPSMATE.  */
-			ic->f = instr(nop);
+		if (rs == COPz_BCzc && rt == 0) {
+			/*  "bc3f ." waits for an R2020, used by e.g.
+			    NetBSD/pmax on MIPSMATE.  */
+			ic->f = instr(bc3f);
+		} else if (rs == COPz_BCzc && rt == 1 && !cpu->delay_slot) {
+			ic->f = instr(bc3t);
+			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[MIPS_GPR_ZERO];
+			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[MIPS_GPR_ZERO];
+			ic->arg[2] = (int32_t) ((imm <<
+			    MIPS_INSTR_ALIGNMENT_SHIFT) + (addr & 0xffc) + 4);
 		} else {
 			ic->f = instr(cop3);
 			ic->arg[0] = iword;
@@ -4924,7 +5002,13 @@ unimplemented_cop0:
 		break;
 
 	case HI6_SPECIAL2:
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
+		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900 ||
+		    cpu->cd.mips.cpu_type.rev == MIPS_TX7900) {
 			/*  R5900, TX79/C790, have MMI instead of SPECIAL2:  */
 			int mmi_subopcode = (iword >> 6) & 0x1f;
 
@@ -4989,10 +5073,6 @@ unimplemented_cop0:
 			break;
 		}
 
-		if (!mips_has_instruction(cpu, iword)) {
-			ic->f = instr(reserved);
-			break;
-		}
 		/*  The Allegrex's own ones aren't implemented:  */
 		if (mips_is_allegrex(&cpu->cd.mips.cpu_type))
 			goto bad;
@@ -5160,6 +5240,14 @@ unimplemented_cop0:
 	case HI6_SW:
 	case HI6_LD:
 	case HI6_SD:
+		/*  LDC3 and SDC3 in MIPS II:  */
+		if (mips_loadstore_coproc(&cpu->cd.mips.cpu_type,
+		    main_opcode) == 3) {
+			ic->f = instr(cpu);
+			ic->arg[0] = 3;
+			break;
+		}
+
 		size = 2; signedness = 0; store = 0;
 		switch (main_opcode) {
 		case HI6_LB:  size = 0; signedness = 1; break;
@@ -5302,6 +5390,9 @@ unimplemented_cop0:
 		    main_opcode);
 		if (ic->arg[0] == 0)
 			ic->f = instr(reserved);
+		if (ic->arg[0] == 2 &&
+		    cpu->cd.mips.cpu_type.mmu_model == MMU10K)
+			ic->f = instr(cop2_reserved);
 		break;
 
 	case HI6_LQ_MDMX:
@@ -5315,7 +5406,8 @@ unimplemented_cop0:
 		goto bad;
 
 	case HI6_SQ_SPECIAL3:
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900 ||
+		    cpu->cd.mips.cpu_type.rev == MIPS_TX7900) {
 			if (!cpu->translation_readahead)
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: R5900 128-bit stores\n");
 			goto bad;
@@ -5399,10 +5491,13 @@ unimplemented_cop0:
 			}
 			break;
 
+		/*  XXX guess: rs doesn't matter in these.  It "must" be 0, and
+		    the function is in sa only (MIPS64, vol. II, rev 2.50,
+		    table A-13).  */
 		case SPECIAL3_BSHFL:
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
-			switch (s10) {
+			switch (sa) {
 			case BSHFL_WSBH:
 				ic->f = instr(wsbh);
 				break;
@@ -5416,7 +5511,7 @@ unimplemented_cop0:
 			case BSHFL_BITREV:
 				if (!mips_is_allegrex(&cpu->cd.mips.cpu_type))
 					goto bad;
-				ic->f = s10 == BSHFL_WSBW ? instr(wsbw)
+				ic->f = sa == BSHFL_WSBW ? instr(wsbw)
 				    : instr(bitrev);
 				break;
 			default:goto bad;
@@ -5428,7 +5523,7 @@ unimplemented_cop0:
 		case SPECIAL3_DBSHFL:
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
-			switch (s10) {
+			switch (sa) {
 			case BSHFL_DSBH:
 				ic->f = instr(dsbh);
 				break;
@@ -5457,9 +5552,6 @@ unimplemented_cop0:
 					ic->f = instr(nop);
 				break;
 
-                        case 29: ic->f = instr(reserved);
-                                 break;
-
 			default:if (!cpu->translation_readahead)
 					fatal_error(SUBSYS_CPU, "cpu", "unimplemented rdhwr "
 					    "register rd=%i", rd);
@@ -5477,8 +5569,10 @@ unimplemented_cop0:
 			break;
 		}
 
-		/*  TODO: rt and op etc...  */
 		ic->f = instr(cache);
+		ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
+		ic->arg[1] = mips_cache_translates(&cpu->cd.mips.cpu_type, rt);
+		ic->arg[2] = (int32_t)imm;
 		break;
 
 	default:/*  0x1d is jalx on CPUs with MIPS16, which is disabled here (see

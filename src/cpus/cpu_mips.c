@@ -1126,12 +1126,14 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	case HI6_SDL:
 	case HI6_SDR:
 		if (hi6 == HI6_LQ_MDMX &&
-		    cpu->cd.mips.cpu_type.rev != MIPS_R5900) {
+		    cpu->cd.mips.cpu_type.rev != MIPS_R5900 &&
+		    cpu->cd.mips.cpu_type.rev != MIPS_TX7900) {
 			printf("mdmx\t(UNIMPLEMENTED)");
 			break;
 		}
 		if (hi6 == HI6_SQ_SPECIAL3 &&
-		    cpu->cd.mips.cpu_type.rev != MIPS_R5900) {
+		    cpu->cd.mips.cpu_type.rev != MIPS_R5900 &&
+		    cpu->cd.mips.cpu_type.rev != MIPS_TX7900) {
 			int msbd, lsb, sub10;
 			special6 = instr[0] & 0x3f;
 			rs = ((instr[3] & 3) << 3) + ((instr[2] >> 5) & 7);
@@ -1346,7 +1348,8 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		rt = instr[2] & 31;
 		rd = (instr[1] >> 3) & 31;
 
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900 ||
+		    cpu->cd.mips.cpu_type.rev == MIPS_TX7900) {
 			int c790mmifunc = (instrword >> 6) & 0x1f;
 			if (special6 != MMI_MMI0 && special6 != MMI_MMI1 &&
 			    special6 != MMI_MMI2 && special6 != MMI_MMI3)
@@ -1924,14 +1927,57 @@ int mips_has_pref(const struct mips_cpu_type_def *type)
 
 
 /*
+ *  mips_cache_translates():
+ *
+ *  Returns 1 if a cache operation (bits 20..16 of the instruction) can cause Address
+ *  Error, TLB Refill, and TLB Invalid exceptions.
+ *
+ *  Usually, all can, also those which only use the address as an index (R4000
+ *  Microprocessor User's Manual, 2nd ed., p. A-43; VR5000/VR10000 Instruction
+ *  manual, p. 72; VR4181 User's Manual, p. 594; MIPS32 Architecture For Programmers,
+ *  vol. II-A, rev 3.02, p. 92 and 96).
+ *
+ *  On the R5900, these can: the hit operations of the data cache, and Fill and Hit
+ *  Invalidate of the instruction cache (EE Core Instruction Set Manual, p. 294 to
+ *  313).  The TX79 has the same ones (TX79 Core Architecture User's Manual, p. C-7,
+ *  lists the exceptions for all, but see erratum FLX03, p. 1-9).
+ *
+ *  On the SB-1, only the hit operations of the data cache cause TLB exceptions
+ *  (SB-1 Core User Manual, p. 6-101 to 6-103).
+ *  TODO: The others can cause Address Errors.
+ *
+ *  The TX39 only has Coprocessor Unusable (TX39 Family Core Architecture User's
+ *  Manual, p. 133 and 134).  XXX guess: the R6000 and the Allegrex, too.
+ */
+int mips_cache_translates(const struct mips_cpu_type_def *type, int op)
+{
+	if (type->isa_level <= 2)
+		return 0;
+
+	switch (type->rev) {
+	case MIPS_R5900:
+	case MIPS_TX7900:
+		return op == 0x0b || op == 0x0e || op == 0x12 || op == 0x18 ||
+		    op == 0x1a || op == 0x1c;
+	case 0x400 + MIPS_SB1:
+		return (op & 3) == 1 && (op >> 2) >= 4 && (op >> 2) <= 6;
+	}
+
+	return 1;
+}
+
+
+/*
  *  mips_loadstore_coproc():
  *
  *  Tells which coprocessor (2 or 3) the opcode of LWC2, SWC2, LDC2, SDC2, LWC3,
- *  or SWC3 loads or stores.  It causes a Coprocessor Unusable exception if that
- *  isn't usable.  Returns 0 if the opcode is a Reserved Instruction instead.
+ *  SWC3, LDC3, or SDC3 loads or stores.  It causes a Coprocessor Unusable exception
+ *  if that isn't usable.  Returns 0 if the opcode is a Reserved Instruction, or
+ *  another one, instead.
  *
- *  LDC2 and SDC2 are not in MIPS I, and LWC3 and SWC3 only in MIPS I and II (MIPS
- *  IV Instruction Set, rev 3.2, tables A-37 to A-40, and p. A-190; MIPS32
+ *  LDC2 and SDC2 are not in MIPS I, LWC3 and SWC3 only in MIPS I and II, and LDC3
+ *  and SDC3 only in MIPS II: later, they are LD and SD (MIPS IV
+ *  Instruction Set, rev 3.2, tables A-37 to A-40, and p. A-190; MIPS32
  *  Architecture For Programmers, vol. II-A, rev 3.02, table A.2; VR4100 Series
  *  Architecture User's Manual, p. 383).  A TX39 has none of them (TX39 Family
  *  Core Architecture User's Manual, p. 71 and 196), nor has a TX79 (TX79 Core
@@ -1955,6 +2001,9 @@ int mips_loadstore_coproc(const struct mips_cpu_type_def *type, int opcode)
 	case HI6_LWC3:
 	case HI6_SWC3:
 		return type->isa_level <= 2 && !mips_is_allegrex(type) ? 3 : 0;
+	case HI6_LD:			/*  (LDC3 and SDC3)  */
+	case HI6_SD:
+		return type->isa_level == 2 && !mips_is_allegrex(type) ? 3 : 0;
 	}
 
 	return 0;
@@ -2149,7 +2198,7 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
  *  mips_has_cop0_instruction():
  *
  *  Helper for mips_has_instruction(), which see.  (Of those with bit 25, only
- *  for rfe, eret, and deret: the others are checked in to_be_translated.)
+ *  for rfe, eret, deret, and wait: the others are checked in to_be_translated.)
  */
 static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 	uint32_t iword)
@@ -2184,6 +2233,22 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 			 *  is reserved on those where it is "invalid".
 			 */
 			return mips_is_tx39(type);
+		case COP0_WAIT:
+			/*
+			 *  In MIPS32/64, and on the R5000, but not on the
+			 *  R10000 (VR5000/VR10000 Instruction manual, p. 207),
+			 *  on the R4650 and the rest of the "Orion family", the
+			 *  R4600 and R4700 (IDT79R4640/R4650 Hardware User's
+			 *  Manual, p. 1-11 and A-151), and on the RM7000
+			 *  (RM7000A data sheet, PMC-2002227, section 4.36).
+			 *  XXX guess: also on the RM5200.
+			 */
+			return level >= 32 || type->rev == MIPS_R4600 ||
+			    type->rev == MIPS_R4700 ||
+			    type->rev == MIPS_R5000 ||
+			    type->rev == MIPS_RM5200 ||
+			    type->rev == MIPS_RM7000 ||
+			    (type->rev == MIPS_R4650 && !mips_is_tx39(type));
 		}
 		return 1;
 	}
@@ -2231,13 +2296,90 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 
 
 /*
+ *  mips_has_mmi_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.  Only for the R5900 and TX79,
+ *  which have MMI instead of SPECIAL2 (EE Core Instruction Set Manual, p. 399 to
+ *  403; TX79 Core Architecture User's Manual, p. B-163 to B-165).
+ */
+static int mips_has_mmi_instruction(uint32_t iword)
+{
+	/*  A bit for each value of the function field, bits 10..6:  */
+	switch (iword & 0x3f) {
+	case MMI_MMI0:	return (0xcfff07ffU >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_MMI1:	return (0x0f7704feU >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_MMI2:	return (0xfc3f771dU >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_MMI3:	return (0x4c0c7709U >> ((iword >> 6) & 0x1f)) & 1;
+	}
+
+	/*  The same for bits 5..0:  */
+	return (0xd0d303030f0f0313ULL >> (iword & 0x3f)) & 1;
+}
+
+
+/*
+ *  mips_has_special3_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.  Only for release 2 of MIPS32/64
+ *  (MIPS64 Architecture For Programmers, vol. II, rev 2.50, tables A-6 and A-13,
+ *  and MIPS32, vol. II-A, rev 3.02, p. 211, 212, and 291), with the DSP ASE on
+ *  the 24KE (MIPS32 Architecture For Programmers, vol. IV-e, rev 1.00, tables 5-3
+ *  and 5-5 to 5-11).
+ */
+static int mips_has_special3_instruction(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	int has_dsp = type->rev == 0x100 + MIPS_24KE;
+	int sa = (iword >> 6) & 0x1f;
+	uint32_t dsp_ops = 0;	/*  a bit for each op in the sa field  */
+
+	switch (iword & 0x3f) {
+
+	case SPECIAL3_EXT:
+	case SPECIAL3_DEXT:	case SPECIAL3_DEXTM:	case SPECIAL3_DEXTU:
+	case SPECIAL3_INS:
+	case SPECIAL3_DINS:	case SPECIAL3_DINSM:	case SPECIAL3_DINSU:
+		return 1;
+
+	/*
+	 *  XXX guess: undefined values of the sa field, here and in the DSP ASE,
+	 *  are reserved.  (They "may or may not" cause this exception.)
+	 */
+	case SPECIAL3_BSHFL:
+		return sa == BSHFL_WSBH || sa == BSHFL_SEB || sa == BSHFL_SEH;
+	case SPECIAL3_DBSHFL:
+		return sa == BSHFL_DSBH || sa == BSHFL_DSHD;
+
+	case SPECIAL3_RDHWR:
+		/*
+		 *  Registers 0..3 are in all CPUs.  4..28 are reserved, and 29
+		 *  (UserLocal), 30, and 31 are reserved if they don't exist,
+		 *  as here.
+		 */
+		return ((iword >> 11) & 0x1f) <= 3;
+
+	/*  DSP ASE:  */
+	case 0x0a:	dsp_ops = 0x00000051; break;	/*  lx  */
+	case 0x0c:	dsp_ops = 0xffffffff; break;	/*  insv  */
+	case 0x10:	dsp_ops = 0xb0d7ccf3; break;	/*  addu.qb  */
+	case 0x11:	dsp_ops = 0x0030df7f; break;	/*  cmpu.eq.qb  */
+	case 0x12:	dsp_ops = 0xf8023efc; break;	/*  absq_s.ph  */
+	case 0x13:	dsp_ops = 0x00f0ff0f; break;	/*  shll.qb  */
+	case 0x30:	dsp_ops = 0x0055b8f8; break;	/*  dpaq.w.ph  */
+	case 0x38:	dsp_ops = 0x8c0cccff; break;	/*  extr.w  */
+	}
+
+	return has_dsp && (dsp_ops >> sa) & 1;
+}
+
+
+/*
  *  mips_has_instruction():
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
- *  SPECIAL3, REGIMM, COP0 (see above), COP1, or COP1X class, a branch
- *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  (For SPECIAL3 of MIPS32/64
- *  and SPECIAL2 of the R5900: whether it has the class.)  If not, it causes an
- *  exception, as on a real CPU (Reserved Instruction, or for COP1, see
+ *  SPECIAL3, REGIMM, COP0 (see above), COP1, COP2, or COP3/COP1X class, a branch
+ *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, lq, or sq.  If not, it
+ *  causes an exception, as on a real CPU (Reserved Instruction, or for COP1, see
  *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
  *  If it does, but it isn't implemented, the emulation stops, which shows it to
  *  the user.
@@ -2259,7 +2401,7 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *	TX39 Family Core Architecture User's Manual, p. 196, 197.
  *	TX79 Core Architecture User's Manual, p. A-141, A-142, C-41, D-40,
  *	D-41.
- *	EE Core Instruction Set Manual, p. 396 to 398, 404, and 406 to 408
+ *	EE Core Instruction Set Manual, p. 396 to 404, and 406 to 408
  *	(R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
  *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
@@ -2375,6 +2517,9 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			return 0;
 		}
 
+		if (is_r5900)
+			return mips_has_mmi_instruction(iword);
+
 		/*
 		 *  XXX guess: the TX39's others are reserved.  (They are
 		 *  "invalid", but don't cause this exception: User's Manual,
@@ -2398,7 +2543,7 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			break;
 		}
 		if (level < 32)
-			return type->rev == MIPS_R5900;
+			return 0;
 
 		/*
 		 *  MIPS32/64 (table A.5).  sdbbp is reserved without EJTAG,
@@ -2431,7 +2576,9 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			}
 			return 0;
 		}
-		return release2 || type->rev == MIPS_R5900;
+		if (is_r5900)		/*  sq  */
+			return 1;
+		return release2 && mips_has_special3_instruction(type, iword);
 
 	case HI6_LQ_MDMX:
 		/*  MDMX is reserved if it isn't implemented (table A.2), which
@@ -2463,9 +2610,18 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	case HI6_COP1:
 		return mips_has_cop1_instruction(type, iword);
 
+	case HI6_COP2:
+		/*  Reserved on the TX79 (p. A-141).  */
+		return type->rev != MIPS_TX7900;
+
 	case HI6_COP3:
+		/*
+		 *  Not in MIPS III (MIPS IV Instruction Set, p. A-176 and
+		 *  table A-39; R4000, p. A-181), nor on the R5900 and TX79
+		 *  (EE Core, p. 396; TX79, p. A-141).
+		 */
 		if (!mips_has_cop1x(type))
-			return 1;
+			return level != 3;
 		switch (iword & 0x3f) {
 		case 0x00: case 0x01:		/*  lwxc1, ldxc1  */
 		case 0x08: case 0x09:		/*  swxc1, sdxc1  */
