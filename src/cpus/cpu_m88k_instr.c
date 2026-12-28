@@ -1129,6 +1129,43 @@ static bool m88k_fcr_exception(struct cpu *cpu, int fcr)
 
 
 /*
+ *  Control registers can't be accessed in user mode.
+ *
+ *  Accessing one which the MC88110 doesn't have causes an unimplemented opcode
+ *  exception. (User's Manual, 2.2.4.1, and pages 2-6, 2-7, and 10-89.)
+ *
+ *  TODO: Not when cr10 is only read (ldcr), and cr6 is only written (stcr). Those
+ *  are DMA0 and SFIP of the MC88100, and opcode-gym's exception handler uses them on
+ *  both CPUs. When it doesn't anymore, remove this special case.
+ *
+ *  Returns true if there was an exception. The PC must be synchronized.
+ */
+static bool m88k_cr_exception(struct cpu *cpu, int cr, bool read, bool write)
+{
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
+		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+		return true;
+	}
+
+	if (cpu->cd.m88k.cpu_type.type != 88110)
+		return false;
+
+	if ((cr == M88K_CR_DMA0 && !write) || (cr == M88K_CR_SFIP && !read))
+		return false;
+
+	if (cr == M88K_CR_SSBR || cr == M88K_CR_SFIP ||
+	    (cr >= M88K_CR_DMT0 && cr <= M88K_CR_DMA1) ||
+	    (cr > M88K_CR_SR3 && cr < M88K_CR_ICMD) ||
+	    (cr > M88K_CR_IPAR && cr < M88K_CR_DCMD) || cr > M88K_CR_DPAR) {
+		m88k_exception(cpu, M88K_EXCEPTION_UNIMPLEMENTED_OPCODE, 0);
+		return true;
+	}
+
+	return false;
+}
+
+
+/*
  *  ldcr:   Load value from a control register, store in register d.
  *  fldcr:  Load value from a floating point control register, store in reg d.
  *
@@ -1139,13 +1176,12 @@ X(ldcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
+	if (!m88k_cr_exception(cpu, ic->arg[1], true, false)) {
 		m88k_ldcr(cpu, (uint32_t *) (void *) ic->arg[0], ic->arg[1]);
 
 		if (!cpu->running)
 			ABORT_EXECUTION;
-	} else
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+	}
 }
 X(fldcr)
 {
@@ -1167,13 +1203,12 @@ X(stcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
+	if (!m88k_cr_exception(cpu, ic->arg[1], false, true)) {
 		m88k_stcr(cpu, reg(ic->arg[0]), ic->arg[1], 0);
 
 		if (!cpu->running)
 			ABORT_EXECUTION;
-	} else
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+	}
 }
 X(fstcr)
 {
@@ -1604,7 +1639,7 @@ X(xcr)
 	uint32_t tmp, tmp2 = 0;
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
+	if (!m88k_cr_exception(cpu, ic->arg[2], true, true)) {
 		tmp = reg(ic->arg[1]);
 		m88k_ldcr(cpu, &tmp2, ic->arg[2]);
 		if (!cpu->running) {
@@ -1613,8 +1648,7 @@ X(xcr)
 			m88k_stcr(cpu, tmp, ic->arg[2], 0);
 			reg(ic->arg[0]) = tmp2;
 		}
-	} else
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+	}
 }
 
 
@@ -1653,26 +1687,63 @@ X(idle_with_tb1);
 
 
 /*
- *  delay_slot_e:  The instruction in a delay slot, with the E bit set: an
- *                 instruction access exception
+ *  delay_slot_e:        The instruction in a delay slot, with the E bit set: an
+ *                       instruction access exception
+ *  delay_slot_invalid:  The same with the V bit clear: it is not executed
  */
 X(delay_slot_e)
 {
-	cpu->cd.m88k.sfip_e = false;
+	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 	SYNCH_PC;
 	m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
+}
+X(delay_slot_invalid)
+{
+	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 }
 
 
 /*
- *  Helper for rte on the MC88100, if SNIP or SFIP is valid and has its E bit set.
+ *  Returns true if an instruction is a branch or jump without a delay slot, which
+ *  will be taken.
+ */
+static bool m88k_takes_branch(struct cpu *cpu, uint32_t iword)
+{
+	uint32_t s1 = cpu->cd.m88k.r[(iword >> 16) & 0x1f];
+	int b5 = (iword >> 21) & 0x1f;
+
+	switch (iword >> 26) {
+	case 0x30:	/*  br  */
+	case 0x32:	/*  bsr  */
+		return true;
+	case 0x34:	/*  bb0  */
+		return !((s1 >> b5) & 1);
+	case 0x36:	/*  bb1  */
+		return (s1 >> b5) & 1;
+	case 0x3a:	/*  bcnd  */
+		return m88k_cnd(b5, s1);
+	case 0x3d:	/*  jmp, jsr  */
+		return ((iword >> 8) & 0xf7) == 0xc0;
+	}
+
+	return false;
+}
+
+
+/*
+ *  Helper for rte on the MC88100, if SNIP or SFIP is valid and has its E bit set,
+ *  or if SFIP isn't valid.
  *
  *  An instruction with the E bit is not executed, but causes an instruction access
  *  exception, also if it can be fetched. Debuggers use this for tracing: with the E
  *  bit in SFIP, one instruction is executed, and then there is an exception. (User's
  *  Manual, 2nd ed., 6.4.3.1.2, 6.4.3.1.3, and 6.7.2.)
+ *
+ *  An instruction without the V bit is not executed either: it is replaced by a no
+ *  operation. (The same sections.) If that is the one at SFIP, then the one at SNIP
+ *  is executed, and after that, unless it is a branch, the one after SFIP.
  */
-static void m88k_rte_e(struct cpu *cpu, uint32_t snip, uint32_t sfip)
+static void m88k_rte_one(struct cpu *cpu, uint32_t snip, uint32_t sfip)
 {
 	struct m88k_cpu *m = &cpu->cd.m88k;
 	uint32_t nip = snip & M88K_NIP_ADDR, fip = sfip & M88K_FIP_ADDR;
@@ -1681,16 +1752,17 @@ static void m88k_rte_e(struct cpu *cpu, uint32_t snip, uint32_t sfip)
 	void (*nic_f)(struct cpu *, struct m88k_instr_call *);
 	void (*slot_f)(struct cpu *, struct m88k_instr_call *);
 	unsigned char ib[4];
-	bool combined, has_slot, sequential;
+	bool combined, has_slot = false, taken = false, sequential;
 	int allow_combinations;
 	size_t cache_ofs;
 
-	/*  Set while the instruction at SNIP is executed. If it is false
+	/*  Set while the instruction at SNIP is executed. If it is normal
 	    afterwards, that has caused an exception.  */
-	m->sfip_e = fv && (sfip & M88K_FIP_E);
+	m->sfip_state = !fv ? M88K_SFIP_INVALID :
+	    sfip & M88K_FIP_E ? M88K_SFIP_E : M88K_SFIP_NORMAL;
 
 	/*  If not consecutive, SNIP is in the delay slot of a branch to SFIP:  */
-	if (nv && fv && fip != nip + 4) {
+	if (nv && fip != nip + 4) {
 		m->delay_target = fip;
 		cpu->delay_slot = TO_BE_DELAYED;
 	}
@@ -1705,16 +1777,19 @@ static void m88k_rte_e(struct cpu *cpu, uint32_t snip, uint32_t sfip)
 	if (nv) {
 		cpu->pc = nip;
 		quick_pc_to_pointers(cpu);
-		if (!m->sfip_e) {
+		if (m->sfip_state == M88K_SFIP_NORMAL) {
 			cpu->delay_slot = NOT_DELAYED;
 			return;
 		}
 
 		/*  Execute only this instruction, not a combination. If it is a
 		    branch with a delay slot, SFIP is that slot.  */
-		has_slot = cpu->memory_rw(cpu, cpu->mem, nip, ib, sizeof(ib),
-		    MEM_READ, CACHE_INSTRUCTION | NO_EXCEPTIONS) &&
-		    m88k_cpu_instruction_has_delayslot(cpu, ib);
+		if (cpu->memory_rw(cpu, cpu->mem, nip, ib, sizeof(ib), MEM_READ,
+		    CACHE_INSTRUCTION | NO_EXCEPTIONS)) {
+			has_slot = m88k_cpu_instruction_has_delayslot(cpu, ib);
+			taken = m88k_takes_branch(cpu,
+			    memory_readmax64(cpu, ib, sizeof(ib)));
+		}
 		nic = m->next_ic;
 		nic_f = nic->f;
 		slot_f = nic[1].f;
@@ -1722,7 +1797,8 @@ static void m88k_rte_e(struct cpu *cpu, uint32_t snip, uint32_t sfip)
 		if (combined)
 			nic->f = instr(to_be_translated);
 		if (has_slot)
-			nic[1].f = instr(delay_slot_e);
+			nic[1].f = m->sfip_state == M88K_SFIP_E ?
+			    instr(delay_slot_e) : instr(delay_slot_invalid);
 		allow_combinations = cpu->machine->allow_instruction_combinations;
 		cpu->machine->allow_instruction_combinations = 0;
 		cache_ofs = cpu->translation_cache_cur_ofs;
@@ -1744,18 +1820,26 @@ static void m88k_rte_e(struct cpu *cpu, uint32_t snip, uint32_t sfip)
 		}
 
 		cpu->delay_slot = NOT_DELAYED;
-		if (!m->sfip_e)
+		if (m->sfip_state == M88K_SFIP_NORMAL)
 			return;
 
 		/*  After a branch which is taken, the instruction at SFIP is not
-		    executed, and its E bit is ignored.  */
-		if (fip == nip + 4 && !sequential) {
-			m->sfip_e = false;
+		    executed, and its E bit is ignored, also if the branch goes
+		    to that instruction: it is fetched again.  */
+		if (fip == nip + 4 && (taken || !sequential)) {
+			m->sfip_state = M88K_SFIP_NORMAL;
 			return;
 		}
 	}
 
-	m->sfip_e = false;
+	if (m->sfip_state == M88K_SFIP_INVALID) {
+		m->sfip_state = M88K_SFIP_NORMAL;
+		cpu->pc = fip + 4;
+		quick_pc_to_pointers(cpu);
+		return;
+	}
+
+	m->sfip_state = M88K_SFIP_NORMAL;
 	cpu->pc = fip;
 	m88k_exception(cpu, M88K_EXCEPTION_INSTRUCTION_ACCESS, 0);
 }
@@ -1778,7 +1862,7 @@ X(rte)
 	m88k_stcr(cpu, cr[M88K_CR_EPSR], M88K_CR_PSR, 1);
 
 	cpu->delay_slot = NOT_DELAYED;
-	cpu->cd.m88k.sfip_e = false;
+	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 
 	/*
 	 *  MC88110: go on with the instruction at EXIP. If that is in a delay
@@ -1801,7 +1885,8 @@ X(rte)
 	 *  at NIP (if valid) runs first, then the one at FIP (if valid), and
 	 *  execution goes on after FIP. NIP and FIP are normally
 	 *  consecutive; if not, NIP is in the delay slot of a branch to FIP.
-	 *  See m88k_rte_e() for the E bits, which are only used with the V bits.
+	 *  See m88k_rte_one() for an invalid FIP, and for the E bits, which are
+	 *  only used with the V bits.
 	 */
 	{
 		uint32_t snip = cr[M88K_CR_SNIP];
@@ -1809,9 +1894,9 @@ X(rte)
 		uint32_t nip = snip & M88K_NIP_ADDR, fip = sfip & M88K_FIP_ADDR;
 		bool nv = (snip & M88K_NIP_V) != 0, fv = (sfip & M88K_FIP_V) != 0;
 
-		if ((nv && (snip & M88K_NIP_E)) || (fv && (sfip & M88K_FIP_E)))
-			m88k_rte_e(cpu, snip, sfip);
-		else if (nv && fv && fip != nip + 4)
+		if (!fv || (nv && (snip & M88K_NIP_E)) || (sfip & M88K_FIP_E))
+			m88k_rte_one(cpu, snip, sfip);
+		else if (nv && fip != nip + 4)
 			m88k_rte_delayed(cpu, nip, fip);
 		else {
 			cpu->pc = nv ? nip : fip;
@@ -1906,7 +1991,7 @@ X(xmem_slow)
 	int regofs = (iword & 0xf0000000) != 0;
 	int scaled = iword & 0x200;
 	int size   = iword & 0x400;
-	int user   = iword & 0x80;
+	int user   = iword & 0x100;
 	uint32_t pc_before_memory_access;
 	void (*xmem_load)(struct cpu*, struct m88k_instr_call*);
 	void (*xmem_store)(struct cpu*, struct m88k_instr_call*);

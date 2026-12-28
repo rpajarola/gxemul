@@ -96,6 +96,52 @@ static char *m88k_fcr_name(struct cpu *cpu, int fi)
 }
 
 
+/*  PSR bits which exist (on the 88100 or the 88110); the others are
+    reserved, and read as zero.  */
+#define	M88K_PSR_IMPLEMENTED	(M88K_PSR_MODE | M88K_PSR_BO | M88K_PSR_SER \
+	| M88K_PSR_C | M88K_PSR_SGN | M88K_PSR_SRM | M88K_PSR_TRACE | 0x3ff)
+
+
+/*
+ *  m88k_psr_value():
+ *
+ *  Returns what the PSR, or the EPSR, contains if a value is written to it.
+ *
+ *  On the MC88110, bits 9 to 5, which disable special function units that it
+ *  doesn't have, are always set. (User's Manual, page 2-10. The EPSR has the same
+ *  format: page 7-8.)
+ *
+ *  TODO: The same goes for bits 9 to 4 on the MC88100. (User's Manual, 2nd ed.,
+ *  pages 2-13 and 2-14.)
+ */
+static uint32_t m88k_psr_value(struct cpu *cpu, uint32_t value)
+{
+	value &= M88K_PSR_IMPLEMENTED;
+	if (cpu->cd.m88k.cpu_type.type == 88110)
+		value |= M88K_PSR_SFD;
+	return value;
+}
+
+
+/*
+ *  m88k_reset_control_registers():
+ *
+ *  Set those control registers which start with a certain value, also after a
+ *  reset. The CPU is in supervisor mode, with interrupts disabled.
+ */
+static void m88k_reset_control_registers(struct cpu *cpu)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+
+	cr[M88K_CR_PSR] = m88k_psr_value(cpu, M88K_PSR_MODE | M88K_PSR_IND);
+	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+		cr[M88K_CR_PSR] |= M88K_PSR_BO;
+
+	/*  (User's Manual, pages 8-57 to 8-59 and 8-65 to 8-68.)  */
+	if (cpu->cd.m88k.cpu_type.type == 88110)
+		cr[M88K_CR_ICTL] = cr[M88K_CR_DCTL] = M88110_CTL_HTEN;
+}
+
 
 /*
  *  m88k_cpu_new():
@@ -182,10 +228,7 @@ int m88k_cpu_new(struct cpu *cpu, struct memory *mem,
 	/*  Set the Processor ID:  */
 	cpu->cd.m88k.cr[M88K_CR_PID] = cpu->cd.m88k.cpu_type.pid | M88K_PID_MC;
 
-	/*  Start in supervisor mode, with interrupts disabled.  */
-	cpu->cd.m88k.cr[M88K_CR_PSR] = M88K_PSR_MODE | M88K_PSR_IND;
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_BO;
+	m88k_reset_control_registers(cpu);
 
 	/*  Initial stack pointer:  */
 	cpu->cd.m88k.r[31] = 1048576 * cpu->machine->physical_ram_in_mb - 1024;
@@ -420,6 +463,212 @@ void m88k_irq_interrupt_deassert(struct interrupt *interrupt)
 
 
 /*
+ *  The MMU/cache control registers of the MC88110: cr25 to cr36 for instructions, and
+ *  cr40 to cr51 for data. (User's Manual, 8.9.)
+ *
+ *  TODO: The MMUs are not implemented: addresses are never translated. What works:
+ *
+ *	The registers can be read and written, and so can the BATC and PATC
+ *	entries, through IBP, IPPU, and IPPL (DBP, DPPU, and DPPL).
+ *
+ *	The commands to probe the BATC and PATC, and to invalidate PATC entries.
+ *
+ *	The status registers ISR, ILAR, and IPAR (DSR, DLAR, and DPAR), after bus
+ *	errors: see m88k_bus_error().
+ *
+ *  There are no caches here, so the other commands, and most bits of ICTL and DCTL,
+ *  have no effect. Data breakpoints aren't implemented either.
+ *
+ *  XXX guess: xcr isn't meant to be used with these registers (page 8-56). Here, it
+ *  is the same as ldcr and stcr.
+ */
+static bool m88110_is_mmu_register(struct cpu *cpu, int cr)
+{
+	return cpu->cd.m88k.cpu_type.type == 88110 &&
+	    ((cr >= M88K_CR_ICMD && cr <= M88K_CR_IPAR) ||
+	    (cr >= M88K_CR_DCMD && cr <= M88K_CR_DPAR));
+}
+
+
+/*  U1 and U0 in IIR and DIR (figures 8-27 and 8-39), and bits of the BATC and PATC
+    entries (figures 8-7 and 8-10):  */
+#define	M88110_IR_USER_BITS	0xc000
+#define	M88110_BATC_SU		0x20
+#define	M88110_BATC_V		0x01
+#define	M88110_PATC_UPPER_SU	0x01
+#define	M88110_PATC_LOWER_V	0x01
+
+
+/*  The entries which are selected by IIR or DIR. For the PATC, it can be a number that
+    doesn't exist, and then it is -1. (Pages 8-60 and 8-69.)  */
+static int m88110_batc_index(uint32_t index_register)
+{
+	return index_register & 7;
+}
+static int m88110_patc_index(uint32_t index_register, bool data)
+{
+	int i = (index_register >> 5) & 0x3f;
+
+	return i < N_M88110_PATC + (data ? N_M88110_BREAKPOINTS : 0) ? i : -1;
+}
+
+
+static uint32_t m88110_mmu_ldcr(struct cpu *cpu, int cr)
+{
+	bool data = cr >= M88K_CR_DCMD;
+	uint32_t *r = &cpu->cd.m88k.cr[data ? M88K_CR_DCMD - M88K_CR_ICMD : 0];
+	struct m88110_mmu *mmu = &cpu->cd.m88k.mmu110[data];
+	int i;
+
+	/*  From here on, cr and r[] are as for the instruction MMU.  */
+	if (data)
+		cr -= M88K_CR_DCMD - M88K_CR_ICMD;
+
+	switch (cr) {
+
+	case M88K_CR_ICMD:	/*  (Pages 8-56 and 8-64.)  */
+		return 0xffffffff;
+
+	case M88K_CR_IBP:	/*  This also reads the user attribute bits.  */
+		i = m88110_batc_index(r[M88K_CR_IIR]);
+		r[M88K_CR_IIR] &= ~M88110_IR_USER_BITS;
+		r[M88K_CR_IIR] |= mmu->batc_user_bits[i];
+		return mmu->batc[i];
+
+	case M88K_CR_IPPU:	/*  These read the entry into both registers.  */
+	case M88K_CR_IPPL:
+		i = m88110_patc_index(r[M88K_CR_IIR], data);
+		r[M88K_CR_IPPU] = i < 0 ? 0 : mmu->patc_upper[i];
+		r[M88K_CR_IPPL] = i < 0 ? 0 : mmu->patc_lower[i];
+		break;
+	}
+
+	return r[cr];
+}
+
+
+/*
+ *  Look up the address in ISAR or DSAR in the BATC and the PATC. This doesn't search
+ *  the page tables, and works also if the MMU is disabled. (8.8.)
+ *
+ *  XXX guess: While the exceptions are frozen, the status register is not updated
+ *  (pages 8-62 and 8-70), but the index register is.
+ */
+static void m88110_mmu_probe(struct cpu *cpu, bool data, bool supervisor)
+{
+	uint32_t *r = &cpu->cd.m88k.cr[data ? M88K_CR_DCMD - M88K_CR_ICMD : 0];
+	struct m88110_mmu *mmu = &cpu->cd.m88k.mmu110[data];
+	uint32_t addr = r[M88K_CR_ISAR], status = 0;
+	/*  (The bits of the block size mask are in the same place as the address
+	    bits that they mask: table 8-6.)  */
+	uint32_t block = 0xfff80000 & ~(r[M88K_CR_ICTL] & M88110_CTL_BLOCK_MASK);
+	int i;
+
+	for (i = 0; i < N_M88110_BATC; i++)
+		if (mmu->batc[i] & M88110_BATC_V &&
+		    ((mmu->batc[i] & M88110_BATC_SU) != 0) == supervisor &&
+		    ((mmu->batc[i] ^ addr) & block) == 0) {
+			r[M88K_CR_IIR] = (r[M88K_CR_IIR] & ~7) | i;
+			status |= M88110_SR_BH;
+			break;
+		}
+
+	for (i = 0; i < N_M88110_PATC; i++)
+		if (mmu->patc_lower[i] & M88110_PATC_LOWER_V &&
+		    mmu->patc_upper[i] == ((addr & 0xfffff000) |
+		    (supervisor ? M88110_PATC_UPPER_SU : 0))) {
+			r[M88K_CR_IIR] = (r[M88K_CR_IIR] & ~(0x3f << 5)) | i << 5;
+			status |= M88110_SR_PH;
+			break;
+		}
+
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFRZ)) {
+		r[M88K_CR_ISR] &= ~(M88110_SR_BH | M88110_SR_PH);
+		r[M88K_CR_ISR] |= status;
+	}
+}
+
+
+static void m88110_mmu_stcr(struct cpu *cpu, uint32_t value, int cr)
+{
+	bool data = cr >= M88K_CR_DCMD;
+	uint32_t *r = &cpu->cd.m88k.cr[data ? M88K_CR_DCMD - M88K_CR_ICMD : 0];
+	struct m88110_mmu *mmu = &cpu->cd.m88k.mmu110[data];
+	bool supervisor;
+	int i;
+
+	/*  From here on, cr and r[] are as for the instruction MMU.  */
+	if (data)
+		cr -= M88K_CR_DCMD - M88K_CR_ICMD;
+
+	/*  Writes to reserved bits are ignored (2.2.4.1).  */
+	switch (cr) {
+
+	case M88K_CR_ICMD:	/*  (Tables 8-16 and 8-19.)  */
+		supervisor = (value & 1) == 0;
+		switch (value & 0xf) {
+		case 0x8:	/*  probe supervisor  */
+		case 0x9:	/*  probe user  */
+			m88110_mmu_probe(cpu, data, supervisor);
+			break;
+		case 0xa:	/*  invalidate all supervisor PATC entries  */
+		case 0xb:	/*  invalidate all user PATC entries  */
+			for (i = 0; i < N_M88110_PATC; i++)
+				if (((mmu->patc_upper[i] & M88110_PATC_UPPER_SU)
+				    != 0) == supervisor)
+					mmu->patc_lower[i] &= ~M88110_PATC_LOWER_V;
+			break;
+		}
+		return;
+
+	case M88K_CR_ICTL:	/*  (Figures 8-23 and 8-35.)  */
+		value &= data ? 0x03f83fe3 : 0x03f8c1e5;
+		if (value & ~r[cr] & M88110_CTL_MEN)
+			debugmsg_cpu(cpu, SUBSYS_CPU, "m88k", VERBOSITY_WARNING,
+			    "stcr: WARNING! the %s MMU of the 88110 is being "
+			    "enabled, but address translation is not "
+			    "implemented. Continuing anyway.",
+			    data ? "data" : "instruction");
+		break;
+
+	case M88K_CR_ISAP:	/*  (Figure 8-13.)  */
+	case M88K_CR_IUAP:
+		value &= 0xfffffec1;
+		break;
+
+	case M88K_CR_IIR:	/*  (Figures 8-27 and 8-39.)  */
+		value &= data ? 0xc7e7 : 0xc3e7;
+		break;
+
+	case M88K_CR_IBP:
+		i = m88110_batc_index(r[M88K_CR_IIR]);
+		mmu->batc[i] = value;
+		mmu->batc_user_bits[i] = r[M88K_CR_IIR] & M88110_IR_USER_BITS;
+		break;
+
+	case M88K_CR_IPPL:
+		/*  This also writes the upper word, which is in IPPU until then.
+		    (Figure 8-10. For the breakpoints: figure 8-20.)  */
+		i = m88110_patc_index(r[M88K_CR_IIR], data);
+		if (i >= N_M88110_PATC) {
+			mmu->patc_upper[i] = r[M88K_CR_IPPU];
+			mmu->patc_lower[i] = value & 0x78001ffe;
+		} else if (i >= 0) {
+			mmu->patc_upper[i] = r[M88K_CR_IPPU] & 0xfffff001;
+			mmu->patc_lower[i] = value & 0xfffffec5;
+		}
+		break;
+
+	case M88K_CR_ISR:	/*  (Figures 8-31 and 8-43.)  */
+		value &= data ? 0x003f0f07 : 0x003c0e01;
+		break;
+	}
+
+	r[cr] = value;
+}
+
+
+/*
  *  m88k_ldcr():
  *
  *  Read from a control register. Store the resulting value in a register
@@ -429,16 +678,19 @@ void m88k_ldcr(struct cpu *cpu, uint32_t *r32ptr, int cr)
 {
 	uint32_t retval = cpu->cd.m88k.cr[cr];
 
-	/*  This is DMA2 of the MC88100, but a storage register of the
-	    MC88110:  */
-	if (cr == M88K_CR_SRX && cpu->cd.m88k.cpu_type.type == 88110) {
-		*r32ptr = retval;
+	if (m88110_is_mmu_register(cpu, cr)) {
+		*r32ptr = m88110_mmu_ldcr(cpu, cr);
 		return;
 	}
 
-	/*  TODO: On the MC88110, cr3, cr6, cr8 to cr13, and others are
-	    unimplemented: accessing them should cause an unimplemented opcode
-	    exception. (User's Manual, 2.2.4.1.)  */
+	/*  This is DMA2 of the MC88100, but a storage register of the
+	    MC88110. cr14 and cr15 are for "internal use only": reading them
+	    returns undefined data. (MC88110 User's Manual, 2.2.4.1.)  */
+	if (cpu->cd.m88k.cpu_type.type == 88110 &&
+	    cr >= M88K_CR_DMT2 && cr <= M88K_CR_SRX) {
+		*r32ptr = retval;
+		return;
+	}
 
 	switch (cr) {
 
@@ -505,12 +757,6 @@ void m88k_ldcr(struct cpu *cpu, uint32_t *r32ptr, int cr)
 }
 
 
-/*  PSR bits which exist (on the 88100 or the 88110); the others are
-    reserved, and read as zero.  */
-#define	M88K_PSR_IMPLEMENTED	(M88K_PSR_MODE | M88K_PSR_BO | M88K_PSR_SER \
-	| M88K_PSR_C | M88K_PSR_SGN | M88K_PSR_SRM | M88K_PSR_TRACE | 0x3ff)
-
-
 /*
  *  m88k_stcr():
  *
@@ -520,6 +766,11 @@ void m88k_ldcr(struct cpu *cpu, uint32_t *r32ptr, int cr)
 void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 {
 	uint32_t old = cpu->cd.m88k.cr[cr];
+
+	if (m88110_is_mmu_register(cpu, cr)) {
+		m88110_mmu_stcr(cpu, value, cr);
+		return;
+	}
 
 	switch (cr) {
 
@@ -551,14 +802,20 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		/*  Reserved bits read as zero. (UNIX SYSTEM V/88 keeps
 		    the interrupt level in bits 12-10 of a saved PSR, and
 		    relies on this.)  */
-		cpu->cd.m88k.cr[cr] = value & M88K_PSR_IMPLEMENTED;
+		cpu->cd.m88k.cr[cr] = m88k_psr_value(cpu, value);
 		break;
 
 	case M88K_CR_EPSR:
-		cpu->cd.m88k.cr[cr] = value & M88K_PSR_IMPLEMENTED;
+		cpu->cd.m88k.cr[cr] = m88k_psr_value(cpu, value);
 		break;
 
 	case M88K_CR_SXIP:
+		/*  Read-only on the MC88100. (User's Manual, 2nd ed., page 6-13.)
+		    XXX guess: writing it does nothing, like writing fcr1 to fcr8
+		    (page 3-59).  */
+		if (cpu->cd.m88k.cpu_type.type == 88100)
+			return;
+		/*  FALLTHROUGH  */
 	case M88K_CR_SNIP:
 		/*  On the MC88110, these are EXIP and ENIP. Their reserved bits
 		    are ignored. (User's Manual, figures 7-5 and 7-6.)  */
@@ -571,6 +828,7 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		cpu->cd.m88k.cr[cr] = value;
 		break;
 
+	case M88K_CR_DMD2:	/*  MC88110: internal use only, no exception  */
 	case M88K_CR_SRX:	/*  MC88110: storage register (or DMA2)  */
 		if (cpu->cd.m88k.cpu_type.type != 88110)
 			goto unimplemented;
@@ -754,8 +1012,16 @@ static void m88100_save_pointers(struct cpu *cpu, int vector, int is_trap)
 	 *  E bit was set for the one after it. That is now the next one, so the
 	 *  bit moves to SNIP. (6.4.3.1.3.) But a trap instruction clears the V
 	 *  bit, and then the E bit is ignored. (6.7.2.)
+	 *
+	 *  If the V bit was clear for that instruction, it still is. (6.4.3.1.3.)
 	 */
-	if (cpu->cd.m88k.sfip_e) {
+	if (cpu->cd.m88k.sfip_state == M88K_SFIP_INVALID) {
+		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap)
+			cpu->cd.m88k.cr[M88K_CR_SFIP] &= ~M88K_FIP_V;
+		else
+			cpu->cd.m88k.cr[M88K_CR_SNIP] &= ~M88K_NIP_V;
+	}
+	if (cpu->cd.m88k.sfip_state == M88K_SFIP_E) {
 		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap)
 			cpu->cd.m88k.cr[M88K_CR_SFIP] |= M88K_FIP_E;
 		else if (!is_trap &&
@@ -859,7 +1125,7 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 		else
 			m88100_save_pointers(cpu, vector, is_trap);
 	}
-	cpu->cd.m88k.sfip_e = false;
+	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 
 	cpu->pc = cpu->cd.m88k.cr[M88K_CR_VBR] + 8 * vector;
 
@@ -893,8 +1159,7 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 			break;
 
 		case M88K_EXCEPTION_DATA_ACCESS:
-			/*  TODO: DSR, DLAR, and DPAR of the MC88110 (and ISR
-			    etc.), when its MMUs are implemented.  */
+			/*  (For DSR, DLAR, and DPAR, see m88k_bus_error().)  */
 			if (is_88110)
 				break;
 
@@ -962,12 +1227,10 @@ void m88k_cpu_reset(struct cpu *cpu)
 {
 	int i, j;
 
-	cpu->cd.m88k.cr[M88K_CR_PSR] = M88K_PSR_MODE | M88K_PSR_IND;
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_BO;
+	m88k_reset_control_registers(cpu);
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
-	cpu->cd.m88k.sfip_e = false;
+	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 	cpu->delay_slot = NOT_DELAYED;
 
 	for (i = 0; i < MAX_M8820X_CMMUS; i++) {
@@ -1018,6 +1281,30 @@ void m88k_bus_error(struct cpu *cpu, int instr, uint32_t paddr)
 	}
 	if (other != NULL)
 		other->reg[CMMU_PFSR] = CMMU_PFSR_SUCCESS << 16;
+
+	/*
+	 *  The MC88110 has no CMMUs, but registers for this: ISR, ILAR, and IPAR, or
+	 *  DSR, DLAR, and DPAR. They aren't updated while exceptions are frozen.
+	 *  (User's Manual, 8.7.3, 8.9.1.10 to 8.9.1.12, and 8.9.2.10 to 8.9.2.12.)
+	 *  Addresses are not translated, so the logical address is the physical one.
+	 *
+	 *  XXX guess: the other bits of ISR or DSR are cleared.
+	 */
+	if (cpu->cd.m88k.cpu_type.type == 88110 &&
+	    !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_SFRZ)) {
+		uint32_t *cr = cpu->cd.m88k.cr, dmt = cpu->cd.m88k.dmt[0];
+
+		if (instr) {
+			cr[M88K_CR_ISR] = M88110_SR_BE |
+			    (cr[M88K_CR_PSR] & M88K_PSR_MODE ? M88110_SR_SU : 0);
+			cr[M88K_CR_ILAR] = cr[M88K_CR_IPAR] = paddr;
+		} else {
+			cr[M88K_CR_DSR] = M88110_SR_BE |
+			    (dmt & DMT_DAS ? M88110_SR_SU : 0) |
+			    (dmt & DMT_WRITE ? 0 : M88110_SR_RW);
+			cr[M88K_CR_DLAR] = cr[M88K_CR_DPAR] = paddr;
+		}
+	}
 
 	m88k_exception(cpu, instr ? M88K_EXCEPTION_INSTRUCTION_ACCESS
 	    : M88K_EXCEPTION_DATA_ACCESS, 0);
