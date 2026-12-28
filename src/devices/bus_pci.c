@@ -311,7 +311,6 @@ void bus_pci_add(struct machine *machine, struct pci_data *pci_data,
 	const char *name)
 {
 	struct pci_device *pd;
-	int ofs;
 	void (*init)(struct machine *, struct memory *, struct pci_device *);
 
 	if (pci_data == NULL) {
@@ -349,16 +348,15 @@ void bus_pci_add(struct machine *machine, struct pci_data *pci_data,
 	 *  Initialize with some default values:
 	 *
 	 *  TODO:  The command status register is best to set up per device.
-	 *  The size registers should also be set up on a per-device basis.
+	 *
+	 *  The base addresses that a device doesn't declare with
+	 *  PCI_SET_DATA_SIZE() are not there, and read as 0, also when they are
+	 *  sized (PCI Local Bus Specification, revision 2.2, page 203). The
+	 *  AlphaStation 200's ARC sizes all six, and gives up on a device with
+	 *  some that it can't place.
 	 */
 	PCI_SET_DATA(PCI_COMMAND_STATUS_REG,
 	    PCI_COMMAND_IO_ENABLE | PCI_COMMAND_MEM_ENABLE);
-	/*  (On the AlphaStation 200, whose devices declare their BARs, the
-	    others are not there, and read as 0 when sized: ARC sizes all
-	    six, and gives up on a device with BARs it can't place.)  */
-	for (ofs = PCI_MAPREG_START; ofs < PCI_MAPREG_END; ofs += 4)
-		PCI_SET_DATA_SIZE(ofs, machine->machine_type == MACHINE_AVANTI?
-		    0 : 0x00100000 - 1);
 
 	if (init == NULL) {
 		fatal_error(SUBSYS_DEVICE, "bus_pci", "No init function for PCI device \"%s\"?", name);
@@ -393,7 +391,7 @@ static void allocate_device_space(struct pci_device *pd,
 		PCI_SET_DATA(PCI_MAPREG_START + pd->cur_mapreg_offset,
 		    port | PCI_MAPREG_TYPE_IO);
 		PCI_SET_DATA_SIZE(PCI_MAPREG_START + pd->cur_mapreg_offset,
-		    ((portsize - 1) & ~0xf) | 0xd);
+		    ~(portsize - 1) | PCI_MAPREG_TYPE_IO);
 		pd->cur_mapreg_offset += sizeof(uint32_t);
 	}
 
@@ -404,7 +402,7 @@ static void allocate_device_space(struct pci_device *pd,
 		pd->pcibus->cur_pci_membase = mem;
 		PCI_SET_DATA(PCI_MAPREG_START + pd->cur_mapreg_offset, mem);
 		PCI_SET_DATA_SIZE(PCI_MAPREG_START + pd->cur_mapreg_offset,
-		    ((memsize - 1) & ~0xf) | 0x0);
+		    ~(memsize - 1));
 		pd->cur_mapreg_offset += sizeof(uint32_t);
 	}
 
@@ -526,7 +524,10 @@ PCIINIT(igsfb)
 	    PCI_SUBCLASS_DISPLAY_VGA, 0) + 0x01);
 
 	/*  TODO  */
-	PCI_SET_DATA(0x10, 0x08000000);
+	PCI_SET_DATA(PCI_MAPREG_START, 0x08000000);
+	/*  XXX guess: 16 MB, the smallest size with the registers, which are at
+	    8 MB (IGS_MEM_MMIO_SELECT).  */
+	PCI_SET_DATA_SIZE(PCI_MAPREG_START, 0xff000000);
 
 	snprintf(tmpstr, sizeof(tmpstr), "igsfb addr=0x%llx",
 	    (long long)(pd->pcibus->isa_membase + 0x08000000));
@@ -655,6 +656,10 @@ PCIINIT(ahc)
 
 	PCI_SET_DATA(PCI_MAPREG_START + 0x1c, 0x00000000);
 
+	/*  256 bytes of I/O and 4 KB of memory:  */
+	PCI_SET_DATA_SIZE(PCI_MAPREG_START + 0x00, 0xffffff01);
+	PCI_SET_DATA_SIZE(PCI_MAPREG_START + 0x04, 0xfffff000);
+
 	PCI_SET_DATA(0x30, 0x80010000);
 	PCI_SET_DATA(PCI_INTERRUPT_REG, 0x08080100);	/*  interrupt pin  */
 
@@ -709,6 +714,8 @@ PCIINIT(gt64120)
 	switch (machine->machine_type) {
 	case MACHINE_EVBMIPS:
 		PCI_SET_DATA(PCI_MAPREG_START + 0x10, 0x1be00000);
+		/*  XXX guess: 4 KB, the size of the internal registers.  */
+		PCI_SET_DATA_SIZE(PCI_MAPREG_START + 0x10, 0xfffff000);
 		break;
 	}
 }
@@ -1084,8 +1091,10 @@ PCIINIT(piix4_ide)
 
 	/*  PIIX_BMIBA (see NetBSD's pciide_piix_reg.h)  */
 	/*  2009-05-18: Needs to have the lowest bit set, or Linux/Malta
-	    crashes.  */
+	    crashes. 16 bytes of I/O; bits 31..16 are always 0 (Intel
+	    82371AB datasheet, 290562-001, page 92).  */
 	PCI_SET_DATA(0x20, 1);
+	PCI_SET_DATA_SIZE(0x20, 0x0000fff1);
 
 	/*  PIIX_IDETIM (see NetBSD's pciide_piix_reg.h)  */
 	/*  channel 0 and 1 enabled as IDE  */
@@ -1335,6 +1344,7 @@ printf("  value = 0x%" PRIx32"\n", value);
 PCIINIT(symphony_82c105)
 {
 	char tmpstr[2000];
+	int i;
 
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_SYMPHONY,
 	    PCI_PRODUCT_SYMPHONY_82C105));
@@ -1349,6 +1359,15 @@ PCIINIT(symphony_82c105)
 	/*  APO_IDECONF  */
 	/*  channel 0 and 1 enabled  */
 	PCI_SET_DATA(0x40, 0x00000003);
+
+	/*  The base addresses, which aren't used in legacy mode: two channels
+	    with 8 bytes and 4 bytes, and the bus master registers (NetBSD's
+	    sys/arch/netwinder/pci/pci_machdep.c sets them).  */
+	for (i = 0; i < 5; i++) {
+		PCI_SET_DATA(PCI_MAPREG_START + 4 * i, PCI_MAPREG_TYPE_IO);
+		PCI_SET_DATA_SIZE(PCI_MAPREG_START + 4 * i,
+		    i == 4? 0xfffffff1 : i & 1? 0xfffffffd : 0xfffffff9);
+	}
 
 	CHECK_ALLOCATION(pd->extra =
 	    malloc(sizeof(struct symphony_82c105_extra)));
@@ -1528,7 +1547,7 @@ PCIINIT(dec21040)
 PCIINIT(dec21143)
 {
 	uint64_t port, memaddr;
-	int pci_int_line = 0x101, irq = 0, ofs;
+	int pci_int_line = 0x101, irq = 0;
 	char irqstr[1000];
 	char tmpstr[2000];
 
@@ -1568,8 +1587,6 @@ PCIINIT(dec21143)
 		allocate_device_space(pd, 0x100, 0x100, &port, &memaddr);
 		PCI_SET_DATA_SIZE(PCI_MAPREG_START, 0xffffff81);
 		PCI_SET_DATA_SIZE(PCI_MAPREG_START + 4, 0xffffff80);
-		for (ofs = PCI_MAPREG_START + 8; ofs < PCI_MAPREG_END; ofs += 4)
-			PCI_SET_DATA_SIZE(ofs, 0);
 		/*  IRQ 15 for PCI device 13, as in NetBSD 2.1's
 		    pci_intr_fixup_ibm_6050():  */
 		PCI_SET_DATA(PCI_INTERRUPT_REG, 0x2814020f);
@@ -1705,8 +1722,9 @@ PCIINIT(dec21030)
 
 	PCI_SET_DATA(PCI_BHLC_REG, 0x0000ff00);
 
-	/*  8 = prefetchable  */
+	/*  8 = prefetchable; 128 MB  */
 	PCI_SET_DATA(0x10, 0x00000008);
+	PCI_SET_DATA_SIZE(0x10, 0xf8000008);
 	PCI_SET_DATA(0x30, 0x08000001);
 	PCI_SET_DATA(PCI_INTERRUPT_REG, 0x00000100);	/*  interrupt pin A?  */
 
