@@ -2246,11 +2246,11 @@ static int cop0_disassemble(struct cpu *cpu, uint32_t iword, int running)
 	if (!(iword & (1 << 25)))
 		return 0;
 
-	switch (iword & 0xff) {
+	switch (iword & 0x3f) {
 	case COP0_TLBR:		printf("tlbr"); break;
 	case COP0_TLBWI:
 	case COP0_TLBWR:
-		printf((iword & 0xff) == COP0_TLBWI ? "tlbwi" : "tlbwr");
+		printf((iword & 0x3f) == COP0_TLBWI ? "tlbwi" : "tlbwr");
 		if (running)
 			printf("\tindex=%08" PRIx64", random=%08" PRIx64
 			    ", mask=%016" PRIx64", hi=%016" PRIx64

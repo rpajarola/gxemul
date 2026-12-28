@@ -4615,14 +4615,16 @@ X(to_be_translated)
 		    25..21 must be checked?  */
 		if ((iword >> 25) & 1) {
 			ic->arg[2] = addr & 0xffc;
-			switch (iword & 0xff) {
+			/*  Bits 24..6 don't matter:  wait has a code there
+			    (MIPS32, vol. II-A, rev 3.02, p. 282).  */
+			switch (iword & 0x3f) {
 			case COP0_TLBR:
 				ic->f = instr(tlbr);
 				break;
 			case COP0_TLBWI:
 			case COP0_TLBWR:
 				ic->f = instr(tlbw);
-				ic->arg[0] = (iword & 0xff) == COP0_TLBWR;
+				ic->arg[0] = (iword & 0x3f) == COP0_TLBWR;
 				break;
 			case COP0_TLBP:
 				ic->f = instr(tlbp);
@@ -4701,7 +4703,7 @@ X(to_be_translated)
 				if (cpu->cd.mips.cpu_type.rev == MIPS_TX7900)
 					ic->f = instr(cop0_unimplemented);
 				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900)
-					ic->f = (iword & 0xff) == COP0_EI ?
+					ic->f = (iword & 0x3f) == COP0_EI ?
 					    instr(ei_r5900) : instr(di_r5900);
 				break;
 			default:ic->f = instr(cop0_reserved);

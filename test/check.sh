@@ -131,6 +131,11 @@ gzip -c test/FileLoader_ELF_MIPS > $OUT/elf_mips.gz
 smoke testmips $OUT/elf_mips.gz 'step 2' \
     '<f>' 'ffffffff800100fc: 3c03cccc'
 
+#  wait with a code, in bits which aren't the function:
+commands "disassemble wait with a code" testmips test/FileLoader_ELF_MIPS \
+    'put w 0xffffffff80010100, 0x42000ae0\nunassemble 0xffffffff80010100 0xffffffff80010104' \
+    '42000ae0    wait	0x2b'
+
 smoke testm88k test/FileLoader_A.OUT_M88K 'step 2' \
     '<_f>' '000012bc: 27df0010'
 

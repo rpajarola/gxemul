@@ -22,7 +22,7 @@
  *  o)  mfc0, dmfc0, cfc0, mtc0, and dmtc0 in user mode, and the reads to $0.
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
- *  o)  rfe, eret, and deret.
+ *  o)  wait, with a code; rfe, eret, and deret.
  *  o)  cache.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
@@ -2297,6 +2297,42 @@ static void test_bc0(void)
 
 
 /*
+ *  wait has a code in bits 24..6 (MIPS32, vol. II-A, rev 3.02, p. 282), and the
+ *  coprocessor 0 function is in bits 5..0 only (table A.12). The CPU is halted at
+ *  the instruction.
+ */
+static void test_wait_code(void)
+{
+	static const uint32_t codes[] = { 0, 1, 2, 3, 4, 0x40000, 0x7ffff };
+	int has_wait = cpu->cd.mips.cpu_type.isa_level >= 32 ||
+	    cpu_in(" RM5200 ");
+	size_t i;
+
+	map_user_code();
+
+	for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+		uint32_t wait = 0x42000020 | (codes[i] << 6);
+		uint32_t tlbp = 0x42000008 | (codes[i] << 6);
+
+		test_user_mode("wait", wait, 0, has_wait ? 0 : EXCEPTION_RI);
+		if (has_wait) {
+			put(CODE, wait);
+			put_loop(CODE + 4);
+			cpu->is_halted = false;
+			run(CODE, 0);
+			CHECK(cpu->running);
+			CHECK(cpu->is_halted);
+			CHECK_EQ(regval(cpu->pc), regval(CODE));
+			cpu->is_halted = false;
+		} else
+			test_exception("wait", wait, CODE, 0, 0, EXCEPTION_RI);
+
+		test_exception("tlbp", tlbp, CODE, 0, 0, -1);
+	}
+}
+
+
+/*
  *  rfe is reserved since MIPS III (R4000, p. A-182; VR10000 Series User's Manual,
  *  p. 327; MIPS32, vol. II-A, rev 3.02, table A.12), and eret on the TX39 (TX39
  *  Family Core Architecture User's Manual, p. 197). deret is on the TX39, and not
@@ -2797,6 +2833,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_cop0_opcodes();
 	test_ei_di();
 	test_bc0();
+	test_wait_code();
 	test_rfe_eret();
 	test_cache();
 	test_undefined_opcodes();
