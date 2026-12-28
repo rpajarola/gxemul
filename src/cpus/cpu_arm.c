@@ -1245,9 +1245,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			cpu->cd.arm.r[rd] = (int32_t)cpu->cd.arm.r[r3] >> imm6;
 			tmp &= 1;
 			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N);
-			if (cpu->cd.arm.r[rd8] == 0)
+			if (cpu->cd.arm.r[rd] == 0)
 				cpu->cd.arm.flags |= ARM_F_Z;
-			if ((int32_t)cpu->cd.arm.r[rd8] < 0)
+			if ((int32_t)cpu->cd.arm.r[rd] < 0)
 				cpu->cd.arm.flags |= ARM_F_N;
 			if (imm6 != 0) {
 				// tmp is "last bit shifted out"

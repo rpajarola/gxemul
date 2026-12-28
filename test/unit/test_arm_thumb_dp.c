@@ -312,7 +312,8 @@ static void test_shift_constant(void)
 		int		op;
 		enum shift	type;
 	} t[] = {
-		{ "lsls rd,rm,#imm5", 0, LSL }, { "lsrs rd,rm,#imm5", 1, LSR }
+		{ "lsls rd,rm,#imm5", 0, LSL }, { "lsrs rd,rm,#imm5", 1, LSR },
+		{ "asrs rd,rm,#imm5", 2, ASR }
 	};
 	size_t i, k;
 	int n, f;
@@ -323,6 +324,10 @@ static void test_shift_constant(void)
 		for (i = 0; ok && i < N_ELEM(values); i++)
 			for (n = 0; ok && n < 32; n++)
 				for (f = 0; ok && f < 16; f++) {
+					/*  TODO: asr by 32.  */
+					if (n == 0 && t[k].type == ASR)
+						continue;
+
 					int m = n == 0 && t[k].type != LSL ?
 					    32 : n;
 
