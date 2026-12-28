@@ -2452,6 +2452,22 @@ X(reboot)
 
 
 /*
+ *  cop2_reserved:  An instruction for coprocessor 2 on the R10000, which has a CU2
+ *  bit in the Status register, but no coprocessor 2.  If CU2 is set, it is a
+ *  Reserved Instruction, also the loads and stores (VR10000 Series User's Manual,
+ *  p. 225 and 327).
+ *
+ *  TODO: On the R4400, a COP2 instruction is a nop then (same page).
+ */
+X(cop2_reserved)
+{
+	COPROC_AVAILABILITY_CHECK(2);
+
+	instr(reserved)(cpu, ic);
+}
+
+
+/*
  *  promemul:  PROM software emulation.
  */
 X(promemul)
@@ -4878,11 +4894,18 @@ unimplemented_cop0:
 		break;
 
 	case HI6_COP2:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		/*  Always cause a coprocessor unusable exception if
 		    there is no coprocessor 2:  */
 		if (cpu->cd.mips.coproc[2] == NULL) {
 			ic->f = instr(cpu);
 			ic->arg[0] = 2;
+			if (cpu->cd.mips.cpu_type.mmu_model == MMU10K)
+				ic->f = instr(cop2_reserved);
 			break;
 		}
 		if (!cpu->translation_readahead)
@@ -4900,6 +4923,11 @@ unimplemented_cop0:
 				ic->f = instr(cop1x);
 				ic->arg[0] = iword;
 			}
+			break;
+		}
+
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
 			break;
 		}
 
@@ -5302,6 +5330,9 @@ unimplemented_cop0:
 		    main_opcode);
 		if (ic->arg[0] == 0)
 			ic->f = instr(reserved);
+		if (ic->arg[0] == 2 &&
+		    cpu->cd.mips.cpu_type.mmu_model == MMU10K)
+			ic->f = instr(cop2_reserved);
 		break;
 
 	case HI6_LQ_MDMX:

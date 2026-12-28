@@ -27,6 +27,7 @@
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
  *  o)  Undefined SPECIAL3 functions, and rdhwr.
+ *  o)  Instructions of a coprocessor 2.
  *  o)  Undefined MMI functions of the R5900 and TX79.
  *  o)  The VR5432's debug instructions.
  *  o)  lwc3 and lwu.
@@ -73,6 +74,7 @@
 
 #define	CU0		0x10000000	/*  in the Status register  */
 #define	CU1		0x20000000
+#define	CU2		0x40000000
 #define	CU3		0x80000000
 
 extern struct settings *global_settings;
@@ -1036,7 +1038,9 @@ static void test_nonzero_ft(void)
 /*
  *  COP1X instructions (ISA, table B-27; MIPS32, vol. II-A, rev 3.02, table
  *  A.20) use coprocessor 1. The emulator doesn't implement them. On other CPUs,
- *  this opcode is for coprocessor 3, which they don't have.
+ *  this opcode is for coprocessor 3, which they don't have, or reserved in MIPS III
+ *  (ISA, p. A-176 and table A-39; R4000, p. A-181; EE Core Instruction Set Manual, p.
+ *  396; TX79 Core Architecture User's Manual, p. A-141).
  */
 static void test_cop1x(void)
 {
@@ -1065,11 +1069,19 @@ static void test_cop1x(void)
 	};
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
 	int has_cop1x = cpu_in(MIPS4 MIPS64 " 4KEc 24KEc ");
+	int is_mips3 = cpu->cd.mips.cpu_type.isa_level == 3;
 	size_t i;
 
 	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		uint32_t iword = (0x13U << 26) | (RS << 21) | (5 << 16) |
 		    tests[i].func;
+
+		if (is_mips3) {
+			test_exceptions("cop3", iword, EXCEPTION_RI);
+			test_exception("cop3", iword, CODE, 0, CU1 | CU3,
+			    EXCEPTION_RI);
+			continue;
+		}
 
 		/*  Coprocessor 1, or 3, unusable:  */
 		test_exception("cop1x", iword, CODE, 1, 0, EXCEPTION_CPU);
@@ -2500,6 +2512,38 @@ static void test_undefined_opcodes(void)
 
 
 /*
+ *  COP2 is reserved on the TX79 (User's Manual, p. A-141). The R10000 has a CU2 bit
+ *  in Status, but no coprocessor 2: if it is set, all of its instructions are
+ *  reserved (VR10000 Series User's Manual, p. 225 and 327).
+ */
+static void test_cop2(void)
+{
+	/*  mfc2, ctc2, bc2f, and another; lwc2, ldc2, swc2, and sdc2:  */
+	static const uint32_t iwords[] = { 0x48051000, 0x48c51000, 0x49000003,
+	    0x4a000001, 0xc8850000, 0xd8850000, 0xe8850000, 0xf8850000 };
+	size_t i;
+	int bd;
+
+	map_user_code();
+	cpu->cd.mips.gpr[RS] = DATA;
+
+	for (i = 0; i < 4; i++)
+		test_undefined("cop2", iwords[i], cpu_in(" TX7901 ") ? 0 : 2);
+
+	if (!cpu_in(" R10000 "))
+		return;
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
+		for (bd = 0; bd <= 1; bd++) {
+			test_exception("cop2 with CU2", iwords[i], CODE, bd,
+			    CU2, EXCEPTION_RI);
+			test_exception_at("cop2 with CU2", iwords[i], CODE,
+			    USER_CODE, bd, user_mode() | CU2, EXCEPTION_RI);
+		}
+}
+
+
+/*
  *  Undefined SPECIAL3 functions in release 2 (MIPS64, vol. II, rev 2.50, tables
  *  A-6 and A-13; the others are "reserved"), and rdhwr (MIPS32, vol. II-A, rev
  *  3.02, p. 211). The 24KE has the DSP ASE (MIPS32, vol. IV-e, rev 1.00, tables
@@ -2593,7 +2637,8 @@ static void test_special3(void)
 /*
  *  A DECstation has a coprocessor 3, a write buffer. Instructions for it are
  *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), except for the one
- *  which waits for the buffer. With CU3, they aren't implemented.
+ *  which waits for the buffer. With CU3, they aren't implemented. With an R4400,
+ *  they are reserved.
  */
 static void test_cop3(void)
 {
@@ -2608,10 +2653,15 @@ static void test_cop3(void)
 	cpu->cd.mips.coproc[3] = mips_coproc_new(cpu, 3);
 
 	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++) {
+		if (cpu_in(" R4400 ")) {
+			test_undefined("cop3", iwords[i], 0);
+			continue;
+		}
 		test_undefined("cop3", iwords[i], 3);
 		test_stop("cop3", iwords[i], CU3);
 	}
-	test_exceptions("bc3f .", 0x4d00ffff, -1);
+	test_exceptions("bc3f .", 0x4d00ffff,
+	    cpu_in(" R4400 ") ? EXCEPTION_RI : -1);
 
 	free(cpu->cd.mips.coproc[3]);
 	cpu->cd.mips.coproc[3] = NULL;
@@ -3111,6 +3161,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_cache();
 	test_undefined_opcodes();
 	test_special3();
+	test_cop2();
 	test_cop3();
 	test_vr5432_debug();
 	test_lwu();
