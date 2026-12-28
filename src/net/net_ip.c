@@ -1110,6 +1110,85 @@ static int net_dns_synth_ptr(unsigned char *buf, int len, int bufsize)
 }
 
 
+/*
+ *  net_dns_synth_a():
+ *
+ *  The other half of net_dns_synth_ptr(): rshd, rlogind and tcpd look the
+ *  name from the PTR answer up again and refuse the client when that name
+ *  has no address. The host's nameserver knows no "nat" domain, so an
+ *  empty or NXDOMAIN answer to "ip-a-b-c-d.nat A" becomes a.b.c.d.
+ *
+ *  Returns the (possibly new) length of the DNS message in buf.
+ */
+static int net_dns_synth_a(unsigned char *buf, int len, int bufsize)
+{
+	int pos = 12, qend, i, rcode, l, v, n;
+	int octet[4];
+	unsigned char *p;
+
+	if (len < 12 || !(buf[2] & 0x80) || (buf[2] & 0x78) != 0)
+		return len;
+	rcode = buf[3] & 0x0f;
+	if ((buf[4] << 8 | buf[5]) != 1 || (buf[6] << 8 | buf[7]) != 0 ||
+	    (rcode != 0 && rcode != 3))
+		return len;
+
+	/*  First label: ip-a-b-c-d  */
+	l = buf[pos];
+	if (l < 10 || l > 18 || pos + 1 + l >= len)
+		return len;
+	if (!dns_label_is(buf + pos + 1, 3, "ip-"))
+		return len;
+	n = 0; v = -1;
+	for (i = 3; i <= l; i++) {
+		int c = i < l ? buf[pos + 1 + i] : '-';
+		if (c >= '0' && c <= '9') {
+			v = (v < 0 ? 0 : v * 10) + c - '0';
+			if (v > 255)
+				return len;
+		} else if (c == '-' && v >= 0 && n < 4) {
+			octet[n++] = v;
+			v = -1;
+		} else
+			return len;
+	}
+	if (n != 4)
+		return len;
+	pos += 1 + l;
+
+	/*  Second label: nat, then the end of the name  */
+	if (pos + 5 > len || buf[pos] != 3 ||
+	    !dns_label_is(buf + pos + 1, 3, "nat") || buf[pos + 4] != 0)
+		return len;
+	pos += 4;
+	if (pos + 5 > len)
+		return len;
+	qend = pos + 1 + 4;
+	if ((buf[pos + 1] << 8 | buf[pos + 2]) != 1)		/*  A  */
+		return len;
+	if ((buf[pos + 3] << 8 | buf[pos + 4]) != 1)		/*  IN  */
+		return len;
+	if (qend + 16 > bufsize)
+		return len;
+
+	/*  Answer: c00c, A, IN, ttl 60, rdata = a.b.c.d  */
+	p = buf + qend;
+	*p++ = 0xc0; *p++ = 0x0c;
+	*p++ = 0; *p++ = 1;
+	*p++ = 0; *p++ = 1;
+	*p++ = 0; *p++ = 0; *p++ = 0; *p++ = 60;
+	*p++ = 0; *p++ = 4;
+	for (i = 0; i < 4; i++)
+		*p++ = octet[i];
+
+	buf[3] &= 0xf0;				/*  rcode = NOERROR  */
+	buf[6] = 0; buf[7] = 1;			/*  ancount = 1  */
+	buf[8] = 0; buf[9] = 0;			/*  nscount = 0  */
+	buf[10] = 0; buf[11] = 0;		/*  arcount = 0  */
+	return p - buf;
+}
+
+
 static void net_ip_udp(struct net *net, struct nic_data *nic,
 	unsigned char *packet, int len)
 {
@@ -1801,6 +1880,7 @@ void net_udp_rx_avail(struct net *net, struct nic_data *nic)
 			memcpy(((unsigned char *)(&from))+4,
 			    &net->gateway_ipv4_addr[0], 4);
 			res = net_dns_synth_ptr(buf, res, sizeof(buf));
+			res = net_dns_synth_a(buf, res, sizeof(buf));
 		}
 
 		/*
