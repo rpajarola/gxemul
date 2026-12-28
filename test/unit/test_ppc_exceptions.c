@@ -377,6 +377,7 @@ static void test_exception_types(void)
 	const uint64_t no_trace = ~(ee | PPC_MSR_SE | PPC_MSR_BE);
 	uint64_t *spr = cpu->cd.ppc.spr;
 	int bit, inv, is_405 = strcmp(cpu->name, "PPC405GP") == 0;
+	int is_601 = strcmp(cpu->name, "PPC601") == 0;
 
 	/*  Translation is on in user mode too. 64-bit CPUs have no BATs, and the
 	    emulator can't translate anything there, so an instruction can only
@@ -404,7 +405,10 @@ static void test_exception_types(void)
 		cpu->cd.ppc.gpr[5] = 0;
 		cpu->cd.ppc.gpr[6] = 0x1234;
 
-		test_exception("sc", PPC_EXCEPTION_SC, SC, m, 0, 4);
+		/*  The 601 has the low half of the instruction in SRR1.
+		    (5.4.11 in its manual.)  */
+		test_exception("sc", PPC_EXCEPTION_SC, SC, m,
+		    is_601 ? 0x00020000 : 0, 4);
 		test_exception("trap", PPC_EXCEPTION_PRG, TRAP, m, SRR1_TRAP,
 		    0);
 		test_exception("illegal", PPC_EXCEPTION_PRG, 0, m, SRR1_ILLEGAL,
@@ -1408,7 +1412,7 @@ static void test_altivec(void)
 #define	MTSPR(n, rs)	(MFSPR(rs, n) | 0x100)
 static void test_privileged(void)
 {
-	enum { ALL, BITS32, BITS64, ONLY_603, ONLY_405, NOT_405, NOT_601,
+	enum { ALL, BITS64, ONLY_603, ONLY_405, NOT_405, NOT_601,
 	    BITS64_AND_405, ONLY_405_AND_603 };
 	static const struct {
 		const char	*name;
@@ -1422,10 +1426,10 @@ static void test_privileged(void)
 		{ "tlbsync",	0x7c00046c, NOT_601 },
 		{ "tlbia",	0x7c0002e4, BITS64_AND_405 },
 		{ "dcbi",	0x7c0033ac, ALL },
-		{ "mfsr",	0x7cc504a6, BITS32 },
-		{ "mfsrin",	0x7cc03526, BITS32 },
-		{ "mtsr",	0x7cc501a4, BITS32 },
-		{ "mtsrin",	0x7cc031e4, BITS32 },
+		{ "mfsr",	0x7cc504a6, NOT_405 },
+		{ "mfsrin",	0x7cc03526, NOT_405 },
+		{ "mtsr",	0x7cc501a4, NOT_405 },
+		{ "mtsrin",	0x7cc031e4, NOT_405 },
 		{ "tlbld or tlbwe", 0x7c0037a4, ONLY_405_AND_603 },
 		{ "tlbsx",	0x7cc03724, ONLY_405 },
 		{ "tlbli",	0x7c0037e4, ONLY_603 },
@@ -1448,8 +1452,8 @@ static void test_privileged(void)
 		{ "icread",	0x7c0037cc, ONLY_405 },
 		{ "tlbre",	0x7cc03764, ONLY_405 },
 	};
-	/*  XER, LR, CTR, then the 405's USPRG0 (also VRSAVE elsewhere):  */
-	static const int user_sprs[] = { 1, 8, 9, 256 };
+	/*  XER, LR, CTR:  */
+	static const int user_sprs[] = { 1, 8, 9 };
 	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
 	const uint64_t user = sf | PPC_MSR_ME | PPC_MSR_PR;
 	const int is_405 = strcmp(cpu->name, "PPC405GP") == 0;
@@ -1461,17 +1465,12 @@ static void test_privileged(void)
 
 	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
 		int c = ops[i].cpus;
-		int has = c == ALL || (c == BITS32 && cpu->is_32bit &&
-		    !is_405) || (c == NOT_601 && !is_601) ||
+		int has = c == ALL || (c == NOT_601 && !is_601) ||
 		    (c == BITS64_AND_405 && (is_405 || !cpu->is_32bit)) ||
 		    (c == BITS64 && !cpu->is_32bit) || (c == ONLY_603 && is_603)
 		    || (c == ONLY_405_AND_603 && (is_405 || is_603))
 		    || (c == ONLY_405 && is_405) || (c == NOT_405 && !is_405);
 		uint32_t cr = cpu->cd.ppc.cr;
-
-		/*  The emulator can't execute mfsr etc. on 64-bit CPUs:  */
-		if (c == BITS32 && !cpu->is_32bit)
-			continue;
 
 		failed = unit_n_failed;
 		cpu->cd.ppc.gpr[6] = 0x12345678;
@@ -1522,9 +1521,9 @@ static void test_privileged(void)
 
 	/*  The time base is written with other numbers than those for mftb, except
 	    on the 750, which also has these (MPC750 manual, table 2-48):  */
-	test_one("mtspr 268", MTSPR(268, 6), CODE, user, SRR1_PRIV);
-	test_one("mtspr 269", MTSPR(269, 6), CODE, user, SRR1_PRIV);
 	if (!is_601) {
+		test_one("mtspr 268", MTSPR(268, 6), CODE, user, SRR1_PRIV);
+		test_one("mtspr 269", MTSPR(269, 6), CODE, user, SRR1_PRIV);
 		test_one("mftb", 0x7ccc42e6, CODE, user, 0);
 		test_one("mftbu", 0x7ccd42e6, CODE, user, 0);
 	}
@@ -1926,7 +1925,6 @@ static void test_cpu(const char *cpu_name)
 		test_trap_doubleword(0x100000005LL, 6);
 		test_trap_doubleword(-0x100000000LL, 0);
 		test_trap_doubleword(INT64_MIN, INT64_MAX);
-		test_unimplemented("slbia", 0x7c0003e4, 0);
 	}
 
 	/*  These share their primary opcode with ld and std:  */

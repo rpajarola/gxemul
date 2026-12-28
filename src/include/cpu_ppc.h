@@ -110,6 +110,10 @@ DYNTRANS_MISC64_DECLARATIONS(ppc,PPC,uint8_t)
 
 #define	PPC_MAX_VPH_TLB_ENTRIES		128
 
+#define	PPC_SLB_ENTRIES		64
+#define	PPC_SLB_ESID		0xfffffffff0000000ULL
+#define	PPC_SLB_V		0x08000000
+
 /*  The TLBs of the 603, which are loaded by software:  */
 #define	PPC603_TLB_SETS		32
 #define	PPC603_TLB_WAYS		2
@@ -166,6 +170,14 @@ struct ppc_cpu {
 	uint64_t	tgpr[PPC_N_TGPRS];/*Temporary gpr 0..3  */
 
 	uint32_t	sr[16];		/*  Segment registers.  */
+
+	/*  64-bit CPUs: the Segment Lookaside Buffer, in the format of slbmte.
+	    (Entries 0 to 15 are the segment registers.)  */
+	struct {
+		uint64_t	esid;
+		uint64_t	vsid;
+	} slb[PPC_SLB_ENTRIES];
+
 	uint64_t	spr[1024];
 
 	/*  603 only: [0] for data and [1] for instructions; lru is the way which

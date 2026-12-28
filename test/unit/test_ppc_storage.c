@@ -472,6 +472,10 @@ static void test_translation_registers(void)
 		int failed = unit_n_failed;
 		uint32_t ea = VIRT + DATA - CODE;
 
+		/*  The 601 has no DBATs:  */
+		if (is_601 && changes[i].spr != SPR_SDR1)
+			continue;
+
 		init_translation();
 		if (changes[i].spr == SPR_SDR1) {
 			/*  The second page table maps the page to 0x50000:  */

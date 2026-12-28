@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "console.h"
 #include "cpu.h"
@@ -83,6 +84,39 @@ static inline void write_tlb_405(int nr, uint32_t hi, uint32_t lo, int tid)
 	gpr[6] = old6;
 	spr[SPR_PID] = old_pid;
 	cpu->cd.ppc.msr = old_msr;
+}
+
+
+/*  Checks that the disassembly of iword contains text:  */
+static inline void test_disassemble(uint32_t iword, const char *text)
+{
+	unsigned char instr[4];
+	char buf[200];
+	FILE *f = tmpfile();
+	size_t n;
+	int old_stdout = dup(1);
+
+	if (f == NULL || old_stdout < 0) {
+		CHECK(!"can't redirect stdout");
+		return;
+	}
+
+	memory_writemax64(cpu, instr, 4, iword);
+	fflush(stdout);
+	dup2(fileno(f), 1);
+	cpu->cpu_family->disassemble_instr(cpu, instr, 0, CODE);
+	fflush(stdout);
+	dup2(old_stdout, 1);
+	close(old_stdout);
+
+	rewind(f);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+
+	CHECK(strstr(buf, text) != NULL);
+	if (strstr(buf, text) == NULL)
+		printf("    ^ \"%s\" isn't in: %s\n", text, buf);
 }
 
 

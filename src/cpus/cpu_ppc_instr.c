@@ -35,73 +35,6 @@
 
 
 
-/*  Opcodes which aren't in opcodes_ppc.h:  */
-#define	PPC_HI6_TWI		0x03
-#define	PPC_63_FCMPO		32
-#define	PPC_63_FSQRT		22
-#define	PPC_63_FCTID		814
-#define	PPC_63_FCTIDZ		815
-#define	PPC_63_FCFID		846
-#define	PPC_59_FSQRTS		22
-
-/*  64-bit CPUs only:  */
-#define	PPC_HI6_TDI		0x02
-#define	PPC_30_RLDIC		0x2
-#define	PPC_30_RLDCL_RLDCR	0x4	/*  the next bit tells which one  */
-#define	PPC_31_MULHDU		9
-#define	PPC_31_LDX		21
-#define	PPC_31_LDUX		53
-#define	PPC_31_CNTLZD		58
-#define	PPC_31_MULHD		73
-#define	PPC_31_MULLD		233
-#define	PPC_31_LWAX		341
-#define	PPC_31_LWAUX		373
-#define	PPC_31_DIVDU		457
-#define	PPC_31_DIVD		489
-#define	PPC_31_SRD		539
-#define	PPC_31_MULLDO		745
-#define	PPC_31_SRAD		794
-#define	PPC_31_SRADI		826	/*  or 827, with sh >= 32  */
-#define	PPC_31_DIVDUO		969
-#define	PPC_31_DIVDO		1001
-
-/*  POWER instructions, which only the 601 has:  */
-#define	PPC_HI6_DOZI		0x09
-#define	PPC_HI6_RLMI		0x16
-#define	PPC_31_MASKG		29
-#define	PPC_31_MUL		107
-#define	PPC_31_SLQ		152
-#define	PPC_31_SLE		153
-#define	PPC_31_SLIQ		184
-#define	PPC_31_SLLQ		216
-#define	PPC_31_SLEQ		217
-#define	PPC_31_SLLIQ		248
-#define	PPC_31_DOZ		264
-#define	PPC_31_LSCBX		277
-#define	PPC_31_DIV		331
-#define	PPC_31_ABS		360
-#define	PPC_31_DIVS		363
-#define	PPC_31_NABS		488
-#define	PPC_31_CLCS		531
-#define	PPC_31_RRIB		537
-#define	PPC_31_MASKIR		541
-#define	PPC_31_MULO		619
-#define	PPC_31_SRQ		664
-#define	PPC_31_SRE		665
-#define	PPC_31_SRIQ		696
-#define	PPC_31_SRLQ		728
-#define	PPC_31_SREQ		729
-#define	PPC_31_SRLIQ		760
-#define	PPC_31_DOZO		776
-#define	PPC_31_DIVO		843
-#define	PPC_31_ABSO		872
-#define	PPC_31_DIVSO		875
-#define	PPC_31_SRAQ		920
-#define	PPC_31_SREA		921
-#define	PPC_31_SRAIQ		952
-#define	PPC_31_NABSO		1000
-
-
 /*  vxor v19,v19,v19, which is the only one that is implemented:  */
 #define	VXOR_V19		0x12739cc4
 
@@ -1749,7 +1682,7 @@ X(llsc)
  *  arg[0] = sr number, or for indirect mode: ptr to rb
  *  arg[1] = ptr to rt
  *
- *  TODO: These only work for 32-bit mode!
+ *  (32-bit CPUs only. See slb below for the others.)
  */
 X(mtsr)
 {
@@ -1786,17 +1719,92 @@ X(mtsrin)
 X(mfsr)
 {
 	CHECK_PRIVILEGE;
-	/*  TODO: This only works for 32-bit mode  */
 	reg(ic->arg[1]) = cpu->cd.ppc.sr[ic->arg[0]];
 }
 X(mfsrin)
 {
-	/*  TODO: This only works for 32-bit mode  */
 	uint32_t sr_num = reg(ic->arg[0]) >> 28;
 
 	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) = cpu->cd.ppc.sr[sr_num];
 }
+
+
+#ifndef MODE32
+/*
+ *  slb:  Instructions which access the Segment Lookaside Buffer
+ *
+ *  slbmte, slbmfev, slbmfee, slbie, slbia; and those of the "64-bit bridge", where
+ *  the first 16 entries are the segment registers: mtsr, mtsrin, mfsr, mfsrin,
+ *  mtsrd, mtsrdin. (PowerPC Programming Environments Manual, 64-bit edition,
+ *  7.4.2.1, 7.6.2, and chapter 8.) That edition has removed mtsrd and mtsrdin. XXX
+ *  guess: they are the opposite of mfsr, which moves the whole VSID.
+ *
+ *  XXX guess: the 620 has them too, and 64 entries. Only the low bits of an entry
+ *  number matter.
+ *
+ *  TODO: The address translation of 64-bit CPUs isn't implemented, so nothing uses
+ *  the entries yet.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(slb)
+{
+	uint32_t iw = ic->arg[0];
+	uint64_t *rt = &cpu->cd.ppc.gpr[(iw >> 21) & 31], x = *rt;
+	uint64_t b = cpu->cd.ppc.gpr[(iw >> 11) & 31];
+	int nr = b & (PPC_SLB_ENTRIES - 1), sr = (iw >> 16) & 15, i;
+
+	CHECK_PRIVILEGE;
+
+	switch ((iw >> 1) & 1023) {
+	case PPC_31_SLBMFEV:
+		*rt = cpu->cd.ppc.slb[nr].vsid;
+		return;
+	case PPC_31_SLBMFEE:
+		*rt = cpu->cd.ppc.slb[nr].esid;
+		return;
+	case PPC_31_MFSRIN:
+		sr = (b >> 28) & 15;
+		/*  FALLTHROUGH  */
+	case PPC_31_MFSR:
+		/*  The high 25 bits of the VSID; Ks, Kp, N, and L; and the low 27
+		    bits of the VSID. (Table 7-16.)  */
+		x = cpu->cd.ppc.slb[sr].vsid;
+		*rt = ((x >> 39) & 0x1ffffff) << 32 | (x & 0xf00) << 19 |
+		    ((x >> 12) & 0x7ffffff);
+		return;
+
+	case PPC_31_SLBMTE:
+		cpu->cd.ppc.slb[nr].esid = b & (PPC_SLB_ESID | PPC_SLB_V);
+		cpu->cd.ppc.slb[nr].vsid = x & ~(uint64_t)0x7f;
+		break;
+	case PPC_31_SLBIE:
+		for (i = 0; i < PPC_SLB_ENTRIES; i++)
+			if (((cpu->cd.ppc.slb[i].esid ^ b) & PPC_SLB_ESID) == 0)
+				cpu->cd.ppc.slb[i].esid &= ~(uint64_t)PPC_SLB_V;
+		break;
+	case PPC_31_SLBIA:	/*  Entry 0 isn't changed.  */
+		for (i = 1; i < PPC_SLB_ENTRIES; i++)
+			cpu->cd.ppc.slb[i].esid &= ~(uint64_t)PPC_SLB_V;
+		break;
+
+	case PPC_31_MTSRIN:
+	case PPC_31_MTSRDIN:
+		sr = (b >> 28) & 15;
+		/*  FALLTHROUGH  */
+	default:/*  mtsr, mtsrd  */
+		cpu->cd.ppc.slb[sr].esid = (uint64_t)sr << 28 | PPC_SLB_V;
+		cpu->cd.ppc.slb[sr].vsid = (x & 0x7ffffff) << 12 |
+		    ((x >> 19) & 0xf00);
+		i = (iw >> 1) & 1023;
+		if (i == PPC_31_MTSRD || i == PPC_31_MTSRDIN)
+			cpu->cd.ppc.slb[sr].vsid |= ((x >> 32) & 0x1ffffff) << 39;
+	}
+
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+#endif
 
 
 /*
@@ -2152,6 +2160,28 @@ X(crxor) {
 
 
 /*
+ *  spr_nop, spr_illegal:  mfspr or mtspr of an SPR which the CPU doesn't have, or
+ *                         can't write
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(spr_nop)
+{
+	if (cpu->cd.ppc.msr & PPC_MSR_PR &&
+	    ic->arg[0] & (PPC_SPR_SUPERVISOR << 16))
+		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
+}
+X(spr_illegal)
+{
+	if (cpu->cd.ppc.msr & PPC_MSR_PR &&
+	    ic->arg[0] & (PPC_SPR_SUPERVISOR << 16))
+		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
+	else
+		instr(illegal)(cpu, ic);
+}
+
+
+/*
  *  mfspr: Move from SPR
  *
  *  arg[0] = pointer to destination register
@@ -2373,7 +2403,8 @@ X(mfmsr)
  *
  *  arg[0] = pointer to source register
  *  arg[1] = page offset of the next instruction
- *  arg[2] = 0 for 32-bit (mtmsr), 1 for 64-bit (mtmsrd)
+ *  arg[2] = 0 for 32-bit (mtmsr), 1 for 64-bit (mtmsrd), or 2 for only EE and RI
+ *           (64-bit CPUs, with the L bit set)
  */
 X(mtmsr)
 {
@@ -2387,10 +2418,11 @@ X(mtmsr)
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[1];
 	old_pc = cpu->pc;
 
-	if (!ic->arg[2]) {
-		uint64_t y;
+	if (ic->arg[2] != 1) {
+		uint64_t y, mask = ic->arg[2] == 0? 0xffffffff :
+		    PPC_MSR_EE | PPC_MSR_RI;
 		reg_access_msr(cpu, &y, 0, 0);
-		x = (y & 0xffffffff00000000ULL) | (x & 0xffffffffULL);
+		x = (y & ~mask) | (x & mask);
 	}
 
 	/*  If this mtmsr is traced, then that comes before an interrupt.
@@ -3812,6 +3844,16 @@ X(sc)
 
 	ppc_exception(cpu, PPC_EXCEPTION_SC);
 
+	/*  601: The low half of the instruction is in the high half of SRR1. The
+	    LK bit works as in a branch. (PowerPC 601 User's Manual, 5.4.11, and
+	    the instruction's description in chapter 10.)  */
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
+		cpu->cd.ppc.spr[SPR_SRR1] &= 0xffff;
+		cpu->cd.ppc.spr[SPR_SRR1] |= (uint32_t)ic->arg[2] << 16;
+		if (ic->arg[2] & 1)
+			cpu->cd.ppc.spr[SPR_LR] = cpu->cd.ppc.spr[SPR_SRR0];
+	}
+
 	/*  This caused an update to the PC register, so there is no need
 	    to worry about the next instruction being an end_of_page.  */
 }
@@ -3986,14 +4028,12 @@ X(end_of_page)
  *	(instructions which it doesn't have).
  *	PowerPC 405 Embedded Processor Core User's Manual, table A-2.
  *
- *  XXX guess: the 603, 604, 7400 and G4e are like the 750 here, and the 620 and
- *  970 have everything in the 64-bit manual. In doubt, this returns 1.
+ *  In doubt, this returns 1.
  */
 static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 {
 	struct ppc_cpu_type_def *type = &cpu->cd.ppc.cpu_type;
 	int is_405 = type->flags & PPC_NOFP;
-	int is_64bit = type->bits == 64;
 	int xo = (iword >> 1) & 1023;
 
 	switch (iword >> 26) {
@@ -4004,17 +4044,10 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 	case 31:
 		switch (xo) {
 
-		/*  tlbiel, slbmte, slbie, slbia, slbmfev, slbmfee, and
-		    (optional) mtsrd, mtsrdin  */
-		case 82: case 114: case 274: case 402: case 434: case 498:
-		case 851: case 915:
-			return is_64bit;
-
-		/*  lvsl, lvebx, lvsr, lvehx, lvewx, stvebx, stvehx, stvewx  */
-		case 6: case 7: case 38: case 39: case 71:
-		case 135: case 167: case 199:
+		case PPC_31_LVSL: case PPC_31_LVEBX: case PPC_31_LVSR:
+		case PPC_31_LVEHX: case PPC_31_LVEWX: case PPC_31_STVEBX:
+		case PPC_31_STVEHX: case PPC_31_STVEWX:
 			return type->altivec;
-
 		}
 		return 0;
 	}
@@ -4043,8 +4076,9 @@ static int ppc_unimplemented_altivec_instr(struct cpu *cpu, uint32_t iword)
 		return 0;
 
 	switch ((iword >> 1) & 1023) {
-	/*  lvsl, lvebx, lvsr, lvehx, lvewx, stvebx, stvehx, stvewx  */
-	case 6: case 7: case 38: case 39: case 71: case 135: case 167: case 199:
+	case PPC_31_LVSL: case PPC_31_LVEBX: case PPC_31_LVSR:
+	case PPC_31_LVEHX: case PPC_31_LVEWX: case PPC_31_STVEBX:
+	case PPC_31_STVEHX: case PPC_31_STVEWX:
 		return 1;
 	}
 	return 0;
@@ -4052,36 +4086,104 @@ static int ppc_unimplemented_altivec_instr(struct cpu *cpu, uint32_t iword)
 
 
 /*
- *  ppc_unimplemented_supervisor_instr():
+ *  ppc_spr_access():
  *
- *  Returns 1 for supervisor instructions which the emulated CPU has, but which
- *  aren't implemented (or not always), so that they can cause the exception in
- *  user mode. (Same sources as above; 405 manual, table 2-9.)
+ *  Tells what an mfspr, or mtspr if write is true, does with an SPR number on the
+ *  emulated CPU. The sources are:
+ *
+ *	405: PPC405 Core User's Manual, table 2-1. Other numbers are invalid forms,
+ *	which are executed, with an undefined result. (9.2.) XXX guess: they do
+ *	nothing.
+ *
+ *	601: PowerPC 601 User's Manual, page 10-125 (mfspr) and 10-136 (mtspr).
+ *	Other numbers do nothing.
+ *
+ *	750: MPC750 User's Manual, tables 2-48 and 2-49. Other numbers are illegal.
+ *	(2.3.2.4.3.)
+ *
+ *	XXX guess: All others have everything, except for the registers which only
+ *	the 601 has, which are illegal.
+ *
+ *  Numbers which the CPU doesn't have still cause a privileged instruction
+ *  exception in user mode, if they are in the range for the supervisor.
  */
-static int ppc_unimplemented_supervisor_instr(struct cpu *cpu, uint32_t iword)
+#define	SPR_ACCESS_OK		0
+#define	SPR_ACCESS_NOP		1
+#define	SPR_ACCESS_ILLEGAL	2
+static int ppc_spr_access(struct cpu *cpu, int spr, int write)
 {
-	int is_64bit = cpu->cd.ppc.cpu_type.bits == 64;
+	static const struct { int16_t first, last; } sprs_405[] = {
+		{ 1, 1 }, { 8, 9 }, { 26, 27 }, { 0x100, 0x100 },
+		{ 0x104, 0x107 }, { 0x110, 0x117 }, { 0x11c, 0x11d },
+		{ 0x11f, 0x11f }, { 0x3b0, 0x3bd }, { 0x3d3, 0x3df },
+		{ 0x3f0, 0x3f0 }, { 0x3f2, 0x3f2 }, { 0x3f4, 0x3f7 },
+		{ 0x3fa, 0x3fb }, { -1, -1 }
+	}, sprs_601[] = {
+		{ 0, 1 }, { 4, 6 }, { 8, 9 }, { 18, 22 }, { 25, 27 },
+		{ 272, 275 }, { 282, 282 }, { 287, 287 }, { 528, 535 },
+		{ 1008, 1010 }, { 1013, 1013 }, { 1023, 1023 }, { -1, -1 }
+	}, sprs_750[] = {
+		{ 1, 1 }, { 8, 9 }, { 18, 19 }, { 22, 22 }, { 25, 27 },
+		{ 268, 269 }, { 272, 275 }, { 282, 282 }, { 284, 285 },
+		{ 287, 287 }, { 528, 543 }, { 936, 942 }, { 952, 958 },
+		{ 1008, 1010 }, { 1013, 1013 }, { 1017, 1017 },
+		{ 1019, 1022 }, { -1, -1 }
+	}, *sprs;
+	struct ppc_cpu_type_def *type = &cpu->cd.ppc.cpu_type;
+	int i, otherwise = SPR_ACCESS_NOP;
 
-	if (iword >> 26 != PPC_HI6_31)
-		return 0;
+	/*  PVR is read-only:  */
+	if (write && spr == SPR_PVR)
+		return SPR_ACCESS_NOP;
 
-	switch ((iword >> 1) & 1023) {
+	if (type->flags & PPC_NOFP) {
+		/*  USPRG1.. (as the user reads SPRG4 to SPRG7):  */
+		if (write && spr >= 0x104 && spr <= 0x107)
+			return SPR_ACCESS_NOP;
+		sprs = sprs_405;
+	} else if (type->flags & PPC_601) {
+		/*  RTCU, RTCL, and DEC are written with 20 to 22:  */
+		if (write && spr >= 4 && spr <= 6)
+			return SPR_ACCESS_NOP;
+		sprs = sprs_601;
+	} else if (type->pvr >> 16 == 0x0008) {
+		/*  UMMCR0 etc. are read-only copies. HID1 is read-only too.  */
+		if (write && spr >= 936 && spr <= 942)
+			return SPR_ACCESS_ILLEGAL;
+		if (write && spr == 1009)
+			return SPR_ACCESS_NOP;
+		sprs = sprs_750;
+		otherwise = SPR_ACCESS_ILLEGAL;
+	} else
+		return spr == 0 || (spr >= 4 && spr <= 6) || spr == 20 ||
+		    spr == 21? SPR_ACCESS_ILLEGAL : SPR_ACCESS_OK;
 
-	case PPC_31_MTMSR:	/*  with the L bit  */
-		return 1;
+	for (i = 0; sprs[i].first >= 0; i++)
+		if (spr >= sprs[i].first && spr <= sprs[i].last)
+			return SPR_ACCESS_OK;
+	return otherwise;
+}
 
-	case PPC_31_MTMSRD:
-	case PPC_31_MFSR:
-	case PPC_31_MFSRIN:
-	case PPC_31_MTSR:
-	case PPC_31_MTSRIN:
-	/*  mtsrd, mtsrdin, tlbiel, slbmte, slbie, slbia, slbmfev, slbmfee  */
-	case 82: case 114: case 274: case 402: case 434: case 498: case 851:
-	case 915:
-		return is_64bit;
-	}
 
-	return 0;
+/*
+ *  ppc_spr_storage():
+ *
+ *  The number of the register that an SPR number means, since some registers have
+ *  a second number for reading in user mode, or for writing the time base.
+ */
+static int ppc_spr_storage(struct cpu *cpu, int spr)
+{
+	int flags = cpu->cd.ppc.cpu_type.flags;
+
+	if (flags & PPC_601 && spr >= 4 && spr <= 6)
+		return spr + 16;	/*  RTCU, RTCL, DEC  */
+	if (flags & PPC_NOFP && spr >= 0x104 && spr <= 0x107)
+		return spr + 16;	/*  SPRG4 to SPRG7  */
+	if (spr == TBR_TBL || spr == TBR_TBU)
+		return spr + 16;
+	if (cpu->cd.ppc.cpu_type.pvr >> 16 == 0x0008 && spr >= 936 && spr <= 942)
+		return spr + 16;	/*  UMMCR0 etc.  */
+	return spr;
 }
 #endif
 
@@ -4166,11 +4268,6 @@ X(to_be_translated)
 
 	main_opcode = iword >> 26;
 
-	if (cpu->cd.ppc.msr & PPC_MSR_PR && !cpu->translation_readahead &&
-	    ppc_unimplemented_supervisor_instr(cpu, iword)) {
-		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
-		return;
-	}
 	if (!(cpu->cd.ppc.msr & PPC_MSR_VEC) && !cpu->translation_readahead &&
 	    ppc_unimplemented_altivec_instr(cpu, iword) && iword != VXOR_V19) {
 		ppc_exception(cpu, PPC_EXCEPTION_VEC);
@@ -4494,6 +4591,7 @@ X(to_be_translated)
 	case PPC_HI6_SC:
 		ic->arg[0] = (iword >> 5) & 0x7f;
 		ic->arg[1] = (addr & 0xfff) + 4;
+		ic->arg[2] = iword & 0xffff;
 		if (iword == 0x44ee0002) {
 			/*  Special case/magic hack for OpenFirmware emul:  */
 			ic->f = instr(openfirmware);
@@ -4801,26 +4899,45 @@ X(to_be_translated)
 mfspr:
 			rt = (iword >> 21) & 31;
 			spr = ((iword >> 6) & 0x3e0) + ((iword >> 16) & 31);
+			if (ppc_spr_access(cpu, spr, 0) != SPR_ACCESS_OK) {
+				ic->arg[0] = iword;
+				ic->f = ppc_spr_access(cpu, spr, 0) ==
+				    SPR_ACCESS_NOP? instr(spr_nop) :
+				    instr(spr_illegal);
+				break;
+			}
 			debug_spr_usage(cpu->pc, spr);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rt]);
-			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[spr]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[
+			    ppc_spr_storage(cpu, spr)]);
+			ic->f = spr & PPC_SPR_SUPERVISOR?
+			    instr(mfspr_supervisor) : instr(mfspr);
 			switch (spr) {
 			// Reuse SPR_TB* for TBR_TB*:
 			case TBR_TBL: ic->f = instr(mftb); break;
 			case TBR_TBU: ic->f = instr(mftbu); break;
-			case SPR_PMC1:	ic->f = instr(mfspr_pmc1); break;
-			default:	ic->f = spr & PPC_SPR_SUPERVISOR?
-					    instr(mfspr_supervisor) :
-					    instr(mfspr);
+			case SPR_PMC1:
+				/*  (The same number is SGR on the 405.)  */
+				if (!is_405)
+					ic->f = instr(mfspr_pmc1);
+				break;
 			}
 			break;
 
 		case PPC_31_MTSPR:
 			rs = (iword >> 21) & 31;
 			spr = ((iword >> 6) & 0x3e0) + ((iword >> 16) & 31);
+			if (ppc_spr_access(cpu, spr, 1) != SPR_ACCESS_OK) {
+				ic->arg[0] = iword;
+				ic->f = ppc_spr_access(cpu, spr, 1) ==
+				    SPR_ACCESS_NOP? instr(spr_nop) :
+				    instr(spr_illegal);
+				break;
+			}
 			debug_spr_usage(cpu->pc, spr);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
-			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[spr]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.spr[
+			    ppc_spr_storage(cpu, spr)]);
 			ic->f = spr & PPC_SPR_SUPERVISOR?
 			    instr(mtspr_supervisor) : instr(mtspr);
 			switch (spr) {
@@ -4880,15 +4997,12 @@ mfspr:
 			if (xo == PPC_31_MTMSRD && cpu->cd.ppc.bits == 32)
 				goto unknown;
 			rs = (iword >> 21) & 31;
-			l_bit = (iword >> 16) & 1;
-			if (l_bit) {
-				if (!cpu->translation_readahead)
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: mtmsr l-bit\n");
-				goto bad;
-			}
+			/*  L is a reserved bit on 32-bit CPUs, which is ignored.
+			    XXX guess: mtmsr has it too on 64-bit ones.  */
+			l_bit = (iword >> 16) & 1 && cpu->cd.ppc.bits == 64;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
 			ic->arg[1] = (addr & 0xfff) + 4;
-			ic->arg[2] = xo == PPC_31_MTMSRD;
+			ic->arg[2] = l_bit? 2 : xo == PPC_31_MTMSRD;
 			ic->f = instr(mtmsr);
 			break;
 
@@ -4929,11 +5043,10 @@ mfspr:
 			case PPC_31_MFSRIN: ic->f = instr(mfsrin); break;
 			case PPC_31_MTSRIN: ic->f = instr(mtsrin); break;
 			}
-			if (cpu->cd.ppc.bits == 64) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Not yet for 64-bit mode\n");
-				goto bad;
-			}
+#ifndef MODE32
+			ic->arg[0] = iword;
+			ic->f = instr(slb);
+#endif
 			break;
 
 		case PPC_31_MFSR:
@@ -4947,12 +5060,31 @@ mfspr:
 			case PPC_31_MFSR:   ic->f = instr(mfsr); break;
 			case PPC_31_MTSR:   ic->f = instr(mtsr); break;
 			}
-			if (cpu->cd.ppc.bits == 64) {
-				if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "Not yet for 64-bit mode\n");
-				goto bad;
-			}
+#ifndef MODE32
+			ic->arg[0] = iword;
+			ic->f = instr(slb);
+#endif
 			break;
+
+#ifndef MODE32
+		case PPC_31_MTSRD:
+		case PPC_31_MTSRDIN:
+		case PPC_31_SLBMTE:
+		case PPC_31_SLBIE:
+		case PPC_31_SLBIA:
+		case PPC_31_SLBMFEV:
+		case PPC_31_SLBMFEE:
+			ic->arg[0] = iword;
+			ic->f = instr(slb);
+			break;
+
+		case PPC_31_TLBIEL:
+			/*  Only on this CPU, which is no difference here.  */
+			rb = (iword >> 11) & 31;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->f = instr(tlbie);
+			break;
+#endif
 
 		case PPC_31_SRAWI:
 			rs = (iword >> 21) & 31;
