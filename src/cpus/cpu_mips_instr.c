@@ -4924,7 +4924,13 @@ unimplemented_cop0:
 		break;
 
 	case HI6_SPECIAL2:
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
+		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900 ||
+		    cpu->cd.mips.cpu_type.rev == MIPS_TX7900) {
 			/*  R5900, TX79/C790, have MMI instead of SPECIAL2:  */
 			int mmi_subopcode = (iword >> 6) & 0x1f;
 
@@ -4989,10 +4995,6 @@ unimplemented_cop0:
 			break;
 		}
 
-		if (!mips_has_instruction(cpu, iword)) {
-			ic->f = instr(reserved);
-			break;
-		}
 		/*  The Allegrex's own ones aren't implemented:  */
 		if (mips_is_allegrex(&cpu->cd.mips.cpu_type))
 			goto bad;

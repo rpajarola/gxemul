@@ -2231,6 +2231,28 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 
 
 /*
+ *  mips_has_mmi_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.  Only for the R5900 and TX79,
+ *  which have MMI instead of SPECIAL2 (EE Core Instruction Set Manual, p. 399 to
+ *  403; TX79 Core Architecture User's Manual, p. B-163 to B-165).
+ */
+static int mips_has_mmi_instruction(uint32_t iword)
+{
+	/*  A bit for each value of the function field, bits 10..6:  */
+	switch (iword & 0x3f) {
+	case MMI_MMI0:	return (0xcfff07ffU >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_MMI1:	return (0x0f7704feU >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_MMI2:	return (0xfc3f771dU >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_MMI3:	return (0x4c0c7709U >> ((iword >> 6) & 0x1f)) & 1;
+	}
+
+	/*  The same for bits 5..0:  */
+	return (0xd0d303030f0f0313ULL >> (iword & 0x3f)) & 1;
+}
+
+
+/*
  *  mips_has_special3_instruction():
  *
  *  Helper for mips_has_instruction(), which see.  Only for release 2 of MIPS32/64
@@ -2291,9 +2313,8 @@ static int mips_has_special3_instruction(const struct mips_cpu_type_def *type,
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
  *  SPECIAL3, REGIMM, COP0 (see above), COP1, or COP1X class, a branch
- *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  (For SPECIAL2 of the
- *  R5900: whether it has the class.)  If not, it causes an
- *  exception, as on a real CPU (Reserved Instruction, or for COP1, see
+ *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  If not, it
+ *  causes an exception, as on a real CPU (Reserved Instruction, or for COP1, see
  *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
  *  If it does, but it isn't implemented, the emulation stops, which shows it to
  *  the user.
@@ -2315,7 +2336,7 @@ static int mips_has_special3_instruction(const struct mips_cpu_type_def *type,
  *	TX39 Family Core Architecture User's Manual, p. 196, 197.
  *	TX79 Core Architecture User's Manual, p. A-141, A-142, C-41, D-40,
  *	D-41.
- *	EE Core Instruction Set Manual, p. 396 to 398, 404, and 406 to 408
+ *	EE Core Instruction Set Manual, p. 396 to 404, and 406 to 408
  *	(R5900).
  *	SB-1 User's Manual, table 4-9 (MIPS-3D).
  *	IDT79R4640/R4650 Hardware User's Manual, p. A-154, A-155, B-46.
@@ -2431,6 +2452,9 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			return 0;
 		}
 
+		if (is_r5900)
+			return mips_has_mmi_instruction(iword);
+
 		/*
 		 *  XXX guess: the TX39's others are reserved.  (They are
 		 *  "invalid", but don't cause this exception: User's Manual,
@@ -2454,7 +2478,7 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			break;
 		}
 		if (level < 32)
-			return type->rev == MIPS_R5900;
+			return 0;
 
 		/*
 		 *  MIPS32/64 (table A.5).  sdbbp is reserved without EJTAG,

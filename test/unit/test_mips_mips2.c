@@ -27,6 +27,7 @@
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
  *  o)  Undefined SPECIAL3 functions, and rdhwr.
+ *  o)  Undefined MMI functions of the R5900 and TX79.
  *  o)  The VR5432's debug instructions.
  *  o)  lwc3 and lwu.
  *  o)  ext, dext, dextm, and dextu.
@@ -2785,7 +2786,7 @@ static void test_sc_tlb(void)
 /*
  *  Multiplications in SPECIAL2 (op $6,$4,$5): in MIPS32/64; madd and maddu, which
  *  also write lo to rd, on the TX39 (TX39 Family Core Architecture User's Manual,
- *  p. 155, 156, and 197) and R5900; and mad, madu, and mul on the R4650
+ *  p. 155, 156, and 197), R5900, and TX79; and mad, madu, and mul on the R4650
  *  (IDT79R4640/R4650 Hardware User's Manual, p. A-89, A-90, A-99, and A-154),
  *  RM5200, and RM7000 (RM7000A data sheet, p. 17 to 19).
  */
@@ -2803,11 +2804,12 @@ static void test_special2_mult(void)
 	uint64_t *lo = &cpu->cd.mips.lo, *hi = &cpu->cd.mips.hi;
 	int is_mips32 = cpu->cd.mips.cpu_type.isa_level >= 32;
 	int has_mad = cpu_in(" R4650 RM5200 RM7000 ");
-	int madd_writes_rd = cpu_in(" TX3920 R5900 ");
+	int is_r5900 = cpu_in(" R5900 TX7901 ");
+	int madd_writes_rd = is_r5900 || cpu_in(" TX3920 ");
 	int f;
 	size_t i, j;
 
-	/*  (MMI instructions of the R5900 aren't tested here.)  */
+	/*  (For the MMI instructions, see below.)  */
 	if (cpu_in(" Allegrex "))
 		return;
 
@@ -2815,7 +2817,7 @@ static void test_special2_mult(void)
 		int ok = is_mips32 || (has_mad && f <= 2) ||
 		    (madd_writes_rd && f <= 1);
 
-		if (names[f] == NULL || (cpu_in(" R5900 ") && !ok))
+		if (names[f] == NULL || (is_r5900 && !ok))
 			continue;
 		if (!ok) {
 			cpu->cd.mips.gpr[6] = *hi = *lo = OLD_WORD;
@@ -2867,8 +2869,67 @@ static void test_special2_mult(void)
 	}
 
 	/*  The rest of SPECIAL2, such as clz, is MIPS32:  */
-	if (!is_mips32 && !cpu_in(" R5900 "))
+	if (!is_mips32 && !is_r5900)
 		test_exceptions("clz", 0x70803020, EXCEPTION_RI);
+}
+
+
+/*
+ *  The R5900 and TX79 have MMI in the place of SPECIAL2 (EE Core Instruction Set
+ *  Manual, p. 399 to 403; TX79 Core Architecture User's Manual, p. B-163 to B-165).
+ *  The strings are the rows of the tables there. Most of the instructions stop the
+ *  emulator; the others are reserved.
+ */
+static void test_mmi(void)
+{
+	/*  Bits 5..0:  */
+	static const char mmi[] = "xx..x..." "xx......" "xxxx...." "xxxx...."
+	    "xx......" "xx......" "xx..x.xx" "....x.xx";
+	/*  Bits 10..6:  */
+	static const struct {
+		int		function;
+		const char	*ops;
+	} classes[] = {
+		{ 0x08, "xxxx" "xxxx" "xxx." "...." "xxxx" "xxxx" "xxxx" "..xx" },
+		{ 0x28, ".xxx" "xxxx" "..x." "...." "xxx." "xxx." "xxxx" "...." },
+		{ 0x09, "x.xx" "x..." "xxx." "xxx." "xxxx" "xx.." "..xx" "xxxx" },
+		{ 0x29, "x..x" "...." "xxx." "xxx." "..xx" "...." "..xx" "..x." },
+	};
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int f, sa;
+	size_t i;
+
+	if (!cpu_in(" R5900 TX7901 "))
+		return;
+
+	map_user_code();
+	gpr[RS] = 0x0000000200000001ULL;
+	gpr[5] = 0x0000000400000003ULL;
+
+	for (f = 0; f < 0x40; f++)
+	for (sa = 0; sa < 32; sa++) {
+		uint32_t iword = 0x70853000 | (sa << 6) | f;
+		int has = mmi[f] == 'x';
+
+		for (i = 0; i < sizeof(classes) / sizeof(classes[0]); i++)
+			if (f == classes[i].function)
+				has = classes[i].ops[sa] == 'x';
+
+		gpr[6] = OLD_WORD;
+		if (!has) {
+			test_undefined("mmi", iword, 0);
+			CHECK_EQ(gpr[6], OLD_WORD);
+		} else if (f == 0x08 && sa == 0x12) {
+			test_exceptions("pextlw", iword, -1);
+			CHECK_EQ(gpr[6], 0x0000000100000003ULL);
+			CHECK_EQ(cpu->cd.mips.gpr_quadhi[6],
+			    0x0000000200000004ULL);
+		} else if (f == 0x29 && sa == 0x12) {
+			test_exceptions("por", iword, -1);
+			CHECK_EQ(gpr[6], 0x0000000600000003ULL);
+		} else if (f > 1)	/*  (not madd and maddu)  */
+			test_stop("mmi", iword, 0);
+	}
 }
 
 
@@ -3025,6 +3086,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_ext();
 	test_sc_tlb();
 	test_special2_mult();
+	test_mmi();
 	test_rotates();
 	test_allegrex();
 	if (cpu->cd.mips.cpu_type.flags & NOFPU)
