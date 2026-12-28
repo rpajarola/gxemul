@@ -1379,11 +1379,10 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					cpu->cd.arm.r[rd] = cpu->pc + 8;
 				}
 				if (rd == ARM_PC) {
-					cpu->pc = cpu->cd.arm.r[rd];
-					cpu->cd.arm.cpsr |= ARM_FLAG_T;
-					if (!(cpu->pc & 1))
-						cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-					cpu->pc = addr - sizeof(uint16_t);
+					// This doesn't change to ARM state, even if
+					// the lowest bit is clear (A7.1.44).
+					cpu->pc = cpu->cd.arm.r[rd] | 1;
+					return 1;
 				}
 				break;
 			case 7:

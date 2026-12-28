@@ -336,6 +336,63 @@ static void test_shift_constant(void)
 }
 
 
+/*
+ *  mov between any registers, which doesn't change the flags, and add to and sub
+ *  from sp. When pc is written, execution continues there, always in Thumb
+ *  state. (A7.1.44)
+ */
+static void test_mov(void)
+{
+	size_t i;
+	int rd, rm, f;
+
+	for (rd = 0; rd < 16; rd++)
+		for (rm = 0; rm < ARM_PC; rm++) {
+			uint32_t x = CODE + 0x1000 + (rm & 1), iw = 0x4600 |
+			    (rd & 8) << 4 | rm << 3 | (rd & 7);
+			int failed = unit_n_failed;
+
+			f = rm;
+			set(rm, x, rm, x, f);
+			if (rd != ARM_PC) {
+				struct result r = { x, f & ARM_F_N, f & ARM_F_Z,
+				    f & ARM_F_C, f & ARM_F_V };
+
+				if (test("mov rd,rm", iw, rd, r))
+					continue;
+				return;
+			}
+			put(CODE, iw);
+			fatal_error_dropped = false;
+			cpu->running = true;
+			cpu->cd.arm.cpsr = ARM_FLAG_T | ARM_MODE_SVC32;
+			cpu->pc = CODE | 1;
+			cpu->run_instr(cpu);
+			CHECK(!fatal_error_dropped);
+			CHECK_EQ(cpu->pc, x | 1);
+			CHECK_EQ(cpu->cd.arm.cpsr, ARM_FLAG_T | ARM_MODE_SVC32);
+			CHECK_EQ(cpu->cd.arm.flags, f);
+			CHECK_EQ(cpu->cd.arm.r[rm], x);
+			if (unit_n_failed != failed) {
+				printf("    ^ mov pc,r%i\n", rm);
+				return;
+			}
+		}
+
+	for (i = 0; i < N_ELEM(values); i++)
+		for (f = 0; f < 256; f++) {
+			uint32_t x = values[i];
+			struct result r = { f & 0x80 ? x - 4 * (f & 0x7f) :
+			    x + 4 * f, f & ARM_F_N, f & ARM_F_Z, f & ARM_F_C,
+			    f & ARM_F_V };
+
+			set(ARM_SP, x, ARM_SP, x, f & 15);
+			if (!test("add or sub sp,#imm7", 0xb000 | f, ARM_SP, r))
+				return;
+		}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -377,6 +434,7 @@ int main(void)
 	test_registers();
 	test_shift_register();
 	test_shift_constant();
+	test_mov();
 
 	return unit_result();
 }
