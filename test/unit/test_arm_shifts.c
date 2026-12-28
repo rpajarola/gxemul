@@ -133,22 +133,19 @@ static void test_loads(uint32_t w)
 	run_one(0xe1945f9f);
 	CHECK_EQ(r[5], w);
 
-	/*  TODO: ldrd and swp with a big endian CPU.  */
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
-		/*  ldrd r6,[r4]  */
-		r[6] = r[7] = 0x42;
-		run_one(0xe1c460d0);
-		CHECK_EQ(r[6], w);
-		CHECK_EQ(r[7], ~w);
+	/*  ldrd r6,[r4]  */
+	r[6] = r[7] = 0x42;
+	run_one(0xe1c460d0);
+	CHECK_EQ(r[6], w);
+	CHECK_EQ(r[7], ~w);
 
-		/*  swp r5,r6,[r4]  */
-		r[5] = 0x42;
-		r[6] = ~w;
-		run_one(0xe1045096);
-		CHECK_EQ(r[5], w);
-		CHECK_EQ(get(PAGE31), ~w);
-		put(PAGE31, w);
-	}
+	/*  swp r5,r6,[r4]  */
+	r[5] = 0x42;
+	r[6] = ~w;
+	run_one(0xe1045096);
+	CHECK_EQ(r[5], w);
+	CHECK_EQ(get(PAGE31), ~w);
+	put(PAGE31, w);
 
 	/*  The disassembler, also of an instruction which it gets the loaded
 	    word for:  */
@@ -295,14 +292,23 @@ static void test_bitfields(uint32_t x)
 			CHECK_EQ(r[RD], (old & ~(mask << lsb)) |
 			    ((x & mask) << lsb));
 
+			/*  bfc r5,#lsb,#width  */
+			r[RD] = x;
+			r[ARM_PC] = 0xffffffff;
+			run_one(0xe7c0001f | ((lsb + width - 1) << 16) |
+			    (RD << 12) | (lsb << 7));
+			CHECK_EQ(r[RD], x & ~(mask << lsb));
+
 			if (unit_n_failed != failed)
 				printf("    ^ bit field of 0x%08x, lsb %i, "
 				    "width %i\n", (int) x, lsb, width);
 		}
 
-	/*  bfi r5,r6 with msb = 0 and lsb = 31 is unpredictable.  */
+	/*  bfi r5,r6 and bfc r5 with msb = 0 and lsb = 31 are unpredictable.  */
 	r[RD] = old;
 	run_one(0xe7c00010 | (RD << 12) | (31 << 7) | RM);
+	CHECK_EQ(r[RD], old);
+	run_one(0xe7c0001f | (RD << 12) | (31 << 7));
 	CHECK_EQ(r[RD], old);
 }
 
@@ -345,6 +351,8 @@ int main(void)
 		test_loads(words[i]);
 	test_user_loadstore(PAGE30);
 	test_user_loadstore(PAGE31);
+	test_combinations(PAGE30);
+	test_combinations(PAGE31);
 
 	cpu->byte_order = EMUL_LITTLE_ENDIAN;
 	for (i = 0; i < N_WORDS; i++)

@@ -1160,9 +1160,10 @@ Y(uxtah)
 /*
  *  bitfield_mask():
  *
- *  Returns a mask of the width lowest bits, for ubfx, sbfx, and bfi. The width
- *  is 32 for a whole register. It isn't positive for a bfi with msb < lsb, which
- *  is unpredictable.  XXX guess: that one doesn't change anything.
+ *  Returns a mask of the width lowest bits, for ubfx, sbfx, bfi, and bfc. The
+ *  width is 32 for a whole register. It isn't positive for a bfi or bfc with
+ *  msb < lsb, which is unpredictable.  XXX guess: that one doesn't change
+ *  anything.
  */
 static uint32_t bitfield_mask(int width)
 {
@@ -1249,6 +1250,22 @@ Y(bfi)
 
 
 /*
+ *  bfc:  Bit-Field Clear.
+ *
+ *  arg[0] = ptr to rd
+ *  arg[2] = (msb << 16) + lsb
+ */
+X(bfc)
+{
+	int lsb = (uint8_t)ic->arg[2];
+	int msb = ic->arg[2] >> 16;
+
+	reg(ic->arg[0]) &= ~(bitfield_mask(msb - lsb + 1) << lsb);
+}
+Y(bfc)
+
+
+/*
  *  swp, swpb:  Swap (word or byte).
  *
  *  arg[0] = ptr to rd
@@ -1268,15 +1285,28 @@ X(swp)
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_READ,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: load failed\n");
+		/*  load failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
-	data = d[0] + (d[1] << 8) + (d[2] << 16) + ((uint32_t)d[3] << 24);
 	data2 = reg(ic->arg[1]);
-	d[0] = data2; d[1] = data2 >> 8; d[2] = data2 >> 16; d[3] = data2 >> 24;
+	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
+		data = d[0] + (d[1] << 8) + (d[2] << 16)
+		    + ((uint32_t)d[3] << 24);
+		d[0] = data2;       d[1] = data2 >> 8;
+		d[2] = data2 >> 16; d[3] = data2 >> 24;
+	} else {
+		data = d[3] + (d[2] << 8) + (d[1] << 16)
+		    + ((uint32_t)d[0] << 24);
+		d[3] = data2;       d[2] = data2 >> 8;
+		d[1] = data2 >> 16; d[0] = data2 >> 24;
+	}
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: store failed\n");
+		/*  store failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
 	reg(ic->arg[0]) = data;
@@ -1295,14 +1325,18 @@ X(swpb)
 
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_READ,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: load failed\n");
+		/*  load failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
 	data = d[0];
 	d[0] = reg(ic->arg[1]);
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
 	    CACHE_DATA)) {
-		fatal_error(SUBSYS_CPU, "cpu", "swp: store failed\n");
+		/*  store failed, an exception was generated  */
+		if (!cpu->running)
+			cpu->cd.arm.next_ic = &nothing_call;
 		return;
 	}
 	reg(ic->arg[0]) = data;
@@ -2741,6 +2775,10 @@ void COMBINE(netbsd_copyin)(struct cpu *cpu,
 	int i, n_back = (low_addr >> ARM_INSTR_ALIGNMENT_SHIFT)
 	    & (ARM_IC_ENTRIES_PER_PAGE-1);
 
+	/*  The words are copied in the byte order of the host:  */
+	if (cpu->byte_order != EMUL_LITTLE_ENDIAN)
+		return;
+
 	if (n_back < 5)
 		return;
 
@@ -2771,6 +2809,10 @@ void COMBINE(netbsd_copyout)(struct cpu *cpu,
 #ifdef HOST_LITTLE_ENDIAN
 	int i, n_back = (low_addr >> ARM_INSTR_ALIGNMENT_SHIFT)
 	    & (ARM_IC_ENTRIES_PER_PAGE-1);
+
+	/*  The words are copied in the byte order of the host:  */
+	if (cpu->byte_order != EMUL_LITTLE_ENDIAN)
+		return;
 
 	if (n_back < 5)
 		return;
@@ -3004,6 +3046,10 @@ X(to_be_translated)
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS! 0x%08x", addr);  */
 		if (!cpu->memory_rw(cpu, cpu->mem, addr, &ib[0],
 		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+			/*  If there was a prefetch abort, continue in its
+			    handler:  */
+			if (cpu->pc != addr)
+				return;
 			fatal_error(SUBSYS_CPU, "cpu", "to_be_translated(): "
 			    "read failed: TODO\n");
 			return;
@@ -3518,7 +3564,12 @@ X(to_be_translated)
 					goto bad;
 				}
 			} else if ((iword & 0x0fe00070) == 0x07c00010) {
-				ic->f = cond_instr(bfi);
+				/*  With r15 as the source, it is bfc (ARM DDI
+				    0406C.d, A8.8.19 and A8.8.20).  */
+				if (rm == ARM_PC)
+					ic->f = cond_instr(bfc);
+				else
+					ic->f = cond_instr(bfi);
 				ic->arg[0] = (size_t)(&cpu->cd.arm.r[rd]);
 				ic->arg[1] = (size_t)(&cpu->cd.arm.r[rm]);
 				int lsb = (iword >> 7) & 31;
@@ -3630,9 +3681,11 @@ X(to_be_translated)
 		 *  the list is scanned linearly.
 		 *
 		 *  The optimized functions do not support show_trace_tree,
-		 *  but it's ok to use the unoptimized version in that case.
+		 *  or a CPU with another byte order than the host's, but
+		 *  it's ok to use the unoptimized version in that case.
 		 */
-		if (!cpu->machine->show_trace_tree) {
+		if (!cpu->machine->show_trace_tree &&
+		    cpu->byte_order == EMUL_LITTLE_ENDIAN) {
 			int i = 0, j = iword;
 			j = ((j & 0x00800000) >> 16) | ((j & 0x00100000) >> 14)
 			  | ((j & 0x00040000) >> 13) | ((j & 0x00010000) >> 12)

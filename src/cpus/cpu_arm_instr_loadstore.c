@@ -27,8 +27,6 @@
  *
  *  TODO:  Many things...
  *
- *	o)  Big-endian Double-Word loads/stores are likely INCORRECT.
- *
  *	o)  "Base Updated Abort Model", which updates the base register
  *	    even if the memory access failed.
  *
@@ -89,12 +87,8 @@ void A__NAME__general(struct cpu *cpu, struct arm_instr_call *ic)
 	unsigned char data[2];
 	const int datalen = 2;
 #else
-	const int datalen = 4;
-#ifdef HOST_LITTLE_ENDIAN
-	unsigned char *data = (unsigned char *) ic->arg[2];
-#else
 	unsigned char data[4];
-#endif
+	const int datalen = 4;
 #endif
 #endif
 #endif
@@ -148,55 +142,52 @@ void A__NAME__general(struct cpu *cpu, struct arm_instr_call *ic)
 	    ? (data[0] + (data[1] << 8))
 	    : (data[1] + (data[0] << 8)));
 #else
-#ifndef A__LDRD
 	reg(ic->arg[2]) =
 		cpu->byte_order == EMUL_LITTLE_ENDIAN
 		? data[0] + (data[1] << 8) + (data[2] << 16) + ((uint32_t)data[3] << 24)
 		: data[3] + (data[2] << 8) + (data[1] << 16) + ((uint32_t)data[0] << 24);
-#else
-	// TODO: Double-check if this is correct
-	reg(ic->arg[2]) =
-		cpu->byte_order == EMUL_LITTLE_ENDIAN
-		? data[0] + (data[1] << 8) + (data[2] << 16) + ((uint32_t)data[3] << 24)
-		: data[7] + (data[1] << 6) + (data[5] << 16) + ((uint32_t)data[4] << 24);
+#ifdef A__LDRD
+	/*
+	 *  Also in big-endian mode, the first register is the word at the
+	 *  lower address. (ARM DDI 0100I, A4.1.26 and A4.1.102 for strd: two
+	 *  words, each in the byte order of the CPU; also A2.7.2, page A2-33.)
+	 */
 	reg(((uint32_t *)ic->arg[2]) + 1) =
 		cpu->byte_order == EMUL_LITTLE_ENDIAN
 		? data[4] + (data[5] << 8) + (data[6] << 16) + ((uint32_t)data[7] << 24)
-		: data[0] + (data[1] << 8) + (data[2] << 16) + ((uint32_t)data[3] << 24);
+		: data[7] + (data[6] << 8) + (data[5] << 16) + ((uint32_t)data[4] << 24);
 #endif
 #endif
 #endif
 #else
 	/*  Store:  */
-#if !defined(A__B) && !defined(A__H) && defined(HOST_LITTLE_ENDIAN)
-#ifdef A__STRD
-	*(uint32_t *)data = reg(ic->arg[2]);
-	*(uint32_t *)(data + 4) = reg(ic->arg[2] + 4);
-#endif
+	uint32_t x = reg(ic->arg[2]);
+#if defined(A__B) && !defined(A__STRD)
+	data[0] = x;
 #else
-	int i = cpu->byte_order == EMUL_LITTLE_ENDIAN ? 0 : datalen - 1;
-	data[i] = reg(ic->arg[2]);
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
-#ifndef A__B
-	data[i] = reg(ic->arg[2]) >> 8;
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
-#if !defined(A__H) || defined(A__STRD)
-	data[i] = reg(ic->arg[2]) >> 16;
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
-	data[i] = reg(ic->arg[2]) >> 24;
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
+#if defined(A__H) && !defined(A__STRD)
+	if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
+		data[0] = x; data[1] = x >> 8;
+	} else {
+		data[1] = x; data[0] = x >> 8;
+	}
+#else
+	int i;
+	for (i=0; i<datalen; i+=4) {
 #ifdef A__STRD
-	// TODO: Double-check if this is correct
-	data[i] = reg(ic->arg[2] + 4);
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
-	data[i] = reg(ic->arg[2] + 4) >> 8;
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
-	data[i] = reg(ic->arg[2] + 4) >> 16;
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
-	data[i] = reg(ic->arg[2] + 4) >> 24;
-	i += cpu->byte_order == EMUL_LITTLE_ENDIAN ? 1 : -1;
+		/*  The second register is at the higher address, in both
+		    byte orders; see ldrd above.  */
+		if (i == 4)
+			x = reg(((uint32_t *)ic->arg[2]) + 1);
 #endif
-#endif
+		if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
+			data[i+0] = x;       data[i+1] = x >> 8;
+			data[i+2] = x >> 16; data[i+3] = x >> 24;
+		} else {
+			data[i+3] = x;       data[i+2] = x >> 8;
+			data[i+1] = x >> 16; data[i+0] = x >> 24;
+		}
+	}
 #endif
 #endif
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, datalen,

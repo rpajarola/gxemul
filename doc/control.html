@@ -408,7 +408,10 @@ happens; it then stops with reason <tt>run_until</tt>, and the
 	<tt>since</tt>. <tt>input</tt> is typed into the console after the
 	search starts, so its reply can't be missed:
 	<tt>{"console": {"pattern": ["login:", "panic"], "input":
-	"boot\r"}}</tt>
+	"boot\r"}}</tt>. Only as much is typed as fits into the
+	console's input buffer: if <tt>written</tt> in the result is less
+	than the length of <tt>input</tt> (in bytes, as UTF-8), type the
+	rest with <tt>console_write</tt> while the machine runs.
   <li><tt>pc</tt>: an address is reached (as a breakpoint, which is
 	removed again).
   <li><tt>insns</tt>: this many more instructions have run.

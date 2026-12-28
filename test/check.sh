@@ -557,6 +557,13 @@ ELF=test/FileLoader_ELF_MIPS
 TESTMIPS="-q -A -E testmips -V"
 Z=$(printf %0200d 0)
 
+run "unknown machine type (-E)" 'emulation "nosuch" is unknown' \
+    -q -A -E nosuch -V $ELF
+run "unknown machine type and subtype (-E -e)" \
+    'emulation "nosuch" (subtype "nosuch2") is unknown' \
+    -q -A -E nosuch -e nosuch2 -V $ELF
+run "machine subtype without a type (-e)" "GXemul> quit" \
+    -q -A -e 3max -V $ELF
 run "long assignment (-c)" 0xffffffff80011234 \
     $TESTMIPS -c "pc=0x${Z}ffffffff80011234" $ELF
 run "long boot file name (pmax -j)" "name is too long" \
@@ -760,6 +767,13 @@ unassemble 0xffffffff80011000" \
     '4c000000    cop1x	0x4c000000 (unimplemented)' \
     '48000000    cop2	0x48000000 (coprocessor not available)' \
     '46802104    sqrt.w	r4,r4'
+
+commands "bit field instructions (unassemble)" barearm \
+    0x20000:0:0x20000:test/FileLoader_NonsenseFile \
+    "put w 0x20000, 0xe7c7321f
+put w 0x20004, 0xe7c73216
+unassemble 0x20000 0x20008" \
+    'e7c7321fbfc	r3,4,4' 'e7c73216bfi	r3,r6,4,4'
 
 #  Disassembly doesn't execute the instruction, or cause an exception:
 commands "coprocessor instructions, without an FPU (unassemble)" baremips \

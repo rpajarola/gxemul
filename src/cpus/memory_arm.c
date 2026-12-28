@@ -253,11 +253,30 @@ exception_return:
 	if (no_exceptions)
 		return 0;
 
-	debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "{ arm memory fault: vaddr=0x%08x domain=%i dav=%i ap=%i "
-	    "access=%i user=%i", (int)vaddr, domain, dav, ap,
-	    access, user);
-	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", " d=0x%08x d2=0x%08x pc=0x%08x }", d, d2, (int)cpu->pc);
+	/*
+	 *  This is normal (e.g. demand paging), so it isn't an error, or worth
+	 *  a warning.
+	 */
+	debugmsg_cpu(cpu, SUBSYS_CPU, "arm", VERBOSITY_DEBUG,
+	    "memory fault: vaddr=0x%08x domain=%i dav=%i ap=%i access=%i "
+	    "user=%i write=%i instr=%i d=0x%08x d2=0x%08x pc=0x%08x",
+	    (int)vaddr, domain, dav, ap, access, user, writeflag,
+	    instr? 1 : 0, d, d2, (int)cpu->pc);
 
+	/*
+	 *  If the prefetch abort handler itself can't be executed, then the CPU
+	 *  would get prefetch aborts forever. (The handler of a data abort not
+	 *  being mapped ends here, too.)
+	 */
+	if (instr && !user && vaddr == ARM_EXCEPTION_PREF_ABT * 4 +
+	    ((cpu->cd.arm.control & ARM_CONTROL_V)? 0xffff0000 : 0)) {
+		if (cpu->running)
+			fatal_error_cpu(cpu, SUBSYS_CPU, "arm", "the prefetch "
+			    "abort handler at 0x%08x isn't mapped, or not "
+			    "accessible: d=0x%08x d2=0x%08x, last fault address"
+			    " 0x%08x", vaddr, d, d2, cpu->cd.arm.far_reg);
+		return 0;
+	}
 
 	if (instr)
 		arm_exception(cpu, ARM_EXCEPTION_PREF_ABT);
