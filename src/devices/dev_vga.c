@@ -336,6 +336,10 @@ static void vga_update_graphics(struct machine *machine, struct vga_data *d,
 	int x, y, ix, iy, c, rx = d->pixel_repx, ry = d->pixel_repy;
 	unsigned char pixel[3];
 
+	/*  Some of the memory isn't shown:  */
+	if (y2 >= d->max_y)
+		y2 = d->max_y - 1;
+
 	for (y=y1; y<=y2; y++)
 		for (x=x1; x<=x2; x++) {
 			/*  addr is where to read from VGA memory, addr2 is
@@ -876,6 +880,11 @@ static void vga_crtc_reg_write(struct machine *machine, struct vga_data *d,
 		if (d->cur_mode == MODE_GRAPHICS)
 			d->gfx_mem_size = d->max_x * d->max_y /
 			    (d->graphics_mode == GRAPHICS_MODE_8BIT? 1 : 2);
+		/*  With 8 bits, any address in the window is accessed, not
+		    only what is shown:  */
+		if (d->cur_mode == MODE_GRAPHICS && d->graphics_mode ==
+		    GRAPHICS_MODE_8BIT && d->gfx_mem_size < GFX_ADDR_WINDOW)
+			d->gfx_mem_size = GFX_ADDR_WINDOW;
 
 		CHECK_ALLOCATION(d->gfx_mem = (unsigned char *) malloc(d->gfx_mem_size));
 
