@@ -11,12 +11,16 @@
 #
 # So the kernel is changed in memory, not on the disk: DevDC7085Reset() sets
 # CSR_RIE | CSR_MSE instead of CSR_TIE | CSR_RIE | CSR_MSE (0x0060, not 0x4060),
-# which leaves the DZ's transmit interrupt off. "boot -n" loads only the boot
-# program. Two of its instructions, just before it starts the kernel, load a
-# register that the kernel sets again anyway (gp). They are replaced by
+# which leaves the DZ's transmit interrupt off. Before that, it writes 0 instead
+# of CSR_CLR: a master clear turns the line's transmitter off, too. "boot -n"
+# loads only the boot program. Three of its instructions, just before it starts
+# the kernel, aren't needed: two load a register that the kernel sets again
+# anyway (gp), and one stores a zero on the stack where there is one already.
+# They are replaced by
 #	lui gp,0x800b
 #	sb zero,0x1e79(gp)
-# to change the byte in the kernel that it has loaded by then. The addresses are
+#	sb zero,0x1e34(gp)
+# to change the bytes in the kernel that it has loaded by then. The addresses are
 # those of the boot program and the vmsprite on this disk. The boot program takes
 # the name of the kernel from the PROM's variable "boot".
 #
@@ -43,6 +47,8 @@ expect ">>" 60
 send "d 0x80a00048 0x3c1c800b\r"
 expect ">>" 30
 send "d 0x80a0004c 0xa3801e79\r"
+expect ">>" 30
+send "d 0x80a00054 0xa3801e34\r"
 expect ">>" 30
 send "go\r"
 expect "Performing dec disk boot" 30
