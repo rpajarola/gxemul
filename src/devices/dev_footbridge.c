@@ -188,22 +188,17 @@ void footbridge_interrupt_deassert(struct interrupt *interrupt)
 DEVICE_ACCESS(footbridge_isa)
 {
 	/*  struct footbridge_data *d = extra;  */
-	uint64_t idata = 0, odata = 0;
-	int x;
+	uint64_t idata = 0;
 
 	if (writeflag == MEM_WRITE) {
 		idata = memory_readmax64(cpu, data, len);
 		debugmsg(SUBSYS_DEVICE, "footbridge", VERBOSITY_WARNING, "[ footbridge_isa: WARNING/TODO: write! idata = 0x%016" PRIx64" ]", idata);
 	}
 
-	x = cpu->machine->isa_pic_data.last_int;
-	if (x < 8)
-		odata = cpu->machine->isa_pic_data.pic1->irq_base + x;
-	else
-		odata = cpu->machine->isa_pic_data.pic2->irq_base + x - 8;
-
 	if (writeflag == MEM_READ)
-		memory_writemax64(cpu, data, len, odata);
+		memory_writemax64(cpu, data, len, pic8259_acknowledge(
+		    cpu->machine->isa_pic_data.pic1,
+		    cpu->machine->isa_pic_data.pic2));
 
 	return 1;
 }
@@ -533,7 +528,7 @@ DEVINIT(footbridge)
 		char tmpstr[600];
 
 		memset(&interrupt_template, 0, sizeof(interrupt_template));
-		interrupt_template.line = 1 << i;
+		interrupt_template.line = (uint32_t)1 << i;
 		snprintf(tmpstr, sizeof(tmpstr), "%s.%i", irq_path, i);
 		interrupt_template.name = tmpstr;
 

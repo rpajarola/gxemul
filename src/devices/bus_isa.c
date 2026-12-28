@@ -46,38 +46,29 @@
 #include "misc.h"
 
 
-/*  The requests that this 8259 interrupts for, as in dev_8259.c:  */
-static int isa_pic_pending(const struct pic8259_data *pic)
-{
-	return pic->irr & ~pic->ier & ((pic->isr & -pic->isr) - 1);
-}
-
-
 /*
  *  isa_interrupt_common():
  */
 void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 {
-	int new_isa_assert, x;
+	int new_isa_assert;
 
 	/*  Any interrupt assertions on PIC2 go to irq 2 on PIC1  */
 	/*  (TODO: don't hardcode this here)  */
-	/*  A request is gone when its input goes low before the acknowledge
-	    (Intel 8259A datasheet, 231468-003, figure 9 and page 18), so
-	    nothing is left of it in 'latched' either.  */
-	if (isa_pic_pending(d->pic2)) {
+	if (d->pic2 == NULL) {
+		/*  Only one PIC, and IRQ 2 is an input like the others.  */
+	} else if (pic8259_pending(d->pic2)) {
 		d->pic1->irr |= 0x04;
 		d->pic1->line |= 0x04;
 	} else {
 		d->pic1->irr &= ~0x04;
 		d->pic1->line &= ~0x04;
-		d->pic1->latched &= ~0x04;
 	}
 
 	/*  printf("ISA: irr=%02x%02x ier=%02x%02x\n",
 	    d->pic2->irr, d->pic1->irr, d->pic2->ier, d->pic1->ier);  */
 
-	new_isa_assert = isa_pic_pending(d->pic1);
+	new_isa_assert = pic8259_pending(d->pic1);
 
 	if (old_isa_assert == new_isa_assert)
 		return;
@@ -87,19 +78,6 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 		return;
 	}
 
-	for (x=0; x<16; x++) {
-		if (x == 2)
-			continue;
-
-		if (x < 8 && (new_isa_assert & (1 << x)))
-			break;
-
-		if (x >= 8 && (isa_pic_pending(d->pic2) & (1 << (x&7))))
-			break;
-	}
-
-	*d->ptr_to_last_int = x;
-
 	INTERRUPT_ASSERT(d->irq);
 }
 
@@ -108,6 +86,11 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
  *  isa_interrupt_assert():
  *
  *  Called whenever an ISA device asserts an interrupt (0..15).
+ *
+ *  Each call is a new request, also if the input is high already, although a
+ *  real edge triggered input needs a low to high transition: many devices
+ *  repeat the call as long as they want an interrupt, and the 8253 never
+ *  lowers its output.
  */
 void isa_interrupt_assert(struct interrupt *interrupt)
 {
@@ -115,16 +98,12 @@ void isa_interrupt_assert(struct interrupt *interrupt)
 	int old_isa_assert, line = interrupt->line;
 	int mask = 1 << (line & 7);
 
-	old_isa_assert = isa_pic_pending(d->pic1);
+	old_isa_assert = pic8259_pending(d->pic1);
 
 	if (line < 8) {
-		if (d->pic1->latch_in_service && (d->pic1->isr & mask))
-			d->pic1->latched |= mask;
 		d->pic1->irr |= mask;
 		d->pic1->line |= mask;
 	} else if (d->pic2 != NULL) {
-		if (d->pic2->latch_in_service && (d->pic2->isr & mask))
-			d->pic2->latched |= mask;
 		d->pic2->irr |= mask;
 		d->pic2->line |= mask;
 	}
@@ -144,16 +123,14 @@ void isa_interrupt_deassert(struct interrupt *interrupt)
 	int line = interrupt->line, mask = 1 << (line & 7);
 	int old_irr1 = d->pic1->irr, old_isa_assert;
 
-	old_isa_assert = isa_pic_pending(d->pic1);
+	old_isa_assert = pic8259_pending(d->pic1);
 
 	if (line < 8) {
 		d->pic1->irr &= ~mask;
 		d->pic1->line &= ~mask;
-		d->pic1->latched &= ~mask;
 	} else if (d->pic2 != NULL) {
 		d->pic2->irr &= ~mask;
 		d->pic2->line &= ~mask;
-		d->pic2->latched &= ~mask;
 	}
 
 	/*  If IRQ 0 has been cleared, then this is a timer interrupt.
@@ -253,7 +230,6 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 		    device_add(machine, tmpstr);
 		d->ptr_to_pending_timer_interrupts =
 		    machine->isa_pic_data.pending_timer_interrupts;
-		d->ptr_to_last_int = &machine->isa_pic_data.last_int;
 
 		if (bus_isa_flags & BUS_ISA_NO_SECOND_PIC)
 			bus_isa_flags &= ~BUS_ISA_NO_SECOND_PIC;
@@ -277,15 +253,11 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 
 	if (bus_isa_flags & BUS_ISA_JENSEN_IRQS) {
 		/*
-		 *  Model the 8259 more closely on the Jensen: requests that
-		 *  arrive while in service survive the EOI, and the cascade
-		 *  input is a level.
+		 *  The cascade input is a level on the Jensen (see also
+		 *  dev_isadma.c).
 		 */
-		if (d->pic1 != NULL && d->pic2 != NULL) {
-			d->pic1->latch_in_service = 1;
-			d->pic2->latch_in_service = 1;
+		if (d->pic1 != NULL && d->pic2 != NULL)
 			d->pic1->elcr = 0x04;
-		}
 
 		snprintf(tmpstr, sizeof(tmpstr), "pccmos irq=%s.rtc addr=0x%llx",
 		    interrupt_base_path, (long long)(isa_portbase + 0x70));

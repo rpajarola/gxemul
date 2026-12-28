@@ -61,10 +61,22 @@ struct pic8259_data {
 
 	int		irq_base;
 	int		current_command;
+	int		poll;		/*  the next read is a poll  */
 
-	int		init_state;
+	int		icw1;
+	int		init_state;	/*  the next ICW, or 0  */
 
-	int		priority_reg;
+	/*  The IR input with the lowest priority; the next one (modulo 8) has
+	    the highest.  */
+	int		lowest_priority;
+
+	int		is_slave;
+	uint8_t		slaves;		/*  inputs with a slave (ICW3)  */
+	int		special_mask;
+	int		special_fully_nested;
+	int		auto_eoi;
+	int		rotate_in_auto_eoi;
+
 	uint8_t		irr;		/*  interrupt request register  */
 	uint8_t		isr;		/*  interrupt in-service register  */
 	uint8_t		ier;		/*  interrupt enable register  */
@@ -72,20 +84,16 @@ struct pic8259_data {
 	/*
 	 *  Current level of the interrupt request input lines, and which
 	 *  of them are level-triggered (as set in an EISA ELCR register).
-	 *  An EOI must not drop the request of a level-triggered input
-	 *  whose line is still active.
+	 *  A level-triggered input requests an interrupt as long as it is
+	 *  active; the others only until the acknowledge.
 	 */
 	uint8_t		line;
 	uint8_t		elcr;
 
-	/*
-	 *  If latch_in_service is set, a request that arrives while the
-	 *  same input is in service is remembered in 'latched' and is not
-	 *  lost by the EOI, as on a real 8259.
-	 */
-	int		latch_in_service;
-	uint8_t		latched;
+	int		latch_in_service;	/*  no longer used  */
 };
+int pic8259_pending(const struct pic8259_data *pic);
+int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2);
 
 /*  dev_dec_ioasic.c:  */
 #define	DEV_DEC_IOASIC_LENGTH		0xc0000

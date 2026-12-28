@@ -152,8 +152,10 @@ DEVICE_ACCESS(gt)
 		break;
 
 	case GT_PCI0_INTR_ACK:
-		odata = cpu->machine->isa_pic_data.last_int;
-		/*  TODO: Actually ack the interrupt?  */
+		if (writeflag == MEM_READ)
+			odata = pic8259_acknowledge(
+			    cpu->machine->isa_pic_data.pic1,
+			    cpu->machine->isa_pic_data.pic2);
 		break;
 
 	case GT_TIMER_CTRL:

@@ -35,6 +35,7 @@
 #include "bus_isa.h"
 #include "cpu.h"
 #include "device.h"
+#include "devices.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -43,6 +44,13 @@
 struct prep_data {
 	uint32_t		int_status;
 };
+
+
+/*
+ *  Reading 0xbffffff0..0xbfffffff is a PCI interrupt acknowledge cycle, which
+ *  the ISA bridge's 8259s answer with the vector.
+ */
+#define	PREP_INTACK		0xff0
 
 
 DEVICE_ACCESS(prep)
@@ -54,7 +62,10 @@ DEVICE_ACCESS(prep)
 		idata = memory_readmax64(cpu, data, len);
 
 	if (writeflag == MEM_READ) {
-		odata = cpu->machine->isa_pic_data.last_int;
+		if (relative_addr >= PREP_INTACK)
+			odata = pic8259_acknowledge(
+			    cpu->machine->isa_pic_data.pic1,
+			    cpu->machine->isa_pic_data.pic2);
 	} else {
 		debugmsg(SUBSYS_DEVICE, "prep", VERBOSITY_DEBUG, "[ prep: write to interrupt register? idata = 0x%016" PRIx64" ]", idata);
 	}
