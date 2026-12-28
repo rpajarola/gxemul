@@ -148,6 +148,17 @@ struct m88k_cpu_type_def {
 #define M88K_CR_DLAR    50
 #define M88K_CR_DPAR    51
 
+/*  Bits of the MMU/cache control registers and the access status registers of the
+    MC88110 (User's Manual, figures 8-23, 8-31, 8-35, and 8-43):  */
+#define	M88110_CTL_BLOCK_MASK	0x03f80000	/*  BATC block size  */
+#define	M88110_CTL_HTEN		0x00000040	/*  hardware table search  */
+#define	M88110_CTL_MEN		0x00000020	/*  MMU enable  */
+#define	M88110_SR_PH		0x00000800	/*  probe: PATC hit  */
+#define	M88110_SR_BH		0x00000400	/*  probe: BATC hit  */
+#define	M88110_SR_SU		0x00000200	/*  supervisor access  */
+#define	M88110_SR_RW		0x00000100	/*  read (only in DSR)  */
+#define	M88110_SR_BE		0x00000001	/*  bus error  */
+
 
 #define	N_M88K_FPU_CONTROL_REGS		64
 
@@ -232,6 +243,22 @@ struct m8820x_cmmu {
 };
 
 
+/*
+ *  One of the two MMUs of the MC88110: the address translation caches, which are
+ *  accessed through control registers.
+ */
+#define	N_M88110_BATC		8
+#define	N_M88110_PATC		32
+#define	N_M88110_BREAKPOINTS	2	/*  PATC entries 32 and 33 (data MMU)  */
+
+struct m88110_mmu {
+	uint32_t	batc[N_M88110_BATC];
+	uint32_t	batc_user_bits[N_M88110_BATC];	/*  as in IIR/DIR  */
+	uint32_t	patc_upper[N_M88110_PATC + N_M88110_BREAKPOINTS];
+	uint32_t	patc_lower[N_M88110_PATC + N_M88110_BREAKPOINTS];
+};
+
+
 struct m88k_cpu {
 	struct m88k_cpu_type_def cpu_type;
 
@@ -258,6 +285,9 @@ struct m88k_cpu {
 
 	/*  CMMUs (Cache/Memory Management Units):  */
 	struct m8820x_cmmu	*cmmu[MAX_M8820X_CMMUS];
+
+	/*  MC88110: the instruction MMU, and the data MMU  */
+	struct m88110_mmu	mmu110[2];
 
 	/*  Current memory transaction fault registers:  */
 	uint32_t	dmt[2];
