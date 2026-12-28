@@ -3558,6 +3558,19 @@ X(ori)  { reg(ic->arg[2]) = reg(ic->arg[0]) | (uint32_t)ic->arg[1]; }
 X(xori) { reg(ic->arg[2]) = reg(ic->arg[0]) ^ (uint32_t)ic->arg[1]; }
 
 
+/*  For loads and stores in little-endian byte order:  */
+static void instr(reverse_bytes)(unsigned char *data, int len)
+{
+	int i;
+
+	for (i = 0; i < len / 2; i++) {
+		unsigned char tmp = data[i];
+		data[i] = data[len - 1 - i];
+		data[len - 1 - i] = tmp;
+	}
+}
+
+
 #include "tmp_ppc_loadstore.c"
 
 

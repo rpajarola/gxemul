@@ -213,6 +213,80 @@ static void test_little_endian(void)
 }
 
 
+#define	D_FORM(op)	((uint32_t) (op) << 26 | RT << 21 | RA << 16)
+
+/*
+ *  Loads and stores in little-endian byte order, which the CPU only has if it was
+ *  configured that way. From the program's view, the byte at the lowest address is
+ *  the least significant one, and lwbrx etc. are the other way around. (3.1.4)
+ */
+static void test_little_endian_loadstore(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		len, reversed, fp;
+	} ops[] = {
+		{ "lbz", D_FORM(34), 1, 0, 0 },
+		{ "lhz", D_FORM(40), 2, 0, 0 },
+		{ "lwz", D_FORM(32), 4, 0, 0 },
+		{ "lwzx", X31(23, RT, RA, RB), 4, 0, 0 },
+		{ "lhbrx", X31(790, RT, RA, RB), 2, 1, 0 },
+		{ "lwbrx", X31(534, RT, RA, RB), 4, 1, 0 },
+		{ "lfd", D_FORM(50), 8, 0, 1 },
+		{ "stb", D_FORM(38), 1, 0, 0 },
+		{ "sth", D_FORM(44), 2, 0, 0 },
+		{ "stw", D_FORM(36), 4, 0, 0 },
+		{ "stwx", X31(151, RT, RA, RB), 4, 0, 0 },
+		{ "sthbrx", X31(918, RT, RA, RB), 2, 1, 0 },
+		{ "stwbrx", X31(662, RT, RA, RB), 4, 1, 0 },
+		{ "stfd", D_FORM(54), 8, 0, 1 },
+	};
+	const uint64_t value = 0x4142434445464748ULL;
+	size_t i;
+	int pass, j;
+
+	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
+	    /*  The second time, the page is known, and the fast version is used:  */
+	    for (pass = 0; pass <= 1; pass++) {
+		int load = i < 7, len = ops[i].len, failed = unit_n_failed;
+		uint64_t *r = ops[i].fp ? &cpu->cd.ppc.fpr[RT] : &gpr[RT];
+		uint64_t mask = len == 8 ? ~(uint64_t) 0 :
+		    ((uint64_t) 1 << (8 * len)) - 1;
+		unsigned char data[8], expected[8];
+
+		if (ops[i].fp && is_405)
+			continue;
+
+		for (j = 0; j < len; j++)
+			expected[j] = value >> (8 * (ops[i].reversed ?
+			    len - 1 - j : j));
+		memset(data, 0, sizeof(data));
+		*r = load ? 0 : value;
+		if (load)
+			cpu->memory_rw(cpu, cpu->mem, DATA, expected, len,
+			    MEM_WRITE, PHYSICAL);
+		put(CODE, ops[i].iword);
+		gpr[RA] = DATA;
+		gpr[RB] = 0;
+		cpu->byte_order = EMUL_LITTLE_ENDIAN;
+		run(CODE, PPC_MSR_FP);
+		cpu->byte_order = EMUL_BIG_ENDIAN;
+		CHECK_EQ(cpu->pc, CODE + 4);
+		if (load)
+			CHECK_EQ(*r, value & mask);
+		else {
+			cpu->memory_rw(cpu, cpu->mem, DATA, data, len,
+			    MEM_READ, PHYSICAL);
+			CHECK(memcmp(data, expected, len) == 0);
+		}
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s, little-endian, pass %i\n",
+			    cpu->name, ops[i].name, pass);
+	    }
+}
+
+
 /*
  *  The 601 handles any alignment, but not if one address translation isn't enough.
  *  (5.4.6.1. The numbers of bytes are 2, 4, 8 and 16.)
@@ -748,6 +822,7 @@ int main(void)
 		new_cpu(cpus[i]);
 		test_alignment();
 		test_little_endian();
+		test_little_endian_loadstore();
 		if (is_601) {
 			test_alignment_601();
 			test_bats_601();
