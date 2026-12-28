@@ -120,6 +120,10 @@ struct pci_device {
 	    ones, and read as their size until written again:  */
 	int			bars_sizing;
 
+	/*  A BAR can place the device at address 0. (Otherwise, 0 means that
+	    the BAR isn't set yet.)  */
+	int			bar_zero_valid;
+
 	/*  Function to handle device-specific cfg register writes:  */
 	int			(*cfg_reg_write)(struct pci_device *pd,
 				    int reg, uint32_t value);

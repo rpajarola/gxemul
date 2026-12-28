@@ -82,6 +82,22 @@ DEVICE_ACCESS(eagle)
 }
 
 
+/*
+ *  Bus master cycles: in address map A, PCI memory addresses from 2 GB up are
+ *  system memory (MPC105 PCI Bridge/Memory Controller User's Manual, table 3-1
+ *  on page 3-2).
+ */
+static int eagle_dma_translate(struct cpu *cpu, void *extra, uint32_t busaddr,
+	uint64_t *paddrp)
+{
+	if (!(busaddr & 0x80000000))
+		return 0;
+
+	*paddrp = busaddr & 0x7fffffff;
+	return 1;
+}
+
+
 DEVINIT(eagle)
 {
 	struct eagle_data *d;
@@ -144,6 +160,7 @@ DEVINIT(eagle)
 	    pci_io_offset, pci_mem_offset,
 	    pci_portbase, pci_membase, pci_irq_base,
 	    isa_portbase, isa_membase, isa_irq_base);
+	bus_pci_set_dma_translate(d->pci_data, eagle_dma_translate, d);
 
 	/*  Add the PCI glue for the controller itself:  */
 	bus_pci_add(devinit->machine, d->pci_data,

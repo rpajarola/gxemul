@@ -1622,7 +1622,6 @@ DEVINIT(dec21143)
 	/* Other known users of dc21143 that came along for the ride. */
 	case MACHINE_COBALT:
 	case MACHINE_PMPPC:
-	case MACHINE_PREP:
 	case MACHINE_MACPPC:
 	case MACHINE_MVMEPPC:
 		d->xxx_dma_to_phys_mask = 0x7fffffff;
