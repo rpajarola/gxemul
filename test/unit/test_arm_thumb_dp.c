@@ -347,13 +347,16 @@ static void test_mov(void)
 	int rd, rm, f;
 
 	for (rd = 0; rd < 16; rd++)
-		for (rm = 0; rm < ARM_PC; rm++) {
-			uint32_t x = CODE + 0x1000 + (rm & 1), iw = 0x4600 |
+		for (rm = 0; rm <= ARM_PC; rm++) {
+			/*  pc is read as the address + 4 (A2.4.3).  */
+			uint32_t x = rm == ARM_PC ? CODE + 4 :
+			    CODE + 0x1000 + (rm & 1), iw = 0x4600 |
 			    (rd & 8) << 4 | rm << 3 | (rd & 7);
 			int failed = unit_n_failed;
 
 			f = rm;
-			set(rm, x, rm, x, f);
+			/*  (r[ARM_PC] isn't the program counter.)  */
+			set(rm, rm == ARM_PC ? 0x42 : x, 0, rm == 0 ? x : 0, f);
 			if (rd != ARM_PC) {
 				struct result r = { x, f & ARM_F_N, f & ARM_F_Z,
 				    f & ARM_F_C, f & ARM_F_V };
@@ -372,7 +375,8 @@ static void test_mov(void)
 			CHECK_EQ(cpu->pc, x | 1);
 			CHECK_EQ(cpu->cd.arm.cpsr, ARM_FLAG_T | ARM_MODE_SVC32);
 			CHECK_EQ(cpu->cd.arm.flags, f);
-			CHECK_EQ(cpu->cd.arm.r[rm], x);
+			if (rm != ARM_PC)
+				CHECK_EQ(cpu->cd.arm.r[rm], x);
 			if (unit_n_failed != failed) {
 				printf("    ^ mov pc,r%i\n", rm);
 				return;

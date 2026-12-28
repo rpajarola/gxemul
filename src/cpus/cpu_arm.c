@@ -1370,20 +1370,16 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					rd += 8;
 				if (hm)
 					r3 += 8;
-				cpu->cd.arm.r[rd] = cpu->cd.arm.r[r3];
-				if (r3 == ARM_PC) {
-					if (cpu->pc & 1) {
-						fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: double check with manual whether it is correct to use old pc + 8 here; at pc 0x%08x", (int)cpu->pc);
-						return 0;
-					}
-					cpu->cd.arm.r[rd] = cpu->pc + 8;
-				}
+				// pc is read as the address of the instruction + 4
+				// (ARM DDI 0100I, A2.4.3).
+				tmp = r3 == ARM_PC ? addr + 4 : cpu->cd.arm.r[r3];
 				if (rd == ARM_PC) {
 					// This doesn't change to ARM state, even if
 					// the lowest bit is clear (A7.1.44).
-					cpu->pc = cpu->cd.arm.r[rd] | 1;
+					cpu->pc = tmp | 1;
 					return 1;
 				}
+				cpu->cd.arm.r[rd] = tmp;
 				break;
 			case 7:
 				if ((iw & 0xff87) == 0x4700) {
