@@ -2391,8 +2391,8 @@ X(cop1x)
 /*
  *  cop3:  An instruction for coprocessor 3, on a machine that has one.
  *
- *  TODO: The write buffers which are coprocessor 3 only have its condition, for
- *  bc3f and bc3t.
+ *  The write buffers which are coprocessor 3 only have its condition, for bc3f and
+ *  bc3t (see below).
  *
  *  arg[0] = the instruction word
  */
@@ -2401,6 +2401,29 @@ X(cop3)
 	COPROC_AVAILABILITY_CHECK(3);
 
 	instr(unimplemented)(cpu, ic);
+}
+
+
+/*
+ *  bc3f, bc3t:  Branch on the coprocessor 3 condition.
+ *
+ *  As in cop0_bc, it tells that the write buffer is empty, which it always is here:
+ *  bc3t branches, and bc3f doesn't.  Like all coprocessor 3 instructions, they
+ *  need CU3, also in kernel mode (IDT R30xx Family Software Reference Manual, p.
+ *  3-5 and 3-6).
+ *
+ *  arg[0] and arg[1] = pointer to the same register (for bc3t)
+ *  arg[2] = offset from the start of the current page (for bc3t)
+ */
+X(bc3f)
+{
+	COPROC_AVAILABILITY_CHECK(3);
+}
+X(bc3t)
+{
+	COPROC_AVAILABILITY_CHECK(3);
+
+	instr(beq)(cpu, ic);
 }
 
 
@@ -4939,10 +4962,16 @@ unimplemented_cop0:
 			break;
 		}
 
-		if (iword == 0x4d00ffff) {
-			/*  R2020 writeback thing, used by e.g. NetBSD/pmax
-			    on MIPSMATE.  */
-			ic->f = instr(nop);
+		if (rs == COPz_BCzc && rt == 0) {
+			/*  "bc3f ." waits for an R2020, used by e.g.
+			    NetBSD/pmax on MIPSMATE.  */
+			ic->f = instr(bc3f);
+		} else if (rs == COPz_BCzc && rt == 1 && !cpu->delay_slot) {
+			ic->f = instr(bc3t);
+			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[MIPS_GPR_ZERO];
+			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[MIPS_GPR_ZERO];
+			ic->arg[2] = (int32_t) ((imm <<
+			    MIPS_INSTR_ALIGNMENT_SHIFT) + (addr & 0xffc) + 4);
 		} else {
 			ic->f = instr(cop3);
 			ic->arg[0] = iword;

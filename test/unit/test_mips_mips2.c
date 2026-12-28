@@ -2636,15 +2636,18 @@ static void test_special3(void)
 
 /*
  *  A DECstation has a coprocessor 3, a write buffer. Instructions for it are
- *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), except for the one
- *  which waits for the buffer. With CU3, they aren't implemented. With an R4400,
+ *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), also in kernel mode
+ *  (IDT R30xx Family Software Reference Manual, p. 3-5 and 3-6). With CU3, bc3f and
+ *  bc3t work, as in test_bc0(), and the others aren't implemented. With an R4400,
  *  they are reserved.
  */
 static void test_cop3(void)
 {
 	static const uint32_t iwords[] = { 0x4c056000, 0x4c856000, 0x4e000001,
-	    0x4d000003, 0x4d010003 };
+	    0x4d000003, 0x4d010003, 0x4d00ffff };
+	uint64_t *gpr = cpu->cd.mips.gpr;
 	size_t i;
+	int j;
 
 	if (!cpu_in(" R3000 R4400 "))
 		return;
@@ -2658,10 +2661,35 @@ static void test_cop3(void)
 			continue;
 		}
 		test_undefined("cop3", iwords[i], 3);
-		test_stop("cop3", iwords[i], CU3);
+		if (i < 3)
+			test_stop("cop3", iwords[i], CU3);
 	}
-	test_exceptions("bc3f .", 0x4d00ffff,
-	    cpu_in(" R4400 ") ? EXCEPTION_RI : -1);
+
+	/*  bc3t at the end of a page, too; in kernel and user mode:  */
+	for (i = 0; i < 4 && cpu_in(" R3000 "); i++) {
+		uint64_t addr = CODE + (i & 1 ? 0xffc : 0x100);
+		uint64_t pc = i & 2 ? addr - CODE + USER_CODE : addr;
+		uint32_t status = CU3 | (i & 2 ? user_mode() : 0);
+
+		if (i & 1)
+			map_page(2, USER_CODE + 0x1000, CODE - KSEG0 + 0x1000,
+			    1, 0);
+		for (j = 0; j <= 1; j++) {
+			test_exception_at("bc3f .", 0x4d00ffff, addr, pc, j,
+			    status, -1);
+			test_exception_at("bc3f", 0x4d000003, addr, pc, j,
+			    status, -1);
+		}
+
+		put(addr, 0x4d010003);
+		put(addr + 4, 0x24a50001);	/*  addiu $5,$5,1  */
+		put_loop(addr + 8);
+		put_loop(addr + 16);
+		gpr[5] = 0;
+		run(pc, status);
+		CHECK(in_loop(pc + 16));
+		CHECK_EQ(regval(gpr[5]), 1);
+	}
 
 	free(cpu->cd.mips.coproc[3]);
 	cpu->cd.mips.coproc[3] = NULL;
