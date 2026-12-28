@@ -58,7 +58,9 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 	/*  A request is gone when its input goes low before the acknowledge
 	    (Intel 8259A datasheet, 231468-003, figure 9 and page 18), so
 	    nothing is left of it in 'latched' either.  */
-	if (pic8259_pending(d->pic2)) {
+	if (d->pic2 == NULL) {
+		/*  Only one PIC, and IRQ 2 is an input like the others.  */
+	} else if (pic8259_pending(d->pic2)) {
 		d->pic1->irr |= 0x04;
 		d->pic1->line |= 0x04;
 	} else {
@@ -81,13 +83,13 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 	}
 
 	for (x=0; x<16; x++) {
-		if (x == 2)
+		if (x == 2 && d->pic2 != NULL)
 			continue;
 
 		if (x < 8 && (new_isa_assert & (1 << x)))
 			break;
 
-		if (x >= 8 && (pic8259_pending(d->pic2) & (1 << (x&7))))
+		if (x >= 8 && d->pic2 != NULL && (pic8259_pending(d->pic2) & (1 << (x&7))))
 			break;
 	}
 

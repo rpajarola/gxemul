@@ -42,10 +42,10 @@
 
 extern struct settings *global_settings;
 
+static struct emul *emul;
 static struct cpu *cpu;
 static struct machine *machine;
 static struct pic8259_data *pic1, *pic2;
-static uint64_t portbase = PORTBASE;
 static int cpu_irq;		/*  the PICs' interrupt line to the CPU  */
 static struct interrupt isa_irq[16];
 
@@ -63,7 +63,7 @@ static void cpu_irq_deassert(struct interrupt *interrupt)
 
 static void outb(int port, uint8_t b)
 {
-	memory_device_dispatch(cpu, cpu->mem, portbase + port, &b, 1,
+	memory_device_dispatch(cpu, cpu->mem, PORTBASE + port, &b, 1,
 	    MEM_WRITE);
 }
 
@@ -71,7 +71,7 @@ static uint8_t inb(int port)
 {
 	uint8_t b = 0;
 
-	memory_device_dispatch(cpu, cpu->mem, portbase + port, &b, 1,
+	memory_device_dispatch(cpu, cpu->mem, PORTBASE + port, &b, 1,
 	    MEM_READ);
 	return b;
 }
@@ -267,10 +267,39 @@ static void test_poll(void)
 }
 
 
-static void connect_isa_irqs(const char *path)
+/*  Adds a machine with an ISA bus. Returns false on failure.  */
+static bool new_machine(const char *path, uint32_t bus_isa_flags)
 {
-	char name[300];
+	static char program[] = "test/FileLoader_A.OUT_M88K";
+	static char type[] = "barem88k";
+	char *files[1] = { program };
+	char irq_path[100], name[200];
+	struct interrupt templ;
 	int i;
+
+	/*  Any machine will do. The loaded program isn't used.  */
+	machine = emul_add_machine(emul, NULL);
+	if (!machine_name_to_type(type, NULL, &machine->machine_type,
+	    &machine->machine_subtype)) {
+		CHECK(!"machine type not found");
+		return false;
+	}
+	machine->cpu_name = strdup("88100");
+	if (!emul_machine_setup(machine, 1, files, 0, NULL)) {
+		CHECK(!"machine setup failed");
+		return false;
+	}
+	cpu = machine->cpus[0];
+
+	snprintf(irq_path, sizeof(irq_path), "%s", path);
+	memset(&templ, 0, sizeof(templ));
+	templ.name = irq_path;
+	templ.interrupt_assert = cpu_irq_assert;
+	templ.interrupt_deassert = cpu_irq_deassert;
+	interrupt_handler_register(&templ);
+
+	machine->machine_type = MACHINE_EVBMIPS;	/*  for the clock chip  */
+	bus_isa_init(machine, irq_path, bus_isa_flags, PORTBASE, MEMBASE);
 
 	for (i = 0; i < 16; i++) {
 		snprintf(name, sizeof(name), "%s.isa.%i", path, i);
@@ -278,18 +307,46 @@ static void connect_isa_irqs(const char *path)
 	}
 	pic1 = machine->isa_pic_data.pic1;
 	pic2 = machine->isa_pic_data.pic2;
+
+	return true;
+}
+
+
+/*  A bus with only one PIC:  */
+static void test_single(void)
+{
+	outb(PIC1, 0x13);
+	outb(PIC1 + 1, BASE1);
+	outb(PIC1 + 1, 0x01);
+
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 5);
+	CHECK_EQ(cpu_irq, 0);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	outb(PIC1, EOI);
+
+	/*  IRQ 2 is an input like the others:  */
+	INTERRUPT_ASSERT(isa_irq[2]);
+	CHECK_EQ(cpu_irq, 1);
+	INTERRUPT_ASSERT(isa_irq[3]);
+	CHECK_EQ(ack(), BASE1 + 2);
+	INTERRUPT_DEASSERT(isa_irq[2]);
+	outb(PIC1, EOI);
+	CHECK_EQ(ack(), BASE1 + 3);
+	INTERRUPT_DEASSERT(isa_irq[3]);
+	outb(PIC1, EOI);
+	CHECK_EQ(cpu_irq, 0);
+
+	/*  There is no IRQ 8 to 15:  */
+	INTERRUPT_ASSERT(isa_irq[12]);
+	CHECK_EQ(cpu_irq, 0);
+	INTERRUPT_DEASSERT(isa_irq[12]);
 }
 
 
 int main(void)
 {
-	static char program[] = "test/FileLoader_A.OUT_M88K";
-	static char type[] = "barem88k";
-	static char irq_path[] = "test";
-	char *files[1] = { program };
-	struct emul *emul;
-	struct interrupt templ;
-
 	debugmsg_init();
 	global_settings = settings_new();
 	debugmsg_set_verbosity_level(SUBSYS_ALL, VERBOSITY_ERROR);
@@ -299,34 +356,15 @@ int main(void)
 	machine_init();
 	timer_init();
 	emul = emul_new(NULL);
-	machine = emul_add_machine(emul, NULL);
 
-	/*  Any machine will do. The loaded program isn't used.  */
-	if (!machine_name_to_type(type, NULL, &machine->machine_type,
-	    &machine->machine_subtype)) {
-		CHECK(!"machine type not found");
-		return unit_result();
+	if (new_machine("two", 0)) {
+		test_init();
+		test_nonspecific_eoi();
+		test_poll();
 	}
-	machine->cpu_name = strdup("88100");
-	if (!emul_machine_setup(machine, 1, files, 0, NULL)) {
-		CHECK(!"machine setup failed");
-		return unit_result();
-	}
-	cpu = machine->cpus[0];
 
-	memset(&templ, 0, sizeof(templ));
-	templ.name = irq_path;
-	templ.interrupt_assert = cpu_irq_assert;
-	templ.interrupt_deassert = cpu_irq_deassert;
-	interrupt_handler_register(&templ);
-
-	machine->machine_type = MACHINE_EVBMIPS;	/*  for the clock chip  */
-	bus_isa_init(machine, irq_path, 0, portbase, MEMBASE);
-	connect_isa_irqs(irq_path);
-
-	test_init();
-	test_nonspecific_eoi();
-	test_poll();
+	if (new_machine("single", BUS_ISA_NO_SECOND_PIC))
+		test_single();
 
 	return unit_result();
 }
