@@ -1422,9 +1422,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			}
 
 			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-				tmp = word[0] + (word[1]<<8) + (word[2]<<16) + (word[3]<<24);
+				tmp = word[0] + (word[1]<<8) + (word[2]<<16) + ((uint32_t)word[3] << 24);
 			else
-				tmp = word[3] + (word[2]<<8) + (word[1]<<16) + (word[0]<<24);
+				tmp = word[3] + (word[2]<<8) + (word[1]<<16) + ((uint32_t)word[0] << 24);
 
 			cpu->cd.arm.r[rd8] = tmp;
 			break;
@@ -1491,9 +1491,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			}
 
 			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-				tmp = word[0] + (word[1]<<8) + (word[2]<<16) + (word[3]<<24);
+				tmp = word[0] + (word[1]<<8) + (word[2]<<16) + ((uint32_t)word[3] << 24);
 			else
-				tmp = word[3] + (word[2]<<8) + (word[1]<<16) + (word[0]<<24);
+				tmp = word[3] + (word[2]<<8) + (word[1]<<16) + ((uint32_t)word[0] << 24);
 
 			cpu->cd.arm.r[rd8] = tmp;
 		} else {
@@ -1710,9 +1710,9 @@ int arm_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 		return arm_cpu_disassemble_instr_thumb(cpu, ib, running, dumpaddr);
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + (ib[3]<<24);
+		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t)ib[3] << 24);
 	else
-		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + (ib[0]<<24);
+		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t)ib[0] << 24);
 	printf("%08x", (int)iw);
 
 	cpu_print_pc_indicator_in_disassembly(cpu, running, dumpaddr);
@@ -2335,10 +2335,10 @@ int arm_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 					if (cpu->byte_order ==
 					    EMUL_LITTLE_ENDIAN)
 						addr = tmpw[0] +(tmpw[1] << 8) +
-						    (tmpw[2]<<16)+(tmpw[3]<<24);
+						    (tmpw[2]<<16)+((uint32_t)tmpw[3] << 24);
 					else
 						addr = tmpw[3] + (tmpw[2]<<8) +
-						    (tmpw[1]<<16)+(tmpw[0]<<24);
+						    (tmpw[1]<<16)+((uint32_t)tmpw[0] << 24);
 				} else {
 					tmpw[0] = addr = cpu->cd.arm.r[r12];
 					if (r12 == ARM_PC)
