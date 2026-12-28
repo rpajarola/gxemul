@@ -248,15 +248,13 @@ struct mips_cpu {
 
 	/*  Count/compare timer:  */
 	int		compare_register_set;
-	int		compare_interrupts_pending;
-	int		compare_tick_due;  /*  none since compare was set  */
 	int32_t		count_register_read_count;
 	struct interrupt irq_compare;
-	struct timer	*timer;
 
-	/*  When the CPU went idle (host time in us, or 0), and count then:  */
-	int64_t		idle_since;
-	uint32_t	idle_count;
+	/*  Count follows the host's clock (see mips_count_update()):  */
+	int64_t		count_updated;	/*  host time in us, or 0  */
+	uint32_t	count_remainder; /*  less than one count  */
+	uint32_t	count_ahead;	/*  added by reads, before their time  */
 
 	/*  The R2010/R3010 FPU's interrupt (MIPS I):  */
 	struct interrupt irq_fpu;
@@ -392,8 +390,8 @@ void coproc_tlbpr(struct cpu *cpu, int readflag);
 void coproc_tlbwri(struct cpu *cpu, int randomflag);
 void coproc_rfe(struct cpu *cpu);
 void coproc_eret(struct cpu *cpu);
-void mips_idle_begin(struct cpu *cpu);
-void mips_idle_end(struct cpu *cpu);
+bool mips_count_is_host_time(struct cpu *cpu);
+void mips_count_update(struct cpu *cpu, bool read);
 void coproc_disassemble(struct cpu *cpu, int cpnr, uint32_t iword, int running,
 	uint64_t dumpaddr);
 void coproc_function(struct cpu *cpu, struct mips_coproc *cp, int cpnr,

@@ -43,12 +43,14 @@ static const uint32_t code[] = {
 };
 
 
-static double now(void)
-{
-	struct timeval tv;
+/*  The host's clock, in us, used instead of the C library's:  */
+static int64_t clock_us = 1000000000000000LL;
 
-	gettimeofday(&tv, NULL);
-	return tv.tv_sec + tv.tv_usec * 0.000001;
+int gettimeofday(struct timeval *restrict tv, void *restrict tz)
+{
+	tv->tv_sec = clock_us / 1000000;
+	tv->tv_usec = clock_us % 1000000;
+	return 0;
 }
 
 
@@ -58,8 +60,8 @@ int main(void)
 	char *files[1] = { program };
 	struct machine *m;
 	struct cpu *cpu;
-	double start, t;
-	int n;
+	uint64_t compare = COMPARE;
+	int n = 0;
 
 	debugmsg_init();
 	global_settings = settings_new();
@@ -89,22 +91,23 @@ int main(void)
 	cpu->cd.mips.coproc[0]->reg[COP0_COMPARE] = 0;
 	cpu->running = 1;
 
-	timer_start();
-	start = now();
-	do {
-		cpu->wants_to_idle = 0;
+	/*  One second, in steps of 1 ms, as when the CPU is idle:  */
+	cpu->run_instr(cpu);
+	for (int i = 0; i < 1000; i++) {
+		clock_us += 1000;
 		cpu->run_instr(cpu);
-		t = now() - start;
-	} while (t < 1.0);
-	timer_stop();
+		CHECK(cpu->wants_to_idle);
 
-	/*  None is acknowledged, so all are still pending:  */
-	n = cpu->cd.mips.compare_interrupts_pending;
-	if (n < t * EXPECTED_HZ / 2 || n > t * EXPECTED_HZ * 3 / 2) {
-		printf("    %i timer interrupts in %.2f s\n", n, t);
-		CHECK(!"about 100 timer interrupts per second");
+		if (!(cpu->cd.mips.coproc[0]->reg[COP0_CAUSE] & 0x8000))
+			continue;
+
+		n ++;
+		compare += COMPARE;
+		coproc_register_write(cpu, cpu->cd.mips.coproc[0],
+		    COP0_COMPARE, &compare, 0, 0);
+		CHECK(!(cpu->cd.mips.coproc[0]->reg[COP0_CAUSE] & 0x8000));
 	}
-	CHECK((cpu->cd.mips.coproc[0]->reg[COP0_CAUSE] & 0x8000) != 0);
+	CHECK_EQ(n, EXPECTED_HZ);
 
 	return unit_result();
 }
