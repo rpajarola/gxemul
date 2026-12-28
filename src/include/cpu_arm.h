@@ -270,6 +270,7 @@ struct arm_cpu {
 #define	ARM_CONTROL_V		0x2000
 #define	ARM_CONTROL_RR		0x4000
 #define	ARM_CONTROL_L4		0x8000
+#define	ARM_CONTROL_U		0x400000	/*  ARMv6: unaligned data  */
 
 /*  Auxiliary Control Register bits:  */
 #define	ARM_AUXCTRL_MD		0x30	/*  MiniData Cache Attribute  */
@@ -331,5 +332,8 @@ int arm_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
 int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
+void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr);
+int arm_unaligned_rw(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
+	int len, int writeflag, int misc_flags, bool swap);
 
 #endif	/*  CPU_ARM_H  */

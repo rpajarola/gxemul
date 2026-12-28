@@ -1283,8 +1283,11 @@ X(swp)
 	cpu->pc &= ~((ARM_IC_ENTRIES_PER_PAGE-1) << ARM_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc += (low_pc << ARM_INSTR_ALIGNMENT_SHIFT);
 
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_READ,
-	    CACHE_DATA)) {
+	if (!(addr & 3 ?
+	    arm_unaligned_rw(cpu, addr, d, sizeof(d), MEM_READ, CACHE_DATA,
+	    true) :
+	    cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_READ,
+	    CACHE_DATA))) {
 		/*  load failed, an exception was generated  */
 		if (!cpu->running)
 			cpu->cd.arm.next_ic = &nothing_call;
@@ -1302,8 +1305,11 @@ X(swp)
 		d[3] = data2;       d[2] = data2 >> 8;
 		d[1] = data2 >> 16; d[0] = data2 >> 24;
 	}
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
-	    CACHE_DATA)) {
+	if (!(addr & 3 ?
+	    arm_unaligned_rw(cpu, addr, d, sizeof(d), MEM_WRITE, CACHE_DATA,
+	    true) :
+	    cpu->memory_rw(cpu, cpu->mem, addr, d, sizeof(d), MEM_WRITE,
+	    CACHE_DATA))) {
 		/*  store failed, an exception was generated  */
 		if (!cpu->running)
 			cpu->cd.arm.next_ic = &nothing_call;
@@ -1390,6 +1396,10 @@ X(cmps_regshort);
  *  Shared between regular ARM and the THUMB encoded 'pop'.
  *
  *  Returns 1 on success, 0 if a load failed; no register is changed then.
+ *
+ *  The lowest two bits of the address are ignored.
+ *  TODO: Alignment faults, if they are enabled. The fast variants in
+ *  generate_arm_multi.c need them, too.
  */
 int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint32_t iw)
 {
@@ -1442,7 +1452,7 @@ int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int 
 				    ((value & 0xff0000) >> 8) |
 				    ((value & 0xff000000) >> 24);
 		} else {
-			if (!cpu->memory_rw(cpu, cpu->mem, addr, data,
+			if (!cpu->memory_rw(cpu, cpu->mem, addr & ~3, data,
 			    sizeof(data), MEM_READ, CACHE_DATA)) {
 				/*  load failed  */
 				return 0;
@@ -1564,6 +1574,7 @@ int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int 
  *  Shared between regular ARM and the THUMB encoded 'push'.
  *
  *  Returns 1 on success, 0 if a store failed; no register is changed then.
+ *  About the lowest bits of the address, see arm_pop().
  */
 int arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint16_t regs)
 {
@@ -1637,7 +1648,7 @@ int arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 				data[2] = value >> 8;
 				data[3] = value;
 			}
-			if (!cpu->memory_rw(cpu, cpu->mem, addr, data,
+			if (!cpu->memory_rw(cpu, cpu->mem, addr & ~3, data,
 			    sizeof(data), MEM_WRITE, CACHE_DATA)) {
 				/*  store failed  */
 				return 0;
@@ -1748,8 +1759,7 @@ X(ldrex)
 	cpu->pc += (low_pc << ARM_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "TODO: ldrex unaligned access: exception");
-		cpu->cd.arm.next_ic = &nothing_call;
+		arm_alignment_fault(cpu, addr);
 		return;
 	}
 
@@ -1792,8 +1802,7 @@ X(strex)
 	cpu->pc += (low_pc << ARM_INSTR_ALIGNMENT_SHIFT);
 
 	if (addr & (sizeof(word)-1)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "TODO: strex unaligned access: exception");
-		cpu->cd.arm.next_ic = &nothing_call;
+		arm_alignment_fault(cpu, addr);
 		return;
 	}
 
@@ -1885,6 +1894,10 @@ X(netbsd_memset)
 		if ((addr & 0xfff) + 128 > 0x1000)
 			return;
 
+		/*  Not aligned? stm ignores the lowest bits.  */
+		if (addr & 3)
+			return;
+
 		/*  R2/R3 non-zero? Not allowed here.  */
 		if (cpu->cd.arm.r[2] != 0 || cpu->cd.arm.r[3] != 0)
 			return;
@@ -1935,8 +1948,10 @@ X(netbsd_memcpy)
 
 		/*  printf("addr_r0 = %08x  r1 = %08x\n", addr_r0, addr_r1);  */
 
-		/*  Crossing a page boundary? Then continue non-combined.  */
-		if ((addr_r0 & 0xfff) + 32 > 0x1000 ||
+		/*  Crossing a page boundary, or not aligned? Then continue
+		    non-combined. (ldm and stm ignore the lowest bits.)  */
+		if ((addr_r0 | addr_r1) & 3 ||
+		    (addr_r0 & 0xfff) + 32 > 0x1000 ||
 		    (addr_r1 & 0xfff) + 32 > 0x1000) {
 			instr(multi_0x08b15018)(cpu, ic);
 			return;
@@ -2067,7 +2082,7 @@ X(netbsd_idle)
 	uint32_t rX;
 
 	p = (uint32_t *) cpu->cd.arm.host_load[rY >> 12];
-	if (p == NULL) {
+	if (p == NULL || rY & 3) {
 		instr(load_w0_word_u1_p1_imm)(cpu, ic);
 		return;
 	}
@@ -2172,7 +2187,7 @@ X(netbsd_copyin)
 	int ok = cpu->cd.arm.is_userpage[index >> 5] &
 	    ((uint32_t)1 << (index & 31));
 
-	if (ofs > 0x1000 - 6*4 || !ok || p == NULL) {
+	if (ofs > 0x1000 - 6*4 || !ok || p == NULL || r0 & 3) {
 		instr(load_w1_word_u1_p0_imm)(cpu, ic);
 		return;
 	}
@@ -2208,7 +2223,7 @@ X(netbsd_copyout)
 	int ok = cpu->cd.arm.is_userpage[index >> 5] &
 	    ((uint32_t)1 << (index & 31));
 
-	if (ofs > 0x1000 - 6*4 || !ok || p == NULL) {
+	if (ofs > 0x1000 - 6*4 || !ok || p == NULL || r1 & 3) {
 		instr(store_w1_word_u1_p0_imm)(cpu, ic);
 		return;
 	}
@@ -3644,7 +3659,10 @@ X(to_be_translated)
 				ofs -= (iword & 0xfff);
 			/*  NOTE/TODO: This assumes 4KB pages,
 			    it will not work with 1KB pages.  */
-			if (ofs >= 0 && ofs <= max && p != NULL) {
+			/*  (Unaligned words are not constant; see
+			    arm_unaligned_rw().)  */
+			if (ofs >= 0 && ofs <= max && p != NULL &&
+			    (b_bit || (ofs & 3) == 0)) {
 				unsigned char cbuf[4];
 				int len = b_bit? 1 : 4;
 				uint32_t x, a = (addr & 0xfffff000) | ofs;

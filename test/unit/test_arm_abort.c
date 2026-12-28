@@ -18,6 +18,7 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/arm_cputypes.h"
 #include "thirdparty/armreg.h"
 
 #include "unit.h"
@@ -257,6 +258,44 @@ static void test_prefetch_aborts(void)
 }
 
 
+/*
+ *  In ARMv7, an unaligned word may be on two pages, and either may be missing
+ *  (ARM DDI 0406C.d, A3.2.3).
+ */
+static void test_unaligned(void)
+{
+	uint32_t id = cpu->cd.arm.cpu_type.cpu_id, *r = cpu->cd.arm.r;
+	int i;
+
+	cpu->cd.arm.cpu_type.cpu_id = CPU_ID_CORTEXA5R0;
+	for (i = 0; i < 2; i++) {
+		uint32_t page = PAGE - i * 0x1000;
+
+		setup();
+		put(CODE, 0xe4946004);			/*  ldr r6,[r4],#4  */
+		put(PAGE - 4, 0x11223344);
+		put(PAGE, 0x55667788);
+		map(page, 0);
+		r[4] = PAGE - 2;
+		r[6] = 0x42;
+		run_user(CODE);
+		check_abort(0x10, CODE + 8);
+		CHECK_EQ(cpu->cd.arm.far_reg, i ? PAGE - 2 : PAGE);
+		CHECK_EQ(r[4], PAGE - 2);
+		CHECK_EQ(r[6], 0x42);
+
+		map(page, MAPPED);
+		put(0x10, RETRY);
+		cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
+		run(0x10);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(r[4], PAGE + 2);
+		CHECK_EQ(r[6], 0x77881122);
+	}
+	cpu->cd.arm.cpu_type.cpu_id = id;
+}
+
+
 /*  A guest can't handle a fault if its handler isn't mapped. That is reported,
     and stops the CPU.  */
 static void test_no_handler(void)
@@ -310,6 +349,7 @@ int main(void)
 
 	test_data_aborts();
 	test_prefetch_aborts();
+	test_unaligned();
 	test_no_handler();
 
 	return unit_result();

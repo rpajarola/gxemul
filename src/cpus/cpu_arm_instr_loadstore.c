@@ -115,12 +115,13 @@ void A__NAME__general(struct cpu *cpu, struct arm_instr_call *ic)
 #endif
 	    ;
 
-	addr &= ~(datalen - 1);
-
 #if defined(A__L) || defined(A__LDRD)
 	/*  Load:  */
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, datalen,
-	    MEM_READ, memory_rw_flags)) {
+	if (!(addr & (datalen - 1) ?
+	    arm_unaligned_rw(cpu, addr, data, datalen, MEM_READ,
+	    memory_rw_flags, false) :
+	    cpu->memory_rw(cpu, cpu->mem, addr, data, datalen, MEM_READ,
+	    memory_rw_flags))) {
 		/*  load failed, an exception was generated  */
 		if (!cpu->running)
 			cpu->cd.arm.next_ic = &nothing_call;
@@ -190,8 +191,11 @@ void A__NAME__general(struct cpu *cpu, struct arm_instr_call *ic)
 	}
 #endif
 #endif
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, datalen,
-	    MEM_WRITE, memory_rw_flags)) {
+	if (!(addr & (datalen - 1) ?
+	    arm_unaligned_rw(cpu, addr, data, datalen, MEM_WRITE,
+	    memory_rw_flags, false) :
+	    cpu->memory_rw(cpu, cpu->mem, addr, data, datalen, MEM_WRITE,
+	    memory_rw_flags))) {
 		/*  store failed, an exception was generated  */
 		if (!cpu->running)
 			cpu->cd.arm.next_ic = &nothing_call;
@@ -245,6 +249,17 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 #endif
 	    [addr >> 12];
 
+#ifndef A__B
+	/*  Unaligned? See arm_unaligned_rw().  */
+#ifdef A__H
+	if (addr & 1) {
+#else
+	if (addr & 3) {
+#endif
+		A__NAME__general(cpu, ic);
+		return;
+	}
+#endif
 
 #if !defined(A__P) && defined(A__W)
 	/*
@@ -271,7 +286,6 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 		    page[addr & 0xfff];
 #else
 #ifdef A__H
-		addr &= ~1;
 		reg(ic->arg[2]) =
 #ifdef A__SIGNED
 		    (int32_t)(int16_t)
@@ -280,7 +294,6 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 		    ? (page[addr & 0xfff] + (page[(addr & 0xfff) + 1] << 8))
 		    : ((page[addr & 0xfff] << 8) + page[(addr & 0xfff) + 1]));
 #else
-		addr &= ~3;
 		if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 			reg(ic->arg[2]) = page[addr & 0xfff] +
 			    (page[(addr & 0xfff) + 1] << 8) +
@@ -298,7 +311,6 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 		page[addr & 0xfff] = reg(ic->arg[2]);
 #else
 #ifdef A__H
-		addr &= ~1;
 		if (cpu->byte_order == EMUL_LITTLE_ENDIAN)  {
 			page[addr & 0xfff] = reg(ic->arg[2]);
 			page[(addr & 0xfff)+1] = reg(ic->arg[2]) >> 8;
@@ -307,7 +319,6 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 			page[(addr & 0xfff)+1] = reg(ic->arg[2]);
 		}
 #else
-		addr &= ~3;
 		if (cpu->byte_order == EMUL_LITTLE_ENDIAN)  {
 			page[addr & 0xfff] = reg(ic->arg[2]);
 			page[(addr & 0xfff)+1] = reg(ic->arg[2]) >> 8;

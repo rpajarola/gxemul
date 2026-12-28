@@ -125,8 +125,9 @@ int arm_cpu_new(struct cpu *cpu, struct memory *mem,
 	cpu->vaddr_mask = 0x00000000ffffffffULL;
 
 	cpu->cd.arm.cpsr = ARM_FLAG_I | ARM_FLAG_F;
+	/*  (Alignment checking is off at reset; ARM DDI 0100I, B3.4.1.)  */
 	cpu->cd.arm.control = ARM_CONTROL_PROG32 | ARM_CONTROL_DATA32
-	    | ARM_CONTROL_CACHE | ARM_CONTROL_ICACHE | ARM_CONTROL_ALIGN;
+	    | ARM_CONTROL_CACHE | ARM_CONTROL_ICACHE;
 	/*  TODO: default auxctrl contents  */
 
 	if (cpu->machine->prom_emulation) {
@@ -1092,6 +1093,25 @@ static bool thumb_access_failed(struct cpu *cpu)
 
 
 /*
+ *  thumb_rw():
+ *
+ *  A data access of a Thumb instruction. Before ARMv6, an unaligned load of a
+ *  word is UNPREDICTABLE (e.g. ARM DDI 0100I, A7.1.28).
+ *  XXX guess: it is rotated, as in ARM state.
+ */
+static int thumb_rw(struct cpu *cpu, uint32_t addr, unsigned char *data,
+	int len, int writeflag)
+{
+	if (addr & (len - 1))
+		return arm_unaligned_rw(cpu, addr, data, len, writeflag,
+		    CACHE_DATA, false);
+
+	return cpu->memory_rw(cpu, cpu->mem, addr, data, len, writeflag,
+	    CACHE_DATA);
+}
+
+
+/*
  *  arm_cpu_interpret_thumb_SLOW():
  *
  *  Slow interpretation of THUMB instructions.
@@ -1469,7 +1489,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 		// Load/Store with immediate offset.
 		len = main_opcode == 6 ? 4 : (main_opcode == 7 ? 1 : 2);
 		isLoad = iw & 0x0800;
-		addr = (cpu->cd.arm.r[r3] + imm6 * len) & ~(len - 1);
+		addr = cpu->cd.arm.r[r3] + imm6 * len;
 		tmp = 0;
 
 		if (!isLoad) {
@@ -1484,8 +1504,8 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			}
 		}
 
-		if (!cpu->memory_rw(cpu, cpu->mem, addr, &word[0],
-				len, isLoad ? MEM_READ : MEM_WRITE, CACHE_DATA)) {
+		if (!thumb_rw(cpu, addr, &word[0], len,
+				isLoad ? MEM_READ : MEM_WRITE)) {
 			if (thumb_access_failed(cpu))
 				return 1;
 			break;
@@ -1512,9 +1532,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	case 0x9:
 		// sp-relative load or store
 		if (iw & 0x0800) {
-			addr = (cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4) & ~3;
-			if (!cpu->memory_rw(cpu, cpu->mem, addr, &word[0],
-					sizeof(word), MEM_READ, CACHE_DATA)) {
+			addr = cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4;
+			if (!thumb_rw(cpu, addr, &word[0], sizeof(word),
+					MEM_READ)) {
 				if (thumb_access_failed(cpu))
 					return 1;
 				break;
@@ -1536,9 +1556,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					word[sizeof(word) - 1 - i] = (tmp >> (8*i));
 			}
 
-			addr = (cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4) & ~3;
-			if (!cpu->memory_rw(cpu, cpu->mem, addr, &word[0],
-					sizeof(word), MEM_WRITE, CACHE_DATA)) {
+			addr = cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4;
+			if (!thumb_rw(cpu, addr, &word[0], sizeof(word),
+					MEM_WRITE)) {
 				if (thumb_access_failed(cpu))
 					return 1;
 				break;
