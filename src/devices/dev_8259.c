@@ -48,6 +48,16 @@
 
 /*  #define DEV_8259_DEBUG  */
 
+/*  Initialization Command Word 1 (Intel 8259A datasheet, 231468-003, figure 7
+    on page 11):  */
+#define	ICW1_IC4		0x01	/*  ICW4 is needed  */
+#define	ICW1_SNGL		0x02	/*  single: no cascade, no ICW3  */
+#define	ICW1_LTIM		0x08	/*  level triggered inputs  */
+
+/*  Operation Command Word 3 (figure 8 on page 14):  */
+#define	OCW3_READ_IRR		0x0a
+#define	OCW3_READ_ISR		0x0b
+
 
 /*
  *  pic8259_pending():
@@ -61,6 +71,10 @@
  */
 int pic8259_pending(const struct pic8259_data *d)
 {
+	/*  Not ready for requests during initialization (figure 6):  */
+	if (d->init_state)
+		return 0;
+
 	return d->irr & ~d->ier & ((d->isr & -d->isr) - 1);
 }
 
@@ -125,6 +139,42 @@ int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2)
 }
 
 
+/*  The end of an acknowledge: the interrupt output goes off, and on again if
+    there is something left to interrupt for (page 7).  */
+static void pic8259_restart_output(struct pic8259_data *d)
+{
+	INTERRUPT_DEASSERT(d->irq);
+	if (pic8259_pending(d))
+		INTERRUPT_ASSERT(d->irq);
+}
+
+
+/*
+ *  pic8259_read_poll():
+ *
+ *  The read after a poll command is an acknowledge of this 8259 alone (Intel
+ *  8259A datasheet, 231468-003, "Poll Command", page 16). Bit 7 of the
+ *  result is set if there was a request, and bits 2..0 are its IR number.
+ */
+static int pic8259_read_poll(struct pic8259_data *d)
+{
+	int had_request = pic8259_pending(d) != 0;
+	int irq = pic8259_ack_one(d);
+
+	d->poll = 0;
+
+	/*  XXX guess: the datasheet doesn't say what bits 2..0 are without a
+	    request. An acknowledge without one gets IR7, and NetBSD/prep's
+	    i8259_get_irq() takes 7 for "nothing left".  */
+	if (!had_request)
+		return irq;
+
+	pic8259_restart_output(d);
+
+	return 0x80 | irq;
+}
+
+
 /*  Recalculate interrupt assertions, if necessary:  */
 static void pic8259_update(struct pic8259_data *d, int old_pending)
 {
@@ -140,11 +190,121 @@ static void pic8259_update(struct pic8259_data *d, int old_pending)
 }
 
 
+/*
+ *  pic8259_write_icw1():
+ *
+ *  Initialization Command Word 1 starts the initialization sequence (pages 9
+ *  and 10, and figure 6): ICW2, ICW3 unless there is only a single 8259, and
+ *  ICW4 if bit 0 says so.
+ */
+static void pic8259_write_icw1(struct pic8259_data *d, uint8_t icw1)
+{
+	/*  Bit 3: 0=edge, 1=level  */
+	if (icw1 & ICW1_LTIM)
+		debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_DEBUG,
+		    "[ 8259: TODO: Level triggered (MCA bus) ]\n");
+
+	d->icw1 = icw1;
+	d->init_state = 2;
+	d->ier = 0;
+	d->current_command = OCW3_READ_IRR;
+	d->poll = 0;
+
+	/*  XXX guess: the datasheet doesn't say that ICW1 clears the
+	    in-service bits (pages 9 and 17). But if it didn't, an interrupt
+	    that the firmware left in service would block the operating
+	    system's.  */
+	d->isr = 0;
+}
+
+
+/*  ICW2 to ICW4. init_state is the number of the one that comes next, or 0
+    when the 8259 is ready.  */
+static void pic8259_write_icw(struct pic8259_data *d, uint8_t icw)
+{
+	switch (d->init_state) {
+	case 2:
+		d->irq_base = icw & 0xf8;
+		break;
+	case 3:
+		/*  Slave attachment. TODO  */
+		break;
+	case 4:
+		if (!(icw & 0x01))
+			debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING,
+			    "[ 8259: WARNING! Bit 0 in Init Cmd 4 is not "
+			    "set! ]\n");
+		break;
+	}
+
+	d->init_state ++;
+	if (d->init_state == 3 && (d->icw1 & ICW1_SNGL))
+		d->init_state = 4;
+	if (d->init_state == 4 && !(d->icw1 & ICW1_IC4))
+		d->init_state = 5;
+	if (d->init_state > 4)
+		d->init_state = 0;
+}
+
+
+/*
+ *  pic8259_write_ocw2():
+ *
+ *  Operation Command Word 2: end of interrupt, and rotation (figure 8 on
+ *  page 13). Bits 2..0 are only used if the SL bit is set.
+ */
+static void pic8259_write_ocw2(struct pic8259_data *d, uint8_t ocw2)
+{
+	int ended;
+
+	switch (ocw2 & 0xe0) {
+	case 0x20:	/*  Non-specific End Of Interrupt: only of the highest
+			    priority in service (page 15). On machines without
+			    acknowledge code, nothing ever sets isr, and this
+			    does nothing.  */
+		ended = d->isr & -d->isr;
+		break;
+	case 0x60:	/*  Specific EOI  */
+	case 0xe0:	/*  Rotate on specific EOI. TODO: the rotation  */
+		ended = 1 << (ocw2 & 7);
+		break;
+	case 0x40:	/*  No operation  */
+		return;
+	default:
+		debugmsg(SUBSYS_DEVICE, "dev_8259", VERBOSITY_DEBUG,
+		    "[ 8259: unimplemented command 0x%02x ]\n", ocw2);
+		return;
+	}
+
+	d->irr &= ~ended;
+	d->irr |= ended & ((d->elcr & d->line) | d->latched);
+	d->latched &= ~ended;
+	d->isr &= ~ended;
+}
+
+
+/*  Operation Command Word 3: poll, read register, and special mask mode
+    (figure 8 on page 14).  */
+static void pic8259_write_ocw3(struct pic8259_data *d, uint8_t ocw3)
+{
+	if (ocw3 & 0x40) {
+		/*  Set or reset Special Mask Mode  */
+		/*  TODO  */
+	}
+
+	/*  A poll command overrides a read register command (page 17):  */
+	if (ocw3 & 0x04)
+		d->poll = 1;
+	else if (ocw3 & 0x02)
+		d->current_command = ocw3 & 0x0b;
+}
+
+
 DEVICE_ACCESS(8259)
 {
 	struct pic8259_data *d = (struct pic8259_data *) extra;
 	uint64_t idata = 0, odata = 0;
-	int i;
+	int old_pending;
 
 	if (writeflag == MEM_WRITE)
 		idata = memory_readmax64(cpu, data, len);
@@ -157,176 +317,44 @@ DEVICE_ACCESS(8259)
 		    (int)relative_addr, (int)idata);
 #endif
 
-	switch (relative_addr) {
-	case 0x00:
-		if (writeflag == MEM_WRITE) {
-			if ((idata & 0x10) == 0x10) {
-				int old_pending = pic8259_pending(d);
-
-				/*  Bit 3: 0=edge, 1=level  */
-				if (idata & 0x08)
-					debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_DEBUG, "[ 8259: TODO: Level "
-					    "triggered (MCA bus) ]\n");
-				if (idata & 0x04)
-					debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING, "[ 8259: WARNING: Bit 2 set ]\n");
-				/*  Bit 1: 0=cascade, 1=single  */
-				/*  Bit 0: 1=4th init byte  */
-				/*  This happens on non-x86 systems:
-				    if (!(idata & 0x01))
-					debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING, "[ 8259: WARNING: Bit 0 NOT set!"
-					    "!! ]\n");  */
-				d->init_state = 1;
-
-				/*  XXX guess: the datasheet doesn't say that
-				    ICW1 clears the in-service bits (pages 9
-				    and 17). But if it didn't, an interrupt
-				    that the firmware left in service would
-				    block the operating system's.  */
-				d->isr = 0;
-				pic8259_update(d, old_pending);
-				break;
-			}
-
-			/*  TODO: Is it ok to abort init state when there
-			    is a non-init command?  */
-			if (d->init_state)
-				debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING, "[ 8259: WARNING: Was in init-state, but"
-				    " it was aborted? ]\n");
-			d->init_state = 0;
-
-			if (idata == 0x0a) {
-				d->current_command = 0x0a;
-			} else if (idata == 0x0b) {
-				d->current_command = 0x0b;
-			} else if (idata == 0x0c) {
-				/*  Put Master in Buffered Mode  */
-				d->current_command = 0x0c;
-			} else if (idata == 0x20) {
-				/*  Non-specific End Of Interrupt: only of the
-				    highest priority in service (Intel 8259A
-				    datasheet, 231468-003, page 15). On most
-				    machines, nothing ever sets isr, and this
-				    does nothing.  */
-				int old_pending = pic8259_pending(d);
-				int highest = d->isr & -d->isr;
-				d->irr &= ~highest;
-				d->irr |= highest & ((d->elcr & d->line) |
-				    d->latched);
-				d->latched &= ~highest;
-				d->isr &= ~highest;
-				pic8259_update(d, old_pending);
-			} else if ((idata >= 0x21 && idata <= 0x27) ||
-			    (idata >= 0x60 && idata <= 0x67) ||
-			    (idata >= 0xe0 && idata <= 0xe7)) {
-				/*  Specific EOI  */
-				int old_pending = pic8259_pending(d);
-				d->irr &= ~(1 << (idata & 7));
-				d->irr |= (1 << (idata & 7)) &
-				    ((d->elcr & d->line) | d->latched);
-				d->latched &= ~(1 << (idata & 7));
-				d->isr &= ~(1 << (idata & 7));
-				pic8259_update(d, old_pending);
-			} else if (idata == 0x68) {
-				/*  Set Special Mask Mode  */
-				/*  TODO  */
-			} else if (idata >= 0xc0 && idata <= 0xc7) {
-				/*  Set IRQ Priority Order  */
-				/*  TODO  */
-			} else if (idata >= 0x40 && idata <= 0x47) {
-				/*  NOP / Set Priority Command (R=0, SL=1, EOI=0)  */
-				/*  TODO  */
-			} else {
-				debugmsg(SUBSYS_DEVICE, "dev_8259", VERBOSITY_DEBUG, "[ 8259: unimplemented command 0x%02x ]\n", (int)idata);
-			}
-		} else {
-			switch (d->current_command) {
-			case 0x0a:
-				odata = d->irr;
-				break;
-			case 0x0b:
-				odata = d->isr;
-				break;
-			case 0x0c:
-				/*  Buffered mode.  */
-				odata = 0x00;
-				for (i=0; i<8; i++)
-					if ((d->irr >> i) & 1) {
-						odata = 0x80 | i;
-						break;
-					}
-				break;
-			default:
-				odata = 0x00;
-				for (i=0; i<8; i++)
-					if ((d->irr >> i) & 1) {
-						odata = 0x80 | i;
-						break;
-					}
-				break;
-			/*
-			 *  TODO: The "default" label should really do
-			 *  something like this:
-			 *
-			 *	debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_DEBUG, "[ 8259: unimplemented command 0x%02x"
-			 *	    " while reading ]", d->current_command);
-			 *	cpu->running = 0;
-			 *
-			 *  but Linux seems to read from the secondary PIC
-			 *  in a manner which works better the way things
-			 *  are coded right now.
-			 */
-			}
-		}
-		break;
-	case 0x01:
-		if (d->init_state > 0) {
-			if (d->init_state == 1) {
-				d->irq_base = idata & 0xf8;
-				/*  This happens on non-x86 machines:
-				    if (idata & 7)
-					debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING, "[ 8259: WARNING! Lowest"
-					    " bits in Init Cmd 1 are"
-					    " non-zero! ]\n");  */
-				d->init_state = 2;
-			} else if (d->init_state == 2) {
-				/*  Slave attachment. TODO  */
-				d->init_state = 3;
-			} else if (d->init_state == 3) {
-				if (idata & 0x02) {
-					/*  Should not be set in PCs, but
-					    on CATS, for example, it is set.  */
-					debugmsg(SUBSYS_DEVICE, "dev_8259", VERBOSITY_DEBUG, "[ 8259: WARNING! Bit 1 i"
-					    "n Init Cmd 4 is set! ]\n");
-				}
-				if (!(idata & 0x01))
-					debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING, "[ 8259: WARNING! Bit 0 "
-					    "in Init Cmd 4 is not"
-					    " set! ]\n");
-				d->init_state = 0;
-			}
-			break;
-		}
-
-		if (writeflag == MEM_WRITE) {
-			int old_pending = pic8259_pending(d);
-			d->ier = idata;
-			pic8259_update(d, old_pending);
-		} else {
+	if (writeflag == MEM_READ) {
+		if (d->poll)
+			odata = pic8259_read_poll(d);
+		else if (relative_addr == 1)
 			odata = d->ier;
-		}
-		break;
-	default:
-		if (writeflag == MEM_WRITE) {
-			fatal_error_cpu(cpu, SUBSYS_DEVICE, "8259", "unimplemented write to address 0x%x"
-			    " data=0x%02x", (int)relative_addr, (int)idata);
-		} else {
-			fatal_error_cpu(cpu, SUBSYS_DEVICE, "8259", "unimplemented read from address 0x%x",
-			    (int)relative_addr);
-		}
+		else if (d->current_command == OCW3_READ_ISR)
+			odata = d->isr;
+		else
+			odata = d->irr;
+
+		memory_writemax64(cpu, data, len, odata);
+		return 1;
 	}
 
-	if (writeflag == MEM_READ)
-		memory_writemax64(cpu, data, len, odata);
+	old_pending = pic8259_pending(d);
+
+	if (relative_addr == 1) {
+		if (d->init_state)
+			pic8259_write_icw(d, idata);
+		else
+			d->ier = idata;
+	} else if (idata & 0x10) {
+		pic8259_write_icw1(d, idata);
+	} else {
+		/*  TODO: Is it ok to abort init state when there
+		    is a non-init command?  */
+		if (d->init_state)
+			debugmsg(SUBSYS_DEVICE, "8259", VERBOSITY_WARNING, "[ 8259: WARNING: Was in init-state, but"
+			    " it was aborted? ]\n");
+		d->init_state = 0;
+
+		if (idata & 0x08)
+			pic8259_write_ocw3(d, idata);
+		else
+			pic8259_write_ocw2(d, idata);
+	}
+
+	pic8259_update(d, old_pending);
 
 	return 1;
 }

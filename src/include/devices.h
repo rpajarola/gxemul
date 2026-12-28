@@ -61,8 +61,10 @@ struct pic8259_data {
 
 	int		irq_base;
 	int		current_command;
+	int		poll;		/*  the next read is a poll  */
 
-	int		init_state;
+	int		icw1;
+	int		init_state;	/*  the next ICW, or 0  */
 
 	int		priority_reg;
 	uint8_t		irr;		/*  interrupt request register  */
