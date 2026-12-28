@@ -5457,9 +5457,6 @@ unimplemented_cop0:
 					ic->f = instr(nop);
 				break;
 
-                        case 29: ic->f = instr(reserved);
-                                 break;
-
 			default:if (!cpu->translation_readahead)
 					fatal_error(SUBSYS_CPU, "cpu", "unimplemented rdhwr "
 					    "register rd=%i", rd);

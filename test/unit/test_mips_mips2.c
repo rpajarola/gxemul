@@ -26,6 +26,7 @@
  *  o)  cache.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
+ *  o)  Undefined SPECIAL3 functions, and rdhwr.
  *  o)  The VR5432's debug instructions.
  *  o)  lwc3 and lwu.
  *  o)  ext, dext, dextm, and dextu.
@@ -1437,10 +1438,7 @@ static void test_allegrex(void)
 		for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
 			if (tests[i].iword == 0x7c0530e0 ||
 			    tests[i].iword == 0x7c053520) {
-				if (is_release2())
-					test_stop(tests[i].name,
-					    tests[i].iword, 0);
-				else if (!cpu_in(" R5900 "))
+				if (!cpu_in(" R5900 "))
 					test_exceptions(tests[i].name,
 					    tests[i].iword, EXCEPTION_RI);
 			}
@@ -2492,6 +2490,75 @@ static void test_undefined_opcodes(void)
 
 
 /*
+ *  Undefined SPECIAL3 functions in release 2 (MIPS64, vol. II, rev 2.50, tables
+ *  A-6 and A-13; the others are "reserved"), and rdhwr (MIPS32, vol. II-A, rev
+ *  3.02, p. 211). The 24KE has the DSP ASE (MIPS32, vol. IV-e, rev 1.00, tables
+ *  5-3 and 5-5 to 5-11), which isn't implemented; its strings here are the rows of
+ *  those tables, for sa = 0..31.
+ */
+static void test_special3(void)
+{
+	static const struct {
+		int		function;
+		const char	*ops;
+	} dsp[] = {
+		{ 0x0a, "x...x.x." "........" "........" "........" },
+		{ 0x0c, "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" },
+		{ 0x10, "xx..xxxx" "..xx..xx" "xxx.x.xx" "....xx.x" },
+		{ 0x11, "xxxxxxx." "xxxxx.xx" "....xx.." "........" },
+		{ 0x12, "..xxxxxx" ".xxxxx.." ".x......" "...xxxxx" },
+		{ 0x13, "xxxx...." "xxxxxxxx" "....xxxx" "........" },
+		{ 0x30, "...xxxxx" "...xxx.x" "x.x.x.x." "........" },
+		{ 0x38, "xxxxxxxx" "..xx..xx" "..xx...." "..xx...x" },
+	};
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int f, sa, rd;
+	size_t i;
+
+	if (!is_release2())
+		return;
+
+	map_user_code();
+	gpr[RS] = DATA;
+	gpr[5] = gpr[6] = OLD_WORD;
+
+	for (f = 0x08; f < 0x40; f++)
+	for (sa = 0; sa < 32; sa++) {
+		uint32_t iword = 0x7c853000 | (sa << 6) | f;
+		int stop = 0;
+
+		/*  wsbh, seb, and seh; dsbh and dshd; rdhwr:  */
+		if ((f == 0x20 && (sa == 2 || sa == 16 || sa == 24)) ||
+		    (f == 0x24 && (sa == 2 || sa == 5)) || f == 0x3b)
+			continue;
+
+		if (cpu_in(" 24KEc "))
+			for (i = 0; i < sizeof(dsp) / sizeof(dsp[0]); i++)
+				if (f == dsp[i].function)
+					stop = dsp[i].ops[sa] == 'x';
+
+		if (stop)
+			test_stop("special3", iword, 0);
+		else
+			test_undefined("special3", iword, 0);
+	}
+
+	/*  SYNCI_Step and CCRes, 1 and 3, aren't implemented:  */
+	test_stop("rdhwr $5,$1", 0x7c05083b, 0);
+	test_stop("rdhwr $5,$3", 0x7c05183b, 0);
+	for (rd = 4; rd < 32; rd++) {
+		test_undefined("rdhwr $5", 0x7c05003b | (rd << 11), 0);
+		test_undefined("rdhwr $0", 0x7c00003b | (rd << 11), 0);
+	}
+	CHECK_EQ(gpr[5], OLD_WORD);
+	CHECK_EQ(gpr[6], OLD_WORD);
+
+	test_exceptions("rdhwr $5,$0", 0x7c05003b, -1);
+	CHECK_EQ(regval(gpr[5]), 0);
+}
+
+
+/*
  *  A DECstation has a coprocessor 3, a write buffer. Instructions for it are
  *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), except for the one
  *  which waits for the buffer. With CU3, they aren't implemented.
@@ -2951,6 +3018,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_rfe_eret();
 	test_cache();
 	test_undefined_opcodes();
+	test_special3();
 	test_cop3();
 	test_vr5432_debug();
 	test_lwu();

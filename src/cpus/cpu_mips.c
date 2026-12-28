@@ -2231,12 +2231,68 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 
 
 /*
+ *  mips_has_special3_instruction():
+ *
+ *  Helper for mips_has_instruction(), which see.  Only for release 2 of MIPS32/64
+ *  (MIPS64 Architecture For Programmers, vol. II, rev 2.50, tables A-6 and A-13,
+ *  and MIPS32, vol. II-A, rev 3.02, p. 211, 212, and 291), with the DSP ASE on
+ *  the 24KE (MIPS32 Architecture For Programmers, vol. IV-e, rev 1.00, tables 5-3
+ *  and 5-5 to 5-11).
+ */
+static int mips_has_special3_instruction(const struct mips_cpu_type_def *type,
+	uint32_t iword)
+{
+	int has_dsp = type->rev == 0x100 + MIPS_24KE;
+	int sa = (iword >> 6) & 0x1f;
+	uint32_t dsp_ops = 0;	/*  a bit for each op in the sa field  */
+
+	switch (iword & 0x3f) {
+
+	case SPECIAL3_EXT:
+	case SPECIAL3_DEXT:	case SPECIAL3_DEXTM:	case SPECIAL3_DEXTU:
+	case SPECIAL3_INS:
+	case SPECIAL3_DINS:	case SPECIAL3_DINSM:	case SPECIAL3_DINSU:
+		return 1;
+
+	/*
+	 *  XXX guess: undefined values of the sa field, here and in the DSP ASE,
+	 *  are reserved.  (They "may or may not" cause this exception.)
+	 */
+	case SPECIAL3_BSHFL:
+		return sa == BSHFL_WSBH || sa == BSHFL_SEB || sa == BSHFL_SEH;
+	case SPECIAL3_DBSHFL:
+		return sa == BSHFL_DSBH || sa == BSHFL_DSHD;
+
+	case SPECIAL3_RDHWR:
+		/*
+		 *  Registers 0..3 are in all CPUs.  4..28 are reserved, and 29
+		 *  (UserLocal), 30, and 31 are reserved if they don't exist,
+		 *  as here.
+		 */
+		return ((iword >> 11) & 0x1f) <= 3;
+
+	/*  DSP ASE:  */
+	case 0x0a:	dsp_ops = 0x00000051; break;	/*  lx  */
+	case 0x0c:	dsp_ops = 0xffffffff; break;	/*  insv  */
+	case 0x10:	dsp_ops = 0xb0d7ccf3; break;	/*  addu.qb  */
+	case 0x11:	dsp_ops = 0x0030df7f; break;	/*  cmpu.eq.qb  */
+	case 0x12:	dsp_ops = 0xf8023efc; break;	/*  absq_s.ph  */
+	case 0x13:	dsp_ops = 0x00f0ff0f; break;	/*  shll.qb  */
+	case 0x30:	dsp_ops = 0x0055b8f8; break;	/*  dpaq.w.ph  */
+	case 0x38:	dsp_ops = 0x8c0cccff; break;	/*  extr.w  */
+	}
+
+	return has_dsp && (dsp_ops >> sa) & 1;
+}
+
+
+/*
  *  mips_has_instruction():
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
  *  SPECIAL3, REGIMM, COP0 (see above), COP1, or COP1X class, a branch
- *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  (For SPECIAL3 of MIPS32/64
- *  and SPECIAL2 of the R5900: whether it has the class.)  If not, it causes an
+ *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  (For SPECIAL2 of the
+ *  R5900: whether it has the class.)  If not, it causes an
  *  exception, as on a real CPU (Reserved Instruction, or for COP1, see
  *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
  *  If it does, but it isn't implemented, the emulation stops, which shows it to
@@ -2431,7 +2487,7 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			}
 			return 0;
 		}
-		return release2 || type->rev == MIPS_R5900;
+		return release2 && mips_has_special3_instruction(type, iword);
 
 	case HI6_LQ_MDMX:
 		/*  MDMX is reserved if it isn't implemented (table A.2), which
