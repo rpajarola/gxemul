@@ -1,0 +1,35 @@
+# Guest definition: Tadpole TP881V running TP-IX/88K Release 1.07 Beta 2
+# (UNIX System V.3.2) via real TPROM V5.04 from SCSI disk 0 (dd/0, overlay)
+# with the SIMH installation tape attached on SCSI 0 ID 2 (/dev/rmt/0).
+NAME="Tadpole TP881V - TP-IX/88K 1.07Beta2"
+MACHINE_JSON="tp881v-tpix-1.07b2.json"
+
+expect "TP881 Multiprocessor Monitor V5.04" 30
+expect "> " 30
+
+# Boot from default SCSI disk SD(0,0)0
+send "4\r"
+expect "Boot from device" 30
+send "\r"
+expect "TPIX/88K Bootstrap" 30
+expect "entry at 0x40000000" 30
+
+# Kernel startup and single-user shell
+expect "TP-IX/88k System Release 1.07Beta2, Version TCPIP" 60
+expect "Using 32 Megabytes of physical memory" 30
+expect "Processor 0 running" 30
+expect "INIT: SINGLE USER MODE" 60
+expect "# " 30
+
+# Verify system identity, 64 KB SCSI tape DMA read, and clean halt
+send "uname -a\r"
+expect "TPIX88K tpix 1.07Beta2 TCPIP TP881V" 30
+expect "# " 30
+send "dd if=/dev/rmt/0 of=/tmp/t0 bs=65536 count=1\r"
+expect "records out" 30
+expect "# " 30
+send "ls -l /tmp/t0\r"
+expect "65536" 30
+expect "# " 30
+send "/etc/halt -q\r"
+expect "Processor 0 halted" 30

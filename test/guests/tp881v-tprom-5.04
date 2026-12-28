@@ -1,10 +1,10 @@
 # Guest definition: Tadpole TP881V with real TP881 Multiprocessor Monitor V5.04
 #
-# Verifies Milestone 1 bringup:
+# Verifies TPROM V5.04 diagnostics:
 #  - boots the 256 KB TP881V 5.04 EPROM to the interactive main menu
 #  - detects 32 MB DRAM, 1 CPU, and 2 CMMUs (Code CMMU 0 + Data CMMU 8)
-#  - passes both SCC 0 and SCC 1 interrupt tests (Z8030 -> Z8036 CIO0 -> 88100)
-#  - verifies EPROM checksum (0x6cff)
+#  - passes SCC 0/1, SCSI 0/1, and Ethernet interrupt tests through Z8036 CIO0
+#  - passes SCSI 0/1 53C90A register tests and EPROM checksum (0x6cff)
 NAME="Tadpole TP881V - TPROM V5.04"
 MACHINE_JSON="tp881v-tprom-5.04.json"
 
@@ -24,24 +24,38 @@ expect "Code CMMU 0" 30
 expect "Data CMMU 8" 30
 expect "# " 30
 
-# Run SCC interrupt test (SCC 0 and SCC 1 through Z8036 CIO0)
+# Run SCC, SCSI, and Ethernet interrupt tests through Z8036 CIO0
 send "V\r"
 expect "Hit Q to exit" 30
 send "0\r"
 expect "Hit Q to exit" 30
 send "C\r"
 expect "Hit Q to exit" 30
+send "S\r"
+expect "Hit Q to exit" 30
+send "E\r"
+expect "Hit Q to exit" 30
 send "Q\r"
 expect "# " 30
 send "I\r"
+expect "Ethernet interrupt test...PASSES" 30
+expect "SCSI 0" 30
+expect "PASSES" 30
+expect "SCSI 1" 30
+expect "PASSES" 30
 expect "SCC 0" 30
 expect "PASSES" 30
 expect "SCC 1" 30
 expect "PASSES" 30
 expect "# " 30
 
-# Verify EPROM checksum
+# Verify 53C90A SCSI register tests and EPROM checksum
 send "S\r"
-expect "Eprom Checksum" 30
+expect "SCSI Register Test" 30
+send "S\r"
+expect "SCSI 0 register test" 30
+expect "OK" 30
+expect "SCSI 1 register test" 30
+expect "OK" 30
 send "H\r"
 expect "EPROM checksum correct" 30

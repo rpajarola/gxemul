@@ -1,0 +1,15 @@
+{
+	"gxemul": 1,
+	"name": "Tadpole TP881V - TP-IX/88K Release 1.07 Beta 2",
+	"machine": { "type": "tp881v", "model": "tp881v", "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_tp881v/tp881v_5.04.bin"
+	},
+	"drives": [
+		{ "file": "media/m88k/m88k_tpix-1.07b2/TP-IX88K Release 1.07 Beta 2 System V.3.2/dd/0",
+		  "kind": "disk", "id": 0, "overlay": true },
+		{ "file": "media/m88k/m88k_tpix-1.07b2/tpix-1.07b2.tap",
+		  "kind": "tape", "id": 2, "readonly": true }
+	]
+}

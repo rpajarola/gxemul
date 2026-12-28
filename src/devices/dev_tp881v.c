@@ -111,6 +111,14 @@ struct eeprom93c06 {
 	int		addr;
 };
 
+struct tp881v_scsi_dmac {
+	struct tp881v_data	*tp;
+	int			chan;
+	uint32_t		addr;
+	uint32_t		latch;
+	int			latch_bytes;
+};
+
 struct tp881v_data {
 	struct machine		*machine;
 	struct cpu		*cpu;
@@ -123,6 +131,8 @@ struct tp881v_data {
 	struct z8036_data	*gcs[2];
 	struct z8036_data	*vcs;
 	struct z8030_data	*scc[2];
+	void			*asc[2];
+	struct tp881v_scsi_dmac	scsi_dmac[2];
 
 	uint8_t			cio0_pa;	/*  active-low IRQ lines  */
 	int			scc_irq[2];
@@ -476,6 +486,160 @@ static void tp881v_scc1_irq(void *extra, int asserted)
 
 
 /*----------------------------------------------------------------------
+ *  NCR 53C90A SCSI IRQ & 32-bit Packing SCSI DMAC
+ *
+ *  DMAC register map (SCSI 0 at 0xfff30080, SCSI 1 at 0xfff38080):
+ *    +0x00 (read)  : read 32-bit big-endian residual byte latch & reset latch
+ *    +0x40 (write) : set 32-bit physical DMA address & reset latch
+ *  DMA direction is controlled by GCS0 Port B:
+ *    bit 7 = SCSI 0, bit 6 = SCSI 1 (1 = mem->dev WRITE, 0 = dev->mem READ)
+ *----------------------------------------------------------------------*/
+
+static void tp881v_scsi_irq_assert(struct interrupt *interrupt)
+{
+	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
+
+	tp881v_cio0_set_irq_line(d, 3 + (int) interrupt->line, 1);
+}
+
+static void tp881v_scsi_irq_deassert(struct interrupt *interrupt)
+{
+	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
+
+	tp881v_cio0_set_irq_line(d, 3 + (int) interrupt->line, 0);
+}
+
+static void tp881v_net_irq_assert(struct interrupt *interrupt)
+{
+	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
+
+	tp881v_cio0_set_irq_line(d, 1, 1);
+}
+
+static void tp881v_net_irq_deassert(struct interrupt *interrupt)
+{
+	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
+
+	tp881v_cio0_set_irq_line(d, 1, 0);
+}
+
+static int dev_tp881v_scsi_dmac_access(struct cpu *cpu, struct memory *mem,
+	uint64_t relative_addr, unsigned char *data, size_t len,
+	int writeflag, void *extra)
+{
+	struct tp881v_scsi_dmac *dmac = (struct tp881v_scsi_dmac *) extra;
+	uint32_t reg = (uint32_t) (relative_addr & 0x7c);
+
+	(void) mem;
+
+	if (writeflag == MEM_WRITE) {
+		uint32_t v = (uint32_t) memory_readmax64(cpu, data, len);
+		if (reg == 0x40) {
+			dmac->addr = v;
+			dmac->latch = 0;
+			dmac->latch_bytes = 0;
+		} else if (reg == 0x00) {
+			dmac->latch = 0;
+			dmac->latch_bytes = 0;
+		}
+		return 1;
+	}
+
+	if (reg == 0x00) {
+		uint32_t v = dmac->latch;
+		dmac->latch = 0;
+		dmac->latch_bytes = 0;
+		memory_writemax64(cpu, data, len, v);
+		return 1;
+	}
+
+	memory_writemax64(cpu, data, len, 0);
+	return 1;
+}
+
+static size_t tp881v_scsi_dma(void *extra, unsigned char *data, size_t len,
+	int writeflag)
+{
+	struct tp881v_scsi_dmac *dmac = (struct tp881v_scsi_dmac *) extra;
+	struct tp881v_data *d = dmac->tp;
+	struct cpu *cpu = d->cpu;
+	struct memory *mem = d->machine->memory;
+	int dir_mem_to_dev = (d->gcs0_pb >> (7 - dmac->chan)) & 1;
+
+	if ((writeflag != 0) == (dir_mem_to_dev != 0)) {
+		debugmsg(SUBSYS_DEVICE, "tp881v", VERBOSITY_DEBUG,
+		    "SCSI%i DMA direction mismatch (writeflag=%i, gcs0_pb=0x%02x)\n",
+		    dmac->chan, writeflag, d->gcs0_pb);
+	}
+
+	if (writeflag) {
+		/*  Device -> Memory (32-bit big-endian packing latch):  */
+		size_t i = 0;
+
+		/*  Flush any previously latched partial word first:  */
+		while (i < len && dmac->latch_bytes != 0) {
+			dmac->latch |= ((uint32_t) data[i++]) <<
+			    (24 - 8 * dmac->latch_bytes);
+			dmac->latch_bytes++;
+			if (dmac->latch_bytes == 4) {
+				unsigned char w[4];
+				w[0] = (unsigned char) (dmac->latch >> 24);
+				w[1] = (unsigned char) (dmac->latch >> 16);
+				w[2] = (unsigned char) (dmac->latch >> 8);
+				w[3] = (unsigned char) (dmac->latch);
+				cpu->memory_rw(cpu, mem, dmac->addr, w, 4,
+				    MEM_WRITE, PHYSICAL | NO_EXCEPTIONS);
+				dmac->addr += 4;
+				dmac->latch = 0;
+				dmac->latch_bytes = 0;
+			}
+		}
+
+		/*  Write full 32-bit words directly in page-sized chunks:  */
+		if (len - i >= 4) {
+			size_t aligned = (len - i) & ~(size_t) 3;
+			size_t done = 0;
+			while (done < aligned) {
+				size_t chunk = 0x1000 - (dmac->addr & 0xfff);
+				chunk &= ~(size_t) 3;
+				if (chunk == 0)
+					chunk = 4;
+				if (chunk > aligned - done)
+					chunk = aligned - done;
+				cpu->memory_rw(cpu, mem, dmac->addr,
+				    data + i + done, chunk,
+				    MEM_WRITE, PHYSICAL | NO_EXCEPTIONS);
+				dmac->addr += (uint32_t) chunk;
+				done += chunk;
+			}
+			i += aligned;
+		}
+
+		/*  Keep trailing 1..3 bytes in the big-endian residual latch:  */
+		while (i < len) {
+			dmac->latch |= ((uint32_t) data[i++]) <<
+			    (24 - 8 * dmac->latch_bytes);
+			dmac->latch_bytes++;
+		}
+	} else {
+		/*  Memory -> Device:  */
+		size_t done = 0;
+		while (done < len) {
+			size_t chunk = 0x1000 - (dmac->addr & 0xfff);
+			if (chunk > len - done)
+				chunk = len - done;
+			cpu->memory_rw(cpu, mem, dmac->addr, data + done, chunk,
+			    MEM_READ, PHYSICAL | NO_EXCEPTIONS);
+			dmac->addr += (uint32_t) chunk;
+			done += chunk;
+		}
+	}
+
+	return len;
+}
+
+
+/*----------------------------------------------------------------------
  *  Memory & Stub Device Handlers
  *----------------------------------------------------------------------*/
 
@@ -671,21 +835,69 @@ struct tp881v_data *dev_tp881v_init(struct machine *machine)
 	    tp881v_scc1_irq, d, NULL);
 	machine->main_console_handle = (size_t) console_handle;
 
-	/*  Milestone 1 stubs for board/VSB control, VME A16/IACK, SCSI, DMACs, LAN:  */
+	/*  Dual NCR 53C90A SCSI controllers & 32-bit packing SCSI DMACs:  */
+	for (i = 0; i < 2; i++) {
+		static const uint64_t scsi_addrs[2] = {
+			0xfff30000ULL, 0xfff38000ULL
+		};
+		struct interrupt templ;
+		char irq_name[200], dmac_name[64];
+
+		d->scsi_dmac[i].tp = d;
+		d->scsi_dmac[i].chan = i;
+
+		snprintf(irq_name, sizeof(irq_name), "%s.tp881v.scsi%i",
+		    machine->path, i);
+		memset(&templ, 0, sizeof(templ));
+		templ.line = (uint64_t) i;
+		templ.name = irq_name;
+		templ.extra = d;
+		templ.interrupt_assert = tp881v_scsi_irq_assert;
+		templ.interrupt_deassert = tp881v_scsi_irq_deassert;
+		interrupt_handler_register(&templ);
+
+		d->asc[i] = dev_asc_init(machine, mem, scsi_addrs[i], irq_name,
+		    NULL, DEV_ASC_STRIDE4, tp881v_scsi_dma, &d->scsi_dmac[i]);
+		dev_asc_set_target_offset(d->asc[i], 8 * i);
+		dev_asc_set_live_phase(d->asc[i]);
+
+		snprintf(dmac_name, sizeof(dmac_name), "tp881v_scsi%i_dmac", i);
+		memory_device_register(mem, dmac_name, scsi_addrs[i] + 0x80ULL,
+		    0x80ULL, dev_tp881v_scsi_dmac_access, &d->scsi_dmac[i],
+		    DM_DEFAULT, NULL);
+	}
+
+	/*  Intel 82596DX/CA Ethernet at 0xfff78000 (PORT) / 0xfff7c000 (CA):  */
+	{
+		struct interrupt templ;
+		char irq_name[128], devstr[256];
+
+		snprintf(irq_name, sizeof(irq_name), "%s.tp881v.net",
+		    machine->path);
+		memset(&templ, 0, sizeof(templ));
+		templ.line = 1;
+		templ.name = irq_name;
+		templ.extra = d;
+		templ.interrupt_assert = tp881v_net_irq_assert;
+		templ.interrupt_deassert = tp881v_net_irq_deassert;
+		interrupt_handler_register(&templ);
+
+		snprintf(devstr, sizeof(devstr),
+		    "i82596 addr=0xfff78000 addr2=1 irq=%s", irq_name);
+		device_add(machine, devstr);
+	}
+
+	/*  Stubs for unmapped high M-bus, board/VSB control, VME A16/IACK, SCC DMAC:  */
+	memory_device_register(mem, "tp881v_high_unmapped", 0xff000000ULL,
+	    0x00f00000ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
 	memory_device_register(mem, "tp881v_board_ctl_stub", 0xfff20000ULL,
 	    0x10000ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
-	memory_device_register(mem, "tp881v_scsi0_stub", 0xfff30000ULL,
-	    0x100ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
-	memory_device_register(mem, "tp881v_scsi1_stub", 0xfff38000ULL,
-	    0x100ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
 	memory_device_register(mem, "tp881v_vme_a16_stub", 0xfff40000ULL,
 	    0x10000ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
 	memory_device_register(mem, "tp881v_vme_iack_stub", 0xfff60000ULL,
 	    0x10000ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
 	memory_device_register(mem, "tp881v_scc_dmac_stub", 0xfff70000ULL,
 	    0x100ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
-	memory_device_register(mem, "tp881v_i82596_stub", 0xfff78000ULL,
-	    0x8000ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
 
 	return d;
 }

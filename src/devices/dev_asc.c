@@ -243,7 +243,7 @@ DEVICE_TICK(asc)
  */
 static void dev_asc_fifo_flush(struct asc_data *d)
 {
-	d->fifo[0] = 0x00;
+	memset(d->fifo, 0, sizeof(d->fifo));
 	d->fifo_in = 0;
 	d->fifo_out = 0;
 	d->n_bytes_in_fifo = 0;
@@ -283,17 +283,18 @@ static void dev_asc_reset(struct asc_data *d)
  */
 static int dev_asc_fifo_read(struct asc_data *d)
 {
-	int res = d->fifo[d->fifo_out];
+	int res;
 
-	/*  Reading an empty FIFO returns a byte, but leaves it empty (the
+	/*  Reading an empty FIFO returns 0 and leaves it empty (the
 	    DEC 3000 console's self-test does this, and then checks the FIFO
 	    flags).  */
 	if (d->n_bytes_in_fifo <= 0) {
 		debugmsg(d->subsys, "asc", VERBOSITY_DEBUG,
 		    "read from an empty FIFO\n");
-		return res;
+		return 0;
 	}
 
+	res = d->fifo[d->fifo_out];
 	d->fifo_out = (d->fifo_out + 1) % ASC_FIFO_LEN;
 	d->n_bytes_in_fifo --;
 
@@ -967,6 +968,7 @@ DEVICE_ACCESS(asc)
 
 	switch (d->mode) {
 	case DEV_ASC_DEC:
+	case DEV_ASC_STRIDE4:
 		regnr = relative_addr / 4;
 		break;
 	case DEV_ASC_PICA:
@@ -1068,6 +1070,7 @@ DEVICE_ACCESS(asc)
 			case NCRCMD_RSTCHIP: cmd_name = "RSTCHIP"; break;
 			case NCRCMD_RSTSCSI: cmd_name = "RSTSCSI"; break;
 			case NCRCMD_ENSEL: cmd_name = "ENSEL"; break;
+			case NCRCMD_DISSEL: cmd_name = "DISSEL"; break;
 			case NCRCMD_ICCS: cmd_name = "ICCS"; break;
 			case NCRCMD_MSGOK: cmd_name = d->atn ? "MSGOK (reject)" : "MSGOK (accept)"; break;
 			case NCRCMD_SETATN: cmd_name = "SETATN"; break;
@@ -1102,15 +1105,22 @@ DEVICE_ACCESS(asc)
 
 		case NCRCMD_RSTSCSI:
 			/*  No interrupt if interrupts are disabled.  */
-			if (!(d->reg_wo[NCR_CFG1] & NCRCFG1_SRR))
+			if (!(d->reg_wo[NCR_CFG1] & NCRCFG1_SRR)) {
 				d->reg_ro[NCR_STAT] |= NCRSTAT_INT;
-			d->reg_ro[NCR_INTR] |= NCRINTR_SBR;
-			d->reg_ro[NCR_INTR] |= NCRINTR_FC;
+				d->reg_ro[NCR_INTR] |= NCRINTR_SBR;
+				if (!d->live_phase)
+					d->reg_ro[NCR_INTR] |= NCRINTR_FC;
+			}
 			d->cur_state = STATE_DISCONNECTED;
 			break;
 
 		case NCRCMD_ENSEL:
 			/*  TODO  */
+			break;
+
+		case NCRCMD_DISSEL:
+			d->reg_ro[NCR_STAT] |= NCRSTAT_INT;
+			d->reg_ro[NCR_INTR] |= NCRINTR_FC;
 			break;
 
 		case NCRCMD_ICCS:
@@ -1458,7 +1468,9 @@ void *dev_asc_init(struct machine *machine, struct memory *mem,
 	d->dma_controller_data = dma_controller_data;
 
 	memory_device_register(mem, "asc", baseaddr,
-	    mode == DEV_ASC_PICA? DEV_ASC_PICA_LENGTH : DEV_ASC_DEC_LENGTH,
+	    mode == DEV_ASC_PICA ? DEV_ASC_PICA_LENGTH :
+	    mode == DEV_ASC_STRIDE4 ? DEV_ASC_STRIDE4_LENGTH :
+	    DEV_ASC_DEC_LENGTH,
 	    dev_asc_access, d, DM_DEFAULT, NULL);
 
 	if (mode == DEV_ASC_DEC) {

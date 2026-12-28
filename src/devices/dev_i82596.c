@@ -129,12 +129,15 @@ struct i596_data {
 	struct machine	*machine;
 	struct interrupt irq;
 	bool		irq_asserted;
+	bool		tp881v_mode;	/*  TP881V: PORT +0 (hi then lo), CA +0x4000  */
 	int		subsys;		/*  for debugmsg  */
 
 	struct nic_data	nic;
 
 	/*  MPU port:  */
 	uint16_t	port_low;
+	uint16_t	port_high;
+	bool		port_have_high;
 
 	/*  Initialization:  */
 	uint32_t	scp;
@@ -216,8 +219,14 @@ static void wr32(struct i596_data *d, uint32_t addr, uint32_t v)
  */
 static void set_int(struct i596_data *d, bool asserted)
 {
-	bool active_low = !d->initialized || !(d->sysbus & 0x20);
-	bool low = active_low ? asserted : !asserted;
+	bool low;
+
+	if (d->tp881v_mode) {
+		low = asserted;
+	} else {
+		bool active_low = !d->initialized || !(d->sysbus & 0x20);
+		low = active_low ? asserted : !asserted;
+	}
 
 	if (low && !d->irq_asserted)
 		INTERRUPT_ASSERT(d->irq);
@@ -250,6 +259,7 @@ static void chip_reset(struct i596_data *d)
 	memset(d->config, 0, sizeof(d->config));
 	/*  Defaults: 6-byte addresses in the command blocks, no loopback.  */
 	d->config[3] = 0x26;
+	d->port_have_high = false;
 	free(d->rx_packet);
 	d->rx_packet = NULL;
 	update_irq(d);
@@ -716,7 +726,8 @@ DEVICE_TICK(i82596)
 DEVICE_ACCESS(i82596)
 {
 	struct i596_data *d = (struct i596_data *) extra;
-	uint32_t a = relative_addr & 0xfff, cmd, addr;
+	uint32_t a = relative_addr & (d->tp881v_mode ? 0x7fff : 0xfff);
+	uint32_t cmd, addr;
 
 	debugmsg(d->subsys, "access", VERBOSITY_DEBUG,
 	    "%s offset 0x%x len %i: 0x%llx",
@@ -730,27 +741,49 @@ DEVICE_ACCESS(i82596)
 		return 1;
 	}
 
-	/*  Channel attention: any access to the second longword.  */
-	if (a >= 4 && a < 8) {
-		channel_attention(d);
-		return 1;
+	if (d->tp881v_mode) {
+		/*  TP881V: CA at +0x4000..+0x7fff, PORT at +0x0000..+0x3fff
+		    (two sequential writes of 16-bit halves, high then low;
+		    TPROM uses 32-bit writes with the halfword in bits 15:0,
+		    while TP-IX uses 16-bit halfword writes).  */
+		if (a >= 0x4000) {
+			channel_attention(d);
+			return 1;
+		}
+		if (len == 2 || len == 4) {
+			uint16_t v = (uint16_t) memory_readmax64(cpu, data, len);
+			if (!d->port_have_high) {
+				d->port_high = v;
+				d->port_have_high = true;
+				return 1;
+			}
+			cmd = ((uint32_t) d->port_high << 16) | v;
+			d->port_have_high = false;
+		} else
+			return 1;
+	} else {
+		/*  Channel attention: any access to the second longword.  */
+		if (a >= 4 && a < 8) {
+			channel_attention(d);
+			return 1;
+		}
+
+		/*  The port only decodes writes, of two 16-bit halves.  */
+		if (a >= 4)
+			return 1;
+
+		if (len == 4) {
+			uint32_t v = memory_readmax64(cpu, data, len);
+			cmd = (v << 16) | (v >> 16);
+		} else if (len == 2 && a < 2) {
+			d->port_low = memory_readmax64(cpu, data, len);
+			return 1;
+		} else if (len == 2) {
+			cmd = ((uint32_t) memory_readmax64(cpu, data, len) << 16) |
+			    d->port_low;
+		} else
+			return 1;
 	}
-
-	/*  The port only decodes writes, of two 16-bit halves.  */
-	if (a >= 4)
-		return 1;
-
-	if (len == 4) {
-		uint32_t v = memory_readmax64(cpu, data, len);
-		cmd = (v << 16) | (v >> 16);
-	} else if (len == 2 && a < 2) {
-		d->port_low = memory_readmax64(cpu, data, len);
-		return 1;
-	} else if (len == 2) {
-		cmd = ((uint32_t) memory_readmax64(cpu, data, len) << 16) |
-		    d->port_low;
-	} else
-		return 1;
 
 	addr = cmd & ~0xf;
 	debugmsg(d->subsys, "port", VERBOSITY_INFO, "command 0x%08x", cmd);
@@ -784,6 +817,7 @@ DEVINIT(i82596)
 	CHECK_ALLOCATION(d = (struct i596_data *) malloc(sizeof(*d)));
 	memset(d, 0, sizeof(*d));
 	d->machine = devinit->machine;
+	d->tp881v_mode = (devinit->addr2 != 0);
 	d->subsys = debugmsg_register_subsystem("i82596");
 
 	INTERRUPT_CONNECT(devinit->interrupt_path, d->irq);
@@ -795,8 +829,8 @@ DEVINIT(i82596)
 	chip_reset(d);
 
 	memory_device_register(devinit->machine->memory, devinit->name,
-	    devinit->addr, 0x1000, dev_i82596_access, (void *)d,
-	    DM_DEFAULT, NULL);
+	    devinit->addr, d->tp881v_mode ? 0x8000 : 0x1000,
+	    dev_i82596_access, (void *)d, DM_DEFAULT, NULL);
 
 	machine_add_tickfunction(devinit->machine,
 	    dev_i82596_tick, d, I596_TICK_SHIFT);
