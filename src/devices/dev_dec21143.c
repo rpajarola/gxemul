@@ -1323,7 +1323,7 @@ DEVICE_ACCESS(dec21143)
 			}
 
 			if (idata & OPMODE_ST) {
-			    idata &= ~OPMODE_ST;
+				idata &= ~OPMODE_ST;
 			} else if (oldreg & OPMODE_ST) {
 				/*
 				 *  Generate a Transmit Process Stopped (TPS) event only
@@ -1338,7 +1338,7 @@ DEVICE_ACCESS(dec21143)
 				 *  interrupt during a warm reboot, as observed with
 				 *  OpenVMS AXP on Avanti machines.
 				 */
- 			    d->reg[CSR_STATUS/8] |= STATUS_TPS;
+				d->reg[CSR_STATUS/8] |= STATUS_TPS;
 			}
 
 			if (idata & OPMODE_SR) {
