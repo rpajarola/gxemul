@@ -1228,11 +1228,34 @@ X(jal_trace)
 /*
  *  cache:  Cache operation.  It needs coprocessor 0 (VR5000/VR10000 Instruction
  *  manual, p. 72; TX39 Family Core Architecture User's Manual, p. 133).
+ *
+ *  Most operations translate the address like a load, but a page that isn't dirty is
+ *  ok, and so is an unaligned address (MIPS32, vol. II-A, rev 3.02, p. 92; R4000
+ *  Microprocessor User's Manual, 2nd ed., p. A-43).
+ *
+ *  arg[0] = pointer to rs (the base register)
+ *  arg[1] = nonzero if the address is translated (see mips_cache_translates())
+ *  arg[2] = (int32_t) offset
  */
 X(cache)
 {
 	if (!cop0_availability_check(cpu, ic))
 		return;
+
+	if (ic->arg[1]) {
+		MODE_int_t addr = reg(ic->arg[0]) + (int32_t)ic->arg[2];
+		int low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
+		    / sizeof(struct mips_instr_call);
+		uint64_t paddr;
+
+		/*  Synchronize the PC, since this can cause an exception:  */
+		cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
+		    << MIPS_INSTR_ALIGNMENT_SHIFT);
+		cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
+
+		if (!cpu->translate_v2p(cpu, addr, &paddr, 0))
+			return;
+	}
 
 	/*  TODO: Implement cache operations.  */
 
@@ -5546,8 +5569,10 @@ unimplemented_cop0:
 			break;
 		}
 
-		/*  TODO: rt and op etc...  */
 		ic->f = instr(cache);
+		ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
+		ic->arg[1] = mips_cache_translates(&cpu->cd.mips.cpu_type, rt);
+		ic->arg[2] = (int32_t)imm;
 		break;
 
 	default:/*  0x1d is jalx on CPUs with MIPS16, which is disabled here (see

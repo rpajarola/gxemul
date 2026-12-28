@@ -23,7 +23,7 @@
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
  *  o)  wait, with a code; rfe, eret, and deret.
- *  o)  cache.
+ *  o)  cache, and its exceptions.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
  *  o)  Undefined SPECIAL3 functions, and rdhwr.
@@ -2406,16 +2406,19 @@ static void test_rfe_eret(void)
  *  cache is Coprocessor Unusable in user mode (VR5000/VR10000 Instruction manual,
  *  p. 72; TX39 Family Core Architecture User's Manual, p. 133). It is reserved in
  *  MIPS I (ISA, table A-37), but not on the TX39 (p. 196). When it does nothing,
- *  it doesn't break the link of an ll, either.
+ *  it doesn't break the link of an ll, either. The address may be unaligned (MIPS32,
+ *  vol. II-A, rev 3.02, p. 92).
  */
 static void test_cache(void)
 {
-	static const uint32_t iwords[] = { 0xbc800000, 0xbc810000, 0xbc950010 };
+	static const uint32_t iwords[] = { 0xbc800000, 0xbc810000, 0xbc950010,
+	    0xbc950001 };
 	int bd, has_cache = !cpu_in(" R3000 ");
 	size_t i;
 
 	map_user_code();
-	cpu->cd.mips.gpr[RS] = DATA;
+	map_page(2, USER_DATA, DATA - KSEG0, 1, 0);
+	cpu->cd.mips.gpr[RS] = USER_DATA;
 
 	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
 	for (bd = 0; bd <= 1; bd++) {
@@ -2432,6 +2435,87 @@ static void test_cache(void)
 		CHECK_EQ(cpu->cd.mips.rmw, !has_cache);
 		test_exception_at("cache", iwords[i], CODE, USER_CODE, bd,
 		    user_mode() | CU0, has_cache ? -1 : EXCEPTION_RI);
+	}
+	cpu->cd.mips.rmw = 0;
+}
+
+
+/*
+ *  Address and TLB exceptions of cache are those of a load, for index operations,
+ *  too, and never TLB Modified (R4000, p. A-43; VR5000/VR10000 Instruction manual,
+ *  p. 72; MIPS32, vol. II-A, rev 3.02, p. 92 and 96). But on the R5900 and TX79,
+ *  only some operations cause them (EE Core Instruction Set Manual, p. 294 to 313),
+ *  on the SB-1 only the hit operations of the data cache (SB-1 Core User Manual, p.
+ *  6-101 to 6-103), and on the TX39 none (TX39 Family Core Architecture User's
+ *  Manual, p. 133 and 134).
+ */
+static void test_cache_exceptions(void)
+{
+	static const struct {
+		const char	*name;
+		uint64_t	addr;
+		int		mapped, valid, user;
+		int		exccode;
+	} tests[] = {
+		{ "refill",	USER_DATA, 0, 0, 0, EXCEPTION_TLBL },
+		{ "invalid",	USER_DATA, 1, 0, 0, EXCEPTION_TLBL },
+		{ "not dirty",	USER_DATA, 1, 1, 0, -1 },
+		{ "unaligned",	USER_DATA + 5, 1, 1, 0, -1 },
+		{ "user, ok",	USER_DATA, 1, 1, 1, -1 },
+		{ "user, kseg0", DATA, 1, 1, 1, EXCEPTION_ADEL },
+	};
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int op, bd, none = cpu_in(" R3000 TX3920 R6000 Allegrex ");
+	size_t i;
+
+	if (cpu_in(" R3000 "))
+		return;
+
+	for (op = 0; op < 32; op++)
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (bd = 0; bd <= 1; bd++) {
+		/*  cache op,-16($4)  */
+		uint32_t iword = 0xbc80fff0 | (op << 16);
+		int failed = unit_n_failed, exccode = tests[i].exccode;
+
+		if (none || (cpu_in(" R5900 TX7901 ") && op != 0x0b &&
+		    op != 0x0e && op != 0x12 && op != 0x18 && op != 0x1a &&
+		    op != 0x1c) || (cpu_in(" SB1 ") && op != 0x11 &&
+		    op != 0x15 && op != 0x19))
+			exccode = -1;
+
+		map_user_code();
+		if (tests[i].mapped)
+			map_page(2, USER_DATA, DATA - KSEG0, tests[i].valid, 0);
+
+		cpu->cd.mips.gpr[RS] = tests[i].addr + 16;
+		cpu->cd.mips.rmw = 1;
+		cop0[COP0_BADVADDR] = 0;
+		if (!tests[i].mapped && exccode >= 0) {
+			/*  This one has a handler of its own:  */
+			put(CODE, bd ? B_3 : iword);
+			put(CODE + 4, bd ? iword : NOP);
+			put_loop(CODE + 8);
+			put_loop(CODE + 16);
+			run(CODE, 0);
+			CHECK(in_loop(KSEG0));
+			CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK) >>
+			    CAUSE_EXCCODE_SHIFT, exccode);
+			CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_BD) != 0, bd);
+			CHECK_EQ(regval(cop0[COP0_EPC]), regval(CODE));
+		} else
+			test_exception_at("cache", iword, CODE,
+			    tests[i].user ? USER_CODE : CODE, bd,
+			    tests[i].user ? user_mode() | CU0 : 0, exccode);
+
+		CHECK_EQ(regval(cop0[COP0_BADVADDR]),
+		    exccode >= 0 ? regval(tests[i].addr) : 0);
+		CHECK_EQ(cpu->cd.mips.rmw, exccode >= 0);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: cache op 0x%02x, %s, delay slot: "
+			    "%i\n", cpu->cd.mips.cpu_type.name, op,
+			    tests[i].name, bd);
 	}
 	cpu->cd.mips.rmw = 0;
 }
@@ -3193,6 +3277,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_wait_code();
 	test_rfe_eret();
 	test_cache();
+	test_cache_exceptions();
 	test_undefined_opcodes();
 	test_special3();
 	test_cop2();
