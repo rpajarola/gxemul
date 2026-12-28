@@ -4285,11 +4285,26 @@ X(to_be_translated)
 		memcpy(ib, page + (addr & 0xfff), sizeof(ib));
 	} else {
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS!\n");  */
+
+		/*  Read-ahead just ends where there is no translation, since the
+		    program may never go there:  */
+		if (cpu->translation_readahead && !cpu->translate_v2p(cpu,
+		    addr, &tmp_addr, FLAG_INSTR | FLAG_NOEXCEPTIONS))
+			return;
+
 		if (!cpu->memory_rw(cpu, cpu->mem, addr, ib,
 		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
-			fatal_error(SUBSYS_CPU, "cpu", "PPC to_be_translated(): "
-			    "read failed: TODO\n");
-			/*  goto bad;  */
+			/*  Usually an exception, so the PC is its vector now.
+			    TODO: This should be a machine check if a device
+			    couldn't be read.  */
+			if (!cpu->translation_readahead && cpu->running &&
+			    cpu->pc == addr)
+				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu",
+				    "PPC to_be_translated(): couldn't read the "
+				    "instruction at 0x%" PRIx64"\n", addr);
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
 		}
 	}
 

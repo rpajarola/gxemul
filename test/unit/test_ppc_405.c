@@ -194,6 +194,33 @@ static void test_page_sizes(void)
 	write_tlb_405(2, 0, 0, 0);
 	fault("stw, two pages", STW, DR, 0x1100, CODE, VIRT_PAGE + 0x400, DST);
 	CHECK_EQ(get(0x4003fc), 0x0102a1a2);
+
+	/*  Code in a 1 KB page, whose next one isn't there: this is only a fault if
+	    the program goes there, and not when the emulator translates instructions
+	    in advance. (It does that again after mtmsr, which turns off DR. Before
+	    that, it does it for a fixed number of instructions.)  */
+	write_tlb_405(1, VIRT_PAGE | SIZE(0) | V, 0x400000 | EX, 1);
+	for (n = 0; n <= 1; n++) {
+		const uint32_t start = 0x3f0 - 4 * MAX_DYNTRANS_READAHEAD;
+		uint32_t a;
+
+		for (a = start; a < 0x3f0; a += 4)
+			put(0x400000 + a, NOP);
+		put(0x4003f0, 0x7ce00124);		/*  mtmsr r7  */
+		put(0x4003f4, 0x39080001);		/*  addi r8,r8,1  */
+		put(0x4003f8, 0x39080001);
+		put(0x4003fc, n ? 0x39080001 : B_SELF);
+		put(0x400400, 0x39080001);
+		put(0x400404, B_SELF);
+		gpr[7] = IR;
+		gpr[8] = 0;
+		spr[SPR_SRR0] = 0x5555;
+		run(VIRT_PAGE + start, IR | DR);
+		CHECK(cpu->running);
+		CHECK_EQ(gpr[8], (uint64_t) n + 2);
+		CHECK_EQ(cpu->pc, n ? 0x1200 : VIRT_PAGE + 0x3fc);
+		CHECK_EQ(spr[SPR_SRR0], n ? VIRT_PAGE + 0x400 : 0x5555);
+	}
 }
 
 

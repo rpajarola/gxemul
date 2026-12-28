@@ -399,6 +399,37 @@ static void test_crossing_fault(void)
 }
 
 
+/*
+ *  mtmsr turns on MSR[IR], but its page isn't mapped, so the next instruction can't be
+ *  fetched. (An instruction which was translated by the emulator's read-ahead is still
+ *  executed, as one which was prefetched may be, without isync. So mtmsr is the last
+ *  one of these here.)
+ */
+static void test_fetch_fault_after_mtmsr(void)
+{
+	const uint32_t phys = 0x60000;
+	const uint32_t next = phys + 4 * MAX_DYNTRANS_READAHEAD + 4;
+	uint32_t a;
+	int failed = unit_n_failed;
+
+	for (a = phys; a < next - 4; a += 4)
+		put(a, NOP);
+	put(next - 4, 0x7ce00124);	/*  mtmsr r7  */
+	put(next, 0x39080001);		/*  addi r8,r8,1  */
+	put(next + 4, B_SELF);
+	gpr[7] = PPC_MSR_IR | PPC_MSR_ME;
+	gpr[8] = 0;
+	spr[SPR_SRR0] = NOT_CHANGED;
+	run(phys, PPC_MSR_ME);
+	CHECK(cpu->running);
+	CHECK_EQ(cpu->pc, is_603 ? 0x1000 : is_405 ? 0x1200 : 0x400);
+	CHECK_EQ(spr[SPR_SRR0], next);
+	CHECK_EQ(gpr[8], 0);
+	if (unit_n_failed != failed)
+		printf("    ^ %s\n", cpu->name);
+}
+
+
 /*  dcbz, for pages which are write-through (0x40), caching-inhibited (0x20), or
     neither. (6.4.6; 750, table 2-53; 405, table 5-10.)  */
 static void test_dcbz(void)
@@ -833,6 +864,8 @@ int main(void)
 			test_translation_registers();
 			test_direct_store();
 		}
+		if (cpu->is_32bit)
+			test_fetch_fault_after_mtmsr();
 		if (cpu->is_32bit)
 			test_dcbz();
 	}
