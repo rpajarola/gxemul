@@ -24,6 +24,8 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/armreg.h"
+
 #include "unit.h"
 
 #define	CODE		0x20000
@@ -32,6 +34,8 @@
 #define	B_SELF		0xeafffffe	/*  b .  */
 
 extern struct settings *global_settings;
+extern bool emul_executing;
+extern bool fatal_error_dropped;
 
 static struct cpu *cpu;
 
@@ -359,6 +363,31 @@ static void test_combinations(void)
 }
 
 
+/*
+ *  The control register has the B bit set in big-endian mode (ARM DDI 0100I,
+ *  B3.4.1), and can be written back.
+ */
+static void test_control(void)
+{
+	static const uint32_t code[] = {
+		0xee110f10,				/*  mrc p15,0,r0,c1,c0  */
+		0xee010f10,				/*  mcr p15,0,r0,c1,c0  */
+		0xee111f10 };				/*  mrc p15,0,r1,c1,c0  */
+	uint32_t *r = cpu->cd.arm.r;
+	int failed = unit_n_failed;
+
+	fatal_error_dropped = false;
+	program(code, 3);
+	run();
+	CHECK_EQ(r[0] & CPU_CONTROL_BEND_ENABLE,
+	    cpu->byte_order == EMUL_BIG_ENDIAN ? CPU_CONTROL_BEND_ENABLE : 0);
+	CHECK_EQ(r[1], r[0]);
+	CHECK(!fatal_error_dropped);
+	failed_in(failed, "control register", 0);
+	cpu->running = true;
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -393,6 +422,9 @@ int main(void)
 	}
 	cpu = m->cpus[0];
 
+	/*  A fatal error stops the CPU then, instead of the program:  */
+	emul_executing = true;
+
 	for (i = 0; i < 2; i++) {
 		cpu->byte_order = orders[i];
 		test_loads_stores();
@@ -401,6 +433,7 @@ int main(void)
 		test_multiple(0xe8b15018, 0xe8a05018, 4);
 		test_multiple(0xe8b10030, 0xe8a00030, 2);
 		test_combinations();
+		test_control();
 	}
 
 	return unit_result();

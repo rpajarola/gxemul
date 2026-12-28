@@ -468,8 +468,8 @@ void arm_cpu_register_dump(struct cpu *cpu, int gprs, int coprocs)
 		    cpu->cd.arm.control &
 		    ARM_CONTROL_DATA32? "yes" : "no (using data26)");
 		printf("cpu%i:      endianness:        %s\n", x,
-		    cpu->cd.arm.control &
-		    ARM_CONTROL_BIG? "big endian" : "little endian");
+		    cpu->byte_order == EMUL_BIG_ENDIAN?
+		    "big endian" : "little endian");
 		printf("cpu%i:      high vectors:      %s\n", x,
 		    cpu->cd.arm.control &
 		    ARM_CONTROL_V? "yes (0xffff0000)" : "no");
