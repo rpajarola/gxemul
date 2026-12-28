@@ -44,6 +44,8 @@
 
 
 #ifndef LS_IGNOREOFS
+/*  LS_GENERIC_N is the slow version. It is also the only one which knows about
+    little-endian byte order.  */
 void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 {
 #ifdef MODE32
@@ -83,6 +85,10 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 			cpu->cd.ppc.next_ic = &nothing_call;
 		return;
 	}
+#ifndef LS_B
+	if (cpu->byte_order != EMUL_BIG_ENDIAN)
+		instr(reverse_bytes)(data, sizeof(data));
+#endif
 #ifdef LS_B
 	reg(ic->arg[0]) =
 #ifndef LS_ZERO
@@ -162,6 +168,10 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 	data[6] = x >> 8;
 	data[7] = x; }
 #endif
+#ifndef LS_B
+	if (cpu->byte_order != EMUL_BIG_ENDIAN)
+		instr(reverse_bytes)(data, sizeof(data));
+#endif
 	if (!ppc_data_access(cpu, addr, data, sizeof(data), MEM_WRITE)) {
 		/*  Exception.  */
 		if (!cpu->running)
@@ -219,7 +229,7 @@ void LS_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #endif
 
 #ifndef LS_B
-	if (addr & (LS_SIZE-1)) {
+	if (addr & (LS_SIZE-1) || cpu->byte_order != EMUL_BIG_ENDIAN) {
 		LS_GENERIC_N(cpu, ic);
 		return;
 	}

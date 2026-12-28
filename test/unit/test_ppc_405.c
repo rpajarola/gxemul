@@ -1,6 +1,6 @@
 /*
- *  Unit test of what only the PPC405 has: its TLB, critical interrupts, and debug
- *  events (src/cpus/memory_ppc.c, src/cpus/cpu_ppc.c, src/cpus/cpu_ppc_instr.c).
+ *  Unit test of what only the PPC405 has: its TLB, critical interrupts, debug
+ *  events, and timers (src/cpus/memory_ppc.c, src/cpus/cpu_ppc.c, src/cpus/cpu_ppc_instr.c).
  *
  *  The sections, tables, and pages which are referred to are those of the PPC405
  *  Core User's Manual.
@@ -33,6 +33,17 @@
 #define	MCI		0x80000000U		/*  ESR  */
 #define	DST		0x00800000
 #define	DIZ		0x00400000
+
+#define	ENW		0x80000000U		/*  TSR  */
+#define	WIS		0x40000000
+#define	PIS		0x08000000
+#define	FIS		0x04000000
+#define	ALL_TSR		0xffffffff
+
+#define	WIE		0x08000000		/*  TCR  */
+#define	PIE		0x04000000
+#define	FIE		0x00800000
+#define	ARE		0x00400000
 
 #define	VIRT_PAGE	0x50000000
 #define	PAGE_PHYS	0x60000
@@ -183,6 +194,33 @@ static void test_page_sizes(void)
 	write_tlb_405(2, 0, 0, 0);
 	fault("stw, two pages", STW, DR, 0x1100, CODE, VIRT_PAGE + 0x400, DST);
 	CHECK_EQ(get(0x4003fc), 0x0102a1a2);
+
+	/*  Code in a 1 KB page, whose next one isn't there: this is only a fault if
+	    the program goes there, and not when the emulator translates instructions
+	    in advance. (It does that again after mtmsr, which turns off DR. Before
+	    that, it does it for a fixed number of instructions.)  */
+	write_tlb_405(1, VIRT_PAGE | SIZE(0) | V, 0x400000 | EX, 1);
+	for (n = 0; n <= 1; n++) {
+		const uint32_t start = 0x3f0 - 4 * MAX_DYNTRANS_READAHEAD;
+		uint32_t a;
+
+		for (a = start; a < 0x3f0; a += 4)
+			put(0x400000 + a, NOP);
+		put(0x4003f0, 0x7ce00124);		/*  mtmsr r7  */
+		put(0x4003f4, 0x39080001);		/*  addi r8,r8,1  */
+		put(0x4003f8, 0x39080001);
+		put(0x4003fc, n ? 0x39080001 : B_SELF);
+		put(0x400400, 0x39080001);
+		put(0x400404, B_SELF);
+		gpr[7] = IR;
+		gpr[8] = 0;
+		spr[SPR_SRR0] = 0x5555;
+		run(VIRT_PAGE + start, IR | DR);
+		CHECK(cpu->running);
+		CHECK_EQ(gpr[8], (uint64_t) n + 2);
+		CHECK_EQ(cpu->pc, n ? 0x1200 : VIRT_PAGE + 0x3fc);
+		CHECK_EQ(spr[SPR_SRR0], n ? VIRT_PAGE + 0x400 : 0x5555);
+	}
 }
 
 
@@ -191,6 +229,10 @@ static void test_page_sizes(void)
 static void test_access_rights(void)
 {
 	int bits, zone, user, g;
+
+	/*  The names of the ESR bits: (figure 5-7)  */
+	CHECK_EQ(ESR_DST, DST);
+	CHECK_EQ(ESR_DIZ, DIZ);
 
 	init_tlb();
 	for (bits = 0; bits < 4; bits++)
@@ -541,9 +583,281 @@ static void test_debug_events(void)
 	gpr[RT] = 0x80000100;
 	run_ok("mtspr DBSR", MTSPR(SPR_DBSR, RT), 0);
 	CHECK_EQ(spr[SPR_DBSR], 0x40000200);
+	gpr[RT] = 0;	/*  (so that the watchdog has no event now)  */
+	run_ok("mtspr TBL", MTSPR(SPR_TBL, RT), 0);
+	gpr[RT] = 0x80000100;
 	spr[SPR_TSR] = 0xf0000000;
 	run_ok("mtspr TSR", MTSPR(SPR_TSR, RT), 0);
-	CHECK_EQ(spr[SPR_TSR], 0x70000000);
+	CHECK_EQ(spr[SPR_TSR] & ~FIS, 0x70000000);
+}
+
+
+/*  The number of ticks since run() was called, once:  */
+static uint32_t ticks(void)
+{
+	return 0x7fffffff - (uint32_t) spr[SPR_DEC];
+}
+
+
+/*  Runs a program which writes to a timer register, and then clears bits in TSR:  */
+static void write_timer(int spr_nr, uint32_t value, uint32_t tsr_clear)
+{
+	put(CODE, MTSPR(spr_nr, 7));
+	put(CODE + 4, MTSPR(SPR_TSR, 8));
+	put(CODE + 8, B_SELF);
+	gpr[7] = value;
+	gpr[8] = tsr_clear;
+	run(CODE, 0);
+	CHECK_EQ(cpu->pc, CODE + 8);
+}
+
+
+/*  The programmable interval timer, which counts down. (5.16 and 6.2)  */
+static void test_pit(void)
+{
+	int i, enable, ee;
+
+	write_timer(SPR_TCR, 0, ALL_TSR);
+	write_timer(SPR_PIT, 1000000, ALL_TSR);
+	CHECK(ticks() > 0);
+	CHECK_EQ(spr[SPR_PIT], 1000000 - ticks());
+	CHECK_EQ(spr[SPR_TSR] & PIS, 0);
+
+	/*  It stops at zero, and writing zero is no event:  */
+	write_timer(SPR_PIT, 100, ALL_TSR);
+	CHECK_EQ(spr[SPR_PIT], 0);
+	CHECK_EQ(spr[SPR_TSR] & PIS, PIS);
+	write_timer(SPR_PIT, 0, ALL_TSR);
+	CHECK_EQ(spr[SPR_PIT], 0);
+	CHECK_EQ(spr[SPR_TSR] & PIS, 0);
+
+	/*  An event when it is 1, and not before that. (Without mtspr, so that the
+	    whole run counts.)  */
+	put(CODE, B_SELF);
+	run(CODE, 0);
+	for (i = 0; i <= 1; i++) {
+		spr[SPR_TSR] = 0;
+		spr[SPR_PIT] = ticks() + i;
+		run(CODE, 0);
+		CHECK_EQ(spr[SPR_PIT], (uint32_t) i);
+		CHECK_EQ(spr[SPR_TSR] & PIS, i ? 0 : PIS);
+	}
+
+	/*  Auto-reload: the first and later periods.  */
+	write_timer(SPR_TCR, ARE, ALL_TSR);
+	write_timer(SPR_PIT, 5000, ALL_TSR);
+	CHECK_EQ(spr[SPR_PIT], 5000 - (ticks() - 5000));
+	CHECK_EQ(spr[SPR_TSR] & PIS, PIS);
+	write_timer(SPR_PIT, 7, ALL_TSR);
+	CHECK_EQ(spr[SPR_PIT], 7 - ticks() % 7);
+	spr[SPR_PIT] = ticks();
+	put(CODE, B_SELF);
+	run(CODE, 0);
+	CHECK_EQ(spr[SPR_PIT], 7);		/*  never zero  */
+
+	/*  The interrupt:  */
+	for (enable = 0; enable <= 1; enable++)
+		for (ee = 0; ee <= 1; ee++) {
+			uint64_t msr = (ee ? PPC_MSR_EE : 0) | CE | DE | PR |
+			    PPC_MSR_ME;
+
+			write_timer(SPR_TCR, enable ? PIE : 0, 0);
+			write_timer(SPR_PIT, 1, ALL_TSR);
+			spr[SPR_SRR0] = 0x5555;
+			run_one(NOP, msr);
+			CHECK_EQ(cpu->pc, enable && ee ? 0x1000 : CODE + 4);
+			if (enable && ee) {
+				CHECK_EQ(spr[SPR_SRR0], CODE);
+				CHECK_EQ(spr[SPR_SRR1], msr);
+				CHECK_EQ(cpu->cd.ppc.msr, CE | DE | PPC_MSR_ME);
+			}
+			CHECK_EQ(spr[SPR_TSR] & PIS, PIS);
+		}
+
+	/*  It is pending until EE is set, by mtmsr and wrteei:  */
+	for (i = 0; i <= 1; i++) {
+		gpr[7] = PPC_MSR_EE;
+		run_one(i ? 0x7c008146 : 0x7ce00124, 0);
+		CHECK_EQ(cpu->pc, 0x1000);
+		CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+		CHECK_EQ(spr[SPR_SRR1], PPC_MSR_EE);
+	}
+
+	/*  While each instruction is traced:  */
+	write_timer(SPR_TCR, 0, 0);
+	write_timer(SPR_PIT, 1000000, ALL_TSR);
+	spr[SPR_PIT] = 100;
+	spr[SPR_DBCR0] = 0x48000000;		/*  IDM, IC  */
+	run_one(NOP, DE);
+	CHECK_EQ(spr[SPR_SRR2], CODE + 4);
+	CHECK_EQ(spr[SPR_PIT], 100 - ticks());
+	spr[SPR_DBCR0] = 0;
+
+	/*  A handler, which counts: addi r9,r9,1; mtspr TSR,r10; rfi  */
+	put(0x1000, 0x39290001);
+	put(0x1004, MTSPR(SPR_TSR, 10));
+	put(0x1008, RFI);
+	write_timer(SPR_TCR, PIE | ARE, 0);
+	write_timer(SPR_PIT, 100000, ALL_TSR);
+	gpr[9] = 0;
+	gpr[10] = PIS;
+	put(CODE, B_SELF);
+	run(CODE, PPC_MSR_EE);
+	while (spr[SPR_DEC] > 0x7fffffff - 1050000)
+		cpu->run_instr(cpu);
+	CHECK_EQ(gpr[9], 10);
+	put(0x1000, B_SELF);
+	write_timer(SPR_TCR, 0, 0);
+	write_timer(SPR_PIT, 0, ALL_TSR);
+}
+
+
+/*  The fixed interval timer, and the watchdog timer: a bit of TBL, which is selected
+    by TCR, changes from 0 to 1. (5.17, 5.18, 6.2.1, 6.3, and tables 6-2 and 6-3)  */
+static void test_fit_and_watchdog(void)
+{
+	const uint64_t all_msr = PPC_MSR_EE | CE | DE | PR | PPC_MSR_ME;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		uint32_t fit = 1 << (8 + 4 * i), wd = 1 << (16 + 4 * i);
+		uint32_t fp = (uint32_t) i << 24, wp = (uint32_t) i << 30;
+		int failed = unit_n_failed;
+
+		/*  Just before, and just after the change:  */
+		write_timer(SPR_TCR, fp | wp, 0);
+		write_timer(SPR_TBL, fit - 1, ALL_TSR);
+		CHECK_EQ(spr[SPR_TSR] & FIS, FIS);
+		if (i > 1) {	/*  (longer than one run)  */
+			write_timer(SPR_TBL, fit, ALL_TSR);
+			CHECK_EQ(spr[SPR_TSR] & FIS, 0);
+		}
+
+		/*  Figure 6-5: ENW, then WIS, and then a reset. The watchdog is
+		    always the only one here whose bit changes:  */
+		write_timer(SPR_TBL, wd, ALL_TSR);
+		CHECK_EQ(spr[SPR_TSR] & (ENW | WIS), 0);
+		write_timer(SPR_TBL, wd - 1, 0);
+		CHECK_EQ(spr[SPR_TSR] & (ENW | WIS), ENW);
+		write_timer(SPR_TBL, wd - 1, 0);
+		CHECK_EQ(spr[SPR_TSR] & (ENW | WIS), ENW | WIS);
+		write_timer(SPR_TBL, wd - 1, ENW);
+		CHECK_EQ(spr[SPR_TSR] & (ENW | WIS), ENW | WIS);
+		write_timer(SPR_TBL, wd - 1, 0);	/*  WRC is 0  */
+		CHECK_EQ(spr[SPR_TSR] & 0xf0000000, ENW | WIS);
+		CHECK_EQ(cpu->pc, CODE + 8);
+		if (unit_n_failed != failed)
+			printf("    ^ period %i\n", i);
+	}
+
+	/*  Writing to TBL can also change the bit, but not from 1 to 1:  */
+	write_timer(SPR_TCR, 0x03000000, 0);
+	write_timer(SPR_TBL, 0, ALL_TSR);
+	put(CODE + 4, NOP);
+	gpr[7] = 0x00100000;
+	run(CODE, 0);
+	CHECK_EQ(spr[SPR_TSR] & FIS, FIS);
+	spr[SPR_TSR] = 0;
+	run(CODE, 0);
+	CHECK_EQ(spr[SPR_TSR] & FIS, 0);
+
+	/*  TBL wraps:  */
+	write_timer(SPR_TCR, 0, 0);
+	write_timer(SPR_TBL, 0xffffff00, ALL_TSR);
+	CHECK_EQ(spr[SPR_TSR] & FIS, FIS);
+	CHECK_EQ(spr[SPR_TSR] & (ENW | WIS), 0);
+	CHECK((uint32_t) spr[SPR_TBL] < 0x10000);
+
+	/*  The interrupts, and their priorities: (table 5-1)  */
+	put(0x1010, B_SELF);
+	put(0x1020, B_SELF);
+	write_timer(SPR_TCR, WIE | PIE | FIE, 0);
+	for (i = 0; i < 5; i++) {
+		static const uint32_t vectors[] = { 0x1020, 0x500, 0x1010,
+		    0x1000, CODE + 4 };
+		static const uint32_t pending[] = { WIS | FIS | PIS,
+		    FIS | PIS, FIS | PIS, PIS, 0 };
+		int failed = unit_n_failed;
+
+		spr[SPR_TBL] = 0x100;
+		spr[SPR_TSR] = 0;
+		put(CODE, B_SELF);
+		write_timer(SPR_TBL, 0x100, ALL_TSR);
+		spr[SPR_TSR] = pending[i];
+		cpu->cd.ppc.irq_asserted = i <= 1;
+		spr[SPR_SRR2] = spr[SPR_SRR3] = NOT_CHANGED;
+		run_one(NOP, all_msr);
+		cpu->cd.ppc.irq_asserted = 0;
+		CHECK_EQ(cpu->pc, vectors[i]);
+		if (i == 0) {
+			CHECK_EQ(spr[SPR_SRR0], NOT_CHANGED);
+			CHECK_EQ(spr[SPR_SRR2], CODE);
+			CHECK_EQ(spr[SPR_SRR3], all_msr);
+			CHECK_EQ(cpu->cd.ppc.msr, PPC_MSR_ME);
+		} else if (i < 4) {
+			CHECK_EQ(spr[SPR_SRR0], CODE);
+			CHECK_EQ(spr[SPR_SRR1], all_msr);
+			CHECK_EQ(spr[SPR_SRR2], NOT_CHANGED);
+			CHECK_EQ(cpu->cd.ppc.msr, CE | DE | PPC_MSR_ME);
+		}
+		if (unit_n_failed != failed)
+			printf("    ^ interrupt %i\n", i);
+	}
+
+	/*  Not enabled in the MSR, or in TCR:  */
+	spr[SPR_TSR] = WIS | FIS | PIS;
+	run_ok("no EE, CE", NOP, PPC_MSR_ME);
+	write_timer(SPR_TCR, 0, 0);
+	spr[SPR_TSR] = WIS | FIS | PIS;
+	run_ok("not in TCR", NOP, all_msr);
+
+	/*  mtmsr turns on CE:  */
+	write_timer(SPR_TCR, WIE, 0);
+	spr[SPR_TSR] = WIS;
+	gpr[7] = CE;
+	run_one(0x7ce00124, 0);
+	CHECK_EQ(cpu->pc, 0x1020);
+	CHECK_EQ(spr[SPR_SRR2], CODE + 4);
+	CHECK_EQ(spr[SPR_SRR3], CE);
+
+	/*  WRC can't be cleared (6.5):  */
+	write_timer(SPR_TCR, 0x10000000, 0);
+	write_timer(SPR_TCR, ARE, 0);
+	CHECK_EQ(spr[SPR_TCR], 0x10000000 | ARE);
+
+	/*  The reset. (Tables 3-1 and 3-2)  */
+	for (i = 1; i <= 3; i++) {
+		write_timer(SPR_TCR, i << 28 | ARE, 0);
+		write_timer(SPR_TBL, 0x10000, ALL_TSR);
+		spr[SPR_TSR] = ENW | WIS;
+		spr[SPR_DBSR] = 0x300;
+		spr[SPR_ESR] = spr[SPR_DCCR] = 0xffffffff;
+		put(CODE, MTSPR(SPR_TBL, 7));
+		put(CODE + 4, B_SELF);
+		gpr[7] = 0xffff;
+		run(CODE, PPC_MSR_ME);
+		CHECK_EQ(cpu->pc, 0xfffffffc);
+		CHECK_EQ(cpu->cd.ppc.msr, 0);
+		CHECK_EQ(spr[SPR_TSR] & 0x30000000, (uint32_t) i << 28);
+		CHECK_EQ(spr[SPR_TCR], 0);
+		CHECK_EQ(spr[SPR_DBSR], (uint32_t) i << 8);
+		CHECK_EQ(spr[SPR_ESR], 0);
+		CHECK_EQ(spr[SPR_DCCR], 0);
+		spr[SPR_TCR] = 0;
+	}
+
+	/*  Several periods at once: ENW, WIS, and the reset, with a loop that ends
+	    there.  */
+	write_timer(SPR_TCR, 0x20000000, 0);
+	write_timer(SPR_TBL, 0x10000, ALL_TSR);
+	put(CODE, B_SELF);
+	run(CODE, 0);
+	for (i = 0; i < 1000 && cpu->pc == CODE; i++)
+		cpu->run_instr(cpu);
+	CHECK_EQ(cpu->pc, 0xfffffffc);
+	CHECK_EQ(spr[SPR_TSR] & 0x30000000, 0x20000000);
+	CHECK(ticks() > 3 * 0x20000 - 0x10000 - 0x4000 &&
+	    ticks() < 3 * 0x20000 + 0x4000);
 }
 
 
@@ -558,6 +872,8 @@ int main(void)
 	test_misses();
 	test_other_instructions();
 	test_debug_events();
+	test_pit();
+	test_fit_and_watchdog();
 
 	return unit_result();
 }

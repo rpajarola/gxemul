@@ -42,6 +42,48 @@ static int ppc601_memory_forced(uint32_t sr)
 
 
 /*
+ *  ppc601_bat():
+ *
+ *  The 601 has only four BATs, for both instructions and data. The size and the
+ *  valid bit are in the lower register, and the access rights are those of a page:
+ *  a key for the supervisor and one for the user, and PP. (PowerPC 601 RISC
+ *  Microprocessor User's Manual, 6.7.3 to 6.7.5, and tables 6-7, 6-11, and 6-12.)
+ *
+ *  The return value is that of ppc_bat().
+ */
+static int ppc601_bat(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
+	int flags, int user)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		uint32_t upper = cpu->cd.ppc.spr[SPR_IBAT0U + i * 2];
+		uint32_t lower = cpu->cd.ppc.spr[SPR_IBAT0L + i * 2];
+		uint32_t mask = ((lower & BAT601_BSM) << 17) | 0x1ffff;
+		int key = upper & (user? BAT601_Ku : BAT601_Ks);
+
+		if (!(lower & BAT601_V) || (vaddr & ~mask) != (upper & BAT_EPI))
+			continue;
+
+		*return_paddr = (lower & BAT_RPN) | (vaddr & mask);
+		if (!(flags & FLAG_INSTR))
+			cpu->cd.ppc.wimg = upper & (PTE_W | PTE_I | PTE_M);
+
+		switch (upper & BAT_PP) {
+		case 0:	return key? 0 : 2;
+		case 1:	if (!key)
+				return 2;
+			/*  FALLTHROUGH  */
+		case 3:	return flags & FLAG_WRITEFLAG? 0 : 1;
+		default:return 2;
+		}
+	}
+
+	return -1;
+}
+
+
+/*
  *  ppc_bat():
  *
  *  BAT translation. Returns -1 if there was no BAT hit, >= 0 for a hit.
@@ -60,9 +102,8 @@ int ppc_bat(struct cpu *cpu, uint64_t vaddr, uint64_t *return_paddr, int flags,
 	if (cpu->cd.ppc.bits != 32) {
 		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: ppc_bat() for non-32-bit\n");
 	}
-	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: ppc_bat() for PPC 601\n");
-	}
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+		return ppc601_bat(cpu, vaddr, return_paddr, flags, user);
 
 	/*  Scan either the 4 instruction BATs or the 4 data BATs:  */
 	for (i=istart; i<iend; i++) {
@@ -84,8 +125,7 @@ int ppc_bat(struct cpu *cpu, uint64_t vaddr, uint64_t *return_paddr, int flags,
 
 		*return_paddr = (vaddr & mask) | (phys & ~mask);
 		if (!(flags & FLAG_INSTR))
-			cpu->cd.ppc.wimg = cpu->cd.ppc.cpu_type.flags & PPC_601?
-			    0 : lower & PTE_WIMG;
+			cpu->cd.ppc.wimg = lower & PTE_WIMG;
 
 		pp = lower & BAT_PP;
 		switch (pp) {
@@ -421,7 +461,7 @@ static int ppc405_translate(struct cpu *cpu, uint32_t vaddr,
 	ok = 2;
 	if (user && zone == 0) {
 		ok = 0;
-		esr = PPC405_ESR_DIZ;
+		esr = ESR_DIZ;
 	} else if (zone != 3 && !(zone == 2 && !user)) {
 		if (instr && !(lo & PPC405_TLBLO_EX))
 			ok = 0;
@@ -527,12 +567,12 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
 		return ppc405_translate(cpu, vaddr, return_paddr, flags, user);
 
-	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
-		debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "ppc_translate_v2p(): TODO: 601\n");
-	}
-
-	/*  Try the BATs first:  */
-	if (cpu->cd.ppc.bits == 32) {
+	/*  Try the BATs first. (For an instruction in a segment with T = 1, the
+	    601 doesn't use them, see above.)  */
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601 &&
+	    cpu->cd.ppc.sr[(vaddr >> 28) & 15] & SR_TYPE)
+		res = -1;
+	else if (cpu->cd.ppc.bits == 32) {
 		res = ppc_bat(cpu, vaddr, return_paddr, flags, user);
 		if (res > 0)
 			return res;

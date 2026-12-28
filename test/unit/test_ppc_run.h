@@ -156,13 +156,10 @@ static inline void init_translation(void)
 	spr[SPR_SDR1] = PAGE_TABLE;
 	for (i = 0; i < 16; i++)
 		cpu->cd.ppc.sr[i] = VSID + 16 * i;
-	spr[SPR_IBAT0U] = spr[SPR_DBAT0U] = 3;	/*  128 KB  */
-	spr[SPR_IBAT0L] = spr[SPR_DBAT0L] = 2;
-	for (i = 1; i < 4; i++)
-		spr[SPR_IBAT0U + 2 * i] = spr[SPR_DBAT0U + 2 * i] = 0;
-	spr[SPR_IBAT1U] = CODE | 3;
-	spr[SPR_IBAT1L] = CODE | 2;
-	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	for (i = 0; i < 4; i++)
+		clear_bat(i);
+	set_bat(0, 0, 0, 0x1ffff, 2);
+	set_bat(1, CODE, CODE, 0x1ffff, 2);
 }
 
 #endif	/*  TEST_PPC_RUN_H  */

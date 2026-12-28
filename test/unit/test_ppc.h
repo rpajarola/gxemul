@@ -43,6 +43,38 @@ static inline void put(uint64_t addr, uint32_t iword)
 }
 
 
+/*
+ *  Sets an instruction BAT and the data BAT with the same number, or the BAT for both
+ *  on the 601, for the user and the supervisor. mask is the size of the block, minus
+ *  1. pp has the same meaning in both formats, since both keys are set on the 601.
+ *  (PowerPC 601 User's Manual, tables 6-7, 6-11, and 6-12.)
+ */
+static inline void set_bat(int nr, uint32_t virt, uint32_t phys, uint32_t mask,
+	int pp)
+{
+	uint64_t *bat = &cpu->cd.ppc.spr[SPR_IBAT0U + 2 * nr];
+
+	if (strcmp(cpu->name, "PPC601") == 0) {
+		bat[0] = virt | 0xc | pp;
+		bat[1] = phys | 0x40 | mask >> 17;
+	} else {
+		bat[0] = bat[8] = virt | mask >> 17 << 2 | 3;
+		bat[1] = bat[9] = phys | pp;
+	}
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+static inline void clear_bat(int nr)
+{
+	uint64_t *bat = &cpu->cd.ppc.spr[SPR_IBAT0U + 2 * nr];
+
+	bat[0] = bat[1] = 0;
+	if (strcmp(cpu->name, "PPC601") != 0)
+		bat[8] = bat[9] = 0;
+	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+}
+
+
 /*  Runs until the program has reached an endless loop.  */
 static inline void run(uint64_t pc, uint64_t msr)
 {

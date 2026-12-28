@@ -2202,6 +2202,13 @@ X(mfspr_pmc1) {
 	 */
 	reg(ic->arg[0]) = cpu->machine->emulated_hz / 10;
 }
+X(mfspr_rtcl) {
+	/*  601: The low 7 bits aren't implemented. (Its manual, 2.2.5.3.1.) SPR 5
+	    can be read in user mode, and SPR 21 can't.  */
+	if (ic->arg[2])
+		CHECK_PRIVILEGE;
+	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_RTCL_W] & PPC601_RTCL_BITS;
+}
 X(mftb) {
 	/*  NOTE/TODO: This increments the time base (slowly) if it
 	    is being polled.  */
@@ -2237,6 +2244,11 @@ X(mtspr_sprg2) {
 		reg(ic->arg[1]) = reg(ic->arg[0]);
 	}
 }
+X(mtspr_rtcl) {
+	/*  601: The other bits are ignored. (Its manual, 2.2.5.3.1.)  */
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_RTCL_W] = reg(ic->arg[0]) & PPC601_RTCL_BITS;
+}
 X(mtspr_translation) {
 	/*  A register which is used by the address translation:  */
 	CHECK_PRIVILEGE;
@@ -2250,6 +2262,23 @@ X(mtspr_clear_bits) {
 	    Core User's Manual, 5.18 and 8.5.2.)  */
 	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) &= ~reg(ic->arg[0]);
+}
+X(mtspr_tbl_405) {
+	CHECK_PRIVILEGE;
+	instr(sync_pc)(cpu, ic);
+	ppc405_write_tbl(cpu, reg(ic->arg[0]));
+}
+X(mtspr_tcr) {
+	/*  405: WRC can't be cleared, other than by a reset. (PPC405 Core User's
+	    Manual, 6.5.)  */
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_TCR] = (uint32_t)reg(ic->arg[0]) |
+	    (cpu->cd.ppc.spr[SPR_TCR] & TCR_WRC_MASK);
+}
+X(mtspr_pit) {
+	/*  405: This also writes to the reload register. (6.2.)  */
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.spr[SPR_PIT] = cpu->cd.ppc.pit_reload = reg(ic->arg[0]);
 }
 X(mtlr) {
 	cpu->cd.ppc.spr[SPR_LR] = reg(ic->arg[0]);
@@ -3529,6 +3558,19 @@ X(ori)  { reg(ic->arg[2]) = reg(ic->arg[0]) | (uint32_t)ic->arg[1]; }
 X(xori) { reg(ic->arg[2]) = reg(ic->arg[0]) ^ (uint32_t)ic->arg[1]; }
 
 
+/*  For loads and stores in little-endian byte order:  */
+static void instr(reverse_bytes)(unsigned char *data, int len)
+{
+	int i;
+
+	for (i = 0; i < len / 2; i++) {
+		unsigned char tmp = data[i];
+		data[i] = data[len - 1 - i];
+		data[len - 1 - i] = tmp;
+	}
+}
+
+
 #include "tmp_ppc_loadstore.c"
 
 
@@ -4243,11 +4285,26 @@ X(to_be_translated)
 		memcpy(ib, page + (addr & 0xfff), sizeof(ib));
 	} else {
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS!\n");  */
+
+		/*  Read-ahead just ends where there is no translation, since the
+		    program may never go there:  */
+		if (cpu->translation_readahead && !cpu->translate_v2p(cpu,
+		    addr, &tmp_addr, FLAG_INSTR | FLAG_NOEXCEPTIONS))
+			return;
+
 		if (!cpu->memory_rw(cpu, cpu->mem, addr, ib,
 		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
-			fatal_error(SUBSYS_CPU, "cpu", "PPC to_be_translated(): "
-			    "read failed: TODO\n");
-			/*  goto bad;  */
+			/*  Usually an exception, so the PC is its vector now.
+			    TODO: This should be a machine check if a device
+			    couldn't be read.  */
+			if (!cpu->translation_readahead && cpu->running &&
+			    cpu->pc == addr)
+				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu",
+				    "PPC to_be_translated(): couldn't read the "
+				    "instruction at 0x%" PRIx64"\n", addr);
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
 		}
 	}
 
@@ -4913,6 +4970,11 @@ mfspr:
 			ic->f = spr & PPC_SPR_SUPERVISOR?
 			    instr(mfspr_supervisor) : instr(mfspr);
 			switch (spr) {
+			case SPR_RTCL_R:
+			case SPR_RTCL_W:
+				ic->arg[2] = spr & PPC_SPR_SUPERVISOR;
+				ic->f = instr(mfspr_rtcl);
+				break;
 			// Reuse SPR_TB* for TBR_TB*:
 			case TBR_TBL: ic->f = instr(mftb); break;
 			case TBR_TBU: ic->f = instr(mftbu); break;
@@ -4956,6 +5018,9 @@ mfspr:
 				    manual, table 2-48.)  */
 				ic->f = instr(mtspr_supervisor);
 				break;
+			case SPR_RTCL_W:
+				ic->f = instr(mtspr_rtcl);
+				break;
 			case SPR_SDR1:
 				ic->f = instr(mtspr_translation);
 				break;
@@ -4968,6 +5033,18 @@ mfspr:
 			case SPR_TSR:
 				if (is_405)
 					ic->f = instr(mtspr_clear_bits);
+				break;
+			case SPR_TBL:
+				if (is_405)
+					ic->f = instr(mtspr_tbl_405);
+				break;
+			case SPR_TCR:
+				if (is_405)
+					ic->f = instr(mtspr_tcr);
+				break;
+			case SPR_PIT:
+				if (is_405)
+					ic->f = instr(mtspr_pit);
 				break;
 			case SPR_DBCR0:
 				if (is_405) {

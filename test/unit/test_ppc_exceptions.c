@@ -384,8 +384,7 @@ static void test_exception_types(void)
 	    run with IR = 0.  */
 	uint64_t runnable = cpu->is_32bit ? all : all & ~ir;
 
-	spr[SPR_IBAT0U] |= 1;
-	spr[SPR_DBAT0U] |= 1;
+	set_bat(0, 0, 0, 0x7fffff, 2);
 	if (is_405) {
 		/*  16 MB, V; EX, WR; zone 0 is accessible in user mode:  */
 		write_tlb_405(0, 0x000003c0, 0x00000300, 0);
@@ -515,15 +514,11 @@ static void test_relocation(int with_mtmsr)
 {
 	const uint32_t phys = 0x40000;
 	const uint64_t msr = PPC_MSR_IR | PPC_MSR_DR | PPC_MSR_ME;
-	uint64_t *spr = cpu->cd.ppc.spr;
-	uint64_t old_ibat0l = spr[SPR_IBAT0L], old_dbat0l = spr[SPR_DBAT0L];
 	uint32_t pa;
 	int failed = unit_n_failed;
 
 	/*  Virtual 0 to 0x1ffff is at phys:  */
-	spr[SPR_IBAT0U] = spr[SPR_DBAT0U] = 0x00000003;
-	spr[SPR_IBAT0L] = spr[SPR_DBAT0L] = phys | 2;
-	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	set_bat(0, 0, phys, 0x1ffff, 2);
 	if (strcmp(cpu->name, "PPC405GP") == 0)		/*  64 KB  */
 		write_tlb_405(0, 0x000001c0, phys | 0x300, 0);
 
@@ -567,10 +562,7 @@ static void test_relocation(int with_mtmsr)
 		printf("    ^ %s: address translation, %i\n", cpu->name,
 		    with_mtmsr);
 
-	spr[SPR_IBAT0U] = spr[SPR_DBAT0U] = 0x00001fff;
-	spr[SPR_IBAT0L] = old_ibat0l;
-	spr[SPR_DBAT0L] = old_dbat0l;
-	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	set_bat(0, 0, 0, 0x7fffff, 2);
 }
 
 
@@ -674,11 +666,10 @@ static void test_access_rights(void)
 	const uint32_t miss = 0x40000000, prot = 0x08000000, st = 0x02000000;
 	const uint32_t sprot = prot | st;
 	uint64_t *spr = cpu->cd.ppc.spr;
-	uint64_t old_u = spr[SPR_IBAT0U];
 	int user, pp;
 
 	/*  CODE and the exception vectors are always accessible:  */
-	spr[SPR_IBAT0U] = 0x00001fff;
+	set_bat(0, 0, 0, 0x7fffff, 2);
 
 	test_access("no page", 0, ISI_NOTFOUND, miss, miss | st);
 
@@ -712,10 +703,7 @@ static void test_access_rights(void)
 		/*  A BAT has priority over the page table:  */
 		map_page(0, 2);
 		for (pp = 0; pp < 4; pp++) {
-			spr[SPR_IBAT2U] = spr[SPR_DBAT2U] = UNMAPPED | 3;
-			spr[SPR_IBAT2L] = spr[SPR_DBAT2L] = pp;
-			cpu->invalidate_translation_caches(cpu, 0,
-			    INVALIDATE_ALL);
+			set_bat(2, UNMAPPED, 0, 0x1ffff, pp);
 			if (pp == 0)
 				test_access("BAT, no access", msr, ISI_PROTECT,
 				    prot, sprot);
@@ -725,10 +713,9 @@ static void test_access_rights(void)
 				CHECK_EQ(spr[SPR_DSISR], sprot);
 			}
 		}
-		spr[SPR_IBAT2U] = spr[SPR_DBAT2U] = 0;
+		clear_bat(2);
 	}
 
-	spr[SPR_IBAT0U] = old_u;
 	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
 	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 }
@@ -868,9 +855,8 @@ static void test_lscbx_exception(void)
 static void test_user_mode(void)
 {
 	int i;
-	uint64_t old_u = cpu->cd.ppc.spr[SPR_IBAT0U];
 
-	cpu->cd.ppc.spr[SPR_IBAT0U] = 0x00001fff;
+	set_bat(0, 0, 0, 0x7fffff, 2);
 	for (i = 0; i < 2; i++) {
 		/*  Only the supervisor can read, or write, this page:  */
 		map_page(SR_KP, i ? 1 : 0);
@@ -897,7 +883,6 @@ static void test_user_mode(void)
 		    0x08000000);
 		CHECK_EQ(cpu->cd.ppc.gpr[9], 0);
 	}
-	cpu->cd.ppc.spr[SPR_IBAT0U] = old_u;
 	cpu->cd.ppc.sr[UNMAPPED >> 28] = 0;
 	cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 }
@@ -1505,7 +1490,8 @@ static void test_privileged(void)
 
 		/*  These are changed by the exception, or by the time:  */
 		changes = n == SPR_SRR0 || n == SPR_SRR1 || n == SPR_ESR ||
-		    n == SPR_DEC || n == SPR_TBL;
+		    n == SPR_DEC || n == SPR_TBL ||
+		    (is_601 && n == SPR_RTCL_W) || (is_405 && n == SPR_PIT);
 		if (!changes && n != SPR_EVPR)
 			spr[n] = 0x5678;
 		cpu->cd.ppc.gpr[6] = ~spr[n];

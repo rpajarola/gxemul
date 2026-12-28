@@ -192,6 +192,8 @@ struct ppc_cpu {
 	uint32_t	wimg;
 
 	uint32_t	dcr[1024];	/*  405: Device Control Registers  */
+	uint32_t	pit_reload;	/*  405: Last value written to PIT  */
+	uint32_t	timer_tbl;	/*  405: TBL which the timers have seen  */
 
 	uint64_t	ll_addr;	/*  Load-linked / store-conditional  */
 	int		ll_bit;
@@ -285,6 +287,7 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_IO_601	0xa	/*  601: I/O controller interface  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
 #define	PPC_EXCEPTION_TRACE	0xd	/*  Trace  */
+#define	PPC_EXCEPTION_PIT_405	0x10	/*  405: Programmable Interval Timer  */
 #define	PPC_EXCEPTION_DTLBMISS_405 0x11	/*  405: Data TLB miss  */
 #define	PPC_EXCEPTION_ITLBMISS_405 0x12	/*  405: Instruction TLB miss  */
 #define	PPC_EXCEPTION_ITLBMISS	0x10	/*  603: Instruction TLB miss  */
@@ -293,10 +296,11 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_TRACE_601	0x20	/*  601: Run mode/trace  */
 #define	PPC_EXCEPTION_VEC	0xf20	/*  AltiVec unavailable. (This is the
 					    offset of the vector itself.)  */
+#define	PPC_EXCEPTION_FIT_405	0x1010	/*  405: Fixed Interval Timer. (Offset)  */
 
-/*  ESR: a zone fault. (ESR_DIZ in thirdparty/ppc_spr.h is wrong; see figure 5-7 in
-    the PPC405 Core User's Manual.)  */
-#define	PPC405_ESR_DIZ		(1 << 22)
+/*  405: Vector offsets of critical interrupts:  */
+#define	PPC405_VECTOR_WATCHDOG	0x1020
+#define	PPC405_VECTOR_DEBUG	0x2000
 
 /*  SRR1 bits which tell the cause of a Program exception:  */
 #define	PPC_SRR1_PRG_FP		(1 << 20)	/*  Enabled FP exception  */
@@ -328,6 +332,16 @@ struct ppc_cpu {
 #define	PPC_ACCESS_LSCBX	4
 #define	PPC_ACCESS_RESERVE	5	/*  lwarx, stwcx., ldarx, stdcx.  */
 #define	PPC_ACCESS_EXTERNAL	6	/*  eciwx, ecowx  */
+
+/*  The BATs of the 601: V and the size are in the lower register, and WIM, the keys,
+    and PP in the upper one.  */
+#define	BAT601_V		0x00000040
+#define	BAT601_BSM		0x0000003f	/*  Block size mask  */
+#define	BAT601_Ks		0x00000008	/*  Key: supervisor  */
+#define	BAT601_Ku		0x00000004	/*  Key: user  */
+
+/*  The bits of RTCL which the 601 has:  */
+#define	PPC601_RTCL_BITS	0x3fffff80
 
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
