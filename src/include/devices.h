@@ -74,19 +74,13 @@ struct pic8259_data {
 	/*
 	 *  Current level of the interrupt request input lines, and which
 	 *  of them are level-triggered (as set in an EISA ELCR register).
-	 *  An EOI must not drop the request of a level-triggered input
-	 *  whose line is still active.
+	 *  A level-triggered input requests an interrupt as long as it is
+	 *  active; the others only until the acknowledge.
 	 */
 	uint8_t		line;
 	uint8_t		elcr;
 
-	/*
-	 *  If latch_in_service is set, a request that arrives while the
-	 *  same input is in service is remembered in 'latched' and is not
-	 *  lost by the EOI, as on a real 8259.
-	 */
-	int		latch_in_service;
-	uint8_t		latched;
+	int		latch_in_service;	/*  no longer used  */
 };
 int pic8259_pending(const struct pic8259_data *pic);
 int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2);

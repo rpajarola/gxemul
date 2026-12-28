@@ -55,9 +55,6 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 
 	/*  Any interrupt assertions on PIC2 go to irq 2 on PIC1  */
 	/*  (TODO: don't hardcode this here)  */
-	/*  A request is gone when its input goes low before the acknowledge
-	    (Intel 8259A datasheet, 231468-003, figure 9 and page 18), so
-	    nothing is left of it in 'latched' either.  */
 	if (d->pic2 == NULL) {
 		/*  Only one PIC, and IRQ 2 is an input like the others.  */
 	} else if (pic8259_pending(d->pic2)) {
@@ -66,7 +63,6 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 	} else {
 		d->pic1->irr &= ~0x04;
 		d->pic1->line &= ~0x04;
-		d->pic1->latched &= ~0x04;
 	}
 
 	/*  printf("ISA: irr=%02x%02x ier=%02x%02x\n",
@@ -103,6 +99,11 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
  *  isa_interrupt_assert():
  *
  *  Called whenever an ISA device asserts an interrupt (0..15).
+ *
+ *  Each call is a new request, also if the input is high already, although a
+ *  real edge triggered input needs a low to high transition: many devices
+ *  repeat the call as long as they want an interrupt, and the 8253 never
+ *  lowers its output.
  */
 void isa_interrupt_assert(struct interrupt *interrupt)
 {
@@ -113,13 +114,9 @@ void isa_interrupt_assert(struct interrupt *interrupt)
 	old_isa_assert = pic8259_pending(d->pic1);
 
 	if (line < 8) {
-		if (d->pic1->latch_in_service && (d->pic1->isr & mask))
-			d->pic1->latched |= mask;
 		d->pic1->irr |= mask;
 		d->pic1->line |= mask;
 	} else if (d->pic2 != NULL) {
-		if (d->pic2->latch_in_service && (d->pic2->isr & mask))
-			d->pic2->latched |= mask;
 		d->pic2->irr |= mask;
 		d->pic2->line |= mask;
 	}
@@ -144,11 +141,9 @@ void isa_interrupt_deassert(struct interrupt *interrupt)
 	if (line < 8) {
 		d->pic1->irr &= ~mask;
 		d->pic1->line &= ~mask;
-		d->pic1->latched &= ~mask;
 	} else if (d->pic2 != NULL) {
 		d->pic2->irr &= ~mask;
 		d->pic2->line &= ~mask;
-		d->pic2->latched &= ~mask;
 	}
 
 	/*  If IRQ 0 has been cleared, then this is a timer interrupt.
@@ -272,15 +267,11 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 
 	if (bus_isa_flags & BUS_ISA_JENSEN_IRQS) {
 		/*
-		 *  Model the 8259 more closely on the Jensen: requests that
-		 *  arrive while in service survive the EOI, and the cascade
-		 *  input is a level.
+		 *  The cascade input is a level on the Jensen (see also
+		 *  dev_isadma.c).
 		 */
-		if (d->pic1 != NULL && d->pic2 != NULL) {
-			d->pic1->latch_in_service = 1;
-			d->pic2->latch_in_service = 1;
+		if (d->pic1 != NULL && d->pic2 != NULL)
 			d->pic1->elcr = 0x04;
-		}
 
 		snprintf(tmpstr, sizeof(tmpstr), "pccmos irq=%s.rtc addr=0x%llx",
 		    interrupt_base_path, (long long)(isa_portbase + 0x70));

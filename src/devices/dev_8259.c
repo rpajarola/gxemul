@@ -60,6 +60,20 @@
 
 
 /*
+ *  pic8259_requests():
+ *
+ *  The interrupt request register. An edge triggered request ends when it is
+ *  acknowledged (Intel 8259A datasheet, 231468-003, pages 7 and 17), or when
+ *  its input goes low before that (page 18). A level triggered input requests
+ *  an interrupt as long as it is high.
+ */
+static int pic8259_requests(const struct pic8259_data *d)
+{
+	return d->irr | (d->line & d->elcr);
+}
+
+
+/*
  *  pic8259_pending():
  *
  *  The unmasked requests that the 8259 interrupts for. One in service holds
@@ -75,7 +89,7 @@ int pic8259_pending(const struct pic8259_data *d)
 	if (d->init_state)
 		return 0;
 
-	return d->irr & ~d->ier & ((d->isr & -d->isr) - 1);
+	return pic8259_requests(d) & ~d->ier & ((d->isr & -d->isr) - 1);
 }
 
 
@@ -83,7 +97,8 @@ int pic8259_pending(const struct pic8259_data *d)
  *  pic8259_ack_one():
  *
  *  Acknowledges the pending request with the highest priority of one 8259,
- *  and marks it in service. Returns its IR number. If there is no request (a
+ *  and moves it from the request to the in-service register. Returns its IR
+ *  number. If there is no request (a
  *  spurious interrupt), the 8259 answers with IR7, but doesn't set the
  *  in-service bit for it (pages 7 and 18).
  */
@@ -99,8 +114,19 @@ static int pic8259_ack_one(struct pic8259_data *d)
 			break;
 
 	d->isr |= 1 << irq;
+	d->irr &= ~(1 << irq);
 
 	return irq;
+}
+
+
+/*  The end of an acknowledge: the interrupt output goes off, and on again if
+    there is something left to interrupt for (page 7).  */
+static void pic8259_restart_output(struct pic8259_data *d)
+{
+	INTERRUPT_DEASSERT(d->irq);
+	if (pic8259_pending(d))
+		INTERRUPT_ASSERT(d->irq);
 }
 
 
@@ -117,35 +143,27 @@ static int pic8259_ack_one(struct pic8259_data *d)
  */
 int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2)
 {
-	int had_request, irq, vector;
+	int had_request1, had_request2 = 0, irq, vector;
 
 	if (pic1 == NULL)
 		return 7;
 
-	had_request = pic8259_pending(pic1) != 0;
+	had_request1 = pic8259_pending(pic1) != 0;
 	irq = pic8259_ack_one(pic1);
 	vector = pic1->irq_base + irq;
-	if (irq == 2 && pic2 != NULL)
+	if (irq == 2 && pic2 != NULL) {
+		had_request2 = 1;
 		vector = pic2->irq_base + pic8259_ack_one(pic2);
+	}
 
-	/*  What is left has a lower priority than the ones that are in
-	    service now, so it has to wait (page 15):  */
-	if (pic2 != NULL && pic8259_pending(pic2) == 0)
-		INTERRUPT_DEASSERT(pic2->irq);
-	if (had_request)
-		INTERRUPT_DEASSERT(pic1->irq);
+	/*  The second PIC first, because its output is an input of the other
+	    one:  */
+	if (had_request2)
+		pic8259_restart_output(pic2);
+	if (had_request1)
+		pic8259_restart_output(pic1);
 
 	return vector;
-}
-
-
-/*  The end of an acknowledge: the interrupt output goes off, and on again if
-    there is something left to interrupt for (page 7).  */
-static void pic8259_restart_output(struct pic8259_data *d)
-{
-	INTERRUPT_DEASSERT(d->irq);
-	if (pic8259_pending(d))
-		INTERRUPT_ASSERT(d->irq);
 }
 
 
@@ -209,6 +227,9 @@ static void pic8259_write_icw1(struct pic8259_data *d, uint8_t icw1)
 	d->ier = 0;
 	d->current_command = OCW3_READ_IRR;
 	d->poll = 0;
+
+	/*  The edge sense circuit is reset (page 9):  */
+	d->irr = 0;
 
 	/*  XXX guess: the datasheet doesn't say that ICW1 clears the
 	    in-service bits (pages 9 and 17). But if it didn't, an interrupt
@@ -276,9 +297,6 @@ static void pic8259_write_ocw2(struct pic8259_data *d, uint8_t ocw2)
 		return;
 	}
 
-	d->irr &= ~ended;
-	d->irr |= ended & ((d->elcr & d->line) | d->latched);
-	d->latched &= ~ended;
 	d->isr &= ~ended;
 }
 
@@ -325,7 +343,7 @@ DEVICE_ACCESS(8259)
 		else if (d->current_command == OCW3_READ_ISR)
 			odata = d->isr;
 		else
-			odata = d->irr;
+			odata = pic8259_requests(d);
 
 		memory_writemax64(cpu, data, len, odata);
 		return 1;

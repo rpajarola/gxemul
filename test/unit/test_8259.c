@@ -77,6 +77,12 @@ static uint8_t inb(int port)
 }
 
 
+static uint8_t read_irr(int pic)
+{
+	outb(pic, READ_IRR);
+	return inb(pic);
+}
+
 static uint8_t read_isr(int pic)
 {
 	outb(pic, READ_ISR);
@@ -267,6 +273,100 @@ static void test_poll(void)
 }
 
 
+/*  The acknowledge ends an edge triggered request, and the EOI doesn't touch
+    requests (pages 7 and 17):  */
+static void test_requests(void)
+{
+	int irq, pic, bit;
+
+	for (irq = 0; irq < 16; irq++) {
+		if (irq == 2)
+			continue;
+		pic = irq < 8? PIC1 : PIC2;
+		bit = 1 << (irq & 7);
+
+		reset();
+		INTERRUPT_ASSERT(isa_irq[irq]);
+		CHECK_EQ(read_irr(pic), bit);
+		CHECK_EQ(ack(), irq < 8? BASE1 + irq : BASE2 + irq - 8);
+		CHECK_EQ(read_irr(PIC1), 0);
+		CHECK_EQ(read_irr(PIC2), 0);
+		CHECK_EQ(read_isr(PIC1), irq < 8? bit : 0x04);
+		CHECK_EQ(read_isr(PIC2), irq < 8? 0 : bit);
+
+		/*  The input is still high, but that is no new request:  */
+		if (irq >= 8)
+			outb(PIC2, SPECIFIC_EOI + (irq & 7));
+		outb(PIC1, SPECIFIC_EOI + (irq < 8? irq : 2));
+		CHECK_EQ(cpu_irq, 0);
+		CHECK_EQ(read_isr(PIC1), 0);
+		CHECK_EQ(read_isr(PIC2), 0);
+
+		/*  A new one that comes while the last one is in service has to
+		    wait for the EOI, unless its input goes low:  */
+		INTERRUPT_DEASSERT(isa_irq[irq]);
+		INTERRUPT_ASSERT(isa_irq[irq]);
+		ack();
+		INTERRUPT_DEASSERT(isa_irq[irq]);
+		INTERRUPT_ASSERT(isa_irq[irq]);
+		CHECK_EQ(read_irr(pic), bit);
+		CHECK_EQ(cpu_irq, 0);
+		if (irq >= 8)
+			outb(PIC2, EOI);
+		outb(PIC1, EOI);
+		CHECK_EQ(cpu_irq, 1);
+		INTERRUPT_DEASSERT(isa_irq[irq]);
+		CHECK_EQ(read_irr(pic), 0);
+		CHECK_EQ(cpu_irq, 0);
+	}
+
+	/*  A specific EOI of something that isn't in service does nothing:  */
+	reset();
+	INTERRUPT_ASSERT(isa_irq[5]);
+	outb(PIC1, SPECIFIC_EOI + 5);
+	CHECK_EQ(read_irr(PIC1), 0x20);
+	CHECK_EQ(cpu_irq, 1);
+
+	/*  ICW1 resets the edge sense circuit, so the input has to go low and
+	    high again (page 9):  */
+	pic_init(PIC1, 0);
+	CHECK_EQ(read_irr(PIC1), 0);
+	CHECK_EQ(cpu_irq, 0);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(cpu_irq, 1);
+}
+
+
+/*  A level triggered input requests interrupts as long as it is high. (An
+    8259A has one bit for all inputs, but EISA and later ISA bridges have the
+    ELCR registers.)  */
+static void test_level(void)
+{
+	reset();
+	pic1->elcr = 0x20;
+	INTERRUPT_ASSERT(isa_irq[5]);
+	CHECK_EQ(ack(), BASE1 + 5);
+	CHECK_EQ(read_irr(PIC1), 0x20);
+	CHECK_EQ(cpu_irq, 0);
+	outb(PIC1, EOI);
+	CHECK_EQ(cpu_irq, 1);
+	CHECK_EQ(ack(), BASE1 + 5);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	CHECK_EQ(read_irr(PIC1), 0);
+	outb(PIC1, EOI);
+	CHECK_EQ(cpu_irq, 0);
+
+	/*  ICW1 has no effect on it:  */
+	INTERRUPT_ASSERT(isa_irq[5]);
+	pic_init(PIC1, 0);
+	CHECK_EQ(cpu_irq, 1);
+	INTERRUPT_DEASSERT(isa_irq[5]);
+	CHECK_EQ(cpu_irq, 0);
+	pic1->elcr = 0;
+}
+
+
 /*  Adds a machine with an ISA bus. Returns false on failure.  */
 static bool new_machine(const char *path, uint32_t bus_isa_flags)
 {
@@ -361,6 +461,8 @@ int main(void)
 		test_init();
 		test_nonspecific_eoi();
 		test_poll();
+		test_requests();
+		test_level();
 	}
 
 	if (new_machine("single", BUS_ISA_NO_SECOND_PIC))
