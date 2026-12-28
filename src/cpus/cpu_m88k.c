@@ -469,15 +469,13 @@ void m88k_ldcr(struct cpu *cpu, uint32_t *r32ptr, int cr)
 	uint32_t retval = cpu->cd.m88k.cr[cr];
 
 	/*  This is DMA2 of the MC88100, but a storage register of the
-	    MC88110:  */
-	if (cr == M88K_CR_SRX && cpu->cd.m88k.cpu_type.type == 88110) {
+	    MC88110. cr14 and cr15 are for "internal use only": reading them
+	    returns undefined data. (MC88110 User's Manual, 2.2.4.1.)  */
+	if (cpu->cd.m88k.cpu_type.type == 88110 &&
+	    cr >= M88K_CR_DMT2 && cr <= M88K_CR_SRX) {
 		*r32ptr = retval;
 		return;
 	}
-
-	/*  TODO: On the MC88110, cr3, cr6, cr8 to cr13, and others are
-	    unimplemented: accessing them should cause an unimplemented opcode
-	    exception. (User's Manual, 2.2.4.1.)  */
 
 	switch (cr) {
 
@@ -610,6 +608,7 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		cpu->cd.m88k.cr[cr] = value;
 		break;
 
+	case M88K_CR_DMD2:	/*  MC88110: internal use only, no exception  */
 	case M88K_CR_SRX:	/*  MC88110: storage register (or DMA2)  */
 		if (cpu->cd.m88k.cpu_type.type != 88110)
 			goto unimplemented;

@@ -1129,6 +1129,43 @@ static bool m88k_fcr_exception(struct cpu *cpu, int fcr)
 
 
 /*
+ *  Control registers can't be accessed in user mode.
+ *
+ *  Accessing one which the MC88110 doesn't have causes an unimplemented opcode
+ *  exception. (User's Manual, 2.2.4.1, and pages 2-6, 2-7, and 10-89.)
+ *
+ *  TODO: Not when cr10 is only read (ldcr), and cr6 is only written (stcr). Those
+ *  are DMA0 and SFIP of the MC88100, and opcode-gym's exception handler uses them on
+ *  both CPUs. When it doesn't anymore, remove this special case.
+ *
+ *  Returns true if there was an exception. The PC must be synchronized.
+ */
+static bool m88k_cr_exception(struct cpu *cpu, int cr, bool read, bool write)
+{
+	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
+		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+		return true;
+	}
+
+	if (cpu->cd.m88k.cpu_type.type != 88110)
+		return false;
+
+	if ((cr == M88K_CR_DMA0 && !write) || (cr == M88K_CR_SFIP && !read))
+		return false;
+
+	if (cr == M88K_CR_SSBR || cr == M88K_CR_SFIP ||
+	    (cr >= M88K_CR_DMT0 && cr <= M88K_CR_DMA1) ||
+	    (cr > M88K_CR_SR3 && cr < M88K_CR_ICMD) ||
+	    (cr > M88K_CR_IPAR && cr < M88K_CR_DCMD) || cr > M88K_CR_DPAR) {
+		m88k_exception(cpu, M88K_EXCEPTION_UNIMPLEMENTED_OPCODE, 0);
+		return true;
+	}
+
+	return false;
+}
+
+
+/*
  *  ldcr:   Load value from a control register, store in register d.
  *  fldcr:  Load value from a floating point control register, store in reg d.
  *
@@ -1139,13 +1176,12 @@ X(ldcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
+	if (!m88k_cr_exception(cpu, ic->arg[1], true, false)) {
 		m88k_ldcr(cpu, (uint32_t *) (void *) ic->arg[0], ic->arg[1]);
 
 		if (!cpu->running)
 			ABORT_EXECUTION;
-	} else
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+	}
 }
 X(fldcr)
 {
@@ -1167,13 +1203,12 @@ X(stcr)
 {
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
+	if (!m88k_cr_exception(cpu, ic->arg[1], false, true)) {
 		m88k_stcr(cpu, reg(ic->arg[0]), ic->arg[1], 0);
 
 		if (!cpu->running)
 			ABORT_EXECUTION;
-	} else
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+	}
 }
 X(fstcr)
 {
@@ -1604,7 +1639,7 @@ X(xcr)
 	uint32_t tmp, tmp2 = 0;
 	SYNCH_PC;
 
-	if (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) {
+	if (!m88k_cr_exception(cpu, ic->arg[2], true, true)) {
 		tmp = reg(ic->arg[1]);
 		m88k_ldcr(cpu, &tmp2, ic->arg[2]);
 		if (!cpu->running) {
@@ -1613,8 +1648,7 @@ X(xcr)
 			m88k_stcr(cpu, tmp, ic->arg[2], 0);
 			reg(ic->arg[0]) = tmp2;
 		}
-	} else
-		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
+	}
 }
 
 

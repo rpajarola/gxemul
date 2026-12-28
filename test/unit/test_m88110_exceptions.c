@@ -85,6 +85,8 @@ static const struct test tests[] = {
 	/*  7.5.2.2 and 2.3.2:  */
 	{ "(unimplemented)", 0xfc000000, USER, 5 },
 	{ "ld.d r7",  IMM(0x04, RD + 1, RA, 0), USER, 5 },
+	{ "ldcr cr3", CR(RD, 0, LDCR, 3), SUPER, 5 },
+	{ "ldcr cr3 user", CR(RD, 0, LDCR, 3), USER, 6 },
 
 	/*  7.5.2.3:  */
 	{ "ld.usr",   REG(RD, RA, 0x1500, 0), USER, 6 },
@@ -420,6 +422,49 @@ static void test_control_registers(void)
 
 
 /*
+ *  Accessing an unimplemented register causes an unimplemented opcode exception
+ *  (2.2.4.1, table 2-1, and page 10-89). Those which are for "internal use only"
+ *  don't.
+ */
+static void test_unimplemented_registers(void)
+{
+	static const int funcs[] = { LDCR, STCR, XCR };
+	int i, n;
+
+	for (n = 3; n < 64; n++) {
+		int unimplemented = n == 3 || n == 6 || (n >= 8 && n <= 13) ||
+		    (n >= 21 && n <= 24) || (n >= 37 && n <= 39) || n >= 52;
+		int failed = unit_n_failed;
+
+		if (!unimplemented && n != 14 && n != 15)
+			continue;
+
+		for (i = 0; i < 3; i++) {
+			/*  Exceptions to this, see m88k_cr_exception():  */
+			if ((n == 6 && funcs[i] == STCR) ||
+			    (n == 10 && funcs[i] == LDCR))
+				continue;
+
+			put(CODE, CR(funcs[i] == STCR ? 0 : RD,
+			    funcs[i] == LDCR ? 0 : RONE, funcs[i], n));
+			put(CODE + 4, BR_SELF);
+			set_registers(SUPER, 0);
+			run(CODE);
+			if (unimplemented) {
+				check_exception(5, SUPER, CODE, 0, 0);
+				CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD);
+			} else
+				CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+			cpu->running = true;
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ cr%i\n", n);
+	}
+}
+
+
+/*
  *  Bits 9 to 5 of the PSR are always set (page 2-10), and so are those of the EPSR,
  *  which has exactly the same format (page 7-8).
  */
@@ -500,6 +545,7 @@ int main(void)
 	test_memory_access();
 	test_frozen();
 	test_control_registers();
+	test_unimplemented_registers();
 
 	return unit_result();
 }
