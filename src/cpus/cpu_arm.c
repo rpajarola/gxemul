@@ -1024,7 +1024,7 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 	case 0xe:
 		// Unconditional branch.
 		if (iw & 0x0800) {
-			uint32_t addr = (dumpaddr + 4 + (cpu->cd.arm.tmp_branch + (((iw >> 1) & 0x3ff) << 2))) & ~3;
+			uint32_t addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) & ~3;
 			
 			printf("blx\t");
 			if (running) {
@@ -1050,7 +1050,7 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 
 	case 0xf:
 		if (iw & 0x0800) {
-			uint32_t addr = (dumpaddr + 2 + (cpu->cd.arm.tmp_branch + ((iw & 0x7ff) << 1)));
+			uint32_t addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) | 1;
 			
 			printf("bl\t");
 			if (running) {
@@ -1623,8 +1623,8 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 
 	case 0xe:
 		if (iw & 0x0800) {
-			// blx
-			addr = (cpu->pc + 4 + (cpu->cd.arm.tmp_branch + (((iw >> 1) & 0x3ff) << 2))) & ~3;
+			// blx; see bl
+			addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) & ~3;
 
 			if (iw & 1) {
 				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "lowest bit set in thumb blx instruction?\n");
@@ -1650,19 +1650,21 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	case 0xf:
 		if (iw & 0x0800) {
 			// bl
-			addr = (cpu->pc + 2 + (cpu->cd.arm.tmp_branch + ((iw & 0x7ff) << 1)));
+			addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) | 1;
 			cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;
 			cpu->pc = addr;
 			if (cpu->machine->show_trace_tree)
 				cpu_functioncall_trace(cpu, cpu->pc);
 			return 1;
 		} else {
-			// "branch prefix".
+			// First half of bl or blx. The second one may be executed
+			// much later, if there is an exception in between, so this
+			// is kept in lr (ARM DDI 0100I, A7.1.17).
 			uint32_t tmp32 = iw & 0x07ff;
 			if (tmp32 & 0x0400)
 				tmp32 |= 0xfffff800;
 			tmp32 <<= 12;
-			cpu->cd.arm.tmp_branch = tmp32;
+			cpu->cd.arm.r[ARM_LR] = addr + 4 + tmp32;
 		}
 		break;
 

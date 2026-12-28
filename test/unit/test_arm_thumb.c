@@ -1,6 +1,7 @@
 /*
  *  Unit test of exceptions in Thumb state (src/cpus/cpu_arm.c): the return
  *  address, the registers after a memory fault, and the return to Thumb state.
+ *  Also bl and blx, whose two halves can be separated by an exception.
  */
 
 #include <stdio.h>
@@ -352,6 +353,103 @@ static void test_swi_irq(void)
 }
 
 
+/*  bl and blx, both halves:  */
+static void test_bl(uint32_t addr, int32_t offset, int blx)
+{
+	uint32_t *r = cpu->cd.arm.r, target = addr + 4 + offset;
+	int failed = unit_n_failed;
+
+	/*  A target in ARM state is word-aligned.  */
+	if (blx)
+		target &= ~3;
+
+	setup();
+	put(addr, 0xf000 | ((offset >> 12) & 0x7ff), 2);
+	put(addr + 2, (blx ? 0xe800 : 0xf800) | ((offset >> 1) & 0x7ff), 2);
+	run_thumb(addr);
+	check_thumb(addr + 2);
+	CHECK_EQ(r[ARM_LR], addr + 4 + (offset & ~0xfff));
+	run();
+	CHECK_EQ(r[ARM_LR], (addr + 4) | 1);
+	if (blx) {
+		CHECK(!fatal_error_dropped);
+		CHECK_EQ(cpu->pc, target);
+		CHECK_EQ(cpu->cd.arm.cpsr & (ARM_FLAG_T | ARM_FLAG_MODE),
+		    ARM_MODE_USR32);
+	} else
+		check_thumb(target);
+	if (unit_n_failed != failed)
+		printf("    ^ %s at 0x%x, offset 0x%x\n", blx ? "blx" : "bl",
+		    (int) addr, (int) offset);
+}
+
+
+/*
+ *  The first half of bl puts a part of the target address into LR, so other code
+ *  can run before the second half, if that isn't mapped (ARM DDI 0100I, A7.1.17).
+ */
+static void test_bl_abort(int blx)
+{
+	const uint32_t page = 0x21000, addr = page - 2, other = 0x22000;
+	uint32_t *r = cpu->cd.arm.r;
+	int failed = unit_n_failed;
+
+	setup();
+	put(addr, 0xf001, 2);			/*  + 0x1000  */
+	put(page, blx ? 0xe802 : 0xf802, 2);	/*  + 4  */
+	put(other, 0xf7ff, 2);			/*  - 0x1000  */
+	put(other + 2, 0xf800, 2);
+	map(page, page, 0);
+	run_thumb(addr);
+	run();
+	check_exception(0xc, ARM_MODE_ABT32, cpu->cd.arm.spsr_abt, page + 4);
+
+	/*  Other code, in the mode of the exception handler:  */
+	cpu->cd.arm.cpsr |= ARM_FLAG_T;
+	cpu->pc = other | 1;
+	run();
+	run();
+	CHECK_EQ(cpu->pc, (other + 4 - 0x1000) | 1);
+	CHECK_EQ(r[ARM_LR], (other + 4) | 1);
+
+	map(page, page, MAPPED);
+	handler(0xc, RETRY_PREFETCH);
+	cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
+	r[ARM_LR] = page + 4;
+	cpu->pc = 0xc;
+	run();
+	check_thumb(page);
+	run();
+	CHECK_EQ(cpu->pc, blx ? (addr + 4 + 0x1004) & ~3 :
+	    (addr + 4 + 0x1004) | 1);
+	CHECK_EQ(r[ARM_LR], (page + 2) | 1);
+	if (unit_n_failed != failed)
+		printf("    ^ %s with an abort between the halves\n",
+		    blx ? "blx" : "bl");
+}
+
+
+static void test_branch_and_link(void)
+{
+	static const int32_t offsets[] = { 0, 4, 0x7fc, 0x800, 0xffc, 0x1000,
+	    0x4004, -4, -0x1000, -0x1004, -0x8800 };
+	size_t i;
+
+	for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
+		test_bl(CODE - 2, offsets[i], 0);
+		test_bl(CODE - 2, offsets[i] + 2, 0);
+		test_bl(CODE, offsets[i], 0);
+		test_bl(CODE, offsets[i] + 2, 0);
+		/*  Bit 1 of the offset must be clear for blx. (Usage in A7.1.17:
+		    it is that of the address, which isn't encoded.)  */
+		test_bl(CODE - 2, offsets[i], 1);
+		test_bl(CODE, offsets[i], 1);
+	}
+	test_bl_abort(0);
+	test_bl_abort(1);
+}
+
+
 /*  A failed device access causes no exception, but must not stop or hang the
     emulator either.  */
 static void test_bad_device(void)
@@ -422,6 +520,7 @@ int main(void)
 	test_prefetch_abort();
 	test_swi_irq();
 	test_bad_device();
+	test_branch_and_link();
 
 	return unit_result();
 }
