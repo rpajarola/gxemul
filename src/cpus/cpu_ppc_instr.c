@@ -38,6 +38,68 @@
 /*  Opcodes which aren't in opcodes_ppc.h:  */
 #define	PPC_HI6_TWI		0x03
 #define	PPC_63_FCMPO		32
+#define	PPC_63_FSQRT		22
+#define	PPC_63_FCTID		814
+#define	PPC_63_FCTIDZ		815
+#define	PPC_63_FCFID		846
+#define	PPC_59_FSQRTS		22
+
+/*  64-bit CPUs only:  */
+#define	PPC_HI6_TDI		0x02
+#define	PPC_30_RLDIC		0x2
+#define	PPC_30_RLDCL_RLDCR	0x4	/*  the next bit tells which one  */
+#define	PPC_31_MULHDU		9
+#define	PPC_31_LDX		21
+#define	PPC_31_LDUX		53
+#define	PPC_31_CNTLZD		58
+#define	PPC_31_MULHD		73
+#define	PPC_31_MULLD		233
+#define	PPC_31_LWAX		341
+#define	PPC_31_LWAUX		373
+#define	PPC_31_DIVDU		457
+#define	PPC_31_DIVD		489
+#define	PPC_31_SRD		539
+#define	PPC_31_MULLDO		745
+#define	PPC_31_SRAD		794
+#define	PPC_31_SRADI		826	/*  or 827, with sh >= 32  */
+#define	PPC_31_DIVDUO		969
+#define	PPC_31_DIVDO		1001
+
+/*  POWER instructions, which only the 601 has:  */
+#define	PPC_HI6_DOZI		0x09
+#define	PPC_HI6_RLMI		0x16
+#define	PPC_31_MASKG		29
+#define	PPC_31_MUL		107
+#define	PPC_31_SLQ		152
+#define	PPC_31_SLE		153
+#define	PPC_31_SLIQ		184
+#define	PPC_31_SLLQ		216
+#define	PPC_31_SLEQ		217
+#define	PPC_31_SLLIQ		248
+#define	PPC_31_DOZ		264
+#define	PPC_31_LSCBX		277
+#define	PPC_31_DIV		331
+#define	PPC_31_ABS		360
+#define	PPC_31_DIVS		363
+#define	PPC_31_NABS		488
+#define	PPC_31_CLCS		531
+#define	PPC_31_RRIB		537
+#define	PPC_31_MASKIR		541
+#define	PPC_31_MULO		619
+#define	PPC_31_SRQ		664
+#define	PPC_31_SRE		665
+#define	PPC_31_SRIQ		696
+#define	PPC_31_SRLQ		728
+#define	PPC_31_SREQ		729
+#define	PPC_31_SRLIQ		760
+#define	PPC_31_DOZO		776
+#define	PPC_31_DIVO		843
+#define	PPC_31_ABSO		872
+#define	PPC_31_DIVSO		875
+#define	PPC_31_SRAQ		920
+#define	PPC_31_SREA		921
+#define	PPC_31_SRAIQ		952
+#define	PPC_31_NABSO		1000
 
 
 #define DOT0(n) X(n ## _dot) { instr(n)(cpu,ic); \
@@ -198,30 +260,45 @@ X(illegal)
 
 /*
  *  tw, twi:  Trap Word [Immediate]
+ *  td, tdi:  Trap Doubleword [Immediate]  (64-bit CPUs only)
  *
  *  arg[0] = pointer to ra
  *  arg[1] = pointer to rb, or int32_t immediate
  *  arg[2] = the TO field: the conditions which cause a trap
  */
-static void instr(trap_word)(struct cpu *cpu, struct ppc_instr_call *ic,
-	int32_t a, int32_t b)
+static void instr(trap_if)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int64_t a, int64_t b)
 {
 	int to = ic->arg[2];
 
+	/*  (Words are sign-extended, which doesn't change their unsigned
+	    order.)  */
 	if ((to & 0x10 && a < b) || (to & 0x08 && a > b) ||
 	    (to & 0x04 && a == b) ||
-	    (to & 0x02 && (uint32_t)a < (uint32_t)b) ||
-	    (to & 0x01 && (uint32_t)a > (uint32_t)b))
+	    (to & 0x02 && (uint64_t)a < (uint64_t)b) ||
+	    (to & 0x01 && (uint64_t)a > (uint64_t)b))
 		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_TRAP);
 }
 X(tw)
 {
-	instr(trap_word)(cpu, ic, reg(ic->arg[0]), reg(ic->arg[1]));
+	instr(trap_if)(cpu, ic, (int32_t)reg(ic->arg[0]),
+	    (int32_t)reg(ic->arg[1]));
 }
 X(twi)
 {
-	instr(trap_word)(cpu, ic, reg(ic->arg[0]), ic->arg[1]);
+	instr(trap_if)(cpu, ic, (int32_t)reg(ic->arg[0]),
+	    (int32_t)ic->arg[1]);
 }
+#ifndef MODE32
+X(td)
+{
+	instr(trap_if)(cpu, ic, reg(ic->arg[0]), reg(ic->arg[1]));
+}
+X(tdi)
+{
+	instr(trap_if)(cpu, ic, reg(ic->arg[0]), (int32_t)ic->arg[1]);
+}
+#endif
 
 
 /*
@@ -1163,6 +1240,9 @@ X(fcmpo)
  *  frsp:    Floating-point Round to Single Precision
  *  fctiw:   Floating-point Convert to Integer Word, according to FPSCR[RN]
  *  fctiwz:  Floating-point Convert to Integer Word, Round to Zero
+ *  fctid:   Floating-point Convert to Integer Doubleword  (64-bit CPUs only)
+ *  fctidz:  The same, Round to Zero  (64-bit CPUs only)
+ *  fcfid:   Floating-point Convert From Integer Doubleword  (64-bit CPUs only)
  *
  *  arg[0] = ptr to frb
  *  arg[1] = ptr to frt
@@ -1177,17 +1257,38 @@ FPDOT(frsp)
 X(fctiw)
 {
 	CHECK_FOR_FPU_EXCEPTION;
-	FP_EXCEPTION_IF(ppc_fp_to_int32(cpu, (uint64_t *)ic->arg[1],
-	    *(uint64_t *)ic->arg[0], cpu->cd.ppc.fpscr & PPC_FPSCR_RN));
+	FP_EXCEPTION_IF(ppc_fp_to_int(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0], cpu->cd.ppc.fpscr & PPC_FPSCR_RN, 32));
 }
 FPDOT(fctiw)
 X(fctiwz)
 {
 	CHECK_FOR_FPU_EXCEPTION;
-	FP_EXCEPTION_IF(ppc_fp_to_int32(cpu, (uint64_t *)ic->arg[1],
-	    *(uint64_t *)ic->arg[0], 1));
+	FP_EXCEPTION_IF(ppc_fp_to_int(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0], 1, 32));
 }
 FPDOT(fctiwz)
+X(fctid)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_to_int(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0], cpu->cd.ppc.fpscr & PPC_FPSCR_RN, 64));
+}
+FPDOT(fctid)
+X(fctidz)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_to_int(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0], 1, 64));
+}
+FPDOT(fctidz)
+X(fcfid)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_from_int64(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0]));
+}
+FPDOT(fcfid)
 
 
 /*
@@ -1276,6 +1377,7 @@ FPDOT(fsel)
 /*
  *  fres:     Floating-point Reciprocal Estimate Single
  *  frsqrte:  Floating-point Reciprocal Square Root Estimate
+ *  fsqrt[s]: Floating-point Square Root  (64-bit CPUs only)
  *
  *  arg[0] = ptr to frb
  *  arg[1] = ptr to frt
@@ -1294,6 +1396,20 @@ X(frsqrte)
 	    *(uint64_t *)ic->arg[0]));
 }
 FPDOT(frsqrte)
+X(fsqrt)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_sqrt(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0], 0));
+}
+FPDOT(fsqrt)
+X(fsqrts)
+{
+	CHECK_FOR_FPU_EXCEPTION;
+	FP_EXCEPTION_IF(ppc_fp_sqrt(cpu, (uint64_t *)ic->arg[1],
+	    *(uint64_t *)ic->arg[0], 1));
+}
+FPDOT(fsqrts)
 
 
 /*
@@ -1595,6 +1711,48 @@ X(rldimi)
 }
 
 
+#ifndef MODE32
+/*
+ *  rldic, rldcl, rldcr:  Rotate left doubleword, and clear the bits outside of
+ *                        the mask. The count of the last two is in rb.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+static void instr(rotate_doubleword)(struct cpu *cpu, uint32_t iw, int sh,
+	int mb, int me)
+{
+	int rs = (iw >> 21) & 31, ra = (iw >> 16) & 31;
+
+	cpu->cd.ppc.gpr[ra] = instr(rotl64)(cpu->cd.ppc.gpr[rs], sh) &
+	    instr(mask64)(mb, me);
+	if (iw & 1)
+		update_cr0(cpu, cpu->cd.ppc.gpr[ra]);
+}
+X(rldic)
+{
+	uint32_t iw = ic->arg[0];
+	int sh = ((iw >> 11) & 31) | ((iw & 2) << 4);
+
+	instr(rotate_doubleword)(cpu, iw, sh, ((iw >> 6) & 31) | (iw & 0x20),
+	    63 - sh);
+}
+X(rldcl)
+{
+	uint32_t iw = ic->arg[0];
+
+	instr(rotate_doubleword)(cpu, iw, cpu->cd.ppc.gpr[(iw >> 11) & 31] & 63,
+	    ((iw >> 6) & 31) | (iw & 0x20), 63);
+}
+X(rldcr)
+{
+	uint32_t iw = ic->arg[0];
+
+	instr(rotate_doubleword)(cpu, iw, cpu->cd.ppc.gpr[(iw >> 11) & 31] & 63,
+	    0, ((iw >> 6) & 31) | (iw & 0x20));
+}
+#endif
+
+
 /*
  *  rlwnm:
  *
@@ -1613,6 +1771,25 @@ X(rlwnm)
 	reg(ic->arg[0]) = tmp;
 }
 DOT0(rlwnm)
+
+
+#ifdef MODE32
+/*
+ *  rlmi:  Rotate Left then Mask Insert  (601 only)
+ *
+ *  The arguments are those of rlwnm. (601 manual, page 10-153.)
+ */
+X(rlmi)
+{
+	uint32_t iword = ic->arg[2], mask = ic->arg[1];
+	int rs = (iword >> 21) & 31, rb = (iword >> 11) & 31;
+	uint32_t tmp = instr(rotl32)(cpu->cd.ppc.gpr[rs],
+	    cpu->cd.ppc.gpr[rb] & 31);
+
+	reg(ic->arg[0]) = (reg(ic->arg[0]) & ~mask) | (tmp & mask);
+}
+DOT0(rlmi)
+#endif
 
 
 /*
@@ -2170,6 +2347,24 @@ X(stmw) {
  *
  *  skip_ra and skip_rb are registers which aren't loaded, or -1.
  */
+static void instr(set_string_registers)(struct cpu *cpu, const unsigned char *d,
+	int rt, int nb, int skip_ra, int skip_rb)
+{
+	int i;
+
+	/*  The bytes of the last register which aren't filled are cleared.
+	    (Chapter 8, lswi.)  */
+	for (i = 0; i < nb; i += 4) {
+		uint32_t word = 0;
+		int j;
+
+		for (j = 0; j < 4 && i + j < nb; j++)
+			word |= (uint32_t)d[i + j] << (24 - 8*j);
+		if (rt != skip_ra && rt != skip_rb)
+			cpu->cd.ppc.gpr[rt] = word;
+		rt = (rt + 1) & 31;
+	}
+}
 static void instr(load_string)(struct cpu *cpu, struct ppc_instr_call *ic,
 	MODE_uint_t addr, int rt, int nb, int skip_ra, int skip_rb)
 {
@@ -2187,18 +2382,7 @@ static void instr(load_string)(struct cpu *cpu, struct ppc_instr_call *ic,
 			return;
 		}
 
-	/*  The bytes of the last register which aren't filled are cleared.
-	    (Chapter 8, lswi.)  */
-	for (i = 0; i < nb; i += 4) {
-		uint32_t word = 0;
-		int j;
-
-		for (j = 0; j < 4 && i + j < nb; j++)
-			word |= (uint32_t)d[i + j] << (24 - 8*j);
-		if (rt != skip_ra && rt != skip_rb)
-			cpu->cd.ppc.gpr[rt] = word;
-		rt = (rt + 1) & 31;
-	}
+	instr(set_string_registers)(cpu, d, rt, nb, skip_ra, skip_rb);
 }
 static void instr(store_string)(struct cpu *cpu, struct ppc_instr_call *ic,
 	MODE_uint_t addr, int rs, int nb)
@@ -2271,6 +2455,50 @@ X(stswx)
 	instr(store_string)(cpu, ic, (ra == 0 ? 0 : cpu->cd.ppc.gpr[ra]) +
 	    cpu->cd.ppc.gpr[rb], rs, cpu->cd.ppc.spr[SPR_XER] & 127);
 }
+
+
+#ifdef MODE32
+/*
+ *  lscbx:  Load String and Compare Byte Indexed  (601 only)
+ *
+ *  This is like lswx, but it ends after a byte which is equal to XER[16-23]. If
+ *  there is one, then XER[25-31] is set to the number of bytes which were loaded.
+ *  Memory after that byte isn't accessed. (601 manual, page 10-106, and 3.5.6.)
+ *
+ *  XXX guess: the undefined values are those of lswx, i.e. the rest of the last
+ *  register is cleared, and the ones after it aren't changed. CR0 is undefined if
+ *  no bytes should be loaded; it is set as if there was no match.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(lscbx)
+{
+	uint32_t iw = ic->arg[0], xer = cpu->cd.ppc.spr[SPR_XER];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31;
+	uint32_t addr = (ra == 0 ? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb];
+	int n = 0, nb = xer & 127, match = 0;
+	unsigned char d[128];
+
+	instr(sync_pc)(cpu, ic);
+
+	while (n < nb && !match) {
+		if (cpu->memory_rw(cpu, cpu->mem, EA(addr + n), &d[n], 1,
+		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
+			/*  exception  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
+		}
+		match = d[n++] == ((xer >> 8) & 0xff);
+	}
+
+	instr(set_string_registers)(cpu, d, rt, n, ra == 0 ? -1 : ra, rb);
+	cpu->cd.ppc.spr[SPR_XER] = (xer & ~127U) | n;
+	if (iw & 1)
+		instr(set_cr_field)(cpu, 28, match << 1 | xer >> 31);
+}
+#endif
 
 
 /*
@@ -2362,6 +2590,188 @@ X(xor) {	reg(ic->arg[2]) = reg(ic->arg[0]) ^ reg(ic->arg[1]); }
 DOT2(xor)
 X(eqv) {	reg(ic->arg[2]) = ~(reg(ic->arg[0]) ^ reg(ic->arg[1])); }
 DOT2(eqv)
+
+
+#ifndef MODE32
+/*
+ *  srd, srad[i], cntlzd:  64-bit CPUs only.
+ *
+ *  The low 7 bits of rB are the shift count, so that all bits can be shifted out.
+ *  The carry doesn't depend on the mode. (PowerPC Programming Environments Manual,
+ *  64-bit edition, chapter 8.)
+ *
+ *  The arguments are as above, except that arg[1] of sradi is the shift count.
+ */
+X(srd)
+{
+	int sh = reg(ic->arg[1]) & 127;
+	reg(ic->arg[2]) = sh >= 64 ? 0 : reg(ic->arg[0]) >> sh;
+}
+DOT2(srd)
+static void instr(shift_right_algebraic_doubleword)(struct cpu *cpu,
+	struct ppc_instr_call *ic, int sh)
+{
+	int64_t tmp = reg(ic->arg[0]);
+
+	/*  As in sraw:  */
+	int ca = tmp < 0 && (sh >= 64 ||
+	    ((uint64_t)tmp & (((uint64_t)1 << sh) - 1)) != 0);
+
+	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
+	if (ca)
+		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
+	reg(ic->arg[2]) = tmp >> (sh >= 64 ? 63 : sh);
+}
+X(srad)
+{
+	instr(shift_right_algebraic_doubleword)(cpu, ic,
+	    reg(ic->arg[1]) & 127);
+}
+DOT2(srad)
+X(sradi)
+{
+	instr(shift_right_algebraic_doubleword)(cpu, ic, ic->arg[1]);
+}
+DOT2(sradi)
+X(cntlzd)
+{
+	uint64_t tmp = reg(ic->arg[0]);
+	int i;
+
+	for (i = 0; i < 64 && !(tmp >> 63); i++)
+		tmp <<= 1;
+	reg(ic->arg[2]) = i;
+}
+DOT2(cntlzd)
+#endif
+
+
+#ifdef MODE32
+/*
+ *  Shifts with MQ, and mask instructions:  601 only.
+ *
+ *  A shift is a rotation, and a mask which selects the bits that are still valid.
+ *  Without a mask, the result is that of the rotation. The other bits of the
+ *  result are zero, copies of the sign, or for shifts of more than 32 bits, those
+ *  which a previous instruction left in MQ. Then, the rotated word is placed in MQ
+ *  for the next one. (601 manual, table 3-9, and chapter 10.)
+ *
+ *  With a count of 32 or more in rB, slq, srq, and sraq have an empty mask. sle,
+ *  sre etc. ignore that bit.
+ *
+ *  arg[0] = pointer to source register rs
+ *  arg[1] = pointer to source register rb, or the count of sliq, slliq etc.
+ *  arg[2] = pointer to destination register ra
+ */
+#define	PPC_MQ	((uint32_t)cpu->cd.ppc.spr[SPR_MQ])
+static void instr(shift_left_mq)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int sh, uint32_t others)
+{
+	uint32_t rotated = instr(rotl32)(reg(ic->arg[0]), sh & 31);
+	uint32_t mask = sh >= 32 ? 0 : 0xffffffffU << sh;
+
+	reg(ic->arg[2]) = (rotated & mask) | (others & ~mask);
+	cpu->cd.ppc.spr[SPR_MQ] = rotated;
+}
+static void instr(shift_right_mq)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int sh, uint32_t others)
+{
+	uint32_t rotated = instr(rotl32)(reg(ic->arg[0]), -sh & 31);
+	uint32_t mask = sh >= 32 ? 0 : 0xffffffffU >> sh;
+
+	reg(ic->arg[2]) = (rotated & mask) | (others & ~mask);
+	cpu->cd.ppc.spr[SPR_MQ] = rotated;
+}
+static void instr(shift_right_algebraic_mq)(struct cpu *cpu,
+	struct ppc_instr_call *ic, int sh)
+{
+	uint32_t s = reg(ic->arg[0]);
+	uint32_t lost = sh >= 32 ? 0xffffffffU : ((uint32_t)1 << sh) - 1;
+
+	cpu->cd.ppc.spr[SPR_XER] &= ~PPC_XER_CA;
+	if (s >> 31 && s & lost)
+		cpu->cd.ppc.spr[SPR_XER] |= PPC_XER_CA;
+	instr(shift_right_mq)(cpu, ic, sh, s >> 31 ? 0xffffffffU : 0);
+}
+X(sle)   { instr(shift_left_mq)(cpu, ic, reg(ic->arg[1]) & 31, 0); }
+X(sleq)  { instr(shift_left_mq)(cpu, ic, reg(ic->arg[1]) & 31, PPC_MQ); }
+X(slq)   { instr(shift_left_mq)(cpu, ic, reg(ic->arg[1]) & 63, 0); }
+X(sliq)  { instr(shift_left_mq)(cpu, ic, ic->arg[1], 0); }
+X(slliq) { instr(shift_left_mq)(cpu, ic, ic->arg[1], PPC_MQ); }
+X(sre)   { instr(shift_right_mq)(cpu, ic, reg(ic->arg[1]) & 31, 0); }
+X(sreq)  { instr(shift_right_mq)(cpu, ic, reg(ic->arg[1]) & 31, PPC_MQ); }
+X(srq)   { instr(shift_right_mq)(cpu, ic, reg(ic->arg[1]) & 63, 0); }
+X(sriq)  { instr(shift_right_mq)(cpu, ic, ic->arg[1], 0); }
+X(srliq) { instr(shift_right_mq)(cpu, ic, ic->arg[1], PPC_MQ); }
+X(srea)  { instr(shift_right_algebraic_mq)(cpu, ic, reg(ic->arg[1]) & 31); }
+X(sraq)  { instr(shift_right_algebraic_mq)(cpu, ic, reg(ic->arg[1]) & 63); }
+X(sraiq) { instr(shift_right_algebraic_mq)(cpu, ic, ic->arg[1]); }
+DOT2(sle)
+DOT2(sleq)
+DOT2(slq)
+DOT2(sliq)
+DOT2(slliq)
+DOT2(sre)
+DOT2(sreq)
+DOT2(srq)
+DOT2(sriq)
+DOT2(srliq)
+DOT2(srea)
+DOT2(sraq)
+DOT2(sraiq)
+
+/*
+ *  sllq, srlq:  These don't change MQ. With a count of 32 or more, the result is
+ *  MQ, without the bits which the first 32 don't shift out.
+ *
+ *  (This is how table 3-9 in the 601 manual describes sllq. On page 10-164, there
+ *  are words missing or wrong in both cases.)
+ */
+X(sllq)
+{
+	int sh = reg(ic->arg[1]) & 63;
+	uint32_t mask = 0xffffffffU << (sh & 31);
+
+	reg(ic->arg[2]) = sh >= 32 ? PPC_MQ & mask :
+	    (reg(ic->arg[0]) << sh) | (PPC_MQ & ~mask);
+}
+DOT2(sllq)
+X(srlq)
+{
+	int sh = reg(ic->arg[1]) & 63;
+	uint32_t mask = 0xffffffffU >> (sh & 31);
+
+	reg(ic->arg[2]) = sh >= 32 ? PPC_MQ & mask :
+	    (reg(ic->arg[0]) >> sh) | (PPC_MQ & ~mask);
+}
+DOT2(srlq)
+
+/*
+ *  maskg:   Generate a mask from bit rs to bit rb. (On page 10-116 in the manual,
+ *           the condition for a mask of 32 ones is misprinted; see table 3-8.)
+ *  maskir:  Insert rs into ra, where the mask in rb is set.
+ *  rrib:    Insert bit 0 of rs into ra, at bit rb.
+ */
+X(maskg)
+{
+	reg(ic->arg[2]) = instr(mask64)(32 + (reg(ic->arg[0]) & 31),
+	    32 + (reg(ic->arg[1]) & 31));
+}
+DOT2(maskg)
+X(maskir)
+{
+	uint32_t mask = reg(ic->arg[1]);
+	reg(ic->arg[2]) = (reg(ic->arg[2]) & ~mask) | (reg(ic->arg[0]) & mask);
+}
+DOT2(maskir)
+X(rrib)
+{
+	int sh = reg(ic->arg[1]) & 31;
+	reg(ic->arg[2]) = (reg(ic->arg[2]) & ~(0x80000000U >> sh)) |
+	    (reg(ic->arg[0]) & 0x80000000U) >> sh;
+}
+DOT2(rrib)
+#endif
 
 
 /*
@@ -2607,6 +3017,226 @@ X(divwuo)
 	instr(divwu)(cpu, ic);
 }
 DOT2(divwuo)
+
+
+#ifndef MODE32
+/*
+ *  mulld, mulhd[u], divd[u]:  64-bit CPUs only.
+ *
+ *  The overflow is that of the 64-bit result, in both modes. The undefined results
+ *  are the same as for words, see divw. (4.2.1.1, and chapter 8.)
+ *
+ *  arg[0] = pointer to source register ra
+ *  arg[1] = pointer to source register rb
+ *  arg[2] = pointer to destination register rt
+ */
+static uint64_t instr(multiply_high_signed)(uint64_t a, uint64_t b)
+{
+	uint64_t hi, lo;
+
+	fp_multiply_64(a, b, &hi, &lo);
+
+	/*  A negative factor was taken as one which is 2^64 larger:  */
+	if (a >> 63)
+		hi -= b;
+	if (b >> 63)
+		hi -= a;
+	return hi;
+}
+X(mulld)
+{
+	reg(ic->arg[2]) = reg(ic->arg[0]) * reg(ic->arg[1]);
+}
+DOT2(mulld)
+X(mulldo)
+{
+	uint64_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
+
+	/*  The high half must be a copy of the sign bit:  */
+	instr(set_overflow)(cpu, instr(multiply_high_signed)(a, b) !=
+	    ((a * b) >> 63 ? ~(uint64_t)0 : 0));
+	instr(mulld)(cpu, ic);
+}
+DOT2(mulldo)
+X(mulhd)
+{
+	reg(ic->arg[2]) = instr(multiply_high_signed)(reg(ic->arg[0]),
+	    reg(ic->arg[1]));
+}
+DOT2(mulhd)
+X(mulhdu)
+{
+	uint64_t hi, lo;
+
+	fp_multiply_64(reg(ic->arg[0]), reg(ic->arg[1]), &hi, &lo);
+	reg(ic->arg[2]) = hi;
+}
+DOT2(mulhdu)
+X(divd)
+{
+	int64_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
+
+	reg(ic->arg[2]) = b == 0 || (a == INT64_MIN && b == -1) ? 0 : a / b;
+}
+DOT2(divd)
+X(divdo)
+{
+	int64_t a = reg(ic->arg[0]), b = reg(ic->arg[1]);
+
+	instr(set_overflow)(cpu, b == 0 || (a == INT64_MIN && b == -1));
+	instr(divd)(cpu, ic);
+}
+DOT2(divdo)
+X(divdu)
+{
+	uint64_t b = reg(ic->arg[1]);
+
+	reg(ic->arg[2]) = b == 0 ? 0 : reg(ic->arg[0]) / b;
+}
+DOT2(divdu)
+X(divduo)
+{
+	instr(set_overflow)(cpu, reg(ic->arg[1]) == 0);
+	instr(divdu)(cpu, ic);
+}
+DOT2(divduo)
+#endif
+
+
+#ifdef MODE32
+/*
+ *  abs, nabs, doz, dozi, mul, div, divs, clcs:  601 only.  (601 manual, chapter 10.)
+ *
+ *  With Rc = 1, mul, div, and divs compare MQ with zero, i.e. the low half of the
+ *  product, or the remainder.
+ *
+ *  arg[0] = pointer to source register ra
+ *  arg[1] = pointer to source register rb, or the immediate value of dozi
+ *  arg[2] = pointer to destination register rt
+ */
+#define DOTMQ(n) X(n ## _dot) { instr(n)(cpu,ic); update_cr0(cpu, PPC_MQ); }
+X(abs)
+{
+	uint32_t a = reg(ic->arg[0]);
+	reg(ic->arg[2]) = a >> 31 ? -a : a;
+}
+DOT2(abs)
+X(abso)
+{
+	instr(set_overflow)(cpu, reg(ic->arg[0]) == 0x80000000);
+	instr(abs)(cpu, ic);
+}
+DOT2(abso)
+X(nabs)
+{
+	uint32_t a = reg(ic->arg[0]);
+	reg(ic->arg[2]) = a >> 31 ? a : -a;
+}
+DOT2(nabs)
+X(nabso)
+{
+	instr(set_overflow)(cpu, 0);
+	instr(nabs)(cpu, ic);
+}
+DOT2(nabso)
+
+/*  Difference or zero: b - a, or 0 if a > b. The difference isn't negative, so if
+    its highest bit is set, then this is an overflow.  */
+static uint32_t instr(difference_or_zero)(uint32_t a, uint32_t b)
+{
+	return (int32_t)a > (int32_t)b ? 0 : b - a;
+}
+X(doz)
+{
+	reg(ic->arg[2]) = instr(difference_or_zero)(reg(ic->arg[0]),
+	    reg(ic->arg[1]));
+}
+DOT2(doz)
+X(dozo)
+{
+	instr(set_overflow)(cpu, instr(difference_or_zero)(reg(ic->arg[0]),
+	    reg(ic->arg[1])) >> 31);
+	instr(doz)(cpu, ic);
+}
+DOT2(dozo)
+X(dozi)
+{
+	reg(ic->arg[2]) = instr(difference_or_zero)(reg(ic->arg[0]),
+	    ic->arg[1]);
+}
+
+/*  The product is in rt || MQ.  */
+X(mul)
+{
+	int64_t product = (int64_t)(int32_t)reg(ic->arg[0])
+	    * (int64_t)(int32_t)reg(ic->arg[1]);
+	cpu->cd.ppc.spr[SPR_MQ] = (uint32_t)product;
+	reg(ic->arg[2]) = (uint64_t)product >> 32;
+}
+DOTMQ(mul)
+X(mulo)
+{
+	int64_t product = (int64_t)(int32_t)reg(ic->arg[0])
+	    * (int64_t)(int32_t)reg(ic->arg[1]);
+	instr(set_overflow)(cpu, product != (int32_t)product);
+	instr(mul)(cpu, ic);
+}
+DOTMQ(mulo)
+
+/*
+ *  The quotient is placed in rt, and the remainder, which has the sign of the
+ *  dividend, in MQ. This returns 1 if the quotient doesn't fit into rt.
+ *
+ *  If the dividend is -2^31 and the divisor -1, then the results are -2^31 and 0.
+ *  They are undefined for other overflows. XXX guess: the results are the same
+ *  ones. (The description of divs can be read like that.)
+ */
+static int instr(divide_mq)(struct cpu *cpu, struct ppc_instr_call *ic,
+	int64_t dividend)
+{
+	int32_t divisor = reg(ic->arg[1]);
+	int64_t quotient = INT64_MIN, remainder = 0;
+	int overflow;
+
+	if (divisor != 0 && !(dividend == INT64_MIN && divisor == -1)) {
+		quotient = dividend / divisor;
+		remainder = dividend % divisor;
+	}
+	overflow = quotient != (int32_t)quotient;
+	cpu->cd.ppc.spr[SPR_MQ] = overflow ? 0 : (uint32_t)remainder;
+	reg(ic->arg[2]) = overflow ? 0x80000000 : (uint32_t)quotient;
+	return overflow;
+}
+#define	DIVIDEND_MQ	((int64_t)((uint64_t)reg(ic->arg[0]) << 32 | PPC_MQ))
+X(div)
+{
+	instr(divide_mq)(cpu, ic, DIVIDEND_MQ);
+}
+DOTMQ(div)
+X(divo)
+{
+	instr(set_overflow)(cpu, instr(divide_mq)(cpu, ic, DIVIDEND_MQ));
+}
+DOTMQ(divo)
+X(divs)
+{
+	instr(divide_mq)(cpu, ic, (int32_t)reg(ic->arg[0]));
+}
+DOTMQ(divs)
+X(divso)
+{
+	instr(set_overflow)(cpu, instr(divide_mq)(cpu, ic,
+	    (int32_t)reg(ic->arg[0])));
+}
+DOTMQ(divso)
+
+/*  Cache Line Compute Size: 64 for all the defined values of ra, and undefined for
+    the others. CR0 is undefined if Rc = 1; it isn't changed here. (Page 10-24.)  */
+X(clcs)
+{
+	reg(ic->arg[2]) = 64;
+}
+#endif
 
 
 /*
@@ -2954,10 +3584,9 @@ X(end_of_page)
  *	The Programming Environments Manuals: 4.1.3 (illegal and reserved
  *	instructions), and appendix A (all opcodes), of the 32-bit and the 64-bit
  *	edition; appendix A of the one for AltiVec.
- *	PowerPC 601 RISC Microprocessor User's Manual, chapter 10, and tables
- *	10-6 and 10-8 (instructions which it doesn't have).
+ *	PowerPC 601 RISC Microprocessor User's Manual, tables 10-6 and 10-8
+ *	(instructions which it doesn't have).
  *	PowerPC 405 Embedded Processor Core User's Manual, table A-2.
- *	MPC750 RISC Microprocessor Family User's Manual, 2.3 (no fsqrt[s]).
  *
  *  XXX guess: the 603, 604, 7400 and G4e are like the 750 here, and the 620 and
  *  970 have everything in the 64-bit manual. In doubt, this returns 1.
@@ -2972,26 +3601,11 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 
 	switch (iword >> 26) {
 
-	case 2:			/*  tdi  */
-		return is_64bit;
-
 	case 4:			/*  AltiVec, or the 405's multiply-add  */
 		return type->altivec || is_405;
 
-	case 9:			/*  dozi  */
-	case 22:		/*  rlmi  */
-		return is_601;
-
 	case 19:
 		return xo == 51 && is_405;	/*  rfci  */
-
-	case 30:
-		switch ((iword >> 2) & 7) {
-		case 2:		/*  rldic  */
-		case 4:		/*  rldcl, rldcr  */
-			return is_64bit;
-		}
-		return 0;
 
 	case 31:
 		switch (xo) {
@@ -3005,14 +3619,9 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		case 438:	/*  ecowx  */
 			return !is_405;
 
-		/*  mulhdu, ldx, ldux, cntlzd, td, mulhd, mulld[o], tlbiel, lwax,
-		    lwaux, slbmte, slbie, divdu[o], divd[o], slbia, srd, srad,
-		    sradi, slbmfev, slbmfee, and (optional) mtsrd, mtsrdin  */
-		case 9: case 21: case 53: case 58: case 68: case 73:
-		case 82: case 114:
-		case 233: case 745: case 274: case 341: case 373:
-		case 402: case 434: case 457: case 969: case 489: case 1001:
-		case 498: case 539: case 794: case 826: case 827:
+		/*  tlbiel, slbmte, slbie, slbia, slbmfev, slbmfee, and
+		    (optional) mtsrd, mtsrdin  */
+		case 82: case 114: case 274: case 402: case 434: case 498:
 		case 851: case 915:
 			return is_64bit;
 
@@ -3026,37 +3635,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		case 131: case 262: case 323: case 454: case 486:
 		case 946: case 966: case 998:
 			return is_405;
-
-		/*  maskg, mul[o], slq, sle, sliq, sllq, sleq, slliq, doz[o],
-		    lscbx, div[o], abs[o], divs[o], nabs[o], clcs, rrib, maskir,
-		    srq, sre, sriq, srlq, sreq, srliq, sraq, srea, sraiq  */
-		case 29: case 107: case 619: case 152: case 153: case 184:
-		case 216: case 217: case 248: case 264: case 776: case 277:
-		case 331: case 843: case 360: case 872: case 363: case 875:
-		case 488: case 1000: case 531: case 537: case 541:
-		case 664: case 665: case 696: case 728: case 729: case 760:
-		case 920: case 921: case 952:
-			return is_601;
-		}
-		return 0;
-
-	case PPC_HI6_59:
-		switch (xo & 31) {
-		case 22:	/*  fsqrts  */
-			return is_64bit;
-		}
-		return 0;
-
-	case PPC_HI6_63:
-		switch (xo & 31) {
-		case 22:	/*  fsqrt  */
-			return is_64bit;
-		}
-		switch (xo) {
-		case 814:	/*  fctid  */
-		case 815:	/*  fctidz  */
-		case 846:	/*  fcfid  */
-			return is_64bit;
 		}
 		return 0;
 	}
@@ -3208,9 +3786,16 @@ X(to_be_translated)
 		}
 		break;
 
+#ifndef MODE32
+	case PPC_HI6_TDI:
+#endif
 	case PPC_HI6_TWI:
 		ra = (iword >> 16) & 31;
 		ic->f = instr(twi);
+#ifndef MODE32
+		if (main_opcode == PPC_HI6_TDI)
+			ic->f = instr(tdi);
+#endif
 		ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 		ic->arg[1] = (int16_t)(iword & 0xffff);
 		ic->arg[2] = (iword >> 21) & 31;
@@ -3225,6 +3810,20 @@ X(to_be_translated)
 		ic->arg[1] = (ssize_t)imm;
 		ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
 		break;
+
+#ifdef MODE32
+	case PPC_HI6_DOZI:
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
+			goto unknown;
+		rt = (iword >> 21) & 31;
+		ra = (iword >> 16) & 31;
+		imm = (int16_t)(iword & 0xffff);
+		ic->f = instr(dozi);
+		ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+		ic->arg[1] = (ssize_t)imm;
+		ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
+		break;
+#endif
 
 	case PPC_HI6_SUBFIC:
 		rt = (iword >> 21) & 31;
@@ -3622,6 +4221,9 @@ X(to_be_translated)
 		}
 		break;
 
+#ifdef MODE32
+	case PPC_HI6_RLMI:
+#endif
 	case PPC_HI6_RLWNM:
 	case PPC_HI6_RLWINM:
 		ra = (iword >> 16) & 31;
@@ -3640,6 +4242,12 @@ X(to_be_translated)
 			ic->f = rc? instr(rlwnm_dot) : instr(rlwnm); break;
 		case PPC_HI6_RLWINM:
 			ic->f = rc? instr(rlwinm_dot) : instr(rlwinm); break;
+#ifdef MODE32
+		case PPC_HI6_RLMI:
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
+				goto unknown;
+			ic->f = rc? instr(rlmi_dot) : instr(rlmi); break;
+#endif
 		}
 		ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 		ic->arg[1] = mask;
@@ -3693,9 +4301,25 @@ X(to_be_translated)
 				goto unknown;
 			break;
 
+#ifndef MODE32
+		case PPC_30_RLDIC:
+			ic->f = instr(rldic);
+			ic->arg[0] = iword;
+			break;
+
+		case PPC_30_RLDCL_RLDCR:
+			ic->f = iword & 2? instr(rldcr) : instr(rldcl);
+			ic->arg[0] = iword;
+			break;
+#endif
+
 		default:goto unknown;
 		}
 		break;
+
+/*  With Rc = 1, the result is compared with zero, or FPSCR[0-3] is copied to CR1:  */
+#undef	RC_INSTR
+#define	RC_INSTR(n)	(rc? instr(n ## _dot) : instr(n))
 
 	case PPC_HI6_31:
 		xo = (iword >> 1) & 1023;
@@ -3729,10 +4353,17 @@ X(to_be_translated)
 			ic->arg[2] = 28 - 4*bf;
 			break;
 
+#ifndef MODE32
+		case PPC_31_TD:
+#endif
 		case PPC_31_TW:
 			ra = (iword >> 16) & 31;
 			rb = (iword >> 11) & 31;
 			ic->f = instr(tw);
+#ifndef MODE32
+			if (xo == PPC_31_TD)
+				ic->f = instr(td);
+#endif
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
 			ic->arg[2] = (iword >> 21) & 31;
@@ -4041,6 +4672,10 @@ X(to_be_translated)
 		case PPC_31_LHZUX:
 		case PPC_31_LWZX:
 		case PPC_31_LWZUX:
+		case PPC_31_LWAX:
+		case PPC_31_LWAUX:
+		case PPC_31_LDX:
+		case PPC_31_LDUX:
 		case PPC_31_LHBRX:
 		case PPC_31_LWBRX:
 		case PPC_31_LFDX:
@@ -4062,7 +4697,9 @@ X(to_be_translated)
 		case PPC_31_STFSX:
 		case PPC_31_STFSUX:
 		case PPC_31_STFIWX:
-			if ((xo == PPC_31_STDX || xo == PPC_31_STDUX) &&
+			if ((xo == PPC_31_STDX || xo == PPC_31_STDUX ||
+			    xo == PPC_31_LDX || xo == PPC_31_LDUX ||
+			    xo == PPC_31_LWAX || xo == PPC_31_LWAUX) &&
 			    cpu->cd.ppc.bits == 32)
 				goto unknown;
 			rs = (iword >> 21) & 31;
@@ -4085,6 +4722,10 @@ X(to_be_translated)
 			case PPC_31_LHZUX: size=1; load=update = 1; break;
 			case PPC_31_LWZX:  size=2; load=1; break;
 			case PPC_31_LWZUX: size=2; load=update = 1; break;
+			case PPC_31_LWAX:  size=2; load=1; zero=0; break;
+			case PPC_31_LWAUX: size=2; load=update=1; zero=0; break;
+			case PPC_31_LDX:   size=3; load=1; break;
+			case PPC_31_LDUX:  size=3; load=update = 1; break;
 			case PPC_31_LHBRX: size=1; load=1; byterev=1;
 					   ic->f = instr(lhbrx); break;
 			case PPC_31_LWBRX: size=2; load=1; byterev=1;
@@ -4310,6 +4951,162 @@ X(to_be_translated)
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
 			break;
 
+#ifndef MODE32
+		case PPC_31_SRD:
+		case PPC_31_SRAD:
+		case PPC_31_CNTLZD:
+		case PPC_31_SRADI:
+		case PPC_31_SRADI + 1:
+			rs = (iword >> 21) & 31;
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			rc = iword & 1;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+			switch (xo) {
+			case PPC_31_SRD:    ic->f = RC_INSTR(srd); break;
+			case PPC_31_SRAD:   ic->f = RC_INSTR(srad); break;
+			case PPC_31_CNTLZD: ic->f = RC_INSTR(cntlzd); break;
+			default:/*  sradi  */
+				ic->f = RC_INSTR(sradi);
+				ic->arg[1] = rb | ((iword & 2) << 4);
+			}
+			break;
+
+		case PPC_31_MULLD:
+		case PPC_31_MULLDO:
+		case PPC_31_MULHD:
+		case PPC_31_MULHDU:
+		case PPC_31_DIVD:
+		case PPC_31_DIVDO:
+		case PPC_31_DIVDU:
+		case PPC_31_DIVDUO:
+			rt = (iword >> 21) & 31;
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			rc = iword & 1;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
+			switch (xo) {
+			case PPC_31_MULLD:  ic->f = RC_INSTR(mulld); break;
+			case PPC_31_MULLDO: ic->f = RC_INSTR(mulldo); break;
+			case PPC_31_MULHD:  ic->f = RC_INSTR(mulhd); break;
+			case PPC_31_MULHDU: ic->f = RC_INSTR(mulhdu); break;
+			case PPC_31_DIVD:   ic->f = RC_INSTR(divd); break;
+			case PPC_31_DIVDO:  ic->f = RC_INSTR(divdo); break;
+			case PPC_31_DIVDU:  ic->f = RC_INSTR(divdu); break;
+			case PPC_31_DIVDUO: ic->f = RC_INSTR(divduo); break;
+			}
+			break;
+#endif
+
+#ifdef MODE32
+		case PPC_31_SLE:
+		case PPC_31_SLEQ:
+		case PPC_31_SLQ:
+		case PPC_31_SLLQ:
+		case PPC_31_SRE:
+		case PPC_31_SREQ:
+		case PPC_31_SRQ:
+		case PPC_31_SRLQ:
+		case PPC_31_SREA:
+		case PPC_31_SRAQ:
+		case PPC_31_MASKG:
+		case PPC_31_MASKIR:
+		case PPC_31_RRIB:
+		case PPC_31_SLIQ:
+		case PPC_31_SLLIQ:
+		case PPC_31_SRIQ:
+		case PPC_31_SRLIQ:
+		case PPC_31_SRAIQ:
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
+				goto unknown;
+			rs = (iword >> 21) & 31;
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			rc = iword & 1;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+			switch (xo) {
+			case PPC_31_SLE:    ic->f = RC_INSTR(sle); break;
+			case PPC_31_SLEQ:   ic->f = RC_INSTR(sleq); break;
+			case PPC_31_SLQ:    ic->f = RC_INSTR(slq); break;
+			case PPC_31_SLLQ:   ic->f = RC_INSTR(sllq); break;
+			case PPC_31_SRE:    ic->f = RC_INSTR(sre); break;
+			case PPC_31_SREQ:   ic->f = RC_INSTR(sreq); break;
+			case PPC_31_SRQ:    ic->f = RC_INSTR(srq); break;
+			case PPC_31_SRLQ:   ic->f = RC_INSTR(srlq); break;
+			case PPC_31_SREA:   ic->f = RC_INSTR(srea); break;
+			case PPC_31_SRAQ:   ic->f = RC_INSTR(sraq); break;
+			case PPC_31_MASKG:  ic->f = RC_INSTR(maskg); break;
+			case PPC_31_MASKIR: ic->f = RC_INSTR(maskir); break;
+			case PPC_31_RRIB:   ic->f = RC_INSTR(rrib); break;
+			case PPC_31_SLIQ:   ic->f = RC_INSTR(sliq); break;
+			case PPC_31_SLLIQ:  ic->f = RC_INSTR(slliq); break;
+			case PPC_31_SRIQ:   ic->f = RC_INSTR(sriq); break;
+			case PPC_31_SRLIQ:  ic->f = RC_INSTR(srliq); break;
+			case PPC_31_SRAIQ:  ic->f = RC_INSTR(sraiq); break;
+			}
+			switch (xo) {
+			case PPC_31_SLIQ:
+			case PPC_31_SLLIQ:
+			case PPC_31_SRIQ:
+			case PPC_31_SRLIQ:
+			case PPC_31_SRAIQ:
+				ic->arg[1] = rb;	/*  the count  */
+			}
+			break;
+
+		case PPC_31_ABS:
+		case PPC_31_ABSO:
+		case PPC_31_NABS:
+		case PPC_31_NABSO:
+		case PPC_31_DOZ:
+		case PPC_31_DOZO:
+		case PPC_31_MUL:
+		case PPC_31_MULO:
+		case PPC_31_DIV:
+		case PPC_31_DIVO:
+		case PPC_31_DIVS:
+		case PPC_31_DIVSO:
+		case PPC_31_CLCS:
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
+				goto unknown;
+			rt = (iword >> 21) & 31;
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			rc = iword & 1;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->arg[2] = (size_t)(&cpu->cd.ppc.gpr[rt]);
+			switch (xo) {
+			case PPC_31_ABS:    ic->f = RC_INSTR(abs); break;
+			case PPC_31_ABSO:   ic->f = RC_INSTR(abso); break;
+			case PPC_31_NABS:   ic->f = RC_INSTR(nabs); break;
+			case PPC_31_NABSO:  ic->f = RC_INSTR(nabso); break;
+			case PPC_31_DOZ:    ic->f = RC_INSTR(doz); break;
+			case PPC_31_DOZO:   ic->f = RC_INSTR(dozo); break;
+			case PPC_31_MUL:    ic->f = RC_INSTR(mul); break;
+			case PPC_31_MULO:   ic->f = RC_INSTR(mulo); break;
+			case PPC_31_DIV:    ic->f = RC_INSTR(div); break;
+			case PPC_31_DIVO:   ic->f = RC_INSTR(divo); break;
+			case PPC_31_DIVS:   ic->f = RC_INSTR(divs); break;
+			case PPC_31_DIVSO:  ic->f = RC_INSTR(divso); break;
+			case PPC_31_CLCS:   ic->f = instr(clcs); break;
+			}
+			break;
+
+		case PPC_31_LSCBX:
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(lscbx);
+			break;
+#endif
+
 		case PPC_31_LVX:
 		case PPC_31_LVXL:
 		case PPC_31_STVX:
@@ -4338,10 +5135,6 @@ X(to_be_translated)
 		}
 		break;
 
-/*  With Rc = 1, FPSCR[0-3] is copied to CR1:  */
-#undef	FP_INSTR
-#define	FP_INSTR(n)	(rc? instr(n ## _dot) : instr(n))
-
 	case PPC_HI6_59:
 		xo = (iword >>  1) & 1023;
 		rt = (iword >> 21) & 31;
@@ -4361,24 +5154,35 @@ X(to_be_translated)
 		case PPC_59_FSUBS:
 		case PPC_59_FADDS:
 			switch (xo & 31) {
-			case PPC_59_FDIVS: ic->f = FP_INSTR(fdivs); break;
-			case PPC_59_FSUBS: ic->f = FP_INSTR(fsubs); break;
-			case PPC_59_FADDS: ic->f = FP_INSTR(fadds); break;
+			case PPC_59_FDIVS: ic->f = RC_INSTR(fdivs); break;
+			case PPC_59_FSUBS: ic->f = RC_INSTR(fsubs); break;
+			case PPC_59_FADDS: ic->f = RC_INSTR(fadds); break;
 			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			break;
 		case PPC_59_FMULS:
-			ic->f = FP_INSTR(fmuls);
+			ic->f = RC_INSTR(fmuls);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rs]); /* frc */
 			break;
+		case PPC_59_FSQRTS:
+			/*  fsqrt[s] is optional. The 601 (table 10-6), 603e
+			    (2.3.1.4), 604e, 750, and 7410 (2.3.1.2 in their
+			    manuals) don't have it. XXX guess: the 620 does, as
+			    the 970.  */
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
+			ic->f = RC_INSTR(fsqrts);
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
+			break;
 		case PPC_59_FRES:
 			if (cpu->cd.ppc.cpu_type.flags & PPC_601)
 				goto unknown;
-			ic->f = FP_INSTR(fres);
+			ic->f = RC_INSTR(fres);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			break;
@@ -4387,10 +5191,10 @@ X(to_be_translated)
 		case PPC_59_FNMSUBS:
 		case PPC_59_FNMADDS:
 			switch (xo & 31) {
-			case PPC_59_FMSUBS:  ic->f = FP_INSTR(fmsubs); break;
-			case PPC_59_FMADDS:  ic->f = FP_INSTR(fmadds); break;
-			case PPC_59_FNMSUBS: ic->f = FP_INSTR(fnmsubs); break;
-			case PPC_59_FNMADDS: ic->f = FP_INSTR(fnmadds); break;
+			case PPC_59_FMSUBS:  ic->f = RC_INSTR(fmsubs); break;
+			case PPC_59_FMADDS:  ic->f = RC_INSTR(fmadds); break;
+			case PPC_59_FNMSUBS: ic->f = RC_INSTR(fnmsubs); break;
+			case PPC_59_FNMADDS: ic->f = RC_INSTR(fnmadds); break;
 			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
@@ -4422,31 +5226,38 @@ X(to_be_translated)
 		case PPC_63_FSUB:
 		case PPC_63_FADD:
 			switch (xo & 31) {
-			case PPC_63_FDIV: ic->f = FP_INSTR(fdiv); break;
-			case PPC_63_FSUB: ic->f = FP_INSTR(fsub); break;
-			case PPC_63_FADD: ic->f = FP_INSTR(fadd); break;
+			case PPC_63_FDIV: ic->f = RC_INSTR(fdiv); break;
+			case PPC_63_FSUB: ic->f = RC_INSTR(fsub); break;
+			case PPC_63_FADD: ic->f = RC_INSTR(fadd); break;
 			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			break;
 		case PPC_63_FMUL:
-			ic->f = FP_INSTR(fmul);
+			ic->f = RC_INSTR(fmul);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rs]); /* frc */
 			break;
+		case PPC_63_FSQRT:
+			if (cpu->cd.ppc.bits == 32)
+				goto unknown;
+			ic->f = RC_INSTR(fsqrt);
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
+			break;
 		case PPC_63_FRSQRTE:
 			if (cpu->cd.ppc.cpu_type.flags & PPC_601)
 				goto unknown;
-			ic->f = FP_INSTR(frsqrte);
+			ic->f = RC_INSTR(frsqrte);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			break;
 		case PPC_63_FSEL:
 			if (cpu->cd.ppc.cpu_type.flags & PPC_601)
 				goto unknown;
-			ic->f = FP_INSTR(fsel);
+			ic->f = RC_INSTR(fsel);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 			ic->arg[2] = iword;
@@ -4456,10 +5267,10 @@ X(to_be_translated)
 		case PPC_63_FNMSUB:
 		case PPC_63_FNMADD:
 			switch (xo & 31) {
-			case PPC_63_FMSUB:  ic->f = FP_INSTR(fmsub); break;
-			case PPC_63_FMADD:  ic->f = FP_INSTR(fmadd); break;
-			case PPC_63_FNMSUB: ic->f = FP_INSTR(fnmsub); break;
-			case PPC_63_FNMADD: ic->f = FP_INSTR(fnmadd); break;
+			case PPC_63_FMSUB:  ic->f = RC_INSTR(fmsub); break;
+			case PPC_63_FMADD:  ic->f = RC_INSTR(fmadd); break;
+			case PPC_63_FNMSUB: ic->f = RC_INSTR(fnmsub); break;
+			case PPC_63_FNMADD: ic->f = RC_INSTR(fnmadd); break;
 			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
@@ -4477,6 +5288,12 @@ X(to_be_translated)
 				ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[ra]);
 				ic->arg[2] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				break;
+			case PPC_63_FCTID:
+			case PPC_63_FCTIDZ:
+			case PPC_63_FCFID:
+				if (cpu->cd.ppc.bits == 32)
+					goto unknown;
+				/*  FALLTHROUGH  */
 			case PPC_63_FRSP:
 			case PPC_63_FCTIW:
 			case PPC_63_FCTIWZ:
@@ -4486,29 +5303,35 @@ X(to_be_translated)
 			case PPC_63_FMR:
 				switch (xo) {
 				case PPC_63_FRSP:
-				    ic->f = FP_INSTR(frsp); break;
+				    ic->f = RC_INSTR(frsp); break;
 				case PPC_63_FCTIW:
-				    ic->f = FP_INSTR(fctiw); break;
+				    ic->f = RC_INSTR(fctiw); break;
 				case PPC_63_FCTIWZ:
-				    ic->f = FP_INSTR(fctiwz); break;
+				    ic->f = RC_INSTR(fctiwz); break;
+				case PPC_63_FCTID:
+				    ic->f = RC_INSTR(fctid); break;
+				case PPC_63_FCTIDZ:
+				    ic->f = RC_INSTR(fctidz); break;
+				case PPC_63_FCFID:
+				    ic->f = RC_INSTR(fcfid); break;
 				case PPC_63_FNEG:
-				    ic->f = FP_INSTR(fneg); break;
+				    ic->f = RC_INSTR(fneg); break;
 				case PPC_63_FABS:
-				    ic->f = FP_INSTR(fabs); break;
+				    ic->f = RC_INSTR(fabs); break;
 				case PPC_63_FNABS:
-				    ic->f = FP_INSTR(fnabs); break;
+				    ic->f = RC_INSTR(fnabs); break;
 				case PPC_63_FMR:
-				    ic->f = FP_INSTR(fmr); break;
+				    ic->f = RC_INSTR(fmr); break;
 				}
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				ic->arg[1] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 				break;
 			case PPC_63_MFFS:
-				ic->f = FP_INSTR(mffs);
+				ic->f = RC_INSTR(mffs);
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rt]);
 				break;
 			case PPC_63_MTFSF:
-				ic->f = FP_INSTR(mtfsf);
+				ic->f = RC_INSTR(mtfsf);
 				ic->arg[0] = (size_t)(&cpu->cd.ppc.fpr[rb]);
 				ic->arg[1] = 0;
 				for (bi=7; bi>=0; bi--) {
@@ -4518,7 +5341,7 @@ X(to_be_translated)
 				}
 				break;
 			case PPC_63_MTFSFI:
-				ic->f = FP_INSTR(mtfsfi);
+				ic->f = RC_INSTR(mtfsfi);
 				ic->arg[0] = ((iword >> 12) & 0xf) <<
 				    (28 - 4*(rt >> 2));
 				ic->arg[1] = 0xfU << (28 - 4*(rt >> 2));
@@ -4526,7 +5349,7 @@ X(to_be_translated)
 			case PPC_63_MTFSB0:
 			case PPC_63_MTFSB1:
 				ic->f = xo == PPC_63_MTFSB0?
-				    FP_INSTR(mtfsb0) : FP_INSTR(mtfsb1);
+				    RC_INSTR(mtfsb0) : RC_INSTR(mtfsb1);
 				ic->arg[0] = 0x80000000U >> rt;
 				break;
 			case PPC_63_MCRFS:

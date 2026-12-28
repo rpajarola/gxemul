@@ -24,10 +24,11 @@ N_FAIL=0
 rm -rf $OUT
 mkdir -p $OUT || exit 1
 
-#  Don't let a hung test hang everything, where timeout(1) exists:
+#  Don't let a hung test hang everything, where timeout(1) exists. The slowest
+#  one takes 30 s with -fsanitize=address,undefined, and more on a busy computer.
 TIMEOUT=
 if timeout 5 true 2> /dev/null; then
-	TIMEOUT="timeout 60"
+	TIMEOUT="timeout 180"
 fi
 
 pass()
