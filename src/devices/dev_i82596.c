@@ -313,21 +313,25 @@ static bool receive(struct i596_data *d, const unsigned char *pkt, int len)
 	size = rd16(d, rfd + 14) & CNT_MASK;
 	data = rfd + 16;
 
-	/*  Without AL-LOC, the header goes in the RFD's address fields.  */
-	if (!CF_ALLOC(d)) {
-		mem_rw(d, rfd + 16, (uint8_t *) pkt, 14, MEM_WRITE);
-		pos = hdr = 14;
-		data = rfd + 30;
+	/*
+	 *  In 82596 linear mode, the RFD's size field gives how many leading
+	 *  bytes of the frame go into the RFD at rfd + 16 (e.g. the whole
+	 *  frame in simplified mode, or 14 bytes of header in flexible mode
+	 *  with size=14). When a flexible RFD has size=0 and !AL-LOC, store
+	 *  the 14-byte header in the RFD's address fields and payload in RBDs.
+	 */
+	if (size > 0) {
+		n = len < size ? len : size;
+		mem_rw(d, data, (uint8_t *) pkt, n, MEM_WRITE);
+		pos = n;
+		wr16(d, rfd + 12, n | CNT_F | (pos == len ? CNT_EOF : 0));
+	} else {
+		if ((cmd & DC_SF) && !CF_ALLOC(d)) {
+			mem_rw(d, rfd + 16, (uint8_t *) pkt, 14, MEM_WRITE);
+			pos = hdr = 14;
+		}
+		wr16(d, rfd + 12, CNT_F | (pos == len ? CNT_EOF : 0));
 	}
-
-	/*  The RFD's own data area (all of it in the simplified mode):  */
-	n = len - pos;
-	if (n > size)
-		n = size;
-	if (n > 0)
-		mem_rw(d, data, (uint8_t *) pkt + pos, n, MEM_WRITE);
-	pos += n;
-	wr16(d, rfd + 12, n | CNT_F | (pos == len ? CNT_EOF : 0));
 
 	if (pos < len && !(cmd & DC_SF))
 		st |= RFD_TRUNC;
@@ -405,15 +409,16 @@ static void transmit(struct i596_data *d, uint32_t cb, uint16_t cmd)
 
 	if (!CF_ALLOC(d)) {
 		/*  Destination and length field from the TCB, our address
-		    inserted as the source:  */
+		    inserted as the source. tcount includes those 8 bytes.  */
 		mem_rw(d, cb + 16, pkt, 6, MEM_READ);
 		memcpy(pkt + 6, d->nic.mac_address, 6);
 		mem_rw(d, cb + 22, pkt + 12, 2, MEM_READ);
 		len = 14;
-		n = tcount;
+		n = tcount >= 8 ? tcount - 8 : 0;
 		if (n > MAX_FRAME)
 			n = MAX_FRAME;
-		mem_rw(d, cb + 24, pkt + len, n, MEM_READ);
+		if (n > 0)
+			mem_rw(d, cb + 24, pkt + len, n, MEM_READ);
 		len += n;
 	} else {
 		n = tcount;

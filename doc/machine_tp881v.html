@@ -1,0 +1,243 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: Tadpole TP881V emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: Tadpole TP881V emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Anders Gavare and contributors.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+-->
+
+
+<p>The Tadpole Technology <b>TP881V</b> is a VMEbus single-board computer
+based on the <a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola
+88100</a> RISC processor. GXemul emulates the TP881V closely enough to run
+its real <b>TPROM V5.04</b> monitor firmware (including its CPU/CMMU,
+interrupt, SCSI register, EPROM checksum, and Ethernet loopback diagnostics)
+and Tadpole's <b>TP-IX/88K Release 1.07 Beta 2</b> (UNIX System V.3.2) with
+SCSI disk, SCSI tape, and TCP/IP networking. The machine type is
+<tt>tp881v</tt>, and the model is <tt>tp881v</tt>.
+
+<p>Emulated hardware:
+<ul>
+	<li>Motorola MC88100 CPU with split instruction and data MC88200
+		CMMUs (Code CMMU 0 and Data CMMU 8).
+	<li>32 MB of RAM (configurable via <tt>memory_mb</tt>).
+	<li>256 KB TPROM EPROM (mapped at <tt>0xffe00000</tt> and aliased at
+		<tt>0x00000000</tt> at power-on until DRAM is enabled).
+	<li>Zilog Z8036 CIOs: CIO0 (interrupt controller and bit-banged
+		National Semiconductor NMC9306 serial EEPROM storing the
+		Tadpole <tt>00:00:83:xx:xx:xx</tt> Ethernet MAC address),
+		GCS, and VCS.
+	<li>Dual Zilog Z8030 Z-SCC serial controllers (serial console on
+		SCC0 channel A).
+	<li>SGS-Thomson MK48T02 real-time clock and 2 KB battery-backed
+		NVRAM (stride-4 layout, persisted in <tt>nvram.bin</tt>).
+	<li>Dual NCR 53C90A SCSI controllers with 32-bit packing SCSI DMACs
+		(SCSI bus 0 for hard disks and QIC/SCSI tape; SCSI bus 1).
+	<li>Intel 82596CA/DX Ethernet controller (<tt>oben0</tt> in
+		TP-IX/88K).
+</ul>
+
+<p>Not emulated: VMEbus expansion slots, multi-CPU configurations (the
+board runs single-CPU), and the MC68440 SCC DMA controller (TP-IX/88K
+drives the Z8030 SCCs via interrupt-driven PIO). There is no PROM
+emulation for this machine: it requires a TPROM EPROM image.
+
+<p>This page has instructions for:
+<ul>
+	<li><a href="#tprom">TPROM V5.04 firmware and diagnostics</a>
+	<li><a href="#tpix">Booting TP-IX/88K Release 1.07 Beta 2</a>
+	<li><a href="#networking">Networking (<tt>oben0</tt>) and extracting <tt>/usr</tt> tools</a>
+</ul>
+
+
+
+<p><br>
+<a name="tprom"></a>
+<h3>TPROM V5.04 firmware and diagnostics:</h3>
+
+<p>You need a 256 KB big-endian image of the TP881V TPROM EPROM
+(tested with <b>TP881 Multiprocessor Monitor V5.04</b>, EPROM checksum
+<tt>0x6cff</tt>). GXemul does not come with firmware images.
+
+<p>In the <a href="configfiles.html#window">configuration window</a>
+(<tt>gxemul</tt> without arguments), choose <b>New...</b>, then select the
+<b>M88K</b> architecture and the <b>TP881V</b> machine. This sets the
+defaults (32 MB RAM, SCSI disk ID 0, SCSI tape ID 2, and NVRAM file
+<tt>nvram.bin</tt>). Choose your <tt>tp881v_5.04.bin</tt> EPROM image on
+the Firmware page.
+
+<p>A minimal <a href="configfiles.html#config">machine.json</a> for
+running TPROM diagnostics:
+<pre>
+{
+  "gxemul": 1,
+  "name": "Tadpole TP881V",
+  "machine": { "type": "tp881v", "model": "tp881v", "memory_mb": 32 },
+  "boot": { "prom_emulation": false, "rom": "tp881v_5.04.bin",
+            "nvram": "nvram.bin" }
+}
+</pre>
+
+<p>At power-on, TPROM probes RAM, CPUs, and CMMUs and prints the main menu
+prompt (<tt>&gt; </tt>):
+<pre>
+TP881 Multiprocessor Monitor V5.04
+CPU0 board      32 Mbytes
+1 CPUs
+2 CMMUs
+&gt;
+</pre>
+
+<p>From the main menu, enter <tt>2</tt> for the Test Menu (<tt># </tt>):
+<ul>
+	<li><tt>R</tt> &mdash; identifies CPU 0, Code CMMU 0, and Data CMMU 8.
+	<li><tt>V</tt> then <tt>0</tt>, <tt>C</tt>, <tt>S</tt>, <tt>E</tt>,
+		<tt>Q</tt> &mdash; enables SCC, SCSI, and Ethernet interrupt
+		tests, then <tt>I</tt> runs them through Z8036 CIO0.
+	<li><tt>S</tt> &mdash; enters Board Specific Tests (<tt>* </tt>):
+		<ul>
+			<li><tt>S</tt> &mdash; tests the NCR 53C90A registers
+				on SCSI 0 and SCSI 1.
+			<li><tt>H</tt> &mdash; verifies the EPROM checksum.
+			<li><tt>E I</tt>, <tt>E T</tt>, <tt>E E</tt> &mdash;
+				runs Intel 82596 self-test and internal,
+				transceiver, and external loopback tests using
+				the MAC address stored in the 93C06 EEPROM.
+		</ul>
+</ul>
+
+
+
+<p><br>
+<a name="tpix"></a>
+<h3>Booting TP-IX/88K Release 1.07 Beta 2:</h3>
+
+<p>TP-IX/88K Release 1.07 Beta 2 (UNIX System V.3.2 for the TP881V) boots
+from a root disk image on SCSI bus 0 ID 0 (e.g. the distribution's
+<tt>dd/0</tt> image) and can read the SIMH <tt>.tap</tt> distribution tape
+on SCSI bus 0 ID 2 (<tt>/dev/rmt/0</tt>).
+
+<p>Example <tt>machine.json</tt> (using <tt>"overlay": true</tt> to keep
+the base disk image untouched while experimenting):
+<pre>
+{
+  "gxemul": 1,
+  "name": "Tadpole TP881V - TP-IX/88K",
+  "machine": { "type": "tp881v", "model": "tp881v", "memory_mb": 32 },
+  "boot": { "prom_emulation": false, "rom": "tp881v_5.04.bin",
+            "nvram": "nvram.bin" },
+  "drives": [
+    { "file": "tpix_root.img", "kind": "disk", "id": 0, "overlay": true },
+    { "file": "tpix-1.07b2.tap", "kind": "tape", "id": 2, "readonly": true }
+  ]
+}
+</pre>
+
+<p>At the TPROM main menu (<tt>&gt; </tt>), enter <tt>4</tt> and press
+Return to boot from the default device <tt>SD(0,0)0</tt>:
+<pre>
+&gt; <b>4</b>
+Boot from device [SD(0,0)0]: <i>(press Return)</i>
+TPIX/88K Bootstrap
+...
+TP-IX/88k System Release 1.07Beta2, Version TCPIP
+Using 32 Megabytes of physical memory
+Processor 0 running
+INIT: SINGLE USER MODE
+# <b>uname -a</b>
+TPIX88K tpix 1.07Beta2 TCPIP TP881V
+</pre>
+
+<p>To shut down cleanly from the root shell:
+<pre>
+# <b>/etc/halt -q</b>
+Processor 0 halted
+</pre>
+
+
+
+<p><br>
+<a name="networking"></a>
+<h3>Networking (<tt>oben0</tt>) and extracting <tt>/usr</tt> tools:</h3>
+
+<p>The on-board Intel 82596 Ethernet interface appears in TP-IX/88K as
+<tt>/dev/oben0</tt> and connects to GXemul's simulated network
+(<tt>10.0.0.0/8</tt>, with a NAT gateway and nameserver at
+<tt>10.0.0.254</tt>; see <a href="networking.html">Networking</a>). Its
+MAC address is read from the NMC9306 serial EEPROM (defaulting to Tadpole's
+<tt>00:00:83:xx:xx:xx</tt> OUI, or the <tt>"mac"</tt> configured in the
+<tt>"network"</tt> section of <tt>machine.json</tt>).
+
+<p>The minimal root image (<tt>dd/0</tt>) boots into single-user mode;
+the TCP/IP utilities (<tt>ifinit</tt>, <tt>ifconfig</tt>, <tt>ping</tt>,
+<tt>arp</tt>, <tt>hostname</tt>, <tt>netstat</tt>, <tt>telnet</tt>,
+<tt>ftp</tt>) reside in tape file 1 (<tt>dd/1</tt>, a binary <tt>cpio</tt>
+archive mounted on <tt>/usr</tt>). With the installation tape attached at
+SCSI ID 2, you can extract individual tools or the archive from
+<tt>/dev/rmt/0</tt> (e.g. skipping past file 0 with
+<tt>/dev/rmt/0n</tt>, then <tt>cd /usr &amp;&amp; cpio -idmuB &lt; /dev/rmt/0</tt>).
+
+<p>Once the networking utilities are present under <tt>/usr/bin</tt> and
+<tt>/etc/hosts</tt> contains entries for the local host and the gateway
+(<tt>10.0.0.1 tpix</tt> and <tt>10.0.0.254 gw</tt>), bring up
+<tt>oben0</tt> and verify connectivity:
+<pre>
+# <b>/usr/bin/hostname tpix</b>
+# <b>/usr/bin/ifinit /dev/oben0 ether arp tcpip</b>
+ifinit: attach of oben0 succeeded
+# <b>/usr/bin/ifconfig oben0 10.0.0.1</b>
+# <b>/usr/bin/ping gw 3</b>
+gw is alive
+# <b>/usr/bin/arp -a</b>
+gw 10.0.0.254 60:50:40:30:20:10 temporary
+</pre>
+
+<p>Note that TP-IX/88K's <tt>ifconfig</tt> brings the interface up
+automatically when given an address (it does not accept a trailing
+<tt>up</tt> keyword), and enforces RFC 950 subnet-zero rules so the
+default Class A netmask (<tt>255.0.0.0</tt>) should be used on
+<tt>10.0.0.1</tt> rather than <tt>255.255.255.0</tt>.
+
+<p>Per-subsystem debug logging can be enabled for the TP881V devices
+(<tt>tp881v</tt>, <tt>asc</tt>, <tt>i82596</tt>) via <tt>--log</tt> or the
+control socket's <tt>log_set</tt> command.
+
+</body>
+</html>

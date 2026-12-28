@@ -4,7 +4,7 @@
 #  - boots the 256 KB TP881V 5.04 EPROM to the interactive main menu
 #  - detects 32 MB DRAM, 1 CPU, and 2 CMMUs (Code CMMU 0 + Data CMMU 8)
 #  - passes SCC 0/1, SCSI 0/1, and Ethernet interrupt tests through Z8036 CIO0
-#  - passes SCSI 0/1 53C90A register tests and EPROM checksum (0x6cff)
+#  - passes SCSI 0/1 53C90A register tests, EPROM checksum (0x6cff), and 82596 LAN loopback
 NAME="Tadpole TP881V - TPROM V5.04"
 MACHINE_JSON="tp881v-tprom-5.04.json"
 
@@ -49,7 +49,7 @@ expect "SCC 1" 30
 expect "PASSES" 30
 expect "# " 30
 
-# Verify 53C90A SCSI register tests and EPROM checksum
+# Verify 53C90A SCSI register tests, EPROM checksum, and 82596 Ethernet loopback
 send "S\r"
 expect "SCSI Register Test" 30
 send "S\r"
@@ -59,3 +59,8 @@ expect "SCSI 1 register test" 30
 expect "OK" 30
 send "H\r"
 expect "EPROM checksum correct" 30
+expect "\\* " 30
+send "E I\r"
+expect "LAN self test" 30
+expect "Passes" 30
+expect "LAN loopback test PASSED" 30

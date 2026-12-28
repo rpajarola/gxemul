@@ -86,6 +86,7 @@
   <a href="machine_avanti.html">AlphaStation 200/400 Guide</a>
   <a href="machine_sgi_ip6.html">SGI Personal IRIS 4D/20 Guide</a>
   <a href="machine_mvme88k.html">MVME187 Guide</a>
+  <a href="machine_tp881v.html">TP881V Guide</a>
   <a href="configfiles.html">Configuration Files</a>
   <a href="networking.html">Networking</a>
   <a href="https://github.com/rpajarola/gxemul">GitHub Repository</a>
@@ -184,6 +185,17 @@ as if they were running on real physical hardware. It executes original firmware
       <li><span class="tested-ok">Works</span> <a href="machine_mvme88k.html#openbsdmvme88kinstall">OpenBSD/mvme88k</a> (4.5 &amp; 5.5)</li>
     </ul>
     <p>&rarr; <b><a href="machine_mvme88k.html">Open MVME187 Guide</a></b></p>
+  </div>
+
+  <!-- Tadpole TP881V (M88K) -->
+  <div class="card">
+    <h3><span class="tested-ok">Works</span><a href="machine_tp881v.html">Tadpole TP881V (M88K)</a></h3>
+    <p><b>Architecture:</b> 32-bit Motorola MC88100 CPU with split I/D MC88200 CMMUs, Z8036 CIOs &amp; NMC9306 EEPROM, dual Z8030 Z-SCC serial, dual NCR 53C90A SCSI, Intel 82596 Ethernet, MK48T02 RTC/NVRAM.</p>
+    <ul>
+      <li><span class="tested-ok">Works</span> <a href="machine_tp881v.html#tprom">Genuine TPROM V5.04 Firmware</a> (CPU/CMMU, CIO interrupts, SCSI registers, EPROM checksum, and 82596 LAN loopback pass)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_tp881v.html#tpix">TP-IX/88K Release 1.07 Beta 2</a> (System V.3.2; SCSI disk boot, tape DMA, and TCP/IP networking on <code>oben0</code>)</li>
+    </ul>
+    <p>&rarr; <b><a href="machine_tp881v.html">Open TP881V Guide</a></b></p>
   </div>
 </div>
 

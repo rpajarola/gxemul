@@ -196,15 +196,22 @@ static void eeprom93c06_write_pins(struct eeprom93c06 *e, uint8_t pc)
 
 	switch (e->state) {
 	case 0:
+		/*  Original NMC9306 latches CS on the first SK rising edge
+		    before accepting the start bit (both TPROM and TP-IX
+		    issue one sync clock right after raising CS).  */
+		e->state = 1;
+		break;
+
+	case 1:
 		/*  Wait for start bit (DI = 1):  */
 		if (di) {
-			e->state = 1;
+			e->state = 2;
 			e->shift = 0;
 			e->bits = 0;
 		}
 		break;
 
-	case 1:
+	case 2:
 		/*  Shift 8-bit opcode + 6-bit address (2 + 6 = 8 bits):  */
 		e->shift = (e->shift << 1) | (uint32_t) di;
 		e->bits++;
@@ -214,20 +221,20 @@ static void eeprom93c06_write_pins(struct eeprom93c06 *e, uint8_t pc)
 			e->addr = addr & 0x0f;
 			switch (op) {
 			case 2:	/*  READ:  */
-				e->state = 2;
+				e->state = 3;
 				e->shift = e->data[e->addr];
 				e->bits = 16;
 				e->do_bit = 0;	/*  dummy 0 bit  */
 				break;
 			case 1:	/*  WRITE:  */
-				e->state = 3;
+				e->state = 4;
 				e->shift = 0;
 				e->bits = 0;
 				break;
 			case 3:	/*  ERASE:  */
 				if (e->ewen)
 					e->data[e->addr] = 0xffff;
-				e->state = 0;
+				e->state = 1;
 				e->do_bit = 1;
 				break;
 			case 0:	/*  EWDS / WRAL / ERAL / EWEN:  */
@@ -242,32 +249,32 @@ static void eeprom93c06_write_pins(struct eeprom93c06 *e, uint8_t pc)
 					}
 					break;
 				}
-				e->state = 0;
+				e->state = 1;
 				e->do_bit = 1;
 				break;
 			}
 		}
 		break;
 
-	case 2:
+	case 3:
 		/*  Shift out 16 data bits MSB first:  */
 		if (e->bits > 0) {
 			e->bits--;
 			e->do_bit = (int) ((e->shift >> e->bits) & 1);
 		} else {
 			e->do_bit = 1;
-			e->state = 0;
+			e->state = 1;
 		}
 		break;
 
-	case 3:
+	case 4:
 		/*  Shift in 16 data bits MSB first:  */
 		e->shift = (e->shift << 1) | (uint32_t) di;
 		e->bits++;
 		if (e->bits == 16) {
 			if (e->ewen)
 				e->data[e->addr] = (uint16_t) (e->shift & 0xffff);
-			e->state = 0;
+			e->state = 1;
 			e->do_bit = 1;
 		}
 		break;
@@ -779,6 +786,13 @@ struct tp881v_data *dev_tp881v_init(struct machine *machine)
 
 	/*  93C06 serial EEPROM & MK48T02 RTC/NVRAM:  */
 	eeprom93c06_init(&d->eeprom);
+	{
+		unsigned char mac[6];
+		net_generate_unique_mac(machine, mac);
+		d->eeprom.data[0] = (uint16_t) (((uint16_t) mac[0] << 8) | mac[1]);
+		d->eeprom.data[1] = (uint16_t) (((uint16_t) mac[2] << 8) | mac[3]);
+		d->eeprom.data[2] = (uint16_t) (((uint16_t) mac[4] << 8) | mac[5]);
+	}
 
 	if (machine->nvram_filename != NULL && machine->nvram_filename[0] &&
 	    tp881v_nvram_dev == NULL) {
