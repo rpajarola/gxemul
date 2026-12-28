@@ -31,8 +31,10 @@
 #define	DATA		0x30000
 #define	RTE_CODE	0x40000
 
-#define	SUPER		(M88K_PSR_MODE | M88K_PSR_IND)
-#define	USER		M88K_PSR_IND
+/*  Bits 9 to 5 of the PSR are always set (page 2-10).  */
+#define	SUPER		(M88K_PSR_MODE | M88K_PSR_IND | M88K_PSR_SFD)
+#define	USER		(M88K_PSR_IND | M88K_PSR_SFD)
+#define	SUPER_INTERRUPT	(M88K_PSR_MODE | M88K_PSR_SFD)
 #define	D		1	/*  the delay slot bit of EXIP  */
 
 /*  Instruction encodings:  */
@@ -231,22 +233,22 @@ static void run_interrupt(uint32_t pc, uint32_t addr, uint32_t next)
 	put(addr, TRAP(0, RONE, TB1, 128));
 	put(next, BR_SELF);
 	set_registers(SUPER, next);
-	cpu->cd.m88k.r[RPSR] = M88K_PSR_MODE;
+	cpu->cd.m88k.r[RPSR] = SUPER_INTERRUPT;
 	cpu->cd.m88k.irq_asserted = true;
 	run(pc - 4);
 	cpu->cd.m88k.irq_asserted = false;
-	check_exception(M88K_EXCEPTION_INTERRUPT, M88K_PSR_MODE, addr, delayed,
+	check_exception(M88K_EXCEPTION_INTERRUPT, SUPER_INTERRUPT, addr, delayed,
 	    next);
 
 	run(RTE_CODE);
-	check_exception(128, M88K_PSR_MODE, addr, delayed, next);
+	check_exception(128, SUPER_INTERRUPT, addr, delayed, next);
 
 	/*  At the start of a run:  */
-	set_registers(M88K_PSR_MODE, next);
+	set_registers(SUPER_INTERRUPT, next);
 	cpu->cd.m88k.irq_asserted = true;
 	run(pc);
 	cpu->cd.m88k.irq_asserted = false;
-	check_exception(M88K_EXCEPTION_INTERRUPT, M88K_PSR_MODE, pc, 0, 0);
+	check_exception(M88K_EXCEPTION_INTERRUPT, SUPER_INTERRUPT, pc, 0, 0);
 
 	if (unit_n_failed != failed)
 		printf("    ^ interrupt (pc 0x%x, instruction at 0x%x, next "
@@ -417,6 +419,44 @@ static void test_control_registers(void)
 }
 
 
+/*
+ *  Bits 9 to 5 of the PSR are always set (page 2-10), and so are those of the EPSR,
+ *  which has exactly the same format (page 7-8).
+ */
+static void test_psr(void)
+{
+	uint32_t *cr = cpu->cd.m88k.cr, *r = cpu->cd.m88k.r;
+	int i;
+
+	/*  The CPU has been set up, but nothing has been executed yet:  */
+	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
+
+	for (i = M88K_CR_PSR; i <= M88K_CR_EPSR; i++) {
+		put(CODE, CR(0, RPSR, STCR, i));
+		put(CODE + 4, CR(RD, 0, LDCR, i));
+		put(CODE + 8, CR(RD + 1, RPSR, XCR, i));
+		put(CODE + 12, BR_SELF);
+		set_registers(SUPER, 0);
+		r[RPSR] = M88K_PSR_MODE | M88K_PSR_IND;
+		run(CODE);
+		CHECK_EQ((uint32_t) cpu->pc, CODE + 12);
+		CHECK_EQ(r[RD], SUPER);
+		CHECK_EQ(r[RD + 1], SUPER);
+		CHECK_EQ(cr[i], SUPER);
+	}
+
+	/*  rte:  */
+	set_registers(SUPER, 0);
+	cr[M88K_CR_EPSR] = M88K_PSR_MODE | M88K_PSR_IND;
+	cr[M88K_CR_EXIP] = CODE + 12;
+	run(RTE_CODE);
+	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
+
+	m88k_cpu_reset(cpu);
+	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -453,6 +493,7 @@ int main(void)
 		put(VBR + 8 * i, BR_SELF);
 	put(RTE_CODE, RTE);
 
+	test_psr();
 	for (i = 0; i < N_TESTS; i++)
 		test_all(&tests[i]);
 	test_all(NULL);
