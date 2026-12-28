@@ -96,10 +96,12 @@ static char *m88k_fcr_name(struct cpu *cpu, int fi)
 }
 
 
-/*  PSR bits which exist (on the 88100 or the 88110); the others are
-    reserved, and read as zero.  */
-#define	M88K_PSR_IMPLEMENTED	(M88K_PSR_MODE | M88K_PSR_BO | M88K_PSR_SER \
-	| M88K_PSR_C | M88K_PSR_SGN | M88K_PSR_SRM | M88K_PSR_TRACE | 0x3ff)
+/*  PSR bits which exist; the others are reserved, and read as zero.
+    TODO: The 1991 manual of the MC88110 doesn't have bit 23 (TRACE).  */
+#define	M88100_PSR_IMPLEMENTED	(M88K_PSR_MODE | M88K_PSR_BO | M88K_PSR_SER \
+	| M88K_PSR_C | 0x3ff)
+#define	M88110_PSR_IMPLEMENTED	(M88100_PSR_IMPLEMENTED | M88K_PSR_SGN \
+	| M88K_PSR_SRM | M88K_PSR_TRACE)
 
 
 /*
@@ -107,19 +109,17 @@ static char *m88k_fcr_name(struct cpu *cpu, int fi)
  *
  *  Returns what the PSR, or the EPSR, contains if a value is written to it.
  *
- *  On the MC88110, bits 9 to 5, which disable special function units that it
- *  doesn't have, are always set. (User's Manual, page 2-10. The EPSR has the same
- *  format: page 7-8.)
- *
- *  TODO: The same goes for bits 9 to 4 on the MC88100. (User's Manual, 2nd ed.,
- *  pages 2-13 and 2-14.)
+ *  The bits which disable special function units that the CPU doesn't have are always
+ *  set: bits 9 to 5 on the MC88110 (User's Manual, page 2-10; the EPSR has the same
+ *  format: page 7-8), and bits 9 to 4 on the MC88100 (User's Manual, 2nd ed., pages
+ *  2-13 and 2-14, and 6-7 for the EPSR).
  */
 static uint32_t m88k_psr_value(struct cpu *cpu, uint32_t value)
 {
-	value &= M88K_PSR_IMPLEMENTED;
 	if (cpu->cd.m88k.cpu_type.type == 88110)
-		value |= M88K_PSR_SFD;
-	return value;
+		return (value & M88110_PSR_IMPLEMENTED) | M88K_PSR_SFD;
+
+	return (value & M88100_PSR_IMPLEMENTED) | M88K_PSR_SFD | M88K_PSR_SFD2;
 }
 
 
@@ -136,6 +136,9 @@ static void m88k_reset_control_registers(struct cpu *cpu)
 	cr[M88K_CR_PSR] = m88k_psr_value(cpu, M88K_PSR_MODE | M88K_PSR_IND);
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
 		cr[M88K_CR_PSR] |= M88K_PSR_BO;
+
+	/*  (The rest of the EPSR is undefined.)  */
+	cr[M88K_CR_EPSR] = m88k_psr_value(cpu, cr[M88K_CR_EPSR]);
 
 	/*  (User's Manual, pages 8-57 to 8-59 and 8-65 to 8-68.)  */
 	if (cpu->cd.m88k.cpu_type.type == 88110)
