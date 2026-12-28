@@ -1,6 +1,6 @@
 /*
  *  Unit test of the PCI base addresses of the devices in bus_pci.c: which there
- *  are, and their sizes.
+ *  are, and their sizes; and of writes to their command and status registers.
  */
 
 #include <stdio.h>
@@ -46,12 +46,17 @@ static uint32_t cfg_read(int device, int reg)
 	return data;
 }
 
-static void cfg_write(int device, int reg, uint32_t value)
+static void cfg_write_len(int device, int reg, uint32_t value, int len)
 {
 	uint64_t data = value;
 
 	bus_pci_setaddr(cpu, pci, 0, device, 0, reg);
-	bus_pci_data_access(cpu, pci, &data, 4, MEM_WRITE);
+	bus_pci_data_access(cpu, pci, &data, len, MEM_WRITE);
+}
+
+static void cfg_write(int device, int reg, uint32_t value)
+{
+	cfg_write_len(device, reg, value, 4);
 }
 
 
@@ -86,13 +91,26 @@ static void add(int machine_type, int device, const char *name)
 }
 
 
+/*  Adds an interrupt line which does nothing.  */
+static void add_irq(const char *path, int nr)
+{
+	char name[20];
+	struct interrupt templ;
+
+	snprintf(name, sizeof(name), "%s.%i", path, nr);
+	memset(&templ, 0, sizeof(templ));
+	templ.name = name;
+	templ.interrupt_assert = ignore;
+	templ.interrupt_deassert = ignore;
+	interrupt_handler_register(&templ);
+}
+
+
 static bool new_machine(struct emul *emul)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
 	static char type[] = "barem88k";
 	char *files[1] = { program };
-	char name[20];
-	struct interrupt templ;
 	int i;
 
 	/*  Any machine will do. The loaded program isn't used.  */
@@ -110,12 +128,8 @@ static bool new_machine(struct emul *emul)
 	cpu = machine->cpus[0];
 
 	for (i = 0; i < 32; i++) {
-		snprintf(name, sizeof(name), "pci.%i", i);
-		memset(&templ, 0, sizeof(templ));
-		templ.name = name;
-		templ.interrupt_assert = ignore;
-		templ.interrupt_deassert = ignore;
-		interrupt_handler_register(&templ);
+		add_irq("pci", i);
+		add_irq("pci.pirq", i);
 	}
 
 	pci = bus_pci_init(machine, "pci", IO_BASE, MEM_BASE, 0, 0, "pci",
@@ -159,6 +173,34 @@ int main(void)
 	    0xfffffff1, 0);
 	add(MACHINE_NETWINDER, 19, "igsfb");
 	check_sizes(19, 0xff000000, 0, 0, 0, 0, 0);
+
+	/*  Base addresses that don't exist stay 0, and the others are aligned to
+	    their size:  */
+	cfg_write(18, PCI_MAPREG_START + 20, 0x12345678);
+	CHECK_EQ(cfg_read(18, PCI_MAPREG_START + 20), 0);
+	cfg_write(18, PCI_MAPREG_START + 16, 0xe80f);
+	CHECK_EQ(cfg_read(18, PCI_MAPREG_START + 16), 0xe801);
+
+	/*  Bits 23 (fast back-to-back) and 25 (medium DEVSEL timing) of the
+	    status are read-only:  */
+	add(MACHINE_AVANTI, 11, "dec21040");
+	CHECK_EQ(cfg_read(11, PCI_COMMAND_STATUS_REG), 0x02800000);
+	cfg_write(11, PCI_COMMAND_STATUS_REG, 0xffff0004);
+	CHECK_EQ(cfg_read(11, PCI_COMMAND_STATUS_REG), 0x02800004);
+
+	/*  A write of one byte leaves the others alone:  */
+	cfg_write(11, PCI_BHLC_REG, 0x0000ff08);
+	cfg_write_len(11, PCI_BHLC_REG + 1, 0x20, 1);
+	CHECK_EQ(cfg_read(11, PCI_BHLC_REG), 0x00002008);
+
+	/*  The IDE controllers' command registers:  */
+	add(MACHINE_COBALT, 20, "vt82c586_ide");
+	cfg_write(20, PCI_COMMAND_STATUS_REG, 5);
+	CHECK_EQ(cfg_read(20, PCI_COMMAND_STATUS_REG), 5);
+	cfg_write(18, PCI_COMMAND_STATUS_REG, 5);
+	CHECK_EQ(cfg_read(18, PCI_COMMAND_STATUS_REG), 5);
+	cfg_write(17, PCI_COMMAND_STATUS_REG, 5);
+	CHECK_EQ(cfg_read(17, PCI_COMMAND_STATUS_REG), 5);
 
 	return unit_result();
 }

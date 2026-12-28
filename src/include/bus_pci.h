@@ -124,7 +124,10 @@ struct pci_device {
 	    the BAR isn't set yet.)  */
 	int			bar_zero_valid;
 
-	/*  Function to handle device-specific cfg register writes:  */
+	/*  Function to handle device-specific cfg register writes. It is
+	    called after the registers which are the same in all devices, such
+	    as the command register, have been written (see
+	    pci_common_cfg_reg_write()):  */
 	int			(*cfg_reg_write)(struct pci_device *pd,
 				    int reg, uint32_t value);
 	void			*extra;

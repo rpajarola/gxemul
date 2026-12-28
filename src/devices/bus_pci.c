@@ -85,40 +85,79 @@ void bus_pci_decompose_1(uint32_t t, int *bus, int *dev, int *func, int *reg)
 }
 
 
+static uint32_t pci_cfg32(struct pci_device *pd, int reg)
+{
+	return pd->cfg_mem[reg] | (pd->cfg_mem[reg + 1] << 8) |
+	    (pd->cfg_mem[reg + 2] << 16) | ((uint32_t) pd->cfg_mem[reg + 3] << 24);
+}
+
+static uint32_t pci_cfg_size32(struct pci_device *pd, int reg)
+{
+	return pd->cfg_mem_size[reg] | (pd->cfg_mem_size[reg + 1] << 8) |
+	    (pd->cfg_mem_size[reg + 2] << 16) |
+	    ((uint32_t) pd->cfg_mem_size[reg + 3] << 24);
+}
+
+
+/*  Is this register written by pci_common_cfg_reg_write()?  */
+static int pci_common_reg(int reg)
+{
+	return reg == PCI_ID_REG || reg == PCI_COMMAND_STATUS_REG ||
+	    reg == PCI_CLASS_REG || reg == PCI_INTERRUPT_REG ||
+	    (reg >= PCI_MAPREG_START && reg < PCI_MAPREG_END);
+}
+
+
 /*
  *  pci_common_cfg_reg_write():
  *
- *  Writes the registers of the predefined header which work in the same way in
- *  all devices, for devices that don't handle them. Only the command register,
- *  the status register, and the interrupt line are writable here (PCI Local
- *  Bus Specification, revision 2.2, pages 193, 196 and 199); a status bit is
- *  cleared by writing a one. NetBSD's pci_configure_bus() switches a device off
- *  before it looks for its base addresses.
+ *  Writes a whole register of the predefined header, if it is one that works in
+ *  the same way in all devices (PCI Local Bus Specification, revision 2.2,
+ *  pages 191 to 204):
  *
- *  TODO: Such a device still responds at its fixed address, also when its I/O
- *  and memory space are disabled.
+ *	The IDs and the class code are read-only.
+ *	The command register is writable, except for its reserved bits.
+ *	In the status register, writing a one clears the bits which report
+ *	errors, and the others are read-only.
+ *	A base address has as many writable bits as its size allows; those
+ *	that don't exist are always 0.
+ *	The interrupt line is writable, but not the interrupt pin.
+ *
+ *  TODO: Most devices still respond at a fixed address, also when their I/O and
+ *  memory space are disabled.
  *
  *  Returns 1 if the register was handled, 0 otherwise.
  */
+#define	PCI_COMMAND_BITS	0x03ff
+#define	PCI_STATUS_ERROR_BITS	0xf900
+
 static int pci_common_cfg_reg_write(struct pci_device *pd, int reg,
-	uint32_t value, int len)
+	uint32_t value)
 {
-	unsigned char *r = pd->cfg_mem + (reg & (PCI_CFG_MEM_SIZE - 4));
-	int i;
+	uint32_t old = pci_cfg32(pd, reg), size, type;
+
+	if (!pci_common_reg(reg))
+		return 0;
 
 	switch (reg) {
+	case PCI_ID_REG:
+	case PCI_CLASS_REG:
+		return 1;
 	case PCI_COMMAND_STATUS_REG:
-		for (i = 0; i < len && i < 2; i++)
-			r[i] = value >> (8 * i);
-		if (len >= 4)
-			r[3] &= ~((value >> 24) & 0xf9);
-		return 1;
+		value = (value & PCI_COMMAND_BITS) | (old & 0xffff0000 &
+		    ~(value & ((uint32_t) PCI_STATUS_ERROR_BITS << 16)));
+		break;
 	case PCI_INTERRUPT_REG:
-		r[0] = value;
-		return 1;
+		value = (old & ~0xff) | (value & 0xff);
+		break;
+	default:
+		size = pci_cfg_size32(pd, reg);
+		type = size & (size & PCI_MAPREG_TYPE_IO? 0x3 : 0xf);
+		value = (value & size) | type;
 	}
 
-	return 0;
+	PCI_SET_DATA(reg, value);
+	return 1;
 }
 
 
@@ -133,7 +172,8 @@ void bus_pci_data_access(struct cpu *cpu, struct pci_data *pci_data,
 	struct pci_device *dev;
 	unsigned char *cfg_base;
 	uint64_t x, idata = *data;
-	int i;
+	uint32_t value;
+	int i, reg, handled;
 
 	/*  Scan through the list of pci_device entries.  */
 	dev = pci_data->first_device;
@@ -190,23 +230,35 @@ void bus_pci_data_access(struct cpu *cpu, struct pci_data *pci_data,
 		debugmsg(pci_subsys, "pci", VERBOSITY_DEBUG,
 		    "write to PCI DATA: data = 0x%08llx\n",
 		    (long long)idata);
-		if (pci_data->cur_reg >= PCI_MAPREG_START &&
-		    pci_data->cur_reg <= PCI_MAPREG_END - 4) {
-			int bar = 1 << ((pci_data->cur_reg -
-			    PCI_MAPREG_START) / 4);
-			if (idata == 0xffffffffULL) {
+
+		/*  A write of less than a register leaves the rest of it as it
+		    is. (Zeroes don't change the status register.)  */
+		reg = pci_data->cur_reg & (PCI_CFG_MEM_SIZE - 4);
+		value = idata;
+		if (len < 4) {
+			int shift = 8 * (pci_data->cur_reg & 3);
+			uint32_t mask = ((1U << (8 * len)) - 1) << shift;
+			value = pci_cfg32(dev, reg);
+			if (reg == PCI_COMMAND_STATUS_REG)
+				value &= 0xffff;
+			value = (value & ~mask) | ((idata << shift) & mask);
+		}
+
+		if (reg >= PCI_MAPREG_START && reg < PCI_MAPREG_END) {
+			int bar = 1 << ((reg - PCI_MAPREG_START) / 4);
+			if (value == 0xffffffff) {
 				dev->bars_sizing |= bar;
 				return;
 			}
 			dev->bars_sizing &= ~bar;
 		}
 
-		if (dev->cfg_reg_write == NULL ||
-		    dev->cfg_reg_write(dev, pci_data->cur_reg, *data) == 0) {
-			if (pci_common_cfg_reg_write(dev, pci_data->cur_reg,
-			    idata, len))
-				return;
+		handled = pci_common_cfg_reg_write(dev, reg, value);
+		if (dev->cfg_reg_write != NULL &&
+		    dev->cfg_reg_write(dev, reg, value))
+			handled = 1;
 
+		if (!handled) {
 			/*  Print a warning for unhandled writes:  */
 			debugmsg(pci_subsys, "pci", VERBOSITY_WARNING,
 			    "write to PCI DATA: data = 0x%08llx"
@@ -250,9 +302,7 @@ uint32_t bus_pci_cfg_read32(struct pci_data *pci_data, int bus, int device,
 	if (dev == NULL)
 		return 0xffffffff;
 
-	reg &= (PCI_CFG_MEM_SIZE - 4);
-	return dev->cfg_mem[reg] | (dev->cfg_mem[reg + 1] << 8) |
-	    (dev->cfg_mem[reg + 2] << 16) | ((uint32_t) dev->cfg_mem[reg + 3] << 24);
+	return pci_cfg32(dev, reg & (PCI_CFG_MEM_SIZE - 4));
 }
 
 
@@ -825,22 +875,6 @@ PCIINIT(i31244)
 	}
 }
 
-int piix_isa_cfg_reg_write(struct pci_device *pd, int reg, uint32_t value)
-{
-	switch (reg) {
-	case PCI_MAPREG_START:
-	case PCI_MAPREG_START + 4:
-	case PCI_MAPREG_START + 8:
-	case PCI_MAPREG_START + 12:
-	case PCI_MAPREG_START + 16:
-	case PCI_MAPREG_START + 20:
-		PCI_SET_DATA(reg, value);
-		return 1;
-	}
-
-	return 0;
-}
-
 PCIINIT(piix3_isa)
 {
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_INTEL,
@@ -863,8 +897,6 @@ PCIINIT(piix4_isa)
 
 	PCI_SET_DATA(PCI_BHLC_REG,
 	    PCI_BHLC_CODE(0,0, 1 /* multi-function */, 0x40,0));
-
-	pd->cfg_reg_write = piix_isa_cfg_reg_write;
 }
 
 /*
@@ -877,37 +909,13 @@ PCIINIT(piix4_isa)
 #define	PCI_VENDOR_SYMBIOS		0x1000
 #define	PCI_PRODUCT_SYMBIOS_810		0x0001
 
-static uint32_t pci_cfg32(struct pci_device *pd, int reg)
-{
-	return pd->cfg_mem[reg] | (pd->cfg_mem[reg + 1] << 8) |
-	    (pd->cfg_mem[reg + 2] << 16) | ((uint32_t) pd->cfg_mem[reg + 3] << 24);
-}
-
 static int sym53c810_cfg_reg_write(struct pci_device *pd, int reg,
 	uint32_t value)
 {
 	uint32_t cmd, io, mem;
 
-	switch (reg) {
-	case PCI_ID_REG:
-	case PCI_CLASS_REG:
-		return 1;
-	case PCI_COMMAND_STATUS_REG:
-		/*  The status bits are cleared by writing ones.  */
-		value = (value & 0xffff) | ((pd->cfg_mem[6] |
-		    (pd->cfg_mem[7] << 8)) & ~(value >> 16)) << 16;
-		break;
-	case PCI_MAPREG_START:
-		/*  I/O space, 256 bytes:  */
-		value = (value & ~0xff) | PCI_MAPREG_TYPE_IO;
-		break;
-	case PCI_MAPREG_START + 4:
-		/*  Memory space, 256 bytes:  */
-		value &= ~0xff;
-		break;
-	}
-
-	PCI_SET_DATA(reg, value);
+	if (!pci_common_reg(reg))
+		PCI_SET_DATA(reg, value);
 
 	cmd = pci_cfg32(pd, PCI_COMMAND_STATUS_REG);
 	io = pci_cfg32(pd, PCI_MAPREG_START) & ~0xff;
@@ -960,18 +968,8 @@ PCIINIT(sym53c810)
 static int i82378zb_cfg_reg_write(struct pci_device *pd, int reg,
 	uint32_t value)
 {
-	switch (reg) {
-	case PCI_ID_REG:
-	case PCI_CLASS_REG:
-		return 1;
-	case PCI_COMMAND_STATUS_REG:
-		/*  The status bits are cleared by writing ones.  */
-		value = (value & 0xffff) | ((pd->cfg_mem[6] |
-		    (pd->cfg_mem[7] << 8)) & ~(value >> 16)) << 16;
-		break;
-	}
-
-	PCI_SET_DATA(reg, value);
+	if (!pci_common_reg(reg))
+		PCI_SET_DATA(reg, value);
 	return 1;
 }
 
@@ -1015,7 +1013,8 @@ int piix_ide_cfg_reg_write(struct pci_device *pd, int reg, uint32_t value)
 	void *wdc1 = ((struct piix_ide_extra *)pd->extra)->wdc1;
 	int enabled = 0;
 
-	PCI_SET_DATA(reg, value);
+	if (!pci_common_reg(reg))
+		PCI_SET_DATA(reg, value);
 
 	switch (reg) {
 	case PCI_COMMAND_STATUS_REG:
@@ -1025,13 +1024,6 @@ int piix_ide_cfg_reg_write(struct pci_device *pd, int reg, uint32_t value)
 			wdc_set_io_enabled((struct wdc_data *) wdc0, enabled);
 		if (wdc1 != NULL)
 			wdc_set_io_enabled((struct wdc_data *) wdc1, enabled);
-		return 1;
-	case PCI_MAPREG_START:
-	case PCI_MAPREG_START + 4:
-	case PCI_MAPREG_START + 8:
-	case PCI_MAPREG_START + 12:
-	case PCI_MAPREG_START + 16:
-	case PCI_MAPREG_START + 20:
 		return 1;
 	}
 
@@ -1315,26 +1307,14 @@ int symphony_82c105_cfg_reg_write(struct pci_device *pd, int reg,
 	void *wdc1 = ((struct symphony_82c105_extra *)pd->extra)->wdc1;
 	int enabled = 0;
 
-printf("reg = 0x%x\n", reg);
 	switch (reg) {
 	case PCI_COMMAND_STATUS_REG:
 		if (value & PCI_COMMAND_IO_ENABLE)
 			enabled = 1;
-printf("  value = 0x%" PRIx32"\n", value);
 		if (wdc0 != NULL)
 			wdc_set_io_enabled((struct wdc_data *) wdc0, enabled);
 		if (wdc1 != NULL)
 			wdc_set_io_enabled((struct wdc_data *) wdc1, enabled);
-		/*  Set all bits:  */
-		PCI_SET_DATA(reg, value);
-		return 1;
-	case PCI_MAPREG_START:
-	case PCI_MAPREG_START + 4:
-	case PCI_MAPREG_START + 8:
-	case PCI_MAPREG_START + 12:
-	case PCI_MAPREG_START + 16:
-	case PCI_MAPREG_START + 20:
-		PCI_SET_DATA(reg, value);
 		return 1;
 	}
 
@@ -1480,31 +1460,8 @@ static void dec21143_update_bars(struct pci_device *pd)
 static int dec21143_cfg_reg_write(struct pci_device *pd, int reg,
 	uint32_t value)
 {
-	switch (reg) {
-	case PCI_ID_REG:
-	case PCI_CLASS_REG:
-	case PCI_SUBSYS_ID_REG:
-		return 1;
-	case PCI_COMMAND_STATUS_REG:
-		/*  The status bits are cleared by writing ones.  */
-		value = (value & 0xffff) | ((pd->cfg_mem[6] |
-		    (pd->cfg_mem[7] << 8)) & ~(value >> 16)) << 16;
-		break;
-	case PCI_MAPREG_START:
-		/*  CBIO: I/O space, 128 bytes:  */
-		value = (value & ~0x7f) | PCI_MAPREG_TYPE_IO;
-		break;
-	case PCI_MAPREG_START + 4:
-		/*  CBMA: memory space, 128 bytes:  */
-		value &= ~0x7f;
-		break;
-	case PCI_INTERRUPT_REG:
-		/*  Only the interrupt line is writable:  */
-		value = (pci_cfg32(pd, reg) & ~0xff) | (value & 0xff);
-		break;
-	}
-
-	PCI_SET_DATA(reg, value);
+	if (!pci_common_reg(reg) && reg != PCI_SUBSYS_ID_REG)
+		PCI_SET_DATA(reg, value);
 
 	dec21143_update_bars(pd);
 
@@ -1654,26 +1611,8 @@ static int tga_cfg_reg_write(struct pci_device *pd, int reg, uint32_t value)
 {
 	uint32_t cmd, bar;
 
-	switch (reg) {
-	case PCI_ID_REG:
-	case PCI_CLASS_REG:
-	case PCI_MAPREG_ROM:
-		return 1;
-	case PCI_COMMAND_STATUS_REG:
-		/*  The status bits are cleared by writing ones:  */
-		value = (value & 0xffff) | ((pd->cfg_mem[6] |
-		    (pd->cfg_mem[7] << 8)) & ~(value >> 16)) << 16;
-		break;
-	case PCI_MAPREG_START:
-		/*  Memory, prefetchable, 128 MB:  */
-		value = (value & 0xf8000000) | 8;
-		break;
-	case PCI_INTERRUPT_REG:
-		value = (pci_cfg32(pd, reg) & ~0xff) | (value & 0xff);
-		break;
-	}
-
-	PCI_SET_DATA(reg, value);
+	if (!pci_common_reg(reg) && reg != PCI_MAPREG_ROM)
+		PCI_SET_DATA(reg, value);
 
 	cmd = pci_cfg32(pd, PCI_COMMAND_STATUS_REG);
 	bar = pci_cfg32(pd, PCI_MAPREG_START) & 0xf8000000;
