@@ -1126,12 +1126,14 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 	case HI6_SDL:
 	case HI6_SDR:
 		if (hi6 == HI6_LQ_MDMX &&
-		    cpu->cd.mips.cpu_type.rev != MIPS_R5900) {
+		    cpu->cd.mips.cpu_type.rev != MIPS_R5900 &&
+		    cpu->cd.mips.cpu_type.rev != MIPS_TX7900) {
 			printf("mdmx\t(UNIMPLEMENTED)");
 			break;
 		}
 		if (hi6 == HI6_SQ_SPECIAL3 &&
-		    cpu->cd.mips.cpu_type.rev != MIPS_R5900) {
+		    cpu->cd.mips.cpu_type.rev != MIPS_R5900 &&
+		    cpu->cd.mips.cpu_type.rev != MIPS_TX7900) {
 			int msbd, lsb, sub10;
 			special6 = instr[0] & 0x3f;
 			rs = ((instr[3] & 3) << 3) + ((instr[2] >> 5) & 7);
@@ -1346,7 +1348,8 @@ int mips_cpu_disassemble_instr(struct cpu *cpu, unsigned char *originstr,
 		rt = instr[2] & 31;
 		rd = (instr[1] >> 3) & 31;
 
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
+		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900 ||
+		    cpu->cd.mips.cpu_type.rev == MIPS_TX7900) {
 			int c790mmifunc = (instrword >> 6) & 0x1f;
 			if (special6 != MMI_MMI0 && special6 != MMI_MMI1 &&
 			    special6 != MMI_MMI2 && special6 != MMI_MMI3)
