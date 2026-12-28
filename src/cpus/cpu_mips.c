@@ -2148,14 +2148,45 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 /*
  *  mips_has_cop0_instruction():
  *
- *  Helper for mips_has_instruction(), which see.  (Not for those with bit 25,
- *  such as tlbr: they are checked in to_be_translated.)
+ *  Helper for mips_has_instruction(), which see.  (Of those with bit 25, only
+ *  for rfe, eret, and deret: the others are checked in to_be_translated.)
  */
 static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 	uint32_t iword)
 {
 	int level = type->isa_level;
 	int release2 = level >= 32 && type->isa_revision >= 2;
+
+	if (iword & (1 << 25)) {
+		switch (iword & 0x3f) {
+		case COP0_RFE:
+			/*
+			 *  Reserved since MIPS III (MIPS R4000 Microprocessor
+			 *  User's Manual, 2nd ed., p. A-182; VR10000 Series
+			 *  User's Manual, p. 327; MIPS32 Architecture For
+			 *  Programmers, vol. II-A, rev 3.02, table A.12).
+			 *  XXX guess: also on the R5900 and TX79, where it is
+			 *  "undefined", and on the Allegrex.
+			 */
+			return level <= 2 && !mips_is_allegrex(type);
+		case COP0_ERET:
+			/*
+			 *  Reserved on the TX39 (TX39 Family Core Architecture
+			 *  User's Manual, p. 197).  XXX guess: also on the other
+			 *  CPUs with rfe.
+			 */
+			return level >= 3 || mips_is_allegrex(type);
+		case COP0_DERET:
+			/*
+			 *  On the TX39 (p. 138), and in MIPS32/64 with EJTAG
+			 *  (table A.12), which the emulated CPUs don't have,
+			 *  according to their Config1 register.  XXX guess: it
+			 *  is reserved on those where it is "invalid".
+			 */
+			return mips_is_tx39(type);
+		}
+		return 1;
+	}
 
 	switch ((iword >> 21) & 0x1f) {
 
@@ -2203,7 +2234,7 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *  mips_has_instruction():
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
- *  SPECIAL3, REGIMM, COP0 (without bit 25), COP1, or COP1X class, a branch
+ *  SPECIAL3, REGIMM, COP0 (see above), COP1, or COP1X class, a branch
  *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  (For SPECIAL3 of MIPS32/64
  *  and SPECIAL2 of the R5900: whether it has the class.)  If not, it causes an
  *  exception, as on a real CPU (Reserved Instruction, or for COP1, see

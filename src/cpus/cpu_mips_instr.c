@@ -2613,31 +2613,6 @@ X(eret)
 
 
 /*
- *  deret: Return from debug (EJTAG) handler
- */
-X(deret)
-{
-	if (!cop0_availability_check(cpu, ic))
-		return;
-
-	/*
-	 *  According to the MIPS64 manual, deret loads PC from the DEPC cop0
-	 *  register, and jumps there immediately. No delay slot.
-	 *
-	 *  TODO: This instruction is only available if the processor is in
-	 *  debug mode. (What does that mean?)
-	 *
-	 *  TODO: This instruction is undefined in a delay slot.
-	 */
-
-	cpu->pc = cpu->cd.mips.coproc[0]->reg[COP0_DEPC];
-	cpu->delay_slot = 0;
-	cpu->cd.mips.coproc[0]->reg[COP0_STATUS] &= ~STATUS_EXL;
-	quick_pc_to_pointers(cpu);
-}
-
-
-/*
  *  idle:  Called from the implementation of wait, or netbsd_pmax_idle.
  */
 X(idle)
@@ -4654,12 +4629,20 @@ X(to_be_translated)
 				break;
 			case COP0_RFE:
 				ic->f = instr(rfe);
+				if (!mips_has_instruction(cpu, iword))
+					ic->f = instr(cop0_reserved);
 				break;
 			case COP0_ERET:
 				ic->f = instr(eret);
+				if (!mips_has_instruction(cpu, iword))
+					ic->f = instr(cop0_reserved);
 				break;
 			case COP0_DERET:
-				ic->f = instr(deret);
+				/*  TODO  */
+				ic->f = instr(cop0_unimplemented);
+				ic->arg[0] = iword;
+				if (!mips_has_instruction(cpu, iword))
+					ic->f = instr(cop0_reserved);
 				break;
 			case COP0_WAIT:
 				ic->f = instr(wait);

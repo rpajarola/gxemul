@@ -22,6 +22,7 @@
  *  o)  mfc0, dmfc0, cfc0, mtc0, and dmtc0 in user mode, and the reads to $0.
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
+ *  o)  rfe, eret, and deret.
  *  o)  cache.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
@@ -2296,6 +2297,55 @@ static void test_bc0(void)
 
 
 /*
+ *  rfe is reserved since MIPS III (R4000, p. A-182; VR10000 Series User's Manual,
+ *  p. 327; MIPS32, vol. II-A, rev 3.02, table A.12), and eret on the TX39 (TX39
+ *  Family Core Architecture User's Manual, p. 197). deret is on the TX39, and not
+ *  in MIPS32 without EJTAG.
+ */
+static void test_rfe_eret(void)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int has_rfe = cpu_in(" R3000 R6000 TX3920 "), bd;
+
+	map_user_code();
+
+	for (bd = 0; bd <= 1; bd++) {
+		test_user_mode("rfe", 0x42000010, bd,
+		    has_rfe ? 0 : EXCEPTION_RI);
+		test_exception("rfe", 0x42000010, CODE, bd, 0x3c,
+		    has_rfe ? -1 : EXCEPTION_RI);
+		if (has_rfe)
+			CHECK_EQ(cop0[COP0_STATUS] & 0xf, 0xf);
+
+		test_user_mode("eret", 0x42000018, bd,
+		    has_rfe ? EXCEPTION_RI : 0);
+		if (has_rfe)
+			test_exception("eret", 0x42000018, CODE, bd, 0,
+			    EXCEPTION_RI);
+
+		test_user_mode("deret", 0x4200001f, bd,
+		    cpu_in(" TX3920 ") ? 0 : EXCEPTION_RI);
+		if (!cpu_in(" TX3920 "))
+			test_exception("deret", 0x4200001f, CODE, bd, 0,
+			    EXCEPTION_RI);
+	}
+	if (cpu_in(" TX3920 "))
+		test_stop("deret", 0x4200001f, 0);
+
+	if (!has_rfe) {
+		cpu->cd.mips.gpr[5] = CODE + 16;
+		put(CODE, 0x40857000);		/*  mtc0 $5,epc  */
+		put(CODE + 4, 0x42000018);	/*  eret  */
+		put_loop(CODE + 8);
+		put_loop(CODE + 16);
+		run(CODE, STATUS_EXL);
+		CHECK(in_loop(CODE + 16));
+		CHECK_EQ(cop0[COP0_STATUS] & STATUS_EXL, 0);
+	}
+}
+
+
+/*
  *  cache is Coprocessor Unusable in user mode (VR5000/VR10000 Instruction manual,
  *  p. 72; TX39 Family Core Architecture User's Manual, p. 133). It is reserved in
  *  MIPS I (ISA, table A-37), but not on the TX39 (p. 196). When it does nothing,
@@ -2747,6 +2797,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_cop0_opcodes();
 	test_ei_di();
 	test_bc0();
+	test_rfe_eret();
 	test_cache();
 	test_undefined_opcodes();
 	test_cop3();
