@@ -51,7 +51,7 @@
  */
 void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 {
-	int new_isa_assert, x;
+	int new_isa_assert;
 
 	/*  Any interrupt assertions on PIC2 go to irq 2 on PIC1  */
 	/*  (TODO: don't hardcode this here)  */
@@ -77,19 +77,6 @@ void isa_interrupt_common(struct bus_isa_data *d, int old_isa_assert)
 		INTERRUPT_DEASSERT(d->irq);
 		return;
 	}
-
-	for (x=0; x<16; x++) {
-		if (x == 2 && d->pic2 != NULL)
-			continue;
-
-		if (x < 8 && (new_isa_assert & (1 << x)))
-			break;
-
-		if (x >= 8 && d->pic2 != NULL && (pic8259_pending(d->pic2) & (1 << (x&7))))
-			break;
-	}
-
-	*d->ptr_to_last_int = x;
 
 	INTERRUPT_ASSERT(d->irq);
 }
@@ -243,7 +230,6 @@ struct bus_isa_data *bus_isa_init(struct machine *machine,
 		    device_add(machine, tmpstr);
 		d->ptr_to_pending_timer_interrupts =
 		    machine->isa_pic_data.pending_timer_interrupts;
-		d->ptr_to_last_int = &machine->isa_pic_data.last_int;
 
 		if (bus_isa_flags & BUS_ISA_NO_SECOND_PIC)
 			bus_isa_flags &= ~BUS_ISA_NO_SECOND_PIC;
