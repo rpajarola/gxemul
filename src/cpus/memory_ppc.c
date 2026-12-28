@@ -30,6 +30,18 @@
 
 
 /*
+ *  ppc601_memory_forced():
+ *
+ *  601: Tells whether a segment register with T = 1 maps the segment directly to
+ *  memory. (PowerPC 601 User's Manual, 6.10.4.)
+ */
+static int ppc601_memory_forced(uint32_t sr)
+{
+	return ((sr >> 20) & 0x1ff) == 0x07f;
+}
+
+
+/*
  *  ppc_bat():
  *
  *  BAT translation. Returns -1 if there was no BAT hit, >= 0 for a hit.
@@ -71,6 +83,9 @@ int ppc_bat(struct cpu *cpu, uint64_t vaddr, uint64_t *return_paddr, int flags,
 			continue;
 
 		*return_paddr = (vaddr & mask) | (phys & ~mask);
+		if (!(flags & FLAG_INSTR))
+			cpu->cd.ppc.wimg = cpu->cd.ppc.cpu_type.flags & PPC_601?
+			    0 : lower & PTE_WIMG;
 
 		pp = lower & BAT_PP;
 		switch (pp) {
@@ -271,6 +286,8 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 
 	access = lower_pte & PTE_PP;
 	*return_paddr = (lower_pte & PTE_RPGN) | (vaddr & ~PTE_RPGN);
+	if (!instr)
+		cpu->cd.ppc.wimg = lower_pte & PTE_WIMG;
 
 	key = (cpu->cd.ppc.sr[srn] & SR_PRKEY && msr & PPC_MSR_PR) ||
 	    (cpu->cd.ppc.sr[srn] & SR_SUKEY && !(msr & PPC_MSR_PR));
@@ -309,6 +326,24 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 
 
 /*
+ *  ppc_real_mode_wimg():
+ *
+ *  The storage attributes for data accesses without address translation. On the
+ *  405, a register has one bit for each 128 MB. (PPC405 Core User's Manual, 7.8.1.)
+ *  G isn't returned.
+ */
+static uint32_t ppc_real_mode_wimg(struct cpu *cpu, uint32_t addr)
+{
+	uint32_t bit = 0x80000000U >> (addr >> 27);
+
+	if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+		return PTE_M;
+	return (cpu->cd.ppc.spr[SPR_DCCR] & bit? 0 : PTE_I) |
+	    (cpu->cd.ppc.spr[SPR_DCWR] & bit? PTE_W : 0);
+}
+
+
+/*
  *  ppc_translate_v2p():
  *
  *  Return values:
@@ -332,6 +367,8 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 
 	if ((instr && !(msr & PPC_MSR_IR)) || (!instr && !(msr & PPC_MSR_DR))) {
 		*return_paddr = vaddr;
+		if (!instr)
+			cpu->cd.ppc.wimg = ppc_real_mode_wimg(cpu, vaddr);
 		return 2;
 	}
 
@@ -483,6 +520,141 @@ void ppc_dsi(struct cpu *cpu, uint64_t vaddr, uint32_t dsisr)
 	cpu->cd.ppc.spr[SPR_DAR] = vaddr;
 	cpu->cd.ppc.spr[SPR_DSISR] = dsisr;
 	ppc_exception(cpu, PPC_EXCEPTION_DSI);
+}
+
+
+/*
+ *  ppc_alignment_exception():
+ *
+ *  The PC must be that of the instruction. Bits 12-31 of DSISR tell the handler
+ *  which instruction it is: the opcode, rD, and rA. (PowerPC Programming
+ *  Environments Manual, table 6-12 in the 32-bit edition, and 6.4.8 in the 64-bit
+ *  one.) The 405 doesn't have this. (PPC405 Core User's Manual, table 5-11.)
+ */
+void ppc_alignment_exception(struct cpu *cpu, uint64_t addr)
+{
+	uint32_t iword = ppc_iword_at_pc(cpu), dsisr = (iword >> 16) & 0x3ff;
+
+	ppc_exception(cpu, PPC_EXCEPTION_ALI);
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		cpu->cd.ppc.spr[SPR_DEAR] = addr;
+		return;
+	}
+
+	switch (iword >> 26) {
+	case PPC_HI6_31:
+		dsisr |= ((iword >> 1) & 3) << 15;
+		dsisr |= ((iword >> 6) & 1) << 14;
+		dsisr |= ((iword >> 7) & 15) << 10;
+		break;
+	case PPC_HI6_LD:
+	case PPC_HI6_STD:
+		dsisr |= (iword & 3) << 18;
+		/*  FALLTHROUGH  */
+	default:
+		dsisr |= ((iword >> 26) & 1) << 14;
+		dsisr |= ((iword >> 27) & 15) << 10;
+	}
+
+	cpu->cd.ppc.spr[SPR_DAR] = addr;
+	cpu->cd.ppc.spr[SPR_DSISR] = dsisr;
+}
+
+
+/*
+ *  ppc601_alignment():
+ *
+ *  Tells whether an access causes an Alignment exception on the 601. (PowerPC 601
+ *  RISC Microprocessor User's Manual, 5.4.6.1 and tables 5-14 and 5-15.)
+ *
+ *  Its data paths can handle any alignment, but one translation is used for the
+ *  whole access. Multiples and strings use another one for each page, if they are
+ *  word-aligned.
+ */
+static int ppc601_alignment(struct cpu *cpu, uint32_t addr, int len, int access)
+{
+	uint32_t sr = cpu->cd.ppc.sr[addr >> 28], last = addr + len - 1;
+	int crosses_page = (addr ^ last) >> 12 != 0;
+	int crosses_segment = (addr ^ last) >> 28 != 0;
+	uint64_t paddr;
+
+	if (sr & SR_TYPE) {
+		/*  T = 1: an I/O controller interface segment, or one which is
+		    "memory-forced".  */
+		if (ppc601_memory_forced(sr))
+			return crosses_segment;
+		return access == PPC_ACCESS_FP;
+	}
+
+	if (!(cpu->cd.ppc.msr & PPC_MSR_DR))
+		return crosses_segment;
+	if (!crosses_page || ppc_bat(cpu, addr, &paddr, FLAG_NOEXCEPTIONS,
+	    cpu->cd.ppc.msr & PPC_MSR_PR) >= 0)
+		return 0;
+
+	if ((access == PPC_ACCESS_MULTIPLE || access == PPC_ACCESS_STRING) &&
+	    !(addr & 3))
+		return crosses_segment;
+	return 1;
+}
+
+
+/*
+ *  ppc_alignment():
+ *
+ *  Causes an Alignment exception, if an access should do that. The PC must be that
+ *  of the instruction. Returns 1 if there was an exception.
+ *
+ *  Which accesses do it is different on each CPU:
+ *
+ *	405: Only lwarx and stwcx. which aren't word-aligned. (PPC405 Core User's
+ *	Manual, table 5-10.)
+ *
+ *	601: See above. All misaligned accesses, multiples, and strings in little-
+ *	endian mode. eciwx and ecowx which aren't word-aligned.
+ *
+ *	750: Floating-point, multiple, reservation, and external control accesses
+ *	which aren't word-aligned; multiples and strings in little-endian mode;
+ *	strings which cross a page and aren't word-aligned, or which cross a
+ *	segment. All other accesses are handled by the hardware. (MPC750 RISC
+ *	Microprocessor Family User's Manual, 4.5.6, 2.3.4.3.8, and table 4-3.)
+ *
+ *	XXX guess: the other 32-bit CPUs are like the 750. On 64-bit CPUs, the
+ *	hardware handles everything except for misaligned reservations, and
+ *	multiples and strings in little-endian mode.
+ */
+int ppc_alignment(struct cpu *cpu, uint64_t addr, int len, int access)
+{
+	const int flags = cpu->cd.ppc.cpu_type.flags;
+	const int little_endian = cpu->byte_order != EMUL_BIG_ENDIAN;
+	const int many = access == PPC_ACCESS_MULTIPLE ||
+	    access == PPC_ACCESS_STRING || access == PPC_ACCESS_LSCBX;
+	uint64_t last = addr + len - 1;
+	int cause = 0;
+
+	if (len == 0)
+		return 0;
+
+	if (flags & PPC_NOFP)
+		cause = access == PPC_ACCESS_RESERVE && addr & 3;
+	else if (flags & PPC_601)
+		cause = ppc601_alignment(cpu, addr, len, access) ||
+		    (little_endian && (many || addr & (len - 1))) ||
+		    (access == PPC_ACCESS_EXTERNAL && addr & 3);
+	else if (many && little_endian)
+		cause = 1;
+	else if (cpu->cd.ppc.bits == 64)
+		cause = (access == PPC_ACCESS_RESERVE && addr & (len - 1)) ||
+		    (access == PPC_ACCESS_EXTERNAL && addr & 3);
+	else if (access == PPC_ACCESS_STRING)
+		cause = (addr ^ last) >> (addr & 3? 12 : 28) != 0;
+	else if (access != PPC_ACCESS_INT)
+		cause = addr & 3;
+
+	if (cause)
+		ppc_alignment_exception(cpu, addr);
+	return cause != 0;
 }
 
 

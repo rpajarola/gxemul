@@ -779,7 +779,7 @@ static void test_string_exception(void)
  */
 static void test_lscbx_exception(void)
 {
-	const uint32_t data = PAGE_PHYS + 0xff8;
+	const uint32_t data = PAGE_PHYS;
 	uint64_t *spr = cpu->cd.ppc.spr;
 	int match, i, failed = unit_n_failed;
 
@@ -795,8 +795,10 @@ static void test_lscbx_exception(void)
 
 		for (i = 0; i < 4; i++)
 			cpu->cd.ppc.gpr[6 + i] = 0x20212223 + i;
-		cpu->cd.ppc.gpr[4] = UNMAPPED;
-		cpu->cd.ppc.gpr[5] = 0xff8;
+		/*  An access which crosses a page causes an Alignment exception
+		    instead; see test_ppc_storage.c.  */
+		cpu->cd.ppc.gpr[4] = UNMAPPED + (match ? 0 : 0x1000);
+		cpu->cd.ppc.gpr[5] = 0;
 		cpu->cd.ppc.cr = 0xa5a5a5a5;
 		spr[SPR_XER] = xer;
 		spr[SPR_DSISR] = 0;

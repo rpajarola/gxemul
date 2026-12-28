@@ -154,6 +154,10 @@ struct ppc_cpu {
 	struct ppc603_tlb_entry	tlb603[2][PPC603_TLB_SETS][PPC603_TLB_WAYS];
 	uint8_t		tlb603_lru[2][PPC603_TLB_SETS];
 
+	/*  W, I, M, and G of the last translated data address, in the same bits
+	    as in a page table entry:  */
+	uint32_t	wimg;
+
 	uint64_t	ll_addr;	/*  Load-linked / store-conditional  */
 	int		ll_bit;
 
@@ -236,6 +240,7 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_DSI	0x3	/*  Data Storage Interrupt  */
 #define	PPC_EXCEPTION_ISI	0x4	/*  Instruction Storage Interrupt  */
 #define	PPC_EXCEPTION_EI	0x5	/*  External interrupt  */
+#define	PPC_EXCEPTION_ALI	0x6	/*  Alignment  */
 #define	PPC_EXCEPTION_PRG	0x7	/*  Program  */
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
@@ -270,6 +275,15 @@ struct ppc_cpu {
     (It is the highest one of the first half of the field in the instruction.)  */
 #define	PPC_SPR_SUPERVISOR	0x10
 
+/*  Kinds of data accesses, which cause Alignment exceptions in different cases:  */
+#define	PPC_ACCESS_INT		0	/*  Integer load or store  */
+#define	PPC_ACCESS_FP		1	/*  Floating-point load or store  */
+#define	PPC_ACCESS_MULTIPLE	2	/*  lmw, stmw  */
+#define	PPC_ACCESS_STRING	3	/*  lswi, lswx, stswi, stswx  */
+#define	PPC_ACCESS_LSCBX	4
+#define	PPC_ACCESS_RESERVE	5	/*  lwarx, stwcx., ldarx, stdcx.  */
+#define	PPC_ACCESS_EXTERNAL	6	/*  eciwx, ecowx  */
+
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
 #define	PPC_XER_OV	(1 << 30)	/*  Overflow  */
@@ -298,6 +312,8 @@ void ppc603_tlb_load(struct cpu *cpu, uint32_t vaddr, int instr);
 void ppc603_tlb_invalidate(struct cpu *cpu, uint32_t vaddr);
 int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
+int ppc_alignment(struct cpu *cpu, uint64_t addr, int len, int access);
+void ppc_alignment_exception(struct cpu *cpu, uint64_t addr);
 int ppc_data_access(struct cpu *cpu, uint64_t addr, unsigned char *data,
 	size_t len, int writeflag);
 void ppc_dsi(struct cpu *cpu, uint64_t vaddr, uint32_t dsisr);

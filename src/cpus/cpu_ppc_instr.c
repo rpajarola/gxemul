@@ -1101,6 +1101,15 @@ X(cmplwi)
 /*
  *  dcbz:  Data-Cache Block Zero
  *
+ *  This causes an Alignment exception if the page is write-through or caching-
+ *  inhibited. Nothing is done in a direct-store segment. (PowerPC Programming
+ *  Environments Manual, 32-bit edition, 6.4.6 and 7.7.5; PPC405 Core User's Manual,
+ *  table 5-10.)
+ *
+ *  TODO: The 750, and probably others, also do so if the data cache is turned off
+ *  in HID0. (MPC750 manual, table 2-53.) No cache is emulated, and programs which
+ *  run without firmware may not have turned it on.
+ *
  *  arg[0] = ptr to ra (or zero)
  *  arg[1] = ptr to rb
  */
@@ -1113,6 +1122,20 @@ X(dcbz)
 
 	/*  Synchronize the PC first:  */
 	cpu->pc = (cpu->pc & ~0xfff) + ic->arg[2];
+
+	if (ppc_direct_store(cpu, addr))
+		return;
+	if (cpu->cd.ppc.msr & PPC_MSR_DR ||
+	    cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		uint64_t paddr;
+
+		if (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_WRITEFLAG))
+			return;
+		if (cpu->cd.ppc.wimg & (PTE_W | PTE_I)) {
+			ppc_alignment_exception(cpu, addr);
+			return;
+		}
+	}
 
 	addr &= ~(cacheline_size - 1);
 	memset(cacheline, 0, sizeof(cacheline));
@@ -1191,6 +1214,8 @@ X(external_control)
 		ppc_dsi(cpu, addr, DSISR_EAR | store_bit);
 		return;
 	}
+	if (ppc_alignment(cpu, addr, 4, PPC_ACCESS_EXTERNAL))
+		return;
 	if (ppc_direct_store(cpu, addr)) {
 		if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
 			ppc_dsi(cpu, addr, DSISR_INVRX | store_bit);
@@ -1595,12 +1620,18 @@ FPDOT(fdivs)
 /*
  *  llsc: Load-linked and store conditional
  *
+ *  Direct-store segments aren't supported. (PowerPC Programming Environments
+ *  Manual, 32-bit edition, 7.7.4.)
+ *
+ *  XXX guess: The lowest bit of the instruction word, which has only one valid
+ *  value, is ignored.
+ *
  *  arg[0] = copy of the instruction word.
  */
 X(llsc)
 {
 	int iw = ic->arg[0], len = 4, load = 0, xo = (iw >> 1) & 1023;
-	int i, rc = iw & 1, rt, ra, rb;
+	int i, rt, ra, rb;
 	MODE_uint_t addr = 0;
 	uint64_t value;
 	unsigned char d[8];
@@ -1628,10 +1659,14 @@ X(llsc)
 		addr = cpu->cd.ppc.gpr[ra];
 	addr = EA(addr + cpu->cd.ppc.gpr[rb]);
 
+	if (ppc_direct_store(cpu, addr)) {
+		ppc_dsi(cpu, addr, DSISR_INVRX | (load? 0 : DSISR_STORE));
+		return;
+	}
+	if (ppc_alignment(cpu, addr, len, PPC_ACCESS_RESERVE))
+		return;
+
 	if (load) {
-		if (rc) {
-			fatal_error(SUBSYS_CPU, "cpu", "ll: rc-bit set?\n");
-		}
 		if (cpu->memory_rw(cpu, cpu->mem, addr, d, len,
 		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
 			/*  Exception. There is no new reservation.  */
@@ -1654,10 +1689,6 @@ X(llsc)
 		cpu->cd.ppc.ll_bit = 1;
 	} else {
 		uint32_t old_so = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_SO;
-		if (!rc) {
-			fatal_error(SUBSYS_CPU, "cpu", "sc: rc-bit not set?\n");
-		}
-
 		value = cpu->cd.ppc.gpr[rt];
 
 		/*  "If the store is performed, bits 0-2 of Condition
@@ -2401,49 +2432,57 @@ X(mulli)
 /*
  *  Load/Store Multiple:
  *
+ *  If there is an exception, then lmw changes no registers, so that it can be
+ *  executed again.
+ *
+ *  If ra is one of the registers to be loaded, then this is an invalid form. The
+ *  601 doesn't load it, and the 405 only does so if it is r31. (PowerPC 601 User's
+ *  Manual, 3.5.5; PPC405 Core User's Manual, page 9-84.) XXX guess: the others are
+ *  like the 601.
+ *
  *  arg[0] = rs  (or rt for loads)  NOTE: not a pointer
  *  arg[1] = ptr to ra
  *  arg[2] = int32_t immediate offset
  */
-X(lmw) {
-	MODE_uint_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
-	unsigned char d[4];
-	int rs = ic->arg[0];
+X(lmw)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + (int32_t)ic->arg[2]);
+	unsigned char data[128], *d = data;
+	int rt = ic->arg[0], len = 4 * (32 - rt), i;
 
-	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
-	    / sizeof(struct ppc_instr_call);
-	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1)
-	    << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc |= (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, addr, len, PPC_ACCESS_MULTIPLE))
+		return;
 
-	while (rs <= 31) {
-		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), d, sizeof(d),
-		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
+	for (i = 0; i < len; i += 4)
+		if (!ppc_data_access(cpu, addr + i, data + i, 4, MEM_READ)) {
 			/*  exception  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
 			return;
 		}
 
+	for (; rt <= 31; rt++, d += 4) {
+		if (ic->arg[1] == (size_t)(&cpu->cd.ppc.gpr[rt]) &&
+		    (rt != 31 || !(cpu->cd.ppc.cpu_type.flags & PPC_NOFP)))
+			continue;
 		if (cpu->byte_order == EMUL_BIG_ENDIAN)
-			cpu->cd.ppc.gpr[rs] = ((uint32_t)d[0] << 24) + (d[1] << 16)
-			    + (d[2] << 8) + d[3];
+			cpu->cd.ppc.gpr[rt] = ((uint32_t)d[0] << 24) +
+			    (d[1] << 16) + (d[2] << 8) + d[3];
 		else
-			cpu->cd.ppc.gpr[rs] = ((uint32_t)d[3] << 24) + (d[2] << 16)
-			    + (d[1] << 8) + d[0];
-
-		rs ++;
-		addr += sizeof(uint32_t);
+			cpu->cd.ppc.gpr[rt] = ((uint32_t)d[3] << 24) +
+			    (d[2] << 16) + (d[1] << 8) + d[0];
 	}
 }
-X(stmw) {
-	MODE_uint_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
+X(stmw)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + (int32_t)ic->arg[2]);
 	unsigned char d[4];
 	int rs = ic->arg[0];
 
-	int low_pc = ((size_t)ic - (size_t)cpu->cd.ppc.cur_ic_page)
-	    / sizeof(struct ppc_instr_call);
-	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1)
-	    << PPC_INSTR_ALIGNMENT_SHIFT);
-	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
+	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, addr, 4 * (32 - rs), PPC_ACCESS_MULTIPLE))
+		return;
 
 	while (rs <= 31) {
 		uint32_t tmp = cpu->cd.ppc.gpr[rs];
@@ -2454,9 +2493,10 @@ X(stmw) {
 			d[0] = tmp; d[1] = tmp >> 8;
 			d[2] = tmp >> 16; d[3] = tmp >> 24;
 		}
-		if (cpu->memory_rw(cpu, cpu->mem, EA(addr), d, sizeof(d),
-		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
+		if (!ppc_data_access(cpu, addr, d, sizeof(d), MEM_WRITE)) {
 			/*  exception  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
 			return;
 		}
 
@@ -2501,6 +2541,8 @@ static void instr(load_string)(struct cpu *cpu, struct ppc_instr_call *ic,
 	int i;
 
 	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, EA(addr), nb, PPC_ACCESS_STRING))
+		return;
 
 	for (i = 0; i < nb; i++)
 		if (cpu->memory_rw(cpu, cpu->mem, EA(addr + i), &d[i], 1,
@@ -2519,6 +2561,8 @@ static void instr(store_string)(struct cpu *cpu, struct ppc_instr_call *ic,
 	int i;
 
 	instr(sync_pc)(cpu, ic);
+	if (ppc_alignment(cpu, EA(addr), nb, PPC_ACCESS_STRING))
+		return;
 
 	for (i = 0; i < nb; i++) {
 		unsigned char d = cpu->cd.ppc.gpr[(rs + i/4) & 31] >>
@@ -2610,6 +2654,12 @@ X(lscbx)
 	unsigned char d[128];
 
 	instr(sync_pc)(cpu, ic);
+	if (nb > 0 && ppc_direct_store(cpu, addr)) {
+		ppc_dsi(cpu, addr, DSISR_INVRX);
+		return;
+	}
+	if (ppc_alignment(cpu, addr, nb, PPC_ACCESS_LSCBX))
+		return;
 
 	while (n < nb && !match) {
 		if (cpu->memory_rw(cpu, cpu->mem, EA(addr + n), &d[n], 1,
@@ -3402,9 +3452,24 @@ X(xori) { reg(ic->arg[2]) = reg(ic->arg[0]) ^ (uint32_t)ic->arg[1]; }
  *
  *  f does the access. If it fails, then neither the target register nor the base
  *  register is changed.
+ *
+ *  offset is what is added to the base register.
  */
+static int instr(fp_alignment)(struct cpu *cpu, struct ppc_instr_call *ic,
+	MODE_uint_t offset, int len)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[1]) + offset);
+
+	/*  Quick check. An aligned access only causes an exception in a segment
+	    with T = 1 on the 601.  */
+	if (!(addr & 3) && !(cpu->cd.ppc.cpu_type.flags & PPC_601))
+		return 0;
+
+	instr(sync_pc)(cpu, ic);
+	return ppc_alignment(cpu, addr, len, PPC_ACCESS_FP);
+}
 static void instr(load_single)(struct cpu *cpu, struct ppc_instr_call *ic,
-	void (*f)(struct cpu *, struct ppc_instr_call *))
+	void (*f)(struct cpu *, struct ppc_instr_call *), MODE_uint_t offset)
 {
 	/*  Sync. PC in case of an exception, and remember it:  */
 	uint64_t old_pc, low_pc = ((size_t)ic - (size_t)
@@ -3415,6 +3480,8 @@ static void instr(load_single)(struct cpu *cpu, struct ppc_instr_call *ic,
 		ppc_exception(cpu, PPC_EXCEPTION_FPU);
 		return;
 	}
+	if (instr(fp_alignment)(cpu, ic, offset, 4))
+		return;
 
 	/*  Perform a 32-bit load:  */
 	f(cpu, ic);
@@ -3426,12 +3493,14 @@ static void instr(load_single)(struct cpu *cpu, struct ppc_instr_call *ic,
 	}
 }
 static void instr(store_single)(struct cpu *cpu, struct ppc_instr_call *ic,
-	void (*f)(struct cpu *, struct ppc_instr_call *))
+	void (*f)(struct cpu *, struct ppc_instr_call *), MODE_uint_t offset)
 {
 	uint64_t *old_arg0 = (uint64_t *) ic->arg[0];
 	uint64_t tmp_val;
 
 	CHECK_FOR_FPU_EXCEPTION;
+	if (instr(fp_alignment)(cpu, ic, offset, 4))
+		return;
 
 	tmp_val = ppc_fp_double_to_single(*old_arg0);
 
@@ -3443,28 +3512,37 @@ static void instr(store_single)(struct cpu *cpu, struct ppc_instr_call *ic,
 	ic->arg[0] = (size_t)old_arg0;
 }
 static void instr(loadstore_double)(struct cpu *cpu, struct ppc_instr_call *ic,
-	void (*f)(struct cpu *, struct ppc_instr_call *))
+	void (*f)(struct cpu *, struct ppc_instr_call *), MODE_uint_t offset)
 {
 	CHECK_FOR_FPU_EXCEPTION;
+	if (instr(fp_alignment)(cpu, ic, offset, 8))
+		return;
 	f(cpu, ic);
 }
-X(lfs)    { instr(load_single)(cpu, ic, LOADSTORE[2 + 4 + 8]); }
-X(lfsu)   { instr(load_single)(cpu, ic, LOADSTORE[2 + 4 + 8 + 32]); }
-X(lfsx)   { instr(load_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 8]); }
-X(lfsux)  { instr(load_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 8 + 16]); }
-X(lfd)    { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 8]); }
-X(lfdu)   { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 8 + 32]); }
-X(lfdx)   { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 8]); }
-X(lfdux)  { instr(loadstore_double)(cpu, ic,
-		LOADSTORE_INDEXED[3 + 4 + 8 + 16]); }
-X(stfs)   { instr(store_single)(cpu, ic, LOADSTORE[2 + 4]); }
-X(stfsu)  { instr(store_single)(cpu, ic, LOADSTORE[2 + 4 + 32]); }
-X(stfsx)  { instr(store_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4]); }
-X(stfsux) { instr(store_single)(cpu, ic, LOADSTORE_INDEXED[2 + 4 + 16]); }
-X(stfd)   { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4]); }
-X(stfdu)  { instr(loadstore_double)(cpu, ic, LOADSTORE[3 + 4 + 32]); }
-X(stfdx)  { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4]); }
-X(stfdux) { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 16]); }
+#undef	FP_IMM
+#undef	FP_INDEXED
+#define	FP_IMM(name, kind, nr)						\
+	X(name) { instr(kind)(cpu, ic, LOADSTORE[nr],			\
+	    (int32_t)ic->arg[2]); }
+#define	FP_INDEXED(name, kind, nr)					\
+	X(name) { instr(kind)(cpu, ic, LOADSTORE_INDEXED[nr],		\
+	    reg(ic->arg[2])); }
+FP_IMM(lfs, load_single, 2 + 4 + 8)
+FP_IMM(lfsu, load_single, 2 + 4 + 8 + 32)
+FP_INDEXED(lfsx, load_single, 2 + 4 + 8)
+FP_INDEXED(lfsux, load_single, 2 + 4 + 8 + 16)
+FP_IMM(lfd, loadstore_double, 3 + 4 + 8)
+FP_IMM(lfdu, loadstore_double, 3 + 4 + 8 + 32)
+FP_INDEXED(lfdx, loadstore_double, 3 + 4 + 8)
+FP_INDEXED(lfdux, loadstore_double, 3 + 4 + 8 + 16)
+FP_IMM(stfs, store_single, 2 + 4)
+FP_IMM(stfsu, store_single, 2 + 4 + 32)
+FP_INDEXED(stfsx, store_single, 2 + 4)
+FP_INDEXED(stfsux, store_single, 2 + 4 + 16)
+FP_IMM(stfd, loadstore_double, 3 + 4)
+FP_IMM(stfdu, loadstore_double, 3 + 4 + 32)
+FP_INDEXED(stfdx, loadstore_double, 3 + 4)
+FP_INDEXED(stfdux, loadstore_double, 3 + 4 + 16)
 
 
 /*
@@ -3475,6 +3553,8 @@ X(stfdux) { instr(loadstore_double)(cpu, ic, LOADSTORE_INDEXED[3 + 4 + 16]); }
 X(stfiwx)
 {
 	CHECK_FOR_FPU_EXCEPTION;
+	if (instr(fp_alignment)(cpu, ic, reg(ic->arg[2]), 4))
+		return;
 	LOADSTORE_INDEXED[2 + 4](cpu, ic);
 }
 

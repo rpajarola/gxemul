@@ -70,6 +70,12 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 	cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) << PPC_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc += (low_pc << PPC_INSTR_ALIGNMENT_SHIFT);
 
+#ifndef LS_B
+	if (addr & (LS_SIZE-1) &&
+	    ppc_alignment(cpu, addr, LS_SIZE, PPC_ACCESS_INT))
+		return;
+#endif
+
 #ifdef LS_LOAD
 	if (!ppc_data_access(cpu, addr, data, sizeof(data), MEM_READ)) {
 		/*  Exception.  */
