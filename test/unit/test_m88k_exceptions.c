@@ -770,6 +770,28 @@ static void test_xcr_r0(void)
 }
 
 
+/*  SXIP is read-only (page 6-13), but SNIP and SFIP aren't (6-11 and 6-12).  */
+static void test_shadow_registers(void)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+	int i;
+
+	for (i = M88K_CR_SXIP; i <= M88K_CR_SFIP; i++) {
+		int read_only = i == M88K_CR_SXIP;
+
+		put(CODE, CR(0, RMAX, 0x8000, i));		/*  stcr  */
+		put(CODE + 4, CR(RD, RONE, 0xc000, i));		/*  xcr  */
+		put(CODE + 8, BR_SELF);
+		set_registers(SUPER, 0);
+		cr[i] = 0x12345678;
+		run(CODE);
+		CHECK_EQ((uint32_t) cpu->pc, CODE + 8);
+		CHECK_EQ(cpu->cd.m88k.r[RD], read_only ? 0x12345678 : 0x7fffffff);
+		CHECK_EQ(cr[i], read_only ? 0x12345678 : 1);
+	}
+}
+
+
 /*  A trap doesn't modify the shadow registers if they are frozen (6.5.5).  */
 static void test_frozen_trap(void)
 {
@@ -828,6 +850,7 @@ int main(void)
 	put(RTE_CODE, RTE);
 
 	test_xcr_r0();
+	test_shadow_registers();
 	test_delay_slots(CODE + 0x100);
 	test_delay_slots(CODE + 0xffc);
 	for (i = 0; i < N_TESTS; i++)

@@ -559,6 +559,12 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 		break;
 
 	case M88K_CR_SXIP:
+		/*  Read-only on the MC88100. (User's Manual, 2nd ed., page 6-13.)
+		    XXX guess: writing it does nothing, like writing fcr1 to fcr8
+		    (page 3-59).  */
+		if (cpu->cd.m88k.cpu_type.type == 88100)
+			return;
+		/*  FALLTHROUGH  */
 	case M88K_CR_SNIP:
 		/*  On the MC88110, these are EXIP and ENIP. Their reserved bits
 		    are ignored. (User's Manual, figures 7-5 and 7-6.)  */
