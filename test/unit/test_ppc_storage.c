@@ -373,6 +373,248 @@ static void test_dcbz(void)
 }
 
 
+/*
+ *  The R and C bits (7.5.3): R is set by an access which is permitted, and C by a
+ *  store. The word of the PTE is in memory, big-endian.
+ */
+static void test_rc_bits(void)
+{
+	const uint32_t low = DATA | 2, pte = pte_addr(VIRT) + 4;
+	int i;
+
+	init_translation();
+
+	/*  A load, and then a store, in the same program, so that the store could
+	    use the translation of the load:  */
+	map(VIRT, low);
+	put(DATA + 0x10, 0x12345678);
+	put(CODE, LWZ + 0x10);
+	put(CODE + 4, B_SELF);
+	gpr[RA] = VIRT;
+	run(CODE, DR);
+	CHECK_EQ(gpr[RT], 0x12345678);
+	CHECK_EQ(get(pte), low | PTE_R);
+
+	put(CODE, LWZ + 0x10);
+	put(CODE + 4, LWZ + 0x10);
+	put(CODE + 8, STW + 0x14);
+	put(CODE + 12, B_SELF);
+	run(CODE, DR);
+	CHECK_EQ(cpu->pc, CODE + 12);
+	CHECK_EQ(get(DATA + 0x14), 0x12345678);
+	CHECK_EQ(get(pte), low | PTE_R | PTE_C);
+
+	/*  The guest clears C, and invalidates the TLB entry. All segments are
+	    affected (page 8-213), so EA[0-3] can be different.  */
+	put(pte, low);
+	put(CODE, X31(306, 0, 0, RB));		/*  tlbie  */
+	put(CODE + 4, STW + 0x18);
+	put(CODE + 8, B_SELF);
+	gpr[RB] = VIRT & 0x0fffffff;
+	run(CODE, DR);
+	CHECK_EQ(cpu->pc, CODE + 8);
+	CHECK_EQ(get(DATA + 0x18), 0x12345678);
+	CHECK_EQ(get(pte), low | PTE_R | PTE_C);
+
+	/*  A store without a load before it, and a store which isn't permitted:  */
+	map(VIRT, low);
+	run_ok("stw", STW, DR);
+	CHECK_EQ(get(pte), low | PTE_R | PTE_C);
+	map(VIRT, DATA | 3);
+	run_exception("stw", STW, DR, 3, 0);
+	CHECK_EQ(get(pte) & PTE_C, 0);
+
+	/*  An instruction fetch:  */
+	map(VIRT, low);
+	put(DATA, B_SELF);
+	run(VIRT, PPC_MSR_IR);
+	CHECK_EQ(cpu->pc, VIRT);
+	CHECK_EQ(get(pte), low | PTE_R);
+
+	/*  Accesses by the debugger change nothing:  */
+	map(VIRT, low);
+	for (i = 0; i <= 1; i++) {
+		unsigned char buf[4] = { 1, 2, 3, 4 };
+
+		cpu->cd.ppc.msr = DR;
+		CHECK(cpu->memory_rw(cpu, cpu->mem, VIRT, buf, 4,
+		    i ? MEM_WRITE : MEM_READ, CACHE_DATA | NO_EXCEPTIONS));
+		CHECK_EQ(get(pte), low);
+	}
+
+	/*  The secondary hash group:  */
+	map(VIRT, 0);
+	put((pte_addr(VIRT) ^ 0xffc0) + 8, 0x80000040 |
+	    ((VSID + 16 * (VIRT >> 28)) << 7));
+	put((pte_addr(VIRT) ^ 0xffc0) + 12, low);
+	run_ok("stw", STW, DR);
+	CHECK_EQ(get((pte_addr(VIRT) ^ 0xffc0) + 12), low | PTE_R | PTE_C);
+}
+
+
+/*  mtspr to a BAT or SDR1 affects accesses to pages which have been used:  */
+static void test_translation_registers(void)
+{
+	/*  lwz r6,0(r4); mtspr SPR,r7; lwz r8,0(r4)  */
+	static const struct {
+		int		spr;
+		uint32_t	value;
+	} changes[] = {
+		{ SPR_DBAT1L, 0x40002 }, { SPR_DBAT1U, VIRT | 1 | 0x100000 },
+		{ SPR_SDR1, PAGE_TABLE + 0x10000 }
+	};
+	int i;
+
+	put(DATA, 0x11111111);
+	put(0x40000 + (DATA - CODE), 0x22222222);
+
+	for (i = 0; i < 3; i++) {
+		int failed = unit_n_failed;
+		uint32_t ea = VIRT + DATA - CODE;
+
+		init_translation();
+		if (changes[i].spr == SPR_SDR1) {
+			/*  The second page table maps the page to 0x50000:  */
+			map(ea, DATA | 2 | PTE_R | PTE_C);
+			put(pte_addr(ea) + 0x10000, 0x80000000 |
+			    ((VSID + 16 * (VIRT >> 28)) << 7));
+			put(pte_addr(ea) + 0x10004, 0x50000 | 2 | PTE_R | PTE_C);
+			put(0x50000, 0x22222222);
+		} else {
+			spr[SPR_DBAT1U] = VIRT | 3;
+			spr[SPR_DBAT1L] = CODE | 2;
+		}
+		put(CODE, LWZ);
+		put(CODE + 4, MTSPR(changes[i].spr, 7));
+		put(CODE + 8, LWZ + (2 << 21));
+		put(CODE + 12, B_SELF);
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		gpr[RA] = ea;
+		gpr[7] = changes[i].value;
+		gpr[8] = 0;
+		run(CODE, DR);
+		CHECK_EQ(gpr[RT], 0x11111111);
+		CHECK_EQ(spr[changes[i].spr], changes[i].value);
+		if (changes[i].spr == SPR_DBAT1U) {
+			/*  Valid only in user mode now:  */
+			CHECK_EQ(cpu->pc, is_603 ? 0x1100 : 0x300);
+			CHECK_EQ(spr[SPR_SRR0], CODE + 8);
+		} else {
+			CHECK_EQ(cpu->pc, CODE + 12);
+			CHECK_EQ(gpr[8], 0x22222222);
+		}
+		if (unit_n_failed != failed)
+			printf("    ^ %s: mtspr %i\n", cpu->name,
+			    changes[i].spr);
+	}
+	init_translation();
+}
+
+
+/*
+ *  Direct-store segments: T = 1 in the segment register. The 750 doesn't support
+ *  them. (7.7.4, 7.7.5, and table 6-9; 750, 4.5.3 and 5.1.3.) XXX guess: nor do
+ *  the others, except for the 601.
+ */
+static void test_direct_store(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+		int		store;
+	} ops[] = {
+		{ "lwz", LWZ, 0 }, { "stw", STW, 1 }, { "lfd", LFD, 0 },
+		{ "stfd", STFD, 1 }, { "lwarx", LWARX, 0 },
+		{ "stwcx.", STWCX, 1 }, { "lmw", LMW, 0 }, { "stmw", STMW, 1 },
+		{ "lswi", LSWI16, 0 }, { "eciwx", ECIWX, 0 },
+		{ "ecowx", ECOWX, 1 }, { "lscbx", LSCBX, 0 },
+	};
+	size_t i;
+
+	init_translation();
+	spr[SPR_EAR] = 0x80000000;
+	map(VIRT, DATA | 2 | PTE_R | PTE_C);
+	cpu->cd.ppc.sr[VIRT >> 28] |= 0x80000000;
+
+	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		int failed = unit_n_failed;
+		int fp = ops[i].iword == LFD || ops[i].iword == STFD;
+
+		if (ops[i].iword == LSCBX && !is_601)
+			continue;
+		if (is_601 && (ops[i].iword == ECIWX || ops[i].iword == ECOWX))
+			continue;
+		gpr[RA] = VIRT;
+		gpr[RB] = 0;
+		gpr[RT] = 0x1234;
+		spr[SPR_XER] = 16;
+		cpu->cd.ppc.ll_bit = 1;
+		cpu->cd.ppc.ll_addr = VIRT;
+		run_one(ops[i].iword, DR | PPC_MSR_FP);
+		CHECK_EQ(spr[SPR_DAR], VIRT);
+		CHECK_EQ(gpr[RT], 0x1234);
+		if (is_601 && fp) {
+			/*  Table 5-14  */
+			CHECK_EQ(cpu->pc, 0x600);
+			CHECK_EQ(spr[SPR_SRR0], CODE);
+		} else if (is_601 && ops[i].iword != LWARX && ops[i].iword !=
+		    STWCX && ops[i].iword != LSCBX) {
+			/*  I/O controller interface error: SRR0 is the next
+			    instruction. (5.4.10.) XXX guess: no controller
+			    answers.  */
+			CHECK_EQ(cpu->pc, 0xa00);
+			CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+		} else {
+			CHECK_EQ(cpu->pc, 0x300);
+			CHECK_EQ(spr[SPR_SRR0], CODE);
+			CHECK_EQ(spr[SPR_DSISR], DIRECT |
+			    (ops[i].store ? STORE : 0));
+		}
+		if (unit_n_failed != failed)
+			printf("    ^ %s: %s, T = 1\n", cpu->name, ops[i].name);
+	}
+
+	/*  Cache instructions do nothing:  */
+	gpr[RA] = VIRT;
+	put(DATA, 0x1234);
+	run_ok("dcbz, T = 1", DCBZ, DR);
+	run_ok("dcbi, T = 1", DCBI, DR);
+	CHECK_EQ(get(DATA), 0x1234);
+
+	/*  No instructions can be there:  */
+	run(VIRT, PPC_MSR_IR);
+	CHECK_EQ(cpu->pc, 0x400);
+	CHECK_EQ(spr[SPR_SRR1], PPC_MSR_IR | 0x10000000);
+
+	if (!is_601) {
+		/*  A BAT, or no translation, has priority:  */
+		run_ok("lwz, real", LWZ, 0);
+		spr[SPR_DBAT1U] = VIRT | 3;
+		spr[SPR_DBAT1L] = CODE | 2;
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		gpr[RA] = VIRT + DATA - CODE;
+		run_ok("lwz, BAT", LWZ, DR);
+		CHECK_EQ(gpr[RT], 0x1234);
+	} else {
+		/*  Even without address translation:  */
+		run_one(LWZ, 0);
+		CHECK_EQ(cpu->pc, 0xa00);
+
+		/*  BUID = 0x7f: "memory-forced", to the segment in the lowest
+		    bits. (6.10.4)  */
+		cpu->cd.ppc.sr[VIRT >> 28] = 0x87f00000;
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		access_at("lwz, memory-forced", LWZ, VIRT + DATA, 0, 0);
+		CHECK_EQ(gpr[RT], 0x1234);
+		access_at("lwz, memory-forced", LWZ, VIRT + DATA, DR, 0);
+		CHECK_EQ(gpr[RT], 0x1234);
+		access_at("lwz, memory-forced", LWZ, VIRT + 0xffffffe, DR,
+		    DSISR(0, 0, 0, RT));
+	}
+	init_translation();
+}
+
+
 int main(void)
 {
 	static const char *cpus[] = { "PPC405GP", "PPC601", "PPC603", "PPC604",
@@ -387,8 +629,12 @@ int main(void)
 		test_little_endian();
 		if (is_601)
 			test_alignment_601();
-		if (cpu->is_32bit && !is_405)
+		if (cpu->is_32bit && !is_405) {
 			test_crossing_fault();
+			test_rc_bits();
+			test_translation_registers();
+			test_direct_store();
+		}
 		if (cpu->is_32bit)
 			test_dcbz();
 	}

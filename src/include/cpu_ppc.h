@@ -158,6 +158,8 @@ struct ppc_cpu {
 	    as in a page table entry:  */
 	uint32_t	wimg;
 
+	uint32_t	dcr[1024];	/*  405: Device Control Registers  */
+
 	uint64_t	ll_addr;	/*  Load-linked / store-conditional  */
 	int		ll_bit;
 
@@ -244,6 +246,7 @@ struct ppc_cpu {
 #define	PPC_EXCEPTION_PRG	0x7	/*  Program  */
 #define	PPC_EXCEPTION_FPU	0x8	/*  Floating-Point unavailable  */
 #define	PPC_EXCEPTION_DEC	0x9	/*  Decrementer  */
+#define	PPC_EXCEPTION_IO_601	0xa	/*  601: I/O controller interface  */
 #define	PPC_EXCEPTION_SC	0xc	/*  Syscall  */
 #define	PPC_EXCEPTION_TRACE	0xd	/*  Trace  */
 #define	PPC_EXCEPTION_ITLBMISS	0x10	/*  603: Instruction TLB miss  */

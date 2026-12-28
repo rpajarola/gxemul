@@ -102,6 +102,10 @@
 #define	PPC_31_NABSO		1000
 
 
+/*  vxor v19,v19,v19, which is the only one that is implemented:  */
+#define	VXOR_V19		0x12739cc4
+
+
 #define DOT0(n) X(n ## _dot) { instr(n)(cpu,ic); \
 	update_cr0(cpu, reg(ic->arg[0])); }
 #define DOT1(n) X(n ## _dot) { instr(n)(cpu,ic); \
@@ -2195,6 +2199,14 @@ X(mtspr_sprg2) {
 		reg(ic->arg[1]) = reg(ic->arg[0]);
 	}
 }
+X(mtspr_translation) {
+	/*  A register which is used by the address translation:  */
+	CHECK_PRIVILEGE;
+	if (reg(ic->arg[1]) != reg(ic->arg[0])) {
+		reg(ic->arg[1]) = reg(ic->arg[0]);
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	}
+}
 X(mtlr) {
 	cpu->cd.ppc.spr[SPR_LR] = reg(ic->arg[0]);
 }
@@ -3670,7 +3682,7 @@ X(tlbia)
 
 
 /*
- *  tlbsync, mtdcr:  Nothing is done, except for the check
+ *  tlbsync etc.:  Nothing is done, except for the check
  */
 X(nop_supervisor)
 {
@@ -3679,7 +3691,32 @@ X(nop_supervisor)
 
 
 /*
+ *  mfdcr, mtdcr:  Move From/To Device Control Register  (405 only)
+ *
+ *  These registers are not in the core, but in the devices of a system on a chip,
+ *  so what they do depends on that. (PPC405 Core User's Manual, 2.3.6.) No such
+ *  devices are emulated. XXX guess: a register is just what was written to it.
+ *
+ *  arg[0] = pointer to the general purpose register
+ *  arg[1] = number of the DCR
+ */
+X(mfdcr)
+{
+	CHECK_PRIVILEGE;
+	reg(ic->arg[0]) = cpu->cd.ppc.dcr[ic->arg[1]];
+}
+X(mtdcr)
+{
+	CHECK_PRIVILEGE;
+	cpu->cd.ppc.dcr[ic->arg[1]] = reg(ic->arg[0]);
+}
+
+
+/*
  *  tlbie:  TLB invalidate
+ *
+ *  On a 32-bit CPU, the TLB entries are selected by EA[4-19], so the segment doesn't
+ *  matter. (PowerPC Programming Environments Manual, 32-bit edition, page 8-213.)
  */
 X(tlbie)
 {
@@ -3687,8 +3724,18 @@ X(tlbie)
 	/*  debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ tlbie ]\n");  */
 	if (cpu->cd.ppc.cpu_type.flags & PPC_603)
 		ppc603_tlb_invalidate(cpu, reg(ic->arg[0]));
+#ifdef MODE32
+	{
+		uint32_t i, addr = reg(ic->arg[0]) & 0x0ffff000;
+
+		for (i = 0; i < 16; i++)
+			cpu->invalidate_translation_caches(cpu, i << 28 | addr,
+			    INVALIDATE_VADDR);
+	}
+#else
 	cpu->invalidate_translation_caches(cpu, EA(reg(ic->arg[0])),
 	    INVALIDATE_VADDR);
+#endif
 }
 
 
@@ -3824,20 +3871,47 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 		case 851: case 915:
 			return is_64bit;
 
-		/*  lvsl, lvebx, lvsr, lvehx, lvewx, stvebx, stvehx, stvewx,
-		    dst, dstst  */
+		/*  lvsl, lvebx, lvsr, lvehx, lvewx, stvebx, stvehx, stvewx  */
 		case 6: case 7: case 38: case 39: case 71:
-		case 135: case 167: case 199: case 342: case 374:
+		case 135: case 167: case 199:
 			return type->altivec;
 
-		/*  wrtee, icbt, mfdcr, dccci, dcread, tlbre, iccci, icread  */
-		case 131: case 262: case 323: case 454: case 486:
+		/*  wrtee, icbt, dccci, dcread, tlbre, iccci, icread  */
+		case 131: case 262: case 454: case 486:
 		case 946: case 966: case 998:
 			return is_405;
 		}
 		return 0;
 	}
 
+	return 0;
+}
+
+
+/*
+ *  ppc_unimplemented_altivec_instr():
+ *
+ *  Returns 1 for AltiVec instructions which aren't implemented. They should still
+ *  cause the exception if MSR[VEC] is 0, so that an operating system can turn it
+ *  on, or start without it. (AltiVec Technology Programming Environments Manual,
+ *  5.4.)
+ *
+ *  XXX guess: undefined instructions with primary opcode 4 are included.
+ */
+static int ppc_unimplemented_altivec_instr(struct cpu *cpu, uint32_t iword)
+{
+	if (!cpu->cd.ppc.cpu_type.altivec)
+		return 0;
+	if (iword >> 26 == 4)
+		return 1;
+	if (iword >> 26 != PPC_HI6_31)
+		return 0;
+
+	switch ((iword >> 1) & 1023) {
+	/*  lvsl, lvebx, lvsr, lvehx, lvewx, stvebx, stvehx, stvewx  */
+	case 6: case 7: case 38: case 39: case 71: case 135: case 167: case 199:
+		return 1;
+	}
 	return 0;
 }
 
@@ -3874,8 +3948,8 @@ static int ppc_unimplemented_supervisor_instr(struct cpu *cpu, uint32_t iword)
 	case 915:
 		return is_64bit;
 
-	/*  wrtee, mfdcr, dccci, dcread, tlbre, iccci, icread  */
-	case 131: case 323: case 454: case 486: case 946: case 966: case 998:
+	/*  wrtee, dccci, dcread, tlbre, iccci, icread  */
+	case 131: case 454: case 486: case 946: case 966: case 998:
 		return is_405;
 	}
 
@@ -3898,6 +3972,8 @@ X(to_be_translated)
 	uint32_t iword, mask;
 	unsigned char *page;
 	unsigned char ib[4];
+	const int is_405 = cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
+	const int is_601 = cpu->cd.ppc.cpu_type.flags & PPC_601;
 	const int is_750 = cpu->cd.ppc.cpu_type.pvr >> 16 == 0x0008;
 	int main_opcode, rt, rs, ra, rb, rc, aa_bit, l_bit, lk_bit, spr, sh,
 	    xo, imm, load, size, update, zero, bf, bo, bi, bh,
@@ -3967,11 +4043,16 @@ X(to_be_translated)
 		instr(program_exception)(cpu, ic, PPC_SRR1_PRG_PRIV);
 		return;
 	}
+	if (!(cpu->cd.ppc.msr & PPC_MSR_VEC) && !cpu->translation_readahead &&
+	    ppc_unimplemented_altivec_instr(cpu, iword) && iword != VXOR_V19) {
+		ppc_exception(cpu, PPC_EXCEPTION_VEC);
+		return;
+	}
 
 	switch (main_opcode) {
 
 	case 0x04:
-		if (iword == 0x12739cc4 && cpu->cd.ppc.cpu_type.altivec) {
+		if (iword == VXOR_V19 && cpu->cd.ppc.cpu_type.altivec) {
 			/*  vxor v19,v19,v19  */
 			ic->f = instr(vxor);
 			ic->arg[0] = 19;
@@ -4622,8 +4703,13 @@ mfspr:
 				    manual, table 2-48.)  */
 				ic->f = instr(mtspr_supervisor);
 				break;
+			case SPR_SDR1:
+				ic->f = instr(mtspr_translation);
+				break;
 			default:ic->f = spr & PPC_SPR_SUPERVISOR?
 				    instr(mtspr_supervisor) : instr(mtspr);
+				if (spr >= SPR_IBAT0U && spr <= SPR_DBAT3L)
+					ic->f = instr(mtspr_translation);
 			}
 			break;
 
@@ -4683,6 +4769,8 @@ mfspr:
 
 		case PPC_31_MFSRIN:
 		case PPC_31_MTSRIN:
+			if (is_405)
+				goto unknown;	/*  405 manual, table A-2  */
 			rt = (iword >> 21) & 31;
 			rb = (iword >> 11) & 31;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
@@ -4700,6 +4788,8 @@ mfspr:
 
 		case PPC_31_MFSR:
 		case PPC_31_MTSR:
+			if (is_405)
+				goto unknown;
 			rt = (iword >> 21) & 31;
 			ic->arg[0] = (iword >> 16) & 15;
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rt]);
@@ -4779,11 +4869,27 @@ mfspr:
 			ic->f = instr(external_control);
 			break;
 
+		case PPC_31_DST:
+		case PPC_31_DSTST:
+			/*  Only hints, which don't cause an AltiVec Unavailable
+			    exception. (AltiVec manual, 5.4.)  */
+			if (!cpu->cd.ppc.cpu_type.altivec)
+				goto unknown;
+			ic->f = instr(nop);
+			break;
+
 		case PPC_31_TLBIA:
+			/*  Optional. The 601, 750 and others don't have it. (601
+			    manual, table 10-6; 750 manual, 2.3.6.3.3.) XXX
+			    guess: 64-bit CPUs do.  */
+			if (cpu->cd.ppc.bits == 32 && !is_405)
+				goto unknown;
 			ic->f = instr(tlbia);
 			break;
 
 		case PPC_31_TLBSYNC:
+			if (is_601)
+				goto unknown;	/*  601 manual, table 10-6  */
 			/*  According to IBM, "Ensures that a tlbie and
 			    tlbia instruction executed by one processor has
 			    completed on all other processors.", which in
@@ -4792,6 +4898,8 @@ mfspr:
 			break;
 
 		case PPC_31_TLBIE:
+			if (is_405)
+				goto unknown;	/*  405 manual, table A-2  */
 			/*  TODO: POWER also uses ra?  */
 			rb = (iword >> 11) & 31;
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rb]);
@@ -4815,11 +4923,15 @@ mfspr:
 			break;
 
 		case PPC_31_TLBSX_DOT:
+			if (!is_405)
+				goto unknown;
 			/*  TODO  */
 			ic->f = instr(tlbsx_dot);
 			break;
 
 		case PPC_31_MFTB:
+			if (is_601)
+				goto unknown;	/*  601 manual, table 10-6  */
 			/*  The 750 doesn't distinguish this from mfspr. (Its
 			    manual, 2.3.5.1.)  */
 			if (is_750)
@@ -4895,9 +5007,15 @@ mfspr:
 			ic->f = instr(wrteei);
 			break;
 
-		case 0x1c3:
-			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ mtdcr: TODO ]\n");
-			ic->f = instr(nop_supervisor);
+		case PPC_31_MFDCR:
+		case PPC_31_MTDCR:
+			if (!is_405)
+				goto unknown;
+			rt = (iword >> 21) & 31;
+			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rt]);
+			ic->arg[1] = ((iword >> 6) & 0x3e0) +
+			    ((iword >> 16) & 31);
+			ic->f = xo == PPC_31_MFDCR? instr(mfdcr) : instr(mtdcr);
 			break;
 
 		case PPC_31_LBZX:

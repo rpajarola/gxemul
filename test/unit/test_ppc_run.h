@@ -29,8 +29,13 @@ static uint64_t *gpr, *spr, sf;
 
 static inline void new_cpu(const char *name)
 {
+	int i;
+
 	if (!ppc_new_cpu(name))
 		return;
+	put(0xf20, B_SELF);
+	for (i = 0x1000; i <= 0x2000; i += 0x100)
+		put(i, B_SELF);
 	is_601 = strcmp(name, "PPC601") == 0;
 	is_603 = strncmp(name, "PPC603", 6) == 0;
 	is_405 = strcmp(name, "PPC405GP") == 0;

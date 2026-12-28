@@ -342,6 +342,67 @@ static void test_cache_instructions(void)
 }
 
 
+/*  AltiVec instructions which the emulator doesn't have: with MSR[VEC] = 0, there is
+    an AltiVec Unavailable exception. (AltiVec Technology Programming Environments
+    Manual, 5.4.)  */
+static void test_altivec(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	iword;
+	} ops[] = {
+		{ "vaddubm", 0x10000000 }, { "vperm", 0x1064292b },
+		{ "vand", 0x10000404 },
+		{ "lvebx", X31(7, 1, RA, RB) }, { "lvehx", X31(39, 1, RA, RB) },
+		{ "lvewx", X31(71, 1, RA, RB) }, { "lvsl", X31(6, 1, RA, RB) },
+		{ "lvsr", X31(38, 1, RA, RB) }, { "stvebx", X31(135, 1, RA, RB) },
+		{ "stvehx", X31(167, 1, RA, RB) },
+		{ "stvewx", X31(199, 1, RA, RB) },
+	};
+	size_t i;
+	int failed = unit_n_failed;
+
+	if (cpu->cd.ppc.cpu_type.altivec) {
+		for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+			run_one(ops[i].iword, sf | PPC_MSR_FP);
+			CHECK_EQ(cpu->pc, 0xf20);
+			CHECK_EQ(spr[SPR_SRR0], CODE);
+			CHECK_EQ(spr[SPR_SRR1], sf | PPC_MSR_FP);
+			if (unit_n_failed != failed)
+				printf("    ^ %s: %s\n", cpu->name, ops[i].name);
+			failed = unit_n_failed;
+		}
+		run_ok("dst", X31(342, 0, RA, RB), 0);
+		run_ok("dstst", X31(374, 0, RA, RB), 0);
+		run_ok("dss", X31(822, 0, 0, 0), 0);
+	} else if (!is_405) {
+		run_program("vaddubm", ops[0].iword, 0, ILLEGAL);
+		run_program("lvebx", ops[3].iword, 0, ILLEGAL);
+		run_program("dst", X31(342, 0, RA, RB), 0, ILLEGAL);
+		run_program("dstst", X31(374, 0, RA, RB), 0, ILLEGAL);
+	}
+}
+
+
+/*  Device control registers. That they keep their value is a guess.  */
+static void test_dcr(void)
+{
+	static const int numbers[] = { 0, 0x1f, 0x20, 0xc0, 0x3ff };
+	size_t i;
+
+	if (!is_405)
+		return;
+	for (i = 0; i < 5; i++) {
+		gpr[RT] = 0x12340000 + i;
+		run_ok("mtdcr", X31(451, RT, 0, 0) | SPR_FIELD(numbers[i]), 0);
+	}
+	for (i = 0; i < 5; i++) {
+		run_ok("mfdcr", X31(323, RT, 0, 0) | SPR_FIELD(numbers[i]), 0);
+		CHECK_EQ(gpr[RT], 0x12340000 + i);
+	}
+}
+
+
 int main(void)
 {
 	static const char *cpus[] = { "PPC405GP", "PPC601", "PPC603", "PPC604",
@@ -359,6 +420,8 @@ int main(void)
 		test_external_control();
 		test_page_crossing();
 		test_cache_instructions();
+		test_altivec();
+		test_dcr();
 	}
 
 	return unit_result();

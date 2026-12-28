@@ -155,13 +155,13 @@ static void test_trap_word(int32_t a, int32_t b)
  *  An instruction which the CPU has, but not the emulator: the emulation stops
  *  there, with a message, and the guest doesn't get an exception.
  */
-static void test_unimplemented(const char *name, uint32_t iword)
+static void test_unimplemented(const char *name, uint32_t iword, uint64_t msr)
 {
 	int failed = unit_n_failed;
 
 	put(CODE, iword);
 	put(CODE + 4, B_SELF);
-	run(CODE, PPC_MSR_FP);
+	run(CODE, PPC_MSR_FP | msr);
 	CHECK_EQ(cpu->running, 0);
 	CHECK_EQ(cpu->pc, CODE);
 
@@ -1376,7 +1376,8 @@ static void test_altivec(void)
 #define	MTSPR(n, rs)	(MFSPR(rs, n) | 0x100)
 static void test_privileged(void)
 {
-	enum { ALL, BITS32, BITS64, ONLY_603, ONLY_405, NOT_405 };
+	enum { ALL, BITS32, BITS64, ONLY_603, ONLY_405, NOT_405, NOT_601,
+	    BITS64_AND_405 };
 	static const struct {
 		const char	*name;
 		uint32_t	iword;
@@ -1386,8 +1387,8 @@ static void test_privileged(void)
 		{ "mtmsr",	0x7cc00124, ALL },
 		{ "rfi",	0x4c000064, ALL },
 		{ "tlbie",	0x7c003264, NOT_405 },
-		{ "tlbsync",	0x7c00046c, ALL },
-		{ "tlbia",	0x7c0002e4, ALL },
+		{ "tlbsync",	0x7c00046c, NOT_601 },
+		{ "tlbia",	0x7c0002e4, BITS64_AND_405 },
 		{ "dcbi",	0x7c0033ac, ALL },
 		{ "mfsr",	0x7cc504a6, BITS32 },
 		{ "mfsrin",	0x7cc03526, BITS32 },
@@ -1407,6 +1408,7 @@ static void test_privileged(void)
 		{ "wrtee",	0x7cc00106, ONLY_405 },
 		{ "rfci",	0x4c000066, ONLY_405 },
 		{ "mfdcr",	0x7cc00286, ONLY_405 },
+		{ "mtdcr",	0x7cc00386, ONLY_405 },
 		{ "dccci",	0x7c00338c, ONLY_405 },
 		{ "dcread",	0x7cc033cc, ONLY_405 },
 		{ "iccci",	0x7c00378c, ONLY_405 },
@@ -1418,6 +1420,7 @@ static void test_privileged(void)
 	const uint64_t sf = cpu->is_32bit ? 0 : PPC_MSR_SF;
 	const uint64_t user = sf | PPC_MSR_ME | PPC_MSR_PR;
 	const int is_405 = strcmp(cpu->name, "PPC405GP") == 0;
+	const int is_601 = strcmp(cpu->name, "PPC601") == 0;
 	const int is_603 = strncmp(cpu->name, "PPC603", 6) == 0;
 	uint64_t *spr = cpu->cd.ppc.spr;
 	size_t i;
@@ -1425,17 +1428,15 @@ static void test_privileged(void)
 
 	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
 		int c = ops[i].cpus;
-		int has = c == ALL || (c == BITS32 && cpu->is_32bit) ||
+		int has = c == ALL || (c == BITS32 && cpu->is_32bit &&
+		    !is_405) || (c == NOT_601 && !is_601) ||
+		    (c == BITS64_AND_405 && (is_405 || !cpu->is_32bit)) ||
 		    (c == BITS64 && !cpu->is_32bit) || (c == ONLY_603 && is_603)
 		    || (c == ONLY_405 && is_405) || (c == NOT_405 && !is_405);
 		uint32_t cr = cpu->cd.ppc.cr;
 
-		/*  The emulator has segment registers, and tlbie, on the 405,
-		    and can't execute mfsr etc. on 64-bit CPUs. Neither is
-		    tested here.  */
-		if (!has && (c == NOT_405 || c == BITS32))
-			continue;
-		if (c == BITS32 && is_405)
+		/*  The emulator can't execute mfsr etc. on 64-bit CPUs:  */
+		if (c == BITS32 && !cpu->is_32bit)
 			continue;
 
 		failed = unit_n_failed;
@@ -1489,8 +1490,10 @@ static void test_privileged(void)
 	    on the 750, which also has these (MPC750 manual, table 2-48):  */
 	test_one("mtspr 268", MTSPR(268, 6), CODE, user, SRR1_PRIV);
 	test_one("mtspr 269", MTSPR(269, 6), CODE, user, SRR1_PRIV);
-	test_one("mftb", 0x7ccc42e6, CODE, user, 0);
-	test_one("mftbu", 0x7ccd42e6, CODE, user, 0);
+	if (!is_601) {
+		test_one("mftb", 0x7ccc42e6, CODE, user, 0);
+		test_one("mftbu", 0x7ccd42e6, CODE, user, 0);
+	}
 
 	for (i = 0; i < sizeof(user_sprs) / sizeof(user_sprs[0]); i++) {
 		cpu->cd.ppc.gpr[6] = 0x12340 + 4 * i;
@@ -1888,7 +1891,7 @@ static void test_cpu(const char *cpu_name)
 		test_trap_doubleword(0x100000005LL, 6);
 		test_trap_doubleword(-0x100000000LL, 0);
 		test_trap_doubleword(INT64_MIN, INT64_MAX);
-		test_unimplemented("slbia", 0x7c0003e4);
+		test_unimplemented("slbia", 0x7c0003e4, 0);
 	}
 
 	/*  These share their primary opcode with ld and std:  */
@@ -1897,7 +1900,7 @@ static void test_cpu(const char *cpu_name)
 	test_places("opcode 62/3", (62U << 26) | 3, SRR1_ILLEGAL);
 
 	if (cpu->cd.ppc.cpu_type.altivec)
-		test_unimplemented("vaddubm", 0x10000000);
+		test_unimplemented("vaddubm", 0x10000000, PPC_MSR_VEC);
 	else if (!is_405)
 		test_places("vaddubm", 0x10000000, SRR1_ILLEGAL);
 
@@ -1930,10 +1933,26 @@ static void test_cpu(const char *cpu_name)
 		test_places("wrteei 0", 0x7c000146, SRR1_ILLEGAL);
 		test_places("wrteei 1", 0x7c008146, SRR1_ILLEGAL);
 	}
-	if (is_405)
-		test_unimplemented("mfdcr", 0x7c000286);
-	else
+	if (!is_405) {
 		test_places("mfdcr", 0x7c000286, SRR1_ILLEGAL);
+		test_places("mtdcr", 0x7c000386, SRR1_ILLEGAL);
+		test_places("tlbsx", 0x7c000724, SRR1_ILLEGAL);
+		test_places("tlbsx.", 0x7c000725, SRR1_ILLEGAL);
+	}
+	if (is_405) {
+		test_places("tlbie", 0x7c003264, SRR1_ILLEGAL);
+		test_places("mfsr", 0x7cc504a6, SRR1_ILLEGAL);
+		test_places("mfsrin", 0x7cc03526, SRR1_ILLEGAL);
+		test_places("mtsr", 0x7cc501a4, SRR1_ILLEGAL);
+		test_places("mtsrin", 0x7cc031e4, SRR1_ILLEGAL);
+	}
+	if (cpu->is_32bit && !is_405)
+		test_places("tlbia", 0x7c0002e4, SRR1_ILLEGAL);
+	if (is_601) {
+		test_places("tlbsync", 0x7c00046c, SRR1_ILLEGAL);
+		test_places("mftb", 0x7ccc42e6, SRR1_ILLEGAL);
+		test_places("mftbu", 0x7ccd42e6, SRR1_ILLEGAL);
+	}
 
 	/*  mulhw and mulhwu have no OE bit:  */
 	test_places("mulhw, OE", 0x7c000496, SRR1_ILLEGAL);

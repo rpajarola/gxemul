@@ -108,10 +108,10 @@ int ppc_bat(struct cpu *cpu, uint64_t vaddr, uint64_t *return_paddr, int flags,
  *
  *  Scan a PTE group for a cmp (compare) value.
  *
- *  Returns 1 if the value was found, and *lowp is set to the low PTE word.
- *  Returns 0 if no match was found.
+ *  If the value was found, then *lowp is set to the low PTE word. Returns a
+ *  pointer to that word in the (big-endian) memory, or NULL if there is no match.
  */
-static int get_pte_low(struct cpu *cpu, uint64_t pteg_select,
+static uint32_t *get_pte_low(struct cpu *cpu, uint64_t pteg_select,
 	uint32_t *lowp, uint32_t cmp)
 {
 	unsigned char *d = memory_paddr_to_hostaddr(cpu->mem, pteg_select, 1);
@@ -127,11 +127,11 @@ static int get_pte_low(struct cpu *cpu, uint64_t pteg_select,
 			uint32_t lo = ep[1];
 			lo = BE32_TO_HOST(lo);
 			*lowp = lo;
-			return 1;
+			return &ep[1];
 		}
 	}
 
-	return 0;
+	return NULL;
 }
 
 
@@ -217,12 +217,19 @@ void ppc603_tlb_invalidate(struct cpu *cpu, uint32_t vaddr)
  *  603: The entries which the guest has loaded into the TLBs come first. If there
  *  is none, then the page table in memory is searched, which a real 603 leaves to
  *  the exception handler.
+ *
+ *  An access which is permitted sets the R bit of the page table entry, and a store
+ *  sets the C bit. (PowerPC Programming Environments Manual, 32-bit edition,
+ *  7.5.3.) Until there has been a store, the page is called read-only here, so that
+ *  the first one doesn't use a cached translation.
  */
 static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
-	int *resp, uint64_t msr, int writeflag, int instr, uint32_t *isi_cause)
+	int *resp, uint64_t msr, int flags, uint32_t *isi_cause)
 {
 	int srn = (vaddr >> 28) & 15, api = (vaddr >> 22) & PTE_API;
+	int writeflag = flags & FLAG_WRITEFLAG, instr = flags & FLAG_INSTR? 1 : 0;
 	int access, key, match, way = -1;
+	uint32_t *pte;
 	int is_603 = cpu->cd.ppc.cpu_type.flags & PPC_603;
 	uint32_t vsid = cpu->cd.ppc.sr[srn] & 0x00ffffff;
 	uint64_t sdr1 = cpu->cd.ppc.spr[SPR_SDR1], htaborg;
@@ -242,7 +249,7 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 		cpu->cd.ppc.spr[SPR_HASH1] = pteg_select;
 		cpu->cd.ppc.spr[instr? SPR_ICMP : SPR_DCMP] = cmp;
 	}
-	match = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
+	pte = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
 
 	/*  Secondary hash:  */
 	hash2 = hash1 ^ 0x7ffff;
@@ -252,10 +259,11 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	pteg_select |= (htaborg & 0x01ff0000) | (tmp << 16);
 	if (is_603)
 		cpu->cd.ppc.spr[SPR_HASH2] = pteg_select;
-	if (!match) {
+	if (pte == NULL) {
 		cmp |= PTE_HID;
-		match = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
+		pte = get_pte_low(cpu, pteg_select, &lower_pte, cmp);
 	}
+	match = pte != NULL;
 
 	if (is_603) {
 		way = ppc603_tlb_lookup(cpu, vaddr, vsid, instr);
@@ -321,6 +329,18 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 		*resp = 1;
 	}
 
+	if (way < 0 && *resp > 0) {
+		if (!(flags & FLAG_NOEXCEPTIONS)) {
+			uint32_t old = lower_pte;
+
+			lower_pte |= PTE_REF | (writeflag? PTE_CHG : 0);
+			if (lower_pte != old)
+				*pte = BE32_TO_HOST(lower_pte);
+		}
+		if (!writeflag && !(lower_pte & PTE_CHG))
+			*resp = 1;
+	}
+
 	return 1;
 }
 
@@ -365,6 +385,33 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	if (cpu->cd.ppc.bits == 32)
 		vaddr &= 0xffffffff;
 
+	/*
+	 *  601: Segments with T = 1 are used even if data address translation is
+	 *  off, and have priority over the BATs. (PowerPC 601 User's Manual,
+	 *  6.5.2.1, 6.7.2, and 6.10.) An error which the I/O controller reports
+	 *  causes an exception after the instruction. (5.4.10.)  XXX guess: there
+	 *  is no controller, so all accesses are such errors, and do nothing.
+	 */
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601 && (!instr || msr & PPC_MSR_IR)
+	    && cpu->cd.ppc.sr[(vaddr >> 28) & 15] & SR_TYPE) {
+		uint32_t sr = cpu->cd.ppc.sr[(vaddr >> 28) & 15];
+
+		if (ppc601_memory_forced(sr)) {
+			*return_paddr = (sr & 0xf) << 28 | (vaddr & 0x0fffffff);
+			if (!instr)
+				cpu->cd.ppc.wimg = PTE_I | PTE_G;
+			return 2;
+		}
+		if (!instr) {
+			if (flags & FLAG_NOEXCEPTIONS)
+				return 0;
+			cpu->cd.ppc.spr[SPR_DAR] = vaddr;
+			cpu->pc += sizeof(uint32_t);
+			ppc_exception(cpu, PPC_EXCEPTION_IO_601);
+			return 0;
+		}
+	}
+
 	if ((instr && !(msr & PPC_MSR_IR)) || (!instr && !(msr & PPC_MSR_DR))) {
 		*return_paddr = vaddr;
 		if (!instr)
@@ -383,6 +430,17 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 			return res;
 	}
 
+	/*  Direct-store segments: XXX guess: no CPU supports them, except for the
+	    601. Then all accesses cause a DSI. (PowerPC Programming Environments
+	    Manual, 32-bit edition, 7.7; MPC750 manual, 5.1.3.)  */
+	if (res < 0 && !instr && cpu->cd.ppc.bits == 32 &&
+	    cpu->cd.ppc.sr[(vaddr >> 28) & 15] & SR_TYPE) {
+		if (!(flags & FLAG_NOEXCEPTIONS))
+			ppc_dsi(cpu, vaddr, DSISR_INVRX |
+			    (writeflag? DSISR_STORE : 0));
+		return 0;
+	}
+
 	/*
 	 *  Virtual to physical translation. The page table isn't used for an
 	 *  address which is in a BAT area, even if that denies the access.
@@ -392,7 +450,7 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 		match = 1;
 	else if (cpu->cd.ppc.bits == 32) {
 		match = ppc_vtp32(cpu, vaddr, return_paddr, &res, msr,
-		    writeflag, instr, &isi_cause);
+		    flags, &isi_cause);
 		if (match && res > 0)
 			return res;
 	} else {
