@@ -54,15 +54,74 @@
  *
  *  The unmasked requests that the 8259 interrupts for. One in service holds
  *  back the ones of the same or a lower priority until its EOI (Intel 8259A
- *  datasheet, 231468-003, "Fully Nested Mode", page 15). The bus code
- *  (bus_isa.c) and the acknowledge code (dev_apecs.c, dev_jensen.c) do the
- *  same. Without acknowledge code that sets isr, nothing is held back.
+ *  datasheet, 231468-003, "Fully Nested Mode", page 15). Without acknowledge
+ *  code that sets isr, nothing is held back.
  *
  *  TODO: Special mask mode, special fully nested mode, and rotation.
  */
-static int pic8259_pending(const struct pic8259_data *d)
+int pic8259_pending(const struct pic8259_data *d)
 {
 	return d->irr & ~d->ier & ((d->isr & -d->isr) - 1);
+}
+
+
+/*
+ *  pic8259_ack_one():
+ *
+ *  Acknowledges the pending request with the highest priority of one 8259,
+ *  and marks it in service. Returns its IR number. If there is no request (a
+ *  spurious interrupt), the 8259 answers with IR7, but doesn't set the
+ *  in-service bit for it (pages 7 and 18).
+ */
+static int pic8259_ack_one(struct pic8259_data *d)
+{
+	int pending = pic8259_pending(d), irq;
+
+	if (pending == 0)
+		return 7;
+
+	for (irq = 0; irq < 7; irq++)
+		if (pending & (1 << irq))
+			break;
+
+	d->isr |= 1 << irq;
+
+	return irq;
+}
+
+
+/*
+ *  pic8259_acknowledge():
+ *
+ *  An interrupt acknowledge (INTA) sequence of the 8259 that interrupts the
+ *  CPU, and of the one that is connected to its IR2 (NULL if there is none).
+ *  Returns the vector. This is what machines should use when the CPU reads
+ *  the interrupt vector.
+ *
+ *  If the second PIC's request is gone, the first one still had one on IR2,
+ *  so that is in service, and the vector is the second PIC's IR7.
+ */
+int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2)
+{
+	int had_request, irq, vector;
+
+	if (pic1 == NULL)
+		return 7;
+
+	had_request = pic8259_pending(pic1) != 0;
+	irq = pic8259_ack_one(pic1);
+	vector = pic1->irq_base + irq;
+	if (irq == 2 && pic2 != NULL)
+		vector = pic2->irq_base + pic8259_ack_one(pic2);
+
+	/*  What is left has a lower priority than the ones that are in
+	    service now, so it has to wait (page 15):  */
+	if (pic2 != NULL && pic8259_pending(pic2) == 0)
+		INTERRUPT_DEASSERT(pic2->irq);
+	if (had_request)
+		INTERRUPT_DEASSERT(pic1->irq);
+
+	return vector;
 }
 
 

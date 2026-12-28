@@ -402,13 +402,6 @@ DEVICE_ACCESS(jensen_spare)
 }
 
 
-/*  The requests that this 8259 interrupts for, as in dev_8259.c:  */
-static int jensen_pic_pending(const struct pic8259_data *pic)
-{
-	return pic->irr & ~pic->ier & ((pic->isr & -pic->isr) - 1);
-}
-
-
 /*
  *  jensen_inta_access():
  *
@@ -417,61 +410,19 @@ static int jensen_pic_pending(const struct pic8259_data *pic)
  *  82357 ISP uses two cycles:
  *    Cycle 1: captures vector, returns 0xff on data bus
  *    Cycle 2: drives the captured vector
- *
- *  If the request is gone at the first cycle (a spurious interrupt), an 8259
- *  answers with its IR7, but doesn't set the in-service bit for it (Intel
- *  8259A datasheet, 231468-003, "Interrupt Sequence" and "Edge and Level
- *  Triggered Modes", pages 7 and 18). If that is the second PIC, the first
- *  one did have a request, on IR2, so that is in service.
  */
 DEVICE_ACCESS(jensen_inta)
 {
 	struct jensen_data *d = (struct jensen_data *) extra;
-	uint8_t vector = 7;
-	int irq;
+	uint8_t vector;
 
 	if (writeflag == MEM_WRITE)
 		return 1;
 
 	if (!d->inta_second) {
-		if (d->machine->isa_pic_data.pic1 != NULL) {
-			struct pic8259_data *pic1 = d->machine->isa_pic_data.pic1;
-			struct pic8259_data *pic2 = d->machine->isa_pic_data.pic2;
-			int active1 = jensen_pic_pending(pic1);
-
-			vector = pic1->irq_base + 7;
-			if (active1) {
-				for (irq = 0; irq < 8; irq++) {
-					if (active1 & (1 << irq))
-						break;
-				}
-				if (irq == 2 && pic2 != NULL) {
-					int active2 = jensen_pic_pending(pic2);
-					int irq2 = 7;
-					if (active2) {
-						for (irq2 = 0; irq2 < 8; irq2++) {
-							if (active2 & (1 << irq2))
-								break;
-						}
-						pic2->isr |= (1 << irq2);
-					}
-					pic1->isr |= (1 << 2);
-					vector = pic2->irq_base + irq2;
-				} else if (irq < 8) {
-					pic1->isr |= (1 << irq);
-					vector = pic1->irq_base + irq;
-				}
-
-				/*  What is left has a lower priority than the
-				    ones that are in service now, so it has to
-				    wait (page 15):  */
-				if (pic2 != NULL &&
-				    jensen_pic_pending(pic2) == 0)
-					INTERRUPT_DEASSERT(pic2->irq);
-				INTERRUPT_DEASSERT(pic1->irq);
-			}
-		}
-		d->inta_vector = vector;
+		d->inta_vector = pic8259_acknowledge(
+		    d->machine->isa_pic_data.pic1,
+		    d->machine->isa_pic_data.pic2);
 		vector = 0xff;
 	} else {
 		vector = d->inta_vector;

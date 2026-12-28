@@ -86,6 +86,8 @@ struct pic8259_data {
 	int		latch_in_service;
 	uint8_t		latched;
 };
+int pic8259_pending(const struct pic8259_data *pic);
+int pic8259_acknowledge(struct pic8259_data *pic1, struct pic8259_data *pic2);
 
 /*  dev_dec_ioasic.c:  */
 #define	DEV_DEC_IOASIC_LENGTH		0xc0000
