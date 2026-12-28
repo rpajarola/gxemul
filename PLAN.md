@@ -80,7 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.39–X.43 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.41–X.45 can run at any time
+(X.42 and X.44 not at the same time: both change `memory_rw.c`).
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -1041,6 +1042,8 @@ they found is in X.39, X.42 and X.43.*
   `-C 88100` and `-C 88110` (M88K).
 
 ### X.39 — ARM: big-endian accesses and `bfc`, and unknown machine names
+*Done (PR #77). `str`, `ldm` and `stm` were wrong on big-endian CPUs, too. What it found
+is in X.44 and X.41.*
 - **Scope:** found while doing X.37; the ARM ones were only read in the code, so confirm
   each one in the manuals and with a test first:
   - `src/cpus/cpu_arm_instr_loadstore.c`: a big-endian `ldrd` (near line 161) has
@@ -1061,6 +1064,8 @@ they found is in X.39, X.42 and X.43.*
   normal and the sanitizer build.
 
 ### X.40 — MIPS: reserved opcodes, and more privilege checks (after X.36)
+*Done (PR #76). The VR5432's debug instructions were right: they are reserved outside Debug
+mode, which isn't implemented. What it found is in X.45.*
 - **Scope:** found while doing X.36, in `src/cpus/cpu_mips*.c`; only read in the code, so
   confirm each one in the manuals and with a test first. In this order:
   1. `cache` doesn't check whether coprocessor 0 is usable, so user mode can run it. It is
@@ -1095,6 +1100,8 @@ they found is in X.39, X.42 and X.43.*
   5. `debug_spr_usage()` in `src/cpus/cpu_ppc.c` seems to index its bitmap wrongly.
   6. `LS_GENERIC_N` in `src/cpus/cpu_ppc_instr_loadstore.c` ignores the byte order. This is
      harmless as long as little-endian mode can't be turned on.
+  7. `src/cpus/cpu_ppc_instr.c` (near line 4248): a fault while translating an instruction
+     is a `fatal_error()`, and the translation goes on with bytes that weren't read.
 - **Not in this job:** 64-bit address translation; data address compare events and
   the external debug mode of the 405.
 - **May touch:** `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`,
@@ -1140,11 +1147,65 @@ they found is in X.39, X.42 and X.43.*
      `ptr_to_last_int` in `bus_isa.h`.
   6. Cobalt: NetBSD hangs after the IDE probe with one disk, and at "Terminal type?" with
      two.
-- **May touch:** `src/devices/`, `src/include/`, `src/machines/`, `test/unit/`,
-  `test/check.sh`.
+- **May touch:** `src/devices/`, `src/include/` (not `cpu_*.h`), `src/machines/` (not
+  `machine.c`), `test/unit/`, `test/check.sh`.
 - **Done when:** a unit test covers each fix where that is possible, and fails before it;
   `make check` passes with the normal and the sanitizer build; `test/boot.sh --all`
   passes, with `jensen-nt-3.1` three times.
+
+### X.44 — ARM: Thumb faults, unaligned loads, and external aborts
+- **Scope:** found while doing X.39; mostly only read in the code, so confirm each one in
+  the manuals and with a test first. In this order:
+  1. Thumb: memory faults stop the emulator (`src/cpus/cpu_arm.c`, near lines 1093, 1420,
+     1461, 1489 and 1512). Fix the return address first: near line 643, 2 is added in Thumb
+     state, but R14_abt must be the instruction's address + 4 for a prefetch abort, and
+     + 8 for a data abort (ARM DDI 0100I, A2.6.5 and A2.6.6).
+  2. Before ARMv6, an unaligned `ldr` or `swp` rotates the loaded word; here it doesn't.
+     Base write-back uses the aligned address (`cpu_arm_instr_loadstore.c`, near lines 118,
+     204, 207, 329 and 333), and the combined copyin and copyout differ from that.
+  3. The combined NetBSD memcpy (`cpu_arm_instr.c`, near line 1916) doesn't load r3, r4, ip
+     and lr, as the real loop does.
+  4. A big-endian CPU doesn't have the B bit set in its control register, so a guest that
+     writes back what it read gets "Trying to switch endianness"
+     (`cpu_arm_coproc.c`, near line 160).
+  5. Failed device accesses cause no external abort: the load or store is skipped silently
+     (`src/cpus/memory_rw.c`, near line 370).
+  6. `-E nosuch -e 5000/200` ignores the wrong `-E` and starts a DECstation
+     (`machine_name_to_type()` in `src/machines/machine.c`).
+  7. The MCP help for `run_until` (`src/debugger/mcp.c`, near line 150) doesn't mention
+     `written`.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`, `src/cpus/memory_rw.c`,
+  `src/include/cpu_arm.h`, `src/machines/machine.c`, `src/debugger/mcp.c`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a test covers each fix where that is possible, and fails before it; `make
+  check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes; the
+  OpenBSD and NetBSD install kernels for CATS still reach their installers.
+
+### X.45 — MIPS: what X.40 left
+- **Scope:** only read in the code, so confirm each one in the manuals and with a test
+  first. All in `src/cpus/cpu_mips_instr.c`; in this order:
+  1. Undefined BSHFL, DBSHFL and SPECIAL3 functions, and unknown `rdhwr` registers, stop the
+     emulator on MIPS32/64 release 2, even in user mode (near lines 5418 to 5470).
+  2. R5900 and TX79: undefined MMI functions stop the emulator, but are reserved (EE Core
+     manual, p. 399; near lines 4966 to 4987). Those which are only unimplemented should
+     still stop it.
+  3. `wait` is reserved on the R5000 and R4650, although they have it (near line 4673;
+     VR5000/VR10000 Instruction manual, p. 207; R4650 manual, p. A-151).
+  4. COP3 on MIPS III causes Coprocessor Unusable, but is reserved (R4000 manual, p. A-181;
+     near line 4895; `test_cop1x` expects the wrong one). COP2 is reserved on the TX79 (p.
+     A-141), and with CU2 set on the R10000, too (near line 4882).
+  5. `bc3f` to itself (0x4d00ffff) is a nop without checking CU3 (near line 4916). Other
+     `bc3f` and `bc3t` aren't implemented.
+  6. R6000: opcodes 0x37 and 0x3f are `ldc3` and `sdc3` on MIPS II (near line 5161). TX79:
+     `sq` is reserved, although it has it (near line 5317).
+  7. `cache` never causes address or TLB exceptions (near line 1232).
+- **Not in this job:** the unimplemented MMI instructions; ordinary stores by other CPUs,
+  which should break the links of `ll`; Debug mode.
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/include/cpu_mips.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testmips`
+  with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
