@@ -1273,6 +1273,39 @@ Milestones (branch `tp881v`, worktree `../gx-tp881v`):
       MC68440 SCC DMA if needed, configuration window preset, `doc/machine_tp881v.html`,
       and `test/guests/tp881v-tpix-1.07b2` boot test.
 
+### Motorola MVME188 (M88K, Quad-CPU HYPERmodule, VMEbus)
+
+Target: emulate a quad-CPU **Motorola MVME188** (4× MC88100, 8× MC88200 CMMUs,
+SYSCON) running real **188Bug 5.2** EPROM and booting SMP **OpenBSD/mvme88k**
+and/or **UNIX SYSTEM V/88** using VMEbus-level emulation of the **MVME327**
+(SCSI) and **MVME374** (Ethernet) intelligent peripheral controllers.
+
+Hardware summary (from 188Bug 5.2 EPROM and OpenBSD/mvme88k `mvme188.h`):
+- 4× MC88100 CPUs + 8× MC88200 CMMUs (`0xfff7e000`, `0xfff6f000`, `0xfff7d000`,
+  `0xfff5f000`, `0xfff7b000`, `0xfff3f000`, `0xfff77000`, `0xfff7f000`)
+- 512 KB EPROM (`0xffc00000`, aliased at `0x0` at reset), 128 KB SRAM (`0xffe00000`)
+- DRAM (`0x00000000`, default 64 MB) with 4 MB MBus/VMEbus address decoders
+  (`WMAD`/`RMAD`/`WVAD`/`RVAD` at `0xfff88020`–`0xfff8802c`)
+- SYSCON (`0xfff80000`–`0xfff88fff`): MK48T02 stride-4 RTC/NVRAM (`0xfff80000`),
+  MC68681 DUART (`0xfff82000`), Z8536 CIO (`0xfff83000`), per-CPU interrupt
+  controller (`IEN0`–`IEN3`, `IENALL`, `IST`, `SETSWI`, `CLRSWI`, `ISTATE`,
+  `CLRINT` at `0xfff84000`), VME IACK (`0xfff85000`), global CSRs (`0xfff86000`),
+  `UCSR`/`BASAD`/`GLBRES` (`0xfff87000`), `CCSR`/`WHOAMI` (`0xfff88000`)
+- VMEbus IPC cards: MVME327 SCSI controller, MVME374 Ethernet controller
+
+Milestones (branch `mvme188`, worktree `../gx-mvme188`):
+- [ ] **MVME188 M1 — Quad-CPU SYSCON & 188Bug 5.2 prompt:** Z8536 multiplexed
+      CIO mode, MC68681 `IVR` + timer output, MVME188 SYSCON (`WHOAMI`, `IEN0`–`3`,
+      `IST`, `SWI`, `UCSR`, `GLBRES`, `WMAD`/`RMAD`, 8× MC88200 CMMUs, 128 KB
+      SRAM, MK48T02 NVRAM/RTC), boots `roms/m88k_mvme188/188bug5.2.bin` on 4 CPUs
+      to `188-Bug>` with self-test & unit test coverage.
+- [ ] **MVME188 M2 — MVME327 VMEbus SCSI IPC & SMP OS boot:** high-level VMEbus
+      MVME327 IPC controller (SCSI disk + tape), booting SMP OpenBSD/mvme88k
+      and/or UNIX SYSTEM V/88 across 4 CPUs with guest boot test.
+- [ ] **MVME188 M3 — MVME374 VMEbus Ethernet IPC, preset & docs:** high-level
+      VMEbus MVME374 Ethernet IPC over GXemul NAT, configuration window preset,
+      guest tests, and documentation.
+
 ---
 
 ## Ways of working

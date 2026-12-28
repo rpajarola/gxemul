@@ -136,9 +136,87 @@ static void test_port_a_or_pev_interrupt(void)
 	CHECK_EQ(dev_z8036_irq_asserted(d), 0);
 }
 
+static void test_z8536_multiplexed_mode(void)
+{
+	struct mock_cio_env env;
+	struct z8036_callbacks cb;
+	struct z8036_data *d;
+
+	memset(&env, 0, sizeof(env));
+	env.pa_in = 0x5a;
+	env.pb_in = 0xc3;
+	env.pc_in = 0x09;
+
+	cb.extra = &env;
+	cb.irq_cb = mock_irq_cb;
+	cb.port_read = mock_port_read;
+	cb.port_write = mock_port_write;
+
+	d = dev_z8536_init(NULL, "test_z8536", 0, 4, 4000000, 10000000, &cb);
+	CHECK(d != NULL);
+
+	/*  In RESET state, Control read returns MICR_RESET (0x01):  */
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x01);
+	/*  Writing MICR_RESET keeps RESET state:  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x01);
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x01);
+
+	/*  Clear RESET -> enters STATE_0; MICR reads back with RJA (0x02):  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x00);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_MICR);
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x02);
+
+	/*  Write PA_IVR via STATE_0 (pointer) -> STATE_1 (data):  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_PA_IVR);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x42);
+
+	/*  Reading Control in STATE_0 returns reg[last_ptr] without moving to
+	    STATE_1, matching 188Bug's Z8536/REG test:  */
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x42);
+
+	/*  Pointer write to CT_IVR -> read/write cycle:  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_CT_IVR);
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x00);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_CT_IVR);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x70);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_CT_IVR);
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x70);
+
+	/*  Direct data port access:  */
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_A), 0x5a);
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_B), 0xc3);
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_C), 0xf9);
+
+	/*  Triggering CT1 with GCB | TCB immediately sets CIP (bit 0) so
+	    software polling CIP right after trigger doesn't exit early:  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_MCCR);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x40);	/*  CT1E  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_CT1_TC_MSB);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x00);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_CT1_TC_LSB);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x10);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_CT1_CSR);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x06);	/*  GCB | TCB  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_CT1_CSR);
+	CHECK((dev_z8536_read_port(d, Z8536_PORT_CTRL) & 0x01) != 0);
+
+	/*  OpenBSD-style resync from arbitrary STATE_1 (pointer written,
+	    value not yet read/written): read Control -> write 0 -> read ->
+	    write MICR=RESET -> write 0 to clear RESET:  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_PA_IVR);
+	(void) dev_z8536_read_port(d, Z8536_PORT_CTRL);	/*  now STATE_0  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_MICR);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x01);	/*  back to RESET  */
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x01);
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, 0x00);	/*  release RESET  */
+	dev_z8536_write_port(d, Z8536_PORT_CTRL, Z8036_PA_IVR);
+	CHECK_EQ(dev_z8536_read_port(d, Z8536_PORT_CTRL), 0x00);
+}
+
 int main(void)
 {
 	test_reset_and_ports();
 	test_port_a_or_pev_interrupt();
+	test_z8536_multiplexed_mode();
 	return unit_result();
 }

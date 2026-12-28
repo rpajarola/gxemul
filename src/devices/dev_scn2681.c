@@ -87,6 +87,7 @@ struct scn_channel {
 };
 
 struct scn2681_data {
+	struct machine	*machine;
 	struct interrupt irq;
 	int		irq_asserted;
 
@@ -98,9 +99,107 @@ struct scn2681_data {
 	uint8_t		opr;
 	uint8_t		ip;		/*  input port pins  */
 	uint8_t		ipcr;		/*  ... and their change bits  */
+	uint8_t		ivr;		/*  MC68681 interrupt vector reg  */
 	uint16_t	ct_preset;
+	uint16_t	ct_latched;
 	int		ct_ready;
+	int		ct_running;
+	uint32_t	xtal_hz;	/*  0 = instant ct_ready (legacy)  */
+	uint32_t	cpu_hz;
+	uint64_t	ct_start_instr;
+	uint64_t	ct_expire_instr;
+	void		(*ct_irq_cb)(void *extra, int asserted);
+	void		*ct_irq_extra;
+	int		ct_irq_asserted;
 };
+
+static uint64_t scn_current_instrs(const struct scn2681_data *d)
+{
+	struct cpu *c;
+
+	if (d->machine == NULL || d->machine->cpus == NULL)
+		return 0;
+	c = d->machine->cpus[d->machine->bootstrap_cpu];
+	if (c == NULL)
+		return 0;
+	return (uint64_t) (c->ninstrs + c->n_translated_instrs);
+}
+
+static uint64_t scn_ct_clk_hz(const struct scn2681_data *d)
+{
+	/*  ACR[6:4]: 011 = counter X1/16, 110 = timer X1, 111 = timer X1/16.  */
+	switch ((d->acr >> 4) & 7) {
+	case 3:
+	case 7:
+		return d->xtal_hz / 16;
+	case 6:
+	default:
+		return d->xtal_hz;
+	}
+}
+
+static uint64_t scn_ct_period_instrs(const struct scn2681_data *d)
+{
+	uint64_t count = d->ct_preset == 0 ? 65536ULL : (uint64_t) d->ct_preset;
+	uint64_t clk_hz;
+
+	if (d->xtal_hz == 0 || d->cpu_hz == 0)
+		return 0;
+
+	clk_hz = scn_ct_clk_hz(d);
+	if (clk_hz == 0)
+		clk_hz = 1;
+	return (count * (uint64_t) d->cpu_hz) / clk_hz;
+}
+
+static uint16_t scn_ct_current(const struct scn2681_data *d)
+{
+	uint64_t now, elapsed_instr, clk_hz, ticks;
+
+	if (d->xtal_hz == 0 || d->cpu_hz == 0)
+		return d->ct_preset;
+	if (!d->ct_running)
+		return d->ct_latched;
+
+	now = scn_current_instrs(d);
+	if (now <= d->ct_start_instr)
+		return d->ct_preset;
+	elapsed_instr = now - d->ct_start_instr;
+	clk_hz = scn_ct_clk_hz(d);
+	ticks = (elapsed_instr * clk_hz) / d->cpu_hz;
+	return (uint16_t) ((d->ct_preset - ticks) & 0xffff);
+}
+
+static void scn_update_irq(struct scn2681_data *d);
+
+static void scn_ct_event_cb(struct cpu *cpu, void *extra)
+{
+	struct scn2681_data *d = (struct scn2681_data *) extra;
+
+	(void) cpu;
+	scn_update_irq(d);
+}
+
+static void scn_ct_sync(struct scn2681_data *d)
+{
+	if (!d->ct_running || d->xtal_hz == 0)
+		return;
+	if (scn_current_instrs(d) >= d->ct_expire_instr) {
+		d->ct_ready = 1;
+		if (d->acr & 0x40) {
+			/*  Timer mode: continuous periodic reload.  */
+			uint64_t period = scn_ct_period_instrs(d);
+			d->ct_expire_instr = scn_current_instrs(d) +
+			    (period > 0 ? period : 1);
+			if (d->machine != NULL)
+				machine_add_event(d->machine,
+				    d->ct_expire_instr, scn_ct_event_cb, d);
+		} else {
+			/*  Counter mode: one-shot until stopped/restarted.  */
+			d->ct_running = 0;
+		}
+	}
+}
 
 
 /*  Moves a waiting character of the console into the receiver:  */
@@ -120,6 +219,8 @@ static uint8_t scn_isr(struct scn2681_data *d)
 {
 	uint8_t isr = 0;
 	int i;
+
+	scn_ct_sync(d);
 
 	for (i = 0; i < 2; i++) {
 		struct scn_channel *c = &d->ch[i];
@@ -146,12 +247,18 @@ static uint8_t scn_isr(struct scn2681_data *d)
 static void scn_update_irq(struct scn2681_data *d)
 {
 	int assert = (scn_isr(d) & d->imr) != 0;
+	int ct_assert = (d->opcr & 0x04) != 0 && d->ct_ready != 0;
 
 	if (assert && !d->irq_asserted)
 		INTERRUPT_ASSERT(d->irq);
 	else if (!assert && d->irq_asserted)
 		INTERRUPT_DEASSERT(d->irq);
 	d->irq_asserted = assert;
+
+	if (d->ct_irq_cb != NULL && ct_assert != d->ct_irq_asserted) {
+		d->ct_irq_asserted = ct_assert;
+		d->ct_irq_cb(d->ct_irq_extra, ct_assert);
+	}
 }
 
 
@@ -194,8 +301,9 @@ static void scn_transmit(struct scn_channel *c, uint8_t ch)
 		return;
 
 	if ((c->mr[1] & 0xc0) == 0x80) {
-		/*  Local loopback: the receiver gets what is sent.  */
-		if (c->rx_enabled && c->fifo_len < SCN_FIFO)
+		/*  Local loopback: TX feeds RX internally even when CR[0] is
+		    not set (MC68681/SCN2681 datasheet).  */
+		if (c->fifo_len < SCN_FIFO)
 			c->fifo[c->fifo_len++] = ch;
 		return;
 	}
@@ -251,11 +359,15 @@ uint8_t dev_scn2681_read(struct scn2681_data *d, int reg)
 		break;
 
 	case 6:		/*  CTU  */
-		odata = d->ct_preset >> 8;
+		odata = scn_ct_current(d) >> 8;
 		break;
 
 	case 7:		/*  CTL  */
-		odata = d->ct_preset & 0xff;
+		odata = scn_ct_current(d) & 0xff;
+		break;
+
+	case 12:	/*  IVR (MC68681)  */
+		odata = d->ivr;
 		break;
 
 	case 13:	/*  input port  */
@@ -263,10 +375,26 @@ uint8_t dev_scn2681_read(struct scn2681_data *d, int reg)
 		break;
 
 	case 14:	/*  start counter command  */
-		d->ct_ready = 1;
+		if (d->xtal_hz != 0) {
+			uint64_t period = scn_ct_period_instrs(d);
+			d->ct_ready = 0;
+			d->ct_running = 1;
+			d->ct_start_instr = scn_current_instrs(d);
+			d->ct_expire_instr = d->ct_start_instr +
+			    (period > 0 ? period : 1);
+			if (d->machine != NULL)
+				machine_add_event(d->machine,
+				    d->ct_expire_instr, scn_ct_event_cb, d);
+		} else {
+			d->ct_ready = 1;
+		}
 		break;
 
 	case 15:	/*  stop counter command  */
+		if (d->xtal_hz != 0 && !(d->acr & 0x40)) {
+			d->ct_latched = scn_ct_current(d);
+			d->ct_running = 0;
+		}
 		d->ct_ready = 0;
 		break;
 	}
@@ -315,6 +443,15 @@ void dev_scn2681_write(struct scn2681_data *d, int reg, uint8_t idata)
 
 	case 7:		/*  CTLR  */
 		d->ct_preset = (d->ct_preset & 0xff00) | idata;
+		if (d->xtal_hz != 0) {
+			d->ct_latched = d->ct_preset;
+			d->ct_start_instr = scn_current_instrs(d);
+			d->ct_running = 1;
+		}
+		break;
+
+	case 12:	/*  IVR (MC68681)  */
+		d->ivr = idata;
 		break;
 
 	case 13:	/*  OPCR  */
@@ -384,6 +521,51 @@ int dev_scn2681_receive(struct scn2681_data *d, int channel, uint8_t ch)
 }
 
 
+void dev_scn2681_reset(struct scn2681_data *d)
+{
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		d->ch[i].mr[0] = d->ch[i].mr[1] = 0;
+		d->ch[i].mr_ptr = 0;
+		d->ch[i].csr = 0;
+		d->ch[i].rx_enabled = 0;
+		d->ch[i].tx_enabled = 0;
+		d->ch[i].fifo_len = 0;
+		d->ch[i].break_change = 0;
+		d->ch[i].break_received = 0;
+	}
+	d->acr = 0;
+	d->imr = 0;
+	d->opcr = 0;
+	d->opr = 0;
+	d->ipcr = 0;
+	d->ivr = 0x0f;
+	d->ct_preset = 0;
+	d->ct_latched = 0;
+	d->ct_ready = 0;
+	d->ct_running = 0;
+	scn_update_irq(d);
+}
+
+
+void dev_scn2681_set_clock(struct scn2681_data *d, uint32_t xtal_hz,
+	uint32_t cpu_hz)
+{
+	d->xtal_hz = xtal_hz;
+	d->cpu_hz = cpu_hz;
+}
+
+
+void dev_scn2681_set_ct_irq(struct scn2681_data *d,
+	void (*cb)(void *extra, int asserted), void *extra)
+{
+	d->ct_irq_cb = cb;
+	d->ct_irq_extra = extra;
+	d->ct_irq_asserted = 0;
+}
+
+
 int dev_scn2681_console_handle(struct scn2681_data *d, int channel)
 {
 	return d->ch[channel & 1].console_handle;
@@ -404,6 +586,8 @@ struct scn2681_data *dev_scn2681_init(struct machine *machine,
 
 	CHECK_ALLOCATION(d = (struct scn2681_data *) malloc(sizeof(*d)));
 	memset(d, 0, sizeof(*d));
+	d->machine = machine;
+	d->ivr = 0x0f;
 
 	d->ch[0].console_handle = name_a == NULL? -1 :
 	    console_start_slave(machine, name_a, in_use_a);

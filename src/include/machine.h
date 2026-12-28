@@ -249,6 +249,7 @@ struct machine {
 		struct jensen_data	*jensen;
 		struct avanti_data	*avanti;
 		struct mvme187_data	*mvme187;
+		struct mvme188_data	*mvme188;
 		struct tp881v_data	*tp881v;
 	} md;
 
@@ -500,6 +501,8 @@ int avanti_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 /*  machine_mvme88k.c:  */
 int mvme187_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp);
+int mvme188_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 
 /*  machine_tp881v.c:  */

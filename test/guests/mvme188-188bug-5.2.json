@@ -1,0 +1,9 @@
+{
+	"gxemul": 1,
+	"name": "Motorola MVME188 - 188Bug 5.2 (4-CPU)",
+	"machine": { "type": "mvme88k", "model": "mvme188", "cpus": 4, "memory_mb": 16 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_mvme188/188bug5.2.bin"
+	}
+}

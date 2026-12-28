@@ -282,6 +282,11 @@ struct m88k_cpu {
 
 	/*  Current interrupt assertion:  */
 	int			irq_asserted;
+	/*  Deliver pending IRQs immediately after an MMIO access (used by
+	    boards with synchronous M-bus interrupt controllers like MVME188
+	    SYSCON, where firmware clears the source or masks PSR_IND within
+	    3-4 instructions of asserting it).  */
+	bool			immediate_irq;
 
 	/*  CMMUs (Cache/Memory Management Units):  */
 	struct m8820x_cmmu	*cmmu[MAX_M8820X_CMMUS];

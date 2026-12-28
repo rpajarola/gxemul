@@ -186,9 +186,10 @@ void file_load(struct machine *machine, struct memory *mem,
 	    avanti_load_rom(machine, filename, entrypointp))
 		goto ret;
 
-	/*  MVME187 firmware (187Bug EPROM image)?  */
+	/*  MVME187 / MVME188 firmware (187Bug / 188Bug EPROM image)?  */
 	if (machine->machine_type == MACHINE_MVME88K &&
-	    mvme187_load_rom(machine, filename, entrypointp))
+	    (mvme187_load_rom(machine, filename, entrypointp) ||
+	    mvme188_load_rom(machine, filename, entrypointp)))
 		goto ret;
 
 	/*  Tadpole TP881V firmware (TPROM EPROM image)?  */

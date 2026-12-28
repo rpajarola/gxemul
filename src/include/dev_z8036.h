@@ -67,6 +67,12 @@ struct z8036_data;
 #define	Z8036_PORT_B		1
 #define	Z8036_PORT_C		2
 
+/*  Z8536 4-port address indices (A1:A0):  */
+#define	Z8536_PORT_C		0
+#define	Z8536_PORT_B		1
+#define	Z8536_PORT_A		2
+#define	Z8536_PORT_CTRL		3
+
 struct z8036_callbacks {
 	void		*extra;
 	void		(*irq_cb)(void *extra, int asserted);
@@ -77,11 +83,16 @@ struct z8036_callbacks {
 struct z8036_data *dev_z8036_init(struct machine *machine, const char *name,
 	uint64_t baseaddr, unsigned int stride, uint32_t pclk_hz,
 	uint32_t cpu_hz, const struct z8036_callbacks *cb);
+struct z8036_data *dev_z8536_init(struct machine *machine, const char *name,
+	uint64_t baseaddr, unsigned int stride, uint32_t pclk_hz,
+	uint32_t cpu_hz, const struct z8036_callbacks *cb);
 
 void dev_z8036_reset(struct z8036_data *d);
 void dev_z8036_set_port_bit(struct z8036_data *d, int port, int bit, int state);
 uint8_t dev_z8036_read_reg(struct z8036_data *d, int reg);
 void dev_z8036_write_reg(struct z8036_data *d, int reg, uint8_t data);
+uint8_t dev_z8536_read_port(struct z8036_data *d, int port_idx);
+void dev_z8536_write_port(struct z8036_data *d, int port_idx, uint8_t data);
 int dev_z8036_irq_asserted(const struct z8036_data *d);
 
 #endif	/*  DEV_Z8036_H  */

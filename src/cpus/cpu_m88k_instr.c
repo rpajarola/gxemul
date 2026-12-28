@@ -48,6 +48,35 @@
 
 
 /*
+ *  m88k_check_pending_irq():
+ *
+ *  For boards with synchronous M-bus interrupt controllers (immediate_irq),
+ *  take a pending external interrupt immediately after an MMIO access
+ *  instead of waiting up to 120 instructions for the unrolled dyntrans
+ *  block to finish.
+ */
+static inline void m88k_check_pending_irq(struct cpu *cpu)
+{
+	if (!cpu->cd.m88k.immediate_irq ||
+	    !cpu->cd.m88k.irq_asserted ||
+	    (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND) ||
+	    cpu->cd.m88k.sfip_state != M88K_SFIP_NORMAL ||
+	    single_step)
+		return;
+
+	if (cpu->delay_slot) {
+		cpu->pc = cpu->cd.m88k.delay_target;
+		cpu->delay_slot = NOT_DELAYED;
+		m88k_exception(cpu, M88K_EXCEPTION_INTERRUPT, 0);
+		cpu->delay_slot = EXCEPTION_IN_DELAY_SLOT;
+	} else {
+		cpu->pc += 4;
+		m88k_exception(cpu, M88K_EXCEPTION_INTERRUPT, 0);
+	}
+}
+
+
+/*
  *  nop:  Do nothing.
  */
 /*
@@ -2081,6 +2110,8 @@ X(xmem_slow)
 
 	if (d != M88K_ZERO_REG)
 		cpu->cd.m88k.r[d] = loaded;
+
+	m88k_check_pending_irq(cpu);
 }
 
 
