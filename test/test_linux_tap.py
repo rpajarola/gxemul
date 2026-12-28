@@ -115,6 +115,12 @@ def main():
     run_attached(cli, "taptest")
     run_attached(["-e", "3max", "-L", "1", "-V", str(KERNEL)], "taptest")
 
+    # Recent kernels let everybody attach to an interface without an owner, so
+    # this one belongs to root.
+    command("ip", "tuntap", "add", "dev", "taproot", "mode", "tap", "user",
+            "0")
+    command("ip", "link", "set", "taproot", "up")
+
     def unprivileged():
         os.setgroups([])
         os.setgid(65534)
@@ -125,14 +131,14 @@ def main():
         executable = shutil.copy(GXEMUL, directory)
         kernel = shutil.copy(KERNEL, directory)
         denied = subprocess.run(
-            [executable, "-e", "3max", "-L", "taptest", "-V", kernel],
+            [executable, "-e", "3max", "-L", "taproot", "-V", kernel],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, timeout=10,
             preexec_fn=unprivileged,
         )
     assert denied.returncode != 0, denied.stdout
     assert "unable to attach tap interface" in denied.stdout, denied.stdout
-    assert carrier("taptest") == "0"
+    assert carrier("taproot") == "0"
 
     with tempfile.TemporaryDirectory() as directory:
         config = Path(directory) / "machine.json"
