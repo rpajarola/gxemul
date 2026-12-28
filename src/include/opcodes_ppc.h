@@ -133,6 +133,7 @@
 #define	  PPC_31_LHZX		  279
 #define	  PPC_31_EQV		  284
 #define	  PPC_31_TLBIE		  306
+#define	  PPC_31_ECIWX		  310
 #define	  PPC_31_LHZUX		  311
 #define	  PPC_31_XOR		  316
 #define	  PPC_31_MFSPR		  339
@@ -144,6 +145,7 @@
 #define	  PPC_31_STHX		  407
 #define	  PPC_31_ORC		  412
 #define	  PPC_31_SLBIE		  434
+#define	  PPC_31_ECOWX		  438
 #define	  PPC_31_STHUX		  439
 #define	  PPC_31_OR		  444
 #define	  PPC_31_DCCCI		  454
@@ -186,6 +188,7 @@
 #define	  PPC_31_SUBFMEO	  744
 #define	  PPC_31_ADDMEO		  746
 #define	  PPC_31_MULLWO		  747
+#define	  PPC_31_DCBA		  758
 #define	  PPC_31_STFDUX		  759
 #define	  PPC_31_ADDO		  778
 #define	  PPC_31_LHBRX		  790

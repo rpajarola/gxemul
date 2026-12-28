@@ -621,6 +621,70 @@ X(bcl)
 
 
 /*
+ *  bca, bcla:  Branch Conditional Absolute
+ *
+ *  arg[0] = the address (as an int32_t)
+ *  arg[1] = bo
+ *  arg[2] = 31-bi
+ */
+static int instr(branch_condition)(struct cpu *cpu, int bo, int bi31m)
+{
+	int ctr_ok = (bo >> 2) & 1, cond_ok = (bo >> 4) & 1;
+
+	if (!ctr_ok) {
+		cpu->cd.ppc.spr[SPR_CTR] --;
+		ctr_ok = (EA(cpu->cd.ppc.spr[SPR_CTR]) == 0) ==
+		    ((bo >> 1) & 1);
+	}
+	cond_ok |= ((bo >> 3) & 1) == ((cpu->cd.ppc.cr >> bi31m) & 1);
+	return ctr_ok && cond_ok;
+}
+X(bca)
+{
+	if (instr(branch_condition)(cpu, ic->arg[1], ic->arg[2]))
+		instr(ba)(cpu, ic);
+}
+X(bcla)
+{
+	instr(sync_pc)(cpu, ic);
+	cpu->cd.ppc.spr[SPR_LR] = EA(cpu->pc + 4);
+
+	if (instr(branch_condition)(cpu, ic->arg[1], ic->arg[2]))
+		instr(ba)(cpu, ic);
+}
+
+
+/*
+ *  bcctr[l], where BO tells that CTR should be decremented. This is an invalid
+ *  form. The 601 and the 405 test the new value of CTR. The 601 uses the old value
+ *  as the address, and the 405 the new one. (PowerPC 601 User's Manual, 3.6.5 and
+ *  page 10-23; PPC405 Core User's Manual, page 9-26.)
+ *
+ *  XXX guess: the others are like the 601.
+ *
+ *  arg[0] = bo
+ *  arg[1] = 31 - bi
+ *  arg[2] = lk bit
+ */
+X(bcctr_decrement)
+{
+	uint64_t target = cpu->cd.ppc.spr[SPR_CTR];
+	int taken = instr(branch_condition)(cpu, ic->arg[0], ic->arg[1]);
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+		target = cpu->cd.ppc.spr[SPR_CTR];
+
+	instr(sync_pc)(cpu, ic);
+	if (ic->arg[2])
+		cpu->cd.ppc.spr[SPR_LR] = EA(cpu->pc + 4);
+	if (taken) {
+		cpu->pc = EA(target) & ~(uint64_t)3;
+		quick_pc_to_pointers(cpu);
+	}
+}
+
+
+/*
  *  b_samepage:  Branch (to within the same translated page)
  *
  *  arg[0] = pointer to new ppc_instr_call
@@ -810,6 +874,7 @@ X(cntlzw)
 	}
 	reg(ic->arg[1]) = i;
 }
+DOT1(cntlzw)
 
 
 /*
@@ -1070,6 +1135,70 @@ X(dcbz)
 		cleared += to_clear;
 		addr += to_clear;
 	}
+}
+
+
+/*
+ *  dcbi:  Data Cache Block Invalidate
+ *
+ *  There is no cache, but this is a store for the address translation, except in
+ *  a direct-store segment, where nothing is done. (PowerPC 601 User's Manual,
+ *  3.8.1; MPC750 manual, 2.3.6.3.1.)
+ *
+ *  arg[0] = ptr to ra (or zero)
+ *  arg[1] = ptr to rb
+ */
+X(dcbi)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[0]) + reg(ic->arg[1]));
+	uint64_t paddr;
+
+	CHECK_PRIVILEGE;
+	instr(sync_pc)(cpu, ic);
+	if (!ppc_direct_store(cpu, addr))
+		cpu->translate_v2p(cpu, addr, &paddr, FLAG_WRITEFLAG);
+}
+
+
+/*
+ *  eciwx, ecowx:  External Control In/Out Word Indexed
+ *
+ *  These access a device which is selected by EAR, without an address on its bus.
+ *  If EAR[E] is 0, then there is an exception. (PowerPC Programming Environments
+ *  Manual, 32-bit edition, table 6-9 and chapter 8.)
+ *
+ *  In a direct-store segment, there is an exception on the 750 (its manual, table
+ *  5-4), and the result is undefined on the 601 (6.10.5); nothing is done then.
+ *
+ *  XXX guess: if there is no such device, and none is emulated, then zero is read,
+ *  and what is written is ignored.
+ *
+ *  arg[0] = copy of the instruction word
+ */
+X(external_control)
+{
+	uint32_t iw = ic->arg[0];
+	int rt = (iw >> 21) & 31, ra = (iw >> 16) & 31, rb = (iw >> 11) & 31;
+	int store = ((iw >> 1) & 1023) == PPC_31_ECOWX;
+	uint32_t store_bit = store? DSISR_STORE : 0;
+	MODE_uint_t addr = EA((ra == 0? 0 : cpu->cd.ppc.gpr[ra]) +
+	    cpu->cd.ppc.gpr[rb]);
+	uint64_t paddr;
+
+	instr(sync_pc)(cpu, ic);
+
+	if (!(cpu->cd.ppc.spr[SPR_EAR] & 0x80000000)) {
+		ppc_dsi(cpu, addr, DSISR_EAR | store_bit);
+		return;
+	}
+	if (ppc_direct_store(cpu, addr)) {
+		if (!(cpu->cd.ppc.cpu_type.flags & PPC_601))
+			ppc_dsi(cpu, addr, DSISR_INVRX | store_bit);
+		return;
+	}
+	if (cpu->translate_v2p(cpu, addr, &paddr, store? FLAG_WRITEFLAG : 0) &&
+	    !store)
+		cpu->cd.ppc.gpr[rt] = 0;
 }
 
 
@@ -3594,7 +3723,6 @@ X(end_of_page)
 static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 {
 	struct ppc_cpu_type_def *type = &cpu->cd.ppc.cpu_type;
-	int is_601 = type->flags & PPC_601;
 	int is_405 = type->flags & PPC_NOFP;
 	int is_64bit = type->bits == 64;
 	int xo = (iword >> 1) & 1023;
@@ -3609,15 +3737,6 @@ static int ppc_has_instruction(struct cpu *cpu, uint32_t iword)
 
 	case 31:
 		switch (xo) {
-
-		case PPC_31_DCBI:
-			return 1;
-
-		case 758:	/*  dcba  */
-			return !is_601;
-		case 310:	/*  eciwx  */
-		case 438:	/*  ecowx  */
-			return !is_405;
 
 		/*  tlbiel, slbmte, slbie, slbia, slbmfev, slbmfee, and
 		    (optional) mtsrd, mtsrdin  */
@@ -3662,7 +3781,6 @@ static int ppc_unimplemented_supervisor_instr(struct cpu *cpu, uint32_t iword)
 
 	switch ((iword >> 1) & 1023) {
 
-	case PPC_31_DCBI:
 	case PPC_31_MTMSR:	/*  with the L bit  */
 		return 1;
 
@@ -3700,6 +3818,7 @@ X(to_be_translated)
 	uint32_t iword, mask;
 	unsigned char *page;
 	unsigned char ib[4];
+	const int is_750 = cpu->cd.ppc.cpu_type.pvr >> 16 == 0x0008;
 	int main_opcode, rt, rs, ra, rb, rc, aa_bit, l_bit, lk_bit, spr, sh,
 	    xo, imm, load, size, update, zero, bf, bo, bi, bh,
 	    bfa, fp, byterev, nb, mb, me;
@@ -3955,6 +4074,13 @@ X(to_be_translated)
 		imm = (int16_t)iword;
 		load = 0; zero = 1; size = 0; update = 0; fp = 0;
 		ic->f = NULL;
+
+		/*  With update, rA = 0 is an invalid form. The 601 executes it,
+		    and doesn't change r0. (PowerPC 601 User's Manual, 3.5.2 and
+		    3.5.3.) XXX guess: the others do so too.  */
+		if (ra == 0 && main_opcode & 1)
+			main_opcode &= ~1;
+
 		switch (main_opcode) {
 		case PPC_HI6_LBZ:  load=1; break;
 		case PPC_HI6_LBZU: load=1; update=1; break;
@@ -3973,7 +4099,7 @@ X(to_be_translated)
 			load = 1;
 			switch (iword & 3) {
 			case 0:	/*  ld  */  size = 3; break;
-			case 1:	/*  ldu  */ size = 3; update = 1; break;
+			case 1:	/*  ldu  */ size = 3; update = ra != 0; break;
 			case 2:	/*  lwa  */ size = 2; zero = 0; break;
 			default:goto unknown;
 			}
@@ -3997,7 +4123,7 @@ X(to_be_translated)
 			size = 3;
 			switch (iword & 3) {
 			case 0:	/*  std  */  break;
-			case 1:	/*  stdu  */ update = 1; break;
+			case 1:	/*  stdu  */ update = ra != 0; break;
 			default:goto unknown;
 			}
 			break;
@@ -4017,11 +4143,6 @@ X(to_be_translated)
 #endif
 			    [size + 4*zero + 8*load + (imm==0? 16 : 0)
 			    + 32*update];
-		}
-		if (ra == 0 && update) {
-			if (!cpu->translation_readahead)
-				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: ra=0 && update?\n");
-			goto bad;
 		}
 		if (fp && cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
 			goto unknown;
@@ -4043,9 +4164,11 @@ X(to_be_translated)
 		bi = (iword >> 16) & 31;
 		tmp_addr = (int64_t)(int16_t)(iword & 0xfffc);
 		if (aa_bit) {
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "aa_bit: NOT YET\n");
-			goto bad;
+			ic->f = lk_bit? instr(bcla) : instr(bca);
+			ic->arg[0] = (ssize_t)tmp_addr;
+			ic->arg[1] = bo;
+			ic->arg[2] = 31-bi;
+			break;
 		}
 		if (lk_bit) {
 			ic->f = instr(bcl);
@@ -4158,10 +4281,11 @@ X(to_be_translated)
 				}
 			} else {
 				if (!(bo & 4)) {
-					if (!cpu->translation_readahead)
-						debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: bclr/bcctr "
-						    "bo bit 2 clear!\n");
-					goto bad;
+					ic->f = instr(bcctr_decrement);
+					ic->arg[0] = bo;
+					ic->arg[1] = 31 - bi;
+					ic->arg[2] = lk_bit;
+					break;
 				}
 				if (lk_bit)
 					ic->f = instr(bcctr_l);
@@ -4373,17 +4497,13 @@ X(to_be_translated)
 			rs = (iword >> 21) & 31;
 			ra = (iword >> 16) & 31;
 			rc = iword & 1;
-			if (rc) {
-				if (!cpu->translation_readahead)
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: rc\n");
-				goto bad;
-			}
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rs]);
 			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[ra]);
-			ic->f = instr(cntlzw);
+			ic->f = RC_INSTR(cntlzw);
 			break;
 
 		case PPC_31_MFSPR:
+mfspr:
 			rt = (iword >> 21) & 31;
 			spr = ((iword >> 6) & 0x3e0) + ((iword >> 16) & 31);
 			debug_spr_usage(cpu->pc, spr);
@@ -4551,6 +4671,34 @@ X(to_be_translated)
 			ic->f = instr(dcbz);
 			break;
 
+		case PPC_31_DCBI:
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			ic->arg[0] = ra == 0? (size_t)(&cpu->cd.ppc.zero) :
+			    (size_t)(&cpu->cd.ppc.gpr[ra]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->f = instr(dcbi);
+			break;
+
+		case PPC_31_DCBA:
+			/*  This is only a hint. The 601 and the 750 don't have
+			    it. (601 manual, table 10-6; 750 manual, 2.3.6.) XXX
+			    guess: the 603 and 604 don't either; the others do. */
+			if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP) &&
+			    !cpu->cd.ppc.cpu_type.altivec &&
+			    cpu->cd.ppc.bits == 32)
+				goto unknown;
+			ic->f = instr(nop);
+			break;
+
+		case PPC_31_ECIWX:
+		case PPC_31_ECOWX:
+			if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
+				goto unknown;
+			ic->arg[0] = iword;
+			ic->f = instr(external_control);
+			break;
+
 		case PPC_31_TLBIA:
 			ic->f = instr(tlbia);
 			break;
@@ -4592,15 +4740,23 @@ X(to_be_translated)
 			break;
 
 		case PPC_31_MFTB:
+			/*  The 750 doesn't distinguish this from mfspr. (Its
+			    manual, 2.3.5.1.)  */
+			if (is_750)
+				goto mfspr;
 			rt = (iword >> 21) & 31;
 			spr = ((iword >> 6) & 0x3e0) + ((iword >> 16) & 31);
 			ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[rt]);
 			switch (spr) {
 			case 268: ic->f = instr(mftb); break;
 			case 269: ic->f = instr(mftbu); break;
-			default:if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "mftb spr=%i?", spr);
-				goto bad;
+			default:/*  An invalid form, which the 405 executes. (Its
+				    manual, 9.2.) XXX guess: nothing happens
+				    there, and the others are like the 750, where
+				    it is illegal. (2.3.2.4.3)  */
+				if (!(cpu->cd.ppc.cpu_type.flags & PPC_NOFP))
+					goto unknown;
+				ic->f = instr(nop);
 			}
 			break;
 
@@ -4713,6 +4869,11 @@ X(to_be_translated)
 			load = 0; zero = 1; size = 0; update = 0;
 			byterev = 0; fp = 0;
 			ic->f = NULL;
+
+			/*  rA = 0: without update, as above  */
+			if (ra == 0)
+				xo &= ~(PPC_31_LBZUX - PPC_31_LBZX);
+
 			switch (xo) {
 			case PPC_31_LBZX:  load = 1; break;
 			case PPC_31_LBZUX: load=update=1; break;
@@ -4779,11 +4940,6 @@ X(to_be_translated)
 				    ppc_loadstore_indexed
 #endif
 				    [size + 4*zero + 8*load + 16*update];
-			}
-			if (ra == 0 && update) {
-				if (!cpu->translation_readahead)
-					debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: ra=0 && update?\n");
-				goto bad;
 			}
 			break;
 

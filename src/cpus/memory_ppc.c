@@ -426,3 +426,85 @@ int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	return 0;
 }
 
+
+/*
+ *  ppc_effective_address():
+ *
+ *  A 64-bit CPU uses only the low 32 bits in 32-bit mode.
+ */
+static uint64_t ppc_effective_address(struct cpu *cpu, uint64_t addr)
+{
+	if (cpu->is_32bit || !(cpu->cd.ppc.msr & PPC_MSR_SF))
+		addr &= 0xffffffff;
+	return addr;
+}
+
+
+/*
+ *  ppc_data_access():
+ *
+ *  A load or store of len bytes, which may cross a page boundary. (memory_rw
+ *  can't do that.) The PC must be that of the instruction.
+ *
+ *  Returns 1, or 0 if there was an exception. Then nothing has been stored, and
+ *  DAR is the first address which can't be accessed.
+ */
+int ppc_data_access(struct cpu *cpu, uint64_t addr, unsigned char *data,
+	size_t len, int writeflag)
+{
+	size_t first = 0x1000 - (addr & 0xfff);
+	uint64_t addr2, paddr;
+
+	addr = ppc_effective_address(cpu, addr);
+	if (len <= first)
+		return cpu->memory_rw(cpu, cpu->mem, addr, data, len, writeflag,
+		    CACHE_DATA) == MEMORY_ACCESS_OK;
+
+	addr2 = ppc_effective_address(cpu, addr + first);
+	if (writeflag == MEM_WRITE &&
+	    (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_WRITEFLAG) ||
+	    !cpu->translate_v2p(cpu, addr2, &paddr, FLAG_WRITEFLAG)))
+		return 0;
+
+	return cpu->memory_rw(cpu, cpu->mem, addr, data, first, writeflag,
+	    CACHE_DATA) == MEMORY_ACCESS_OK &&
+	    cpu->memory_rw(cpu, cpu->mem, addr2, data + first, len - first,
+	    writeflag, CACHE_DATA) == MEMORY_ACCESS_OK;
+}
+
+
+/*
+ *  ppc_dsi():
+ *
+ *  Data Storage Interrupt, for a reason which ppc_translate_v2p() doesn't know.
+ */
+void ppc_dsi(struct cpu *cpu, uint64_t vaddr, uint32_t dsisr)
+{
+	cpu->cd.ppc.spr[SPR_DAR] = vaddr;
+	cpu->cd.ppc.spr[SPR_DSISR] = dsisr;
+	ppc_exception(cpu, PPC_EXCEPTION_DSI);
+}
+
+
+/*
+ *  ppc_direct_store():
+ *
+ *  Tells whether a data access would be to a direct-store segment, which is one
+ *  whose segment register has T = 1. ("I/O controller interface segment" in the
+ *  601 manual.) A BAT has priority, except on the 601, which uses these segments
+ *  even if address translation is off. (PowerPC Programming Environments Manual,
+ *  32-bit edition, 7.4.2; PowerPC 601 User's Manual, 6.5.2.1 and 6.7.2.)
+ */
+int ppc_direct_store(struct cpu *cpu, uint64_t vaddr)
+{
+	uint64_t paddr;
+
+	if (cpu->cd.ppc.bits != 32 || cpu->cd.ppc.cpu_type.flags & PPC_NOFP ||
+	    !(cpu->cd.ppc.sr[(vaddr >> 28) & 15] & SR_TYPE))
+		return 0;
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+		return 1;
+	return cpu->cd.ppc.msr & PPC_MSR_DR && ppc_bat(cpu, vaddr & 0xffffffff,
+	    &paddr, FLAG_NOEXCEPTIONS, cpu->cd.ppc.msr & PPC_MSR_PR) < 0;
+}
+

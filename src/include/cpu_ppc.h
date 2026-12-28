@@ -298,5 +298,9 @@ void ppc603_tlb_load(struct cpu *cpu, uint32_t vaddr, int instr);
 void ppc603_tlb_invalidate(struct cpu *cpu, uint32_t vaddr);
 int ppc_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
+int ppc_data_access(struct cpu *cpu, uint64_t addr, unsigned char *data,
+	size_t len, int writeflag);
+void ppc_dsi(struct cpu *cpu, uint64_t vaddr, uint32_t dsisr);
+int ppc_direct_store(struct cpu *cpu, uint64_t vaddr);
 
 #endif	/*  CPU_PPC_H  */
