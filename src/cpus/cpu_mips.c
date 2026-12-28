@@ -1924,20 +1924,40 @@ int mips_has_pref(const struct mips_cpu_type_def *type)
 
 
 /*
- *  mips_has_lwc3():
+ *  mips_loadstore_coproc():
  *
- *  Returns 1 if the opcode of LWC3 is a load to coprocessor 3, which causes a
- *  Coprocessor Unusable exception if that isn't usable:  in MIPS I and II (MIPS
- *  IV Instruction Set, rev 3.2, tables A-37 and A-38, and p. A-190).  It is a
- *  Reserved Instruction in MIPS III (table A-39), and on a TX39 (TX39 Family
- *  Core Architecture User's Manual, p. 71 and 196).
+ *  Tells which coprocessor (2 or 3) the opcode of LWC2, SWC2, LDC2, SDC2, LWC3,
+ *  or SWC3 loads or stores.  It causes a Coprocessor Unusable exception if that
+ *  isn't usable.  Returns 0 if the opcode is a Reserved Instruction instead.
  *
- *  XXX guess: also on the Allegrex.
+ *  LDC2 and SDC2 are not in MIPS I, and LWC3 and SWC3 only in MIPS I and II (MIPS
+ *  IV Instruction Set, rev 3.2, tables A-37 to A-40, and p. A-190; MIPS32
+ *  Architecture For Programmers, vol. II-A, rev 3.02, table A.2; VR4100 Series
+ *  Architecture User's Manual, p. 383).  A TX39 has none of them (TX39 Family
+ *  Core Architecture User's Manual, p. 71 and 196), nor has a TX79 (TX79 Core
+ *  Architecture User's Manual, p. A-141).  The R5900 only has LQC2 and SQC2, in
+ *  the place of LDC2 and SDC2 (EE Core Instruction Set Manual, p. 396).
+ *
+ *  XXX guess: the Allegrex has those for coprocessor 2, but not the others.
  */
-int mips_has_lwc3(const struct mips_cpu_type_def *type)
+int mips_loadstore_coproc(const struct mips_cpu_type_def *type, int opcode)
 {
-	return type->isa_level <= 2 && !mips_is_tx39(type) &&
-	    !mips_is_allegrex(type);
+	if (mips_is_tx39(type) || type->rev == MIPS_TX7900)
+		return 0;
+
+	switch (opcode) {
+	case HI6_LWC2:
+	case HI6_SWC2:
+		return type->rev != MIPS_R5900 ? 2 : 0;
+	case HI6_LDC2:
+	case HI6_SDC2:
+		return type->isa_level >= 2 ? 2 : 0;
+	case HI6_LWC3:
+	case HI6_SWC3:
+		return type->isa_level <= 2 && !mips_is_allegrex(type) ? 3 : 0;
+	}
+
+	return 0;
 }
 
 
@@ -2128,14 +2148,45 @@ static int mips_has_cop1_instruction(const struct mips_cpu_type_def *type,
 /*
  *  mips_has_cop0_instruction():
  *
- *  Helper for mips_has_instruction(), which see.  (Not for those with bit 25,
- *  such as tlbr: they are checked in to_be_translated.)
+ *  Helper for mips_has_instruction(), which see.  (Of those with bit 25, only
+ *  for rfe, eret, and deret: the others are checked in to_be_translated.)
  */
 static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
 	uint32_t iword)
 {
 	int level = type->isa_level;
 	int release2 = level >= 32 && type->isa_revision >= 2;
+
+	if (iword & (1 << 25)) {
+		switch (iword & 0x3f) {
+		case COP0_RFE:
+			/*
+			 *  Reserved since MIPS III (MIPS R4000 Microprocessor
+			 *  User's Manual, 2nd ed., p. A-182; VR10000 Series
+			 *  User's Manual, p. 327; MIPS32 Architecture For
+			 *  Programmers, vol. II-A, rev 3.02, table A.12).
+			 *  XXX guess: also on the R5900 and TX79, where it is
+			 *  "undefined", and on the Allegrex.
+			 */
+			return level <= 2 && !mips_is_allegrex(type);
+		case COP0_ERET:
+			/*
+			 *  Reserved on the TX39 (TX39 Family Core Architecture
+			 *  User's Manual, p. 197).  XXX guess: also on the other
+			 *  CPUs with rfe.
+			 */
+			return level >= 3 || mips_is_allegrex(type);
+		case COP0_DERET:
+			/*
+			 *  On the TX39 (p. 138), and in MIPS32/64 with EJTAG
+			 *  (table A.12), which the emulated CPUs don't have,
+			 *  according to their Config1 register.  XXX guess: it
+			 *  is reserved on those where it is "invalid".
+			 */
+			return mips_is_tx39(type);
+		}
+		return 1;
+	}
 
 	switch ((iword >> 21) & 0x1f) {
 
@@ -2183,9 +2234,9 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *  mips_has_instruction():
  *
  *  Tells whether the emulated CPU has an instruction of the SPECIAL, SPECIAL2,
- *  SPECIAL3, REGIMM, COP0 (without bit 25), COP1, or COP1X class, a branch
- *  likely, ll, sc, lld, scd, ldc1, or sdc1.  (For SPECIAL2 and SPECIAL3 of
- *  MIPS32/64 and the R5900: whether it has the class.)  If not, it causes an
+ *  SPECIAL3, REGIMM, COP0 (see above), COP1, or COP1X class, a branch
+ *  likely, ll, sc, lld, scd, ldc1, sdc1, cache, or lq.  (For SPECIAL3 of MIPS32/64
+ *  and SPECIAL2 of the R5900: whether it has the class.)  If not, it causes an
  *  exception, as on a real CPU (Reserved Instruction, or for COP1, see
  *  coproc_cop1_reserved(), and for COP0, cop0_reserved in cpu_mips_instr.c).
  *  If it does, but it isn't implemented, the emulation stops, which shows it to
@@ -2198,7 +2249,7 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *	MIPS IV Instruction Set, rev 3.2: tables A-37 to A-41, and
  *	B-23 to B-27.
  *	MIPS32 Architecture For Programmers, vol. II-A, rev 3.02: tables A.3,
- *	A.4, A.11, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
+ *	A.4, A.5, A.11, and A.13 to A.17 (and vol. I, rev 0.95, for release 1).
  *	MIPS R4000 Microprocessor User's Manual, 2nd ed., p. A-181, A-182.
  *	VR4100 Series Architecture User's Manual, p. 33, 383, and 384; VR4100
  *	User's Manual, 3rd ed., p. 433 and 442; VR4102 User's Manual, 2nd ed.,
@@ -2339,8 +2390,30 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 			if (mips_has_mad(type))
 				return 1;
 			break;
+		case VR5432_DBREAK:
+			/*  mfdr, mtdr, and dret are only for Debug mode
+			    (vol. 2, p. 744), which isn't implemented.  */
+			if (type->rev == MIPS_R5400)
+				return 1;
+			break;
 		}
-		return level >= 32 || type->rev == MIPS_R5900;
+		if (level < 32)
+			return type->rev == MIPS_R5900;
+
+		/*
+		 *  MIPS32/64 (table A.5).  sdbbp is reserved without EJTAG,
+		 *  which the emulated CPUs don't have, according to their
+		 *  Config1 register.
+		 */
+		switch (iword & 0x3f) {
+		case SPECIAL2_MADD:	case SPECIAL2_MADDU:
+		case SPECIAL2_MSUB:	case SPECIAL2_MSUBU:
+		case SPECIAL2_MUL:
+		case SPECIAL2_CLZ:	case SPECIAL2_CLO:
+		case SPECIAL2_DCLZ:	case SPECIAL2_DCLO:
+			return 1;
+		}
+		return 0;
 
 	case HI6_SQ_SPECIAL3:
 		if (is_allegrex) {
@@ -2360,6 +2433,11 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 		}
 		return release2 || type->rev == MIPS_R5900;
 
+	case HI6_LQ_MDMX:
+		/*  MDMX is reserved if it isn't implemented (table A.2), which
+		    is what the Config1 register of the SB-1 says here.  */
+		return is_r5900;
+
 	case HI6_BEQL:
 	case HI6_BNEL:
 	case HI6_BLEZL:
@@ -2371,6 +2449,9 @@ int mips_has_instruction(struct cpu *cpu, uint32_t iword)
 	case HI6_SC:
 	case HI6_SCD:
 		return level >= 2 && !is_r5900 && type->rev != MIPS_R4100;
+
+	case HI6_CACHE:
+		return level >= 2 || is_tx39;
 
 	case HI6_COP0:
 		return mips_has_cop0_instruction(type, iword);

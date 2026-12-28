@@ -265,7 +265,8 @@ struct mips_cpu {
 	/*  Read-Modify-Write (LL/SC):  */
 	int		rmw;		/*  1 = currently active  */
 	uint64_t	rmw_len;	/*  Length of rmw modification  */
-	uint64_t	rmw_addr;	/*  Address of rmw modification  */
+	uint64_t	rmw_addr;	/*  Address of rmw modification,  */
+	uint64_t	rmw_paddr;	/*  and its physical address  */
 
 	/*
 	 *  NOTE:  The R5900 has 128-bit registers. I'm not really sure
@@ -334,6 +335,10 @@ struct mips_cpu {
 #define	BSHFL_WSBW		0x003
 #define	BSHFL_BITREV		0x014
 
+/*  The VR5432's debug break, in SPECIAL2, and the Status bit that enables it:  */
+#define	VR5432_DBREAK		0x3f
+#define	VR5432_STATUS_DME	0x01000000
+
 
 /*  cpu_mips.c:  */
 void mips_cpu_interrupt_assert(struct interrupt *interrupt);
@@ -354,7 +359,7 @@ void mips_cpu_exception(struct cpu *cpu, int exccode, int tlb, uint64_t vaddr,
 int mips_is_allegrex(const struct mips_cpu_type_def *type);
 int mips_has_cop1x(const struct mips_cpu_type_def *type);
 int mips_has_pref(const struct mips_cpu_type_def *type);
-int mips_has_lwc3(const struct mips_cpu_type_def *type);
+int mips_loadstore_coproc(const struct mips_cpu_type_def *type, int opcode);
 int mips_has_mult_rd(const struct mips_cpu_type_def *type);
 const char *mips_vr5432_mult_name(const struct mips_cpu_type_def *type,
 	uint32_t iword);

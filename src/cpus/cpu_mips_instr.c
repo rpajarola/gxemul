@@ -48,7 +48,7 @@
 		    << MIPS_INSTR_ALIGNMENT_SHIFT);			\
 		cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);	\
 		if (!(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] &	\
-		    ((1 << cpnr) << STATUS_CU_SHIFT)) ) {		\
+		    ((uint32_t)1 << (STATUS_CU_SHIFT + cpnr))) ) {		\
 			mips_cpu_exception(cpu, EXCEPTION_CPU,		\
 			    0, 0, cpnr, 0, 0, 0);			\
 			return;						\
@@ -157,30 +157,44 @@ X(cop0_reserved)
 
 
 /*
- *  cop0_unimplemented:  A coprocessor 0 instruction which the CPU has, but the
- *  emulator doesn't.  The emulation stops, except where coprocessor 0 isn't
- *  usable: that causes the same exception as for the others.
+ *  unimplemented:  An instruction which the CPU has, but the emulator doesn't.
+ *  The emulation stops.
+ *
+ *  This is for those which cause an exception in some modes.  For the others,
+ *  to_be_translated does it.
  *
  *  arg[0] = the instruction word
  */
-X(cop0_unimplemented)
+X(unimplemented)
 {
 	int low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
 	    / sizeof(struct mips_instr_call);
 
-	if (!cop0_availability_check(cpu, ic))
-		return;
-
 	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
 	    << MIPS_INSTR_ALIGNMENT_SHIFT);
 	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
-	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED COP0 instruction"
+	fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "UNIMPLEMENTED instruction"
 	    " %08" PRIx32, (uint32_t) ic->arg[0]);
 
 	/*  Don't go on with the branch, if this is its delay slot:  */
 	if (cpu->delay_slot)
 		cpu->delay_slot |= EXCEPTION_IN_DELAY_SLOT;
 	cpu->cd.mips.next_ic = &nothing_call;
+}
+
+
+/*
+ *  cop0_unimplemented:  The same for a coprocessor 0 instruction, except where
+ *  coprocessor 0 isn't usable: that causes an exception, as for the others.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop0_unimplemented)
+{
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
+	instr(unimplemented)(cpu, ic);
 }
 
 
@@ -1212,10 +1226,14 @@ X(jal_trace)
 
 
 /*
- *  cache:  Cache operation.
+ *  cache:  Cache operation.  It needs coprocessor 0 (VR5000/VR10000 Instruction
+ *  manual, p. 72; TX39 Family Core Architecture User's Manual, p. 133).
  */
 X(cache)
 {
+	if (!cop0_availability_check(cpu, ic))
+		return;
+
 	/*  TODO: Implement cache operations.  */
 
 	/*  Make sure the rmw bit is cleared:  */
@@ -2371,6 +2389,40 @@ X(cop1x)
 
 
 /*
+ *  cop3:  An instruction for coprocessor 3, on a machine that has one.
+ *
+ *  TODO: The write buffers which are coprocessor 3 only have its condition, for
+ *  bc3f and bc3t.
+ *
+ *  arg[0] = the instruction word
+ */
+X(cop3)
+{
+	COPROC_AVAILABILITY_CHECK(3);
+
+	instr(unimplemented)(cpu, ic);
+}
+
+
+/*
+ *  dbreak:  VR5432 debug break.  It is a Reserved Instruction unless DME is set
+ *  in the Status register (VR5432 User's Manual, vol. 2, p. 393 and 747).
+ *
+ *  TODO: Implement Debug mode.  mfdr, mtdr, and dret are Reserved Instructions
+ *  outside of it (p. 744).
+ *
+ *  arg[0] = the instruction word
+ */
+X(dbreak)
+{
+	if (cpu->cd.mips.coproc[0]->reg[COP0_STATUS] & VR5432_STATUS_DME)
+		instr(unimplemented)(cpu, ic);
+	else
+		instr(reserved)(cpu, ic);
+}
+
+
+/*
  *  syscall, break:  Synchronize the PC and cause an exception.
  */
 X(syscall)
@@ -2579,31 +2631,6 @@ X(eret)
 
 
 /*
- *  deret: Return from debug (EJTAG) handler
- */
-X(deret)
-{
-	if (!cop0_availability_check(cpu, ic))
-		return;
-
-	/*
-	 *  According to the MIPS64 manual, deret loads PC from the DEPC cop0
-	 *  register, and jumps there immediately. No delay slot.
-	 *
-	 *  TODO: This instruction is only available if the processor is in
-	 *  debug mode. (What does that mean?)
-	 *
-	 *  TODO: This instruction is undefined in a delay slot.
-	 */
-
-	cpu->pc = cpu->cd.mips.coproc[0]->reg[COP0_DEPC];
-	cpu->delay_slot = 0;
-	cpu->cd.mips.coproc[0]->reg[COP0_STATUS] &= ~STATUS_EXL;
-	quick_pc_to_pointers(cpu);
-}
-
-
-/*
  *  idle:  Called from the implementation of wait, or netbsd_pmax_idle.
  */
 X(idle)
@@ -2717,9 +2744,14 @@ static void instr(set_linked)(struct cpu *cpu, MODE_int_t addr, int len)
 	cpu->cd.mips.rmw = 1;
 	cpu->cd.mips.rmw_addr = addr;
 	cpu->cd.mips.rmw_len = len;
+	cpu->cd.mips.rmw_paddr = IMPOSSIBLE_PADDR;
 
-	if (cpu->cd.mips.cpu_type.mmu_model == MMU10K ||
-	    !cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+	if (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+		return;
+
+	cpu->cd.mips.rmw_paddr = paddr;
+
+	if (cpu->cd.mips.cpu_type.mmu_model == MMU10K)
 		return;
 
 	if (cpu->cd.mips.cpu_type.rev == 0x400 + MIPS_SB1)
@@ -2748,6 +2780,31 @@ static void instr(sc_fails)(struct cpu *cpu, struct mips_instr_call *ic,
 	reg(ic->arg[0]) = 0;
 	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
 	cpu->cd.mips.rmw = 0;
+}
+
+
+/*
+ *  Helper for sc and scd, after a store to addr:  Breaks everybody else's link to
+ *  this cache line.  Its physical address counts:  each CPU may use another
+ *  virtual one (MIPS IV Instruction Set, rev 3.2, p. A-120 and A-123).
+ */
+static void instr(break_links)(struct cpu *cpu, MODE_int_t addr)
+{
+	uint64_t paddr;
+	int i;
+
+	if (cpu->machine->ncpus < 2 ||
+	    !cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+		return;
+
+	for (i = 0; i < cpu->machine->ncpus; i++) {
+		struct mips_cpu *other = &cpu->machine->cpus[i]->cd.mips;
+		uint64_t mask = ~(uint64_t)
+		    (other->cache_linesize[CACHE_DATA] - 1);
+
+		if (((other->rmw_paddr ^ paddr) & mask) == 0)
+			other->rmw = 0;
+	}
 }
 
 
@@ -2840,7 +2897,7 @@ X(sc)
 {
 	MODE_int_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
 	uint64_t r = reg(ic->arg[0]);
-	int low_pc, i;
+	int low_pc;
 	uint8_t word[sizeof(uint32_t)];
 
 	/*  Synch. PC and store using slow memory_rw():  */
@@ -2875,20 +2932,8 @@ X(sc)
 		return;
 	}
 
-	/*  We succeeded. Let's invalidate everybody else's store to this
-	    cache line:  */
-	for (i=0; i<cpu->machine->ncpus; i++) {
-		if (cpu->machine->cpus[i]->cd.mips.rmw) {
-			uint64_t yaddr = addr, xaddr = cpu->machine->cpus[i]->
-			    cd.mips.rmw_addr;
-			uint64_t mask = ~(cpu->machine->cpus[i]->
-			    cd.mips.cache_linesize[CACHE_DATA] - 1);
-			xaddr &= mask;
-			yaddr &= mask;
-			if (xaddr == yaddr)
-				cpu->machine->cpus[i]->cd.mips.rmw = 0;
-		}
-	}
+	/*  We succeeded.  */
+	instr(break_links)(cpu, addr);
 
 	reg(ic->arg[0]) = 1;
 	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
@@ -2898,7 +2943,7 @@ X(scd)
 {
 	MODE_int_t addr = reg(ic->arg[1]) + (int32_t)ic->arg[2];
 	uint64_t r = reg(ic->arg[0]);
-	int low_pc, i;
+	int low_pc;
 	uint8_t word[sizeof(uint64_t)];
 
 	/*  Synch. PC and store using slow memory_rw():  */
@@ -2935,20 +2980,8 @@ X(scd)
 		return;
 	}
 
-	/*  We succeeded. Let's invalidate everybody else's store to this
-	    cache line:  */
-	for (i=0; i<cpu->machine->ncpus; i++) {
-		if (cpu->machine->cpus[i]->cd.mips.rmw) {
-			uint64_t yaddr = addr, xaddr = cpu->machine->cpus[i]->
-			    cd.mips.rmw_addr;
-			uint64_t mask = ~(cpu->machine->cpus[i]->
-			    cd.mips.cache_linesize[CACHE_DATA] - 1);
-			xaddr &= mask;
-			yaddr &= mask;
-			if (xaddr == yaddr)
-				cpu->machine->cpus[i]->cd.mips.rmw = 0;
-		}
-	}
+	/*  We succeeded.  */
+	instr(break_links)(cpu, addr);
 
 	reg(ic->arg[0]) = 1;
 	cpu->cd.mips.gpr[MIPS_GPR_ZERO] = 0;
@@ -4606,26 +4639,36 @@ X(to_be_translated)
 		    25..21 must be checked?  */
 		if ((iword >> 25) & 1) {
 			ic->arg[2] = addr & 0xffc;
-			switch (iword & 0xff) {
+			/*  Bits 24..6 don't matter:  wait has a code there
+			    (MIPS32, vol. II-A, rev 3.02, p. 282).  */
+			switch (iword & 0x3f) {
 			case COP0_TLBR:
 				ic->f = instr(tlbr);
 				break;
 			case COP0_TLBWI:
 			case COP0_TLBWR:
 				ic->f = instr(tlbw);
-				ic->arg[0] = (iword & 0xff) == COP0_TLBWR;
+				ic->arg[0] = (iword & 0x3f) == COP0_TLBWR;
 				break;
 			case COP0_TLBP:
 				ic->f = instr(tlbp);
 				break;
 			case COP0_RFE:
 				ic->f = instr(rfe);
+				if (!mips_has_instruction(cpu, iword))
+					ic->f = instr(cop0_reserved);
 				break;
 			case COP0_ERET:
 				ic->f = instr(eret);
+				if (!mips_has_instruction(cpu, iword))
+					ic->f = instr(cop0_reserved);
 				break;
 			case COP0_DERET:
-				ic->f = instr(deret);
+				/*  TODO  */
+				ic->f = instr(cop0_unimplemented);
+				ic->arg[0] = iword;
+				if (!mips_has_instruction(cpu, iword))
+					ic->f = instr(cop0_reserved);
 				break;
 			case COP0_WAIT:
 				ic->f = instr(wait);
@@ -4684,7 +4727,7 @@ X(to_be_translated)
 				if (cpu->cd.mips.cpu_type.rev == MIPS_TX7900)
 					ic->f = instr(cop0_unimplemented);
 				if (cpu->cd.mips.cpu_type.rev == MIPS_R5900)
-					ic->f = (iword & 0xff) == COP0_EI ?
+					ic->f = (iword & 0x3f) == COP0_EI ?
 					    instr(ei_r5900) : instr(di_r5900);
 				break;
 			default:ic->f = instr(cop0_reserved);
@@ -4875,9 +4918,8 @@ unimplemented_cop0:
 			    on MIPSMATE.  */
 			ic->f = instr(nop);
 		} else {
-			if (!cpu->translation_readahead)
-				fatal_error(SUBSYS_CPU, "cpu", "COP3 iword=0x%08x", iword);
-			goto bad;
+			ic->f = instr(cop3);
+			ic->arg[0] = iword;
 		}
 		break;
 
@@ -5001,6 +5043,11 @@ unimplemented_cop0:
 			ic->arg[1] = (size_t)&cpu->cd.mips.gpr[rd];
 			if (rd == MIPS_GPR_ZERO)
 				ic->f = instr(nop);
+			break;
+
+		case VR5432_DBREAK:
+			ic->f = instr(dbreak);
+			ic->arg[0] = iword;
 			break;
 
 		default:goto bad;
@@ -5235,31 +5282,37 @@ unimplemented_cop0:
 		}
 		break;
 
+	case HI6_LWC2:
 	case HI6_LWC3:
+	case HI6_LDC2:
+	case HI6_SWC2:
+	case HI6_SWC3:
+	case HI6_SDC2:
 		/*  PREF (prefetch) on ISA IV and MIPS32/64, and some others:  */
-		if (mips_has_pref(&cpu->cd.mips.cpu_type)) {
+		if (main_opcode == HI6_LWC3 &&
+		    mips_has_pref(&cpu->cd.mips.cpu_type)) {
 			/*  Treat as nop for now:  */
 			ic->f = instr(nop);
-		} else if (mips_has_lwc3(&cpu->cd.mips.cpu_type)) {
-			/*  Nothing here has a coprocessor 3 to load:  */
-			ic->f = instr(cpu);
-			ic->arg[0] = 3;
-		} else
+			break;
+		}
+
+		/*  Nothing here has a coprocessor 2 or 3 to load or store:  */
+		ic->f = instr(cpu);
+		ic->arg[0] = mips_loadstore_coproc(&cpu->cd.mips.cpu_type,
+		    main_opcode);
+		if (ic->arg[0] == 0)
 			ic->f = instr(reserved);
 		break;
 
 	case HI6_LQ_MDMX:
-		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
-			if (!cpu->translation_readahead)
-				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: R5900 128-bit loads\n");
-			goto bad;
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
 		}
 
 		if (!cpu->translation_readahead)
-			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: MDMX\n");
-
+			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: R5900 128-bit loads\n");
 		goto bad;
-		/*  break  */
 
 	case HI6_SQ_SPECIAL3:
 		if (cpu->cd.mips.cpu_type.rev == MIPS_R5900) {
@@ -5419,11 +5472,20 @@ unimplemented_cop0:
 		break;
 
 	case HI6_CACHE:
+		if (!mips_has_instruction(cpu, iword)) {
+			ic->f = instr(reserved);
+			break;
+		}
+
 		/*  TODO: rt and op etc...  */
 		ic->f = instr(cache);
 		break;
 
-	default:goto bad;
+	default:/*  0x1d is jalx on CPUs with MIPS16, which is disabled here (see
+		    m16 in cpu_mips_coproc.c).  Then it is reserved, as it is
+		    on the others (VR4100 Series Architecture User's Manual, p.
+		    57, 383, and 385; MIPS32, vol. II-A, rev 3.02, table A.2).  */
+		ic->f = instr(reserved);
 	}
 
 

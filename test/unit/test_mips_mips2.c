@@ -15,13 +15,18 @@
  *  o)  Instructions that the R5900 and TX79 don't have.
  *  o)  Moves from a coprocessor to $0.
  *  o)  Rotates, and the Allegrex's own instructions.
- *  o)  ll, sc, lld, and scd.
+ *  o)  ll, sc, lld, and scd, also with two CPUs.
  *  o)  mult and multu with rd, and the VR5432's multiply-accumulate.
  *  o)  64-bit instructions on 32-bit CPUs, and others that a CPU doesn't have.
  *  o)  pref, dins, dinsm, and dinsu.
  *  o)  mfc0, dmfc0, cfc0, mtc0, and dmtc0 in user mode, and the reads to $0.
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
+ *  o)  wait, with a code; rfe, eret, and deret.
+ *  o)  cache.
+ *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
+ *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
+ *  o)  The VR5432's debug instructions.
  *  o)  lwc3 and lwu.
  *  o)  ext, dext, dextm, and dextu.
  *  o)  LLAddr, and TLB exceptions of an sc or scd that fails.
@@ -38,6 +43,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "console.h"
@@ -65,6 +71,7 @@
 
 #define	CU0		0x10000000	/*  in the Status register  */
 #define	CU1		0x20000000
+#define	CU3		0x80000000
 
 extern struct settings *global_settings;
 extern bool emul_executing;
@@ -2291,6 +2298,258 @@ static void test_bc0(void)
 
 
 /*
+ *  wait has a code in bits 24..6 (MIPS32, vol. II-A, rev 3.02, p. 282), and the
+ *  coprocessor 0 function is in bits 5..0 only (table A.12). The CPU is halted at
+ *  the instruction.
+ */
+static void test_wait_code(void)
+{
+	static const uint32_t codes[] = { 0, 1, 2, 3, 4, 0x40000, 0x7ffff };
+	int has_wait = cpu->cd.mips.cpu_type.isa_level >= 32 ||
+	    cpu_in(" RM5200 ");
+	size_t i;
+
+	map_user_code();
+
+	for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+		uint32_t wait = 0x42000020 | (codes[i] << 6);
+		uint32_t tlbp = 0x42000008 | (codes[i] << 6);
+
+		test_user_mode("wait", wait, 0, has_wait ? 0 : EXCEPTION_RI);
+		if (has_wait) {
+			put(CODE, wait);
+			put_loop(CODE + 4);
+			cpu->is_halted = false;
+			run(CODE, 0);
+			CHECK(cpu->running);
+			CHECK(cpu->is_halted);
+			CHECK_EQ(regval(cpu->pc), regval(CODE));
+			cpu->is_halted = false;
+		} else
+			test_exception("wait", wait, CODE, 0, 0, EXCEPTION_RI);
+
+		test_exception("tlbp", tlbp, CODE, 0, 0, -1);
+	}
+}
+
+
+/*
+ *  rfe is reserved since MIPS III (R4000, p. A-182; VR10000 Series User's Manual,
+ *  p. 327; MIPS32, vol. II-A, rev 3.02, table A.12), and eret on the TX39 (TX39
+ *  Family Core Architecture User's Manual, p. 197). deret is on the TX39, and not
+ *  in MIPS32 without EJTAG.
+ */
+static void test_rfe_eret(void)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int has_rfe = cpu_in(" R3000 R6000 TX3920 "), bd;
+
+	map_user_code();
+
+	for (bd = 0; bd <= 1; bd++) {
+		test_user_mode("rfe", 0x42000010, bd,
+		    has_rfe ? 0 : EXCEPTION_RI);
+		test_exception("rfe", 0x42000010, CODE, bd, 0x3c,
+		    has_rfe ? -1 : EXCEPTION_RI);
+		if (has_rfe)
+			CHECK_EQ(cop0[COP0_STATUS] & 0xf, 0xf);
+
+		test_user_mode("eret", 0x42000018, bd,
+		    has_rfe ? EXCEPTION_RI : 0);
+		if (has_rfe)
+			test_exception("eret", 0x42000018, CODE, bd, 0,
+			    EXCEPTION_RI);
+
+		test_user_mode("deret", 0x4200001f, bd,
+		    cpu_in(" TX3920 ") ? 0 : EXCEPTION_RI);
+		if (!cpu_in(" TX3920 "))
+			test_exception("deret", 0x4200001f, CODE, bd, 0,
+			    EXCEPTION_RI);
+	}
+	if (cpu_in(" TX3920 "))
+		test_stop("deret", 0x4200001f, 0);
+
+	if (!has_rfe) {
+		cpu->cd.mips.gpr[5] = CODE + 16;
+		put(CODE, 0x40857000);		/*  mtc0 $5,epc  */
+		put(CODE + 4, 0x42000018);	/*  eret  */
+		put_loop(CODE + 8);
+		put_loop(CODE + 16);
+		run(CODE, STATUS_EXL);
+		CHECK(in_loop(CODE + 16));
+		CHECK_EQ(cop0[COP0_STATUS] & STATUS_EXL, 0);
+	}
+}
+
+
+/*
+ *  cache is Coprocessor Unusable in user mode (VR5000/VR10000 Instruction manual,
+ *  p. 72; TX39 Family Core Architecture User's Manual, p. 133). It is reserved in
+ *  MIPS I (ISA, table A-37), but not on the TX39 (p. 196). When it does nothing,
+ *  it doesn't break the link of an ll, either.
+ */
+static void test_cache(void)
+{
+	static const uint32_t iwords[] = { 0xbc800000, 0xbc810000, 0xbc950010 };
+	int bd, has_cache = !cpu_in(" R3000 ");
+	size_t i;
+
+	map_user_code();
+	cpu->cd.mips.gpr[RS] = DATA;
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++)
+	for (bd = 0; bd <= 1; bd++) {
+		cpu->cd.mips.rmw = 1;
+		if (has_cache)
+			test_user_mode("cache", iwords[i], bd, 0);
+		else
+			test_exception_at("cache", iwords[i], CODE, USER_CODE,
+			    bd, user_mode(), EXCEPTION_RI);
+		CHECK_EQ(cpu->cd.mips.rmw, 1);
+
+		test_exception("cache", iwords[i], CODE, bd, 0,
+		    has_cache ? -1 : EXCEPTION_RI);
+		CHECK_EQ(cpu->cd.mips.rmw, !has_cache);
+		test_exception_at("cache", iwords[i], CODE, USER_CODE, bd,
+		    user_mode() | CU0, has_cache ? -1 : EXCEPTION_RI);
+	}
+	cpu->cd.mips.rmw = 0;
+}
+
+
+/*  An exception in kernel and in user mode. For coproc, see below.  */
+static void test_undefined(const char *name, uint32_t iword, int coproc)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int bd;
+
+	for (bd = 0; bd <= 1; bd++) {
+		test_exception(name, iword, CODE, bd, 0,
+		    coproc ? EXCEPTION_CPU : EXCEPTION_RI);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
+		    coproc);
+		test_exception_at(name, iword, CODE, USER_CODE, bd,
+		    user_mode(), coproc ? EXCEPTION_CPU : EXCEPTION_RI);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT,
+		    coproc);
+	}
+}
+
+
+/*
+ *  Loads and stores of coprocessors that don't exist are Coprocessor Unusable,
+ *  where the opcode is one (ISA, tables A-37 to A-40, and p. A-190; VR4100 Series
+ *  Architecture User's Manual, p. 383; TX39 Family Core Architecture User's
+ *  Manual, p. 71 and 196; TX79 Core Architecture User's Manual, p. A-141; EE Core
+ *  Instruction Set Manual, p. 396). Other opcodes are reserved, such as jalx
+ *  without MIPS16 (VR4100, p. 57), and SPECIAL2 functions in MIPS32 (vol. II-A,
+ *  rev 3.02, tables A.2 and A.5), also sdbbp without EJTAG.
+ */
+static void test_undefined_opcodes(void)
+{
+	int level = cpu->cd.mips.cpu_type.isa_level;
+	int has_cop3 = cpu_in(" R3000 R6000 ");
+	int no_lwc2 = cpu_in(" TX3920 TX7901 R5900 ");
+	int no_ldc2 = level < 2 || cpu_in(" TX7901 ");
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	int f, i;
+
+	map_user_code();
+	gpr[RS] = DATA;
+	put_mem(DATA, 8, 0x89abcdef01234567ULL);
+
+	test_undefined("lwc2", 0xc8850000, no_lwc2 ? 0 : 2);
+	test_undefined("swc2", 0xe8850000, no_lwc2 ? 0 : 2);
+	test_undefined("ldc2", 0xd8850000, no_ldc2 ? 0 : 2);
+	test_undefined("sdc2", 0xf8850000, no_ldc2 ? 0 : 2);
+	test_undefined("swc3", 0xec850000, has_cop3 ? 3 : 0);
+	test_undefined("0x1d", 0x74850000, 0);
+	if (cpu_in(" R5900 TX7901 "))
+		test_stop("lq", 0x78850000, 0);
+	else
+		test_undefined("0x1e", 0x78850000, 0);
+
+	CHECK_EQ(get_mem(DATA, 8), 0x89abcdef01234567ULL);
+
+	if (level < 32)
+		return;
+
+	for (f = 0; f < 0x40; f++) {
+		/*  madd, maddu, mul, msub, msubu, clz, clo, dclz, and dclo:  */
+		if ((f < 6 && f != 3) || (f >= 0x20 && f < 0x26 &&
+		    f != 0x22 && f != 0x23))
+			continue;
+
+		/*  The other fields don't matter:  */
+		for (i = 0; i <= 1; i++) {
+			gpr[6] = OLD_WORD;
+			test_undefined("special2", 0x70000000 |
+			    (i ? 0x3ffffc0 : 0x853000) | f, 0);
+			CHECK_EQ(gpr[6], OLD_WORD);
+		}
+	}
+}
+
+
+/*
+ *  A DECstation has a coprocessor 3, a write buffer. Instructions for it are
+ *  Coprocessor Unusable without CU3 in Status (ISA, p. A-190), except for the one
+ *  which waits for the buffer. With CU3, they aren't implemented.
+ */
+static void test_cop3(void)
+{
+	static const uint32_t iwords[] = { 0x4c056000, 0x4c856000, 0x4e000001,
+	    0x4d000003, 0x4d010003 };
+	size_t i;
+
+	if (!cpu_in(" R3000 R4400 "))
+		return;
+
+	map_user_code();
+	cpu->cd.mips.coproc[3] = mips_coproc_new(cpu, 3);
+
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++) {
+		test_undefined("cop3", iwords[i], 3);
+		test_stop("cop3", iwords[i], CU3);
+	}
+	test_exceptions("bc3f .", 0x4d00ffff, -1);
+
+	free(cpu->cd.mips.coproc[3]);
+	cpu->cd.mips.coproc[3] = NULL;
+}
+
+
+/*
+ *  The VR5432's dbreak is reserved unless DME is set in Status, and then enters
+ *  Debug mode, which isn't implemented. mfdr, mtdr, and dret are reserved outside
+ *  of Debug mode (User's Manual, vol. 2, p. 393, 744, 745, and 747).
+ */
+static void test_vr5432_debug(void)
+{
+	static const uint32_t dbreak = 0x7000003f;
+	static const uint32_t iwords[] = {
+	    0x7005083d, 0x7085083d, 0x7000003e };	/*  mfdr, mtdr, dret  */
+	uint32_t dme = 0x01000000;
+	size_t i;
+
+	if (!cpu_in(" VR5432 "))
+		return;
+
+	map_user_code();
+	cpu->cd.mips.gpr[5] = OLD_WORD;
+
+	test_undefined("dbreak", dbreak, 0);
+	test_stop("dbreak", dbreak, dme);
+	for (i = 0; i < sizeof(iwords) / sizeof(iwords[0]); i++) {
+		test_undefined("mfdr, mtdr, dret", iwords[i], 0);
+		test_exception("mfdr, mtdr, dret", iwords[i], CODE, 0, dme,
+		    EXCEPTION_RI);
+	}
+	CHECK_EQ(cpu->cd.mips.gpr[5], OLD_WORD);
+}
+
+
+/*
  *  lwu is a 64-bit instruction (ISA, p. A-104, and table A-41).
  */
 static void test_lwu(void)
@@ -2547,32 +2806,119 @@ static void test_special2_mult(void)
 
 
 /*
+ *  An sc breaks the links of other CPUs to the same block of physical memory (ISA,
+ *  p. A-120 and A-123), not to the same virtual address.
+ */
+static void test_two_cpus(struct machine *m)
+{
+	static const uint64_t old = 0x89abcdef01234567ULL;
+	static const struct {
+		const char	*name;
+		uint64_t	addr0, addr1;	/*  on CPU 0 and 1  */
+		uint64_t	paddr1;		/*  of USER_DATA on CPU 1  */
+		int		breaks;
+	} tests[] = {
+		{ "same address",	DATA, DATA, 0, 1 },
+		{ "same line",		DATA, DATA + 8, 0, 1 },
+		{ "other line",		DATA, DATA + 0x400, 0, 0 },
+		{ "kseg0 and kseg1",	DATA, DATA + 0x20000000, 0, 1 },
+		{ "kseg0 and mapped",	DATA, USER_DATA, 0x30000, 1 },
+		{ "mapped and kseg0",	USER_DATA, DATA, 0x34000, 1 },
+		{ "same page, twice",	USER_DATA, USER_DATA, 0x30000, 1 },
+		{ "other page",		USER_DATA, USER_DATA, 0x34000, 0 },
+	};
+	int is_64bit;
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (is_64bit = 0; is_64bit <= !m->cpus[0]->is_32bit; is_64bit++) {
+		uint32_t ll = is_64bit ? 0xd0850000 : 0xc0850000;
+		uint32_t sc = is_64bit ? 0xf0850000 : 0xe0850000;
+		int failed = unit_n_failed, j;
+
+		for (j = 1; j >= 0; j--) {
+			cpu = m->cpus[j];
+			clear_tlb();
+			map_page(2, USER_DATA, j ? tests[i].paddr1 :
+			    DATA - KSEG0, 1, 1);
+			cpu->invalidate_translation_caches(cpu, 0,
+			    INVALIDATE_ALL);
+			cpu->cd.mips.gpr[RS] = j ? tests[i].addr1 :
+			    tests[i].addr0;
+		}
+		put_mem(DATA, 8, old);
+
+		/*  CPU 0 starts, then CPU 1 does all of its own:  */
+		test_exception("ll", ll, CODE, 0, 0, -1);
+		cpu = m->cpus[1];
+		test_exception("ll", ll, CODE, 0, 0, -1);
+		cpu->cd.mips.gpr[5] = 1;
+		test_exception("sc", sc, CODE, 0, 0, -1);
+		CHECK_EQ(cpu->cd.mips.gpr[5], 1);
+
+		cpu = m->cpus[0];
+		put_mem(DATA, 8, old);
+		cpu->cd.mips.gpr[5] = 0;
+		test_exception("sc", sc, CODE, 0, 0, -1);
+		CHECK_EQ(cpu->cd.mips.gpr[5], !tests[i].breaks);
+		CHECK_EQ(get_mem(DATA, 4), tests[i].breaks ? old >> 32 : 0);
+
+		if (unit_n_failed != failed)
+			printf("    ^ %s: two CPUs, %s: %s\n",
+			    cpu->cd.mips.cpu_type.name,
+			    is_64bit ? "scd" : "sc", tests[i].name);
+	}
+}
+
+
+/*  Returns a new machine, or NULL.  */
+static struct machine *new_machine(struct emul *emul, const char *cpu_name,
+	int ncpus)
+{
+	static char program[] = "test/FileLoader_ELF_MIPS";
+	static char type[] = "baremips";
+	char *files[1] = { program };
+	struct machine *m = emul_add_machine(emul, NULL);
+	int i;
+
+	if (!machine_name_to_type(type, NULL, &m->machine_type,
+	    &m->machine_subtype)) {
+		CHECK(!"machine type not found");
+		return NULL;
+	}
+	m->cpu_name = strdup(cpu_name);
+	m->ncpus = ncpus;
+
+	/*  The loaded program isn't used, but there must be one.  */
+	if (!emul_machine_setup(m, 1, files, 0, NULL)) {
+		CHECK(!"machine setup failed");
+		return NULL;
+	}
+
+	for (i = 0; i < ncpus; i++) {
+		cpu = m->cpus[i];
+		put_loop(KSEG0);
+		put_loop(KSEG0 + 0x80);
+		put_loop(KSEG0 + 0x180);
+	}
+	cpu = m->cpus[0];
+
+	return m;
+}
+
+
+/*
  *  The emulator has no machine setup for some of its CPU types. "as" says which
  *  one it is, or NULL; it is tested as a cpu_name with the same instructions.
  */
 static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 {
 	static const struct mips_cpu_type_def types[] = MIPS_CPU_TYPE_DEFS;
-	static char program[] = "test/FileLoader_ELF_MIPS";
-	char *files[1] = { program };
-	struct machine *m = emul_add_machine(emul, NULL);
-	static char type[] = "baremips";
 	static int tested[32], n_tested = 0;
 	int i, level;
 
-	if (!machine_name_to_type(type, NULL, &m->machine_type,
-	    &m->machine_subtype)) {
-		CHECK(!"machine type not found");
+	if (new_machine(emul, cpu_name, 1) == NULL)
 		return;
-	}
-	m->cpu_name = strdup(cpu_name);
-
-	/*  The loaded program isn't used, but there must be one.  */
-	if (!emul_machine_setup(m, 1, files, 0, NULL)) {
-		CHECK(!"machine setup failed");
-		return;
-	}
-	cpu = m->cpus[0];
 	if (as != NULL) {
 		const struct mips_cpu_type_def *t = types;
 
@@ -2583,10 +2929,6 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 		cpu->cd.mips.cpu_type.isa_level = t->isa_level;
 		cpu->cd.mips.cpu_type.isa_revision = t->isa_revision;
 	}
-
-	put_loop(KSEG0);
-	put_loop(KSEG0 + 0x80);
-	put_loop(KSEG0 + 0x180);
 
 	test_immediate_traps();
 	test_added_instructions();
@@ -2605,6 +2947,12 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_cop0_opcodes();
 	test_ei_di();
 	test_bc0();
+	test_wait_code();
+	test_rfe_eret();
+	test_cache();
+	test_undefined_opcodes();
+	test_cop3();
+	test_vr5432_debug();
 	test_lwu();
 	test_ext();
 	test_sc_tlb();
@@ -2640,7 +2988,10 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 
 int main(void)
 {
+	static const char *mp_cpus[] = { "R4400", "R10000", "4KEc" };
 	struct emul *emul;
+	struct machine *m;
+	size_t i;
 
 	debugmsg_init();
 	global_settings = settings_new();
@@ -2676,6 +3027,10 @@ int main(void)
 	test_cpu(emul, "R3000", "TX3920");	/*  MIPS I, and more  */
 	test_cpu(emul, "R3000", "R6000");	/*  MIPS II  */
 	test_cpu(emul, "R3000", "Allegrex");
+
+	for (i = 0; i < sizeof(mp_cpus) / sizeof(mp_cpus[0]); i++)
+		if ((m = new_machine(emul, mp_cpus[i], 2)) != NULL)
+			test_two_cpus(m);
 
 	return unit_result();
 }
