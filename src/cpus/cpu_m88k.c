@@ -760,8 +760,16 @@ static void m88100_save_pointers(struct cpu *cpu, int vector, int is_trap)
 	 *  E bit was set for the one after it. That is now the next one, so the
 	 *  bit moves to SNIP. (6.4.3.1.3.) But a trap instruction clears the V
 	 *  bit, and then the E bit is ignored. (6.7.2.)
+	 *
+	 *  If the V bit was clear for that instruction, it still is. (6.4.3.1.3.)
 	 */
-	if (cpu->cd.m88k.sfip_e) {
+	if (cpu->cd.m88k.sfip_state == M88K_SFIP_INVALID) {
+		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap)
+			cpu->cd.m88k.cr[M88K_CR_SFIP] &= ~M88K_FIP_V;
+		else
+			cpu->cd.m88k.cr[M88K_CR_SNIP] &= ~M88K_NIP_V;
+	}
+	if (cpu->cd.m88k.sfip_state == M88K_SFIP_E) {
 		if (vector == M88K_EXCEPTION_INTERRUPT && !is_trap)
 			cpu->cd.m88k.cr[M88K_CR_SFIP] |= M88K_FIP_E;
 		else if (!is_trap &&
@@ -865,7 +873,7 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 		else
 			m88100_save_pointers(cpu, vector, is_trap);
 	}
-	cpu->cd.m88k.sfip_e = false;
+	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 
 	cpu->pc = cpu->cd.m88k.cr[M88K_CR_VBR] + 8 * vector;
 
@@ -973,7 +981,7 @@ void m88k_cpu_reset(struct cpu *cpu)
 		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_BO;
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
-	cpu->cd.m88k.sfip_e = false;
+	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 	cpu->delay_slot = NOT_DELAYED;
 
 	for (i = 0; i < MAX_M8820X_CMMUS; i++) {

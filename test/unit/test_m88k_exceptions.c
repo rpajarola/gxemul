@@ -668,6 +668,189 @@ static void test_e_bits(uint32_t pc)
 
 
 /*
+ *  Branches to the next instruction, which is also the one at SFIP. If the branch
+ *  is taken, then that instruction is fetched again, without the E bit of SFIP, and
+ *  also if the V bit was clear (6.4.3.1.3 and 6.7.2). With a delay slot, the
+ *  instruction at SFIP is in the slot, and the one after it is the target.
+ */
+static void test_branch_to_next(uint32_t pc)
+{
+	static const struct {
+		uint32_t	branch;
+		int		taken;
+	} branches[] = {
+		{ 0xc0000001, 1 },				/*  br  */
+		{ 0xc8000001, 1 },				/*  bsr  */
+		{ IMM(0x34, 0, 0, 1), 1 },			/*  bb0  */
+		{ IMM(0x34, 0, RONE, 1), 0 },
+		{ IMM(0x36, 0, RONE, 1), 1 },			/*  bb1  */
+		{ IMM(0x36, 31, RMIN, 1), 1 },
+		{ IMM(0x36, 0, 0, 1), 0 },
+		{ IMM(0x3a, 2, 0, 1), 1 },			/*  bcnd  */
+		{ IMM(0x3a, 13, 0, 1), 0 },
+		{ IMM(0x3a, 8, RMIN, 1), 1 },
+		{ IMM(0x3a, 7, RMIN, 1), 0 },
+		{ REG(0, 0, 0xc000, RJ), 1 },			/*  jmp  */
+		{ REG(0, 0, 0xc800, RJ), 1 },			/*  jsr  */
+	};
+	const uint32_t inc = IMM(0x18, RD, RD, 1), psr = USER;
+	uint32_t *cr = cpu->cd.m88k.cr;
+	size_t i;
+
+	put(pc + 4, inc);
+	put(pc + 8, BR_SELF);
+
+	for (i = 0; i < 4 * sizeof(branches) / sizeof(branches[0]); i++) {
+		uint32_t branch = branches[i / 4].branch;
+		int taken = branches[i / 4].taken, n = i & 1, e = i & 2;
+		int failed = unit_n_failed;
+
+		if (n)		/*  .n, to pc + 8  */
+			branch = branch >> 26 == 0x3d ? branch | 0x400 :
+			    (branch | 0x04000000) + 1;
+		put(pc, branch);
+		set_registers(SUPER, pc + (n ? 8 : 4));
+		cr[M88K_CR_EPSR] = psr;
+		cr[M88K_CR_SNIP] = pc | V;
+		cr[M88K_CR_SFIP] = (pc + 4) | (e ? V | E : 0);
+		run(RTE_CODE);
+		if (e && (n || !taken))
+			check_e(psr, pc + 4, (pc + 8) | V, (pc + 12) | V, 0);
+		else {
+			CHECK_EQ((uint32_t) cpu->pc, pc + 8);
+			CHECK_EQ(cr[M88K_CR_PSR], psr);
+			CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD + (taken && !n));
+		}
+
+		/*  The program still works afterwards:  */
+		cr[M88K_CR_PSR] = psr;
+		cpu->cd.m88k.r[RD] = OLD_RD;
+		cpu->pc = pc;
+		cpu->delay_slot = 0;
+		cpu->run_instr(cpu);
+		CHECK_EQ((uint32_t) cpu->pc, pc + 8);
+		CHECK_EQ(cpu->cd.m88k.r[RD], OLD_RD + 1);
+
+		if (unit_n_failed != failed)
+			printf("    ^ branch 0x%x to the next instruction, "
+			    "pc 0x%x, E bit %i\n", (int) branch, (int) pc,
+			    e != 0);
+	}
+}
+
+
+/*
+ *  If the V bit of SFIP is clear, then the instruction that it points to is a no
+ *  operation: rte goes on with the one at SNIP, and then with the one after SFIP.
+ *  (6.4.3.1.2 and figure 6-4.)
+ */
+static void test_invalid_sfip(uint32_t pc)
+{
+	const uint32_t target = CODE + 0x800, psr = USER;
+	uint32_t *cr = cpu->cd.m88k.cr, *r = cpu->cd.m88k.r;
+	int i, failed = unit_n_failed, translated;
+
+	for (i = 0; i < 4; i++) {
+		put(pc + 4 * i, IMM(0x18, RD, RD, 1 << i));
+		put(target + 4 * i, IMM(0x18, RD, RD, 0x10 << i));
+	}
+	put(pc + 16, BR_SELF);
+	put(target + 16, BR_SELF);
+
+	/*  Consecutive, and also if the E bit is set, which is ignored then:  */
+	rte_e(psr, pc | V, pc + 4);
+	CHECK_EQ((uint32_t) cpu->pc, pc + 16);
+	CHECK_EQ(r[RD], OLD_RD + 0xd);
+	CHECK_EQ(cr[M88K_CR_PSR], psr);
+	rte_e(psr, pc | V, (pc + 4) | E);
+	CHECK_EQ(r[RD], OLD_RD + 0xd);
+
+	/*  SNIP in the delay slot of a branch to SFIP:  */
+	rte_e(psr, pc | V, target);
+	CHECK_EQ((uint32_t) cpu->pc, target + 16);
+	CHECK_EQ(r[RD], OLD_RD + 0xe1);
+
+	/*  Both are invalid:  */
+	rte_e(psr, pc, pc + 4);
+	CHECK_EQ((uint32_t) cpu->pc, pc + 16);
+	CHECK_EQ(r[RD], OLD_RD + 0xc);
+	rte_e(psr, pc, target);
+	CHECK_EQ((uint32_t) cpu->pc, target + 16);
+	CHECK_EQ(r[RD], OLD_RD + 0xe0);
+
+	/*  Only SNIP is invalid:  */
+	rte_e(psr, pc, (pc + 4) | V);
+	CHECK_EQ((uint32_t) cpu->pc, pc + 16);
+	CHECK_EQ(r[RD], OLD_RD + 0xe);
+
+	/*  The E bit of SNIP. SFIP is still invalid in the handler, and after
+	    that if it returns with it (6.4.3.1.3):  */
+	rte_e(psr, pc | V | E, pc + 4);
+	check_e(psr, pc, pc + 4, (pc + 8) | V, 0);
+	run(RTE_CODE);
+	CHECK_EQ((uint32_t) cpu->pc, pc + 16);
+	CHECK_EQ(r[RD], OLD_RD + 0xc);
+
+	/*  The same if the instruction at SNIP causes an exception, or a trap:  */
+	put(pc, IMM(0x1c, RD, RMAX, 1));		/*  integer overflow  */
+	rte_e(psr, pc | V, pc + 4);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INTEGER_OVERFLOW);
+	CHECK_EQ(cr[M88K_CR_SXIP], pc | V);
+	CHECK_EQ(cr[M88K_CR_SNIP], pc + 4);
+	CHECK_EQ(cr[M88K_CR_SFIP], (pc + 8) | V);
+	put(pc, TRAP(0, 0, TB0, 128));
+	rte_e(psr, pc | V, target);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * 128);
+	CHECK_EQ(cr[M88K_CR_SNIP], target);
+	CHECK_EQ(cr[M88K_CR_SFIP], (target + 4) | V);
+	run(RTE_CODE);
+	CHECK_EQ((uint32_t) cpu->pc, target + 16);
+	CHECK_EQ(r[RD], OLD_RD + 0xe0);
+
+	/*  An interrupt before the instruction at SNIP (see test_e_bits):  */
+	set_registers(SUPER, 0);
+	cr[M88K_CR_EPSR] = M88K_PSR_MODE;
+	cr[M88K_CR_SNIP] = pc | V;
+	cr[M88K_CR_SFIP] = pc + 4;
+	cpu->cd.m88k.irq_asserted = true;
+	run(RTE_CODE);
+	cpu->cd.m88k.irq_asserted = false;
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INTERRUPT);
+	CHECK_EQ(cr[M88K_CR_SNIP], pc | V);
+	CHECK_EQ(cr[M88K_CR_SFIP], pc + 4);
+
+	/*  A branch at SNIP. With a delay slot, that is SFIP: the instruction in it
+	    isn't executed. Also when the code has already been translated:  */
+	for (i = 0; i < 4; i++)
+		for (translated = 0; translated <= 1; translated++) {
+			int taken = i & 1, n = i & 2;
+
+			put(pc, IMM(n ? 0x37 : 0x36, 0, taken ? RONE : 0, 0x200));
+			put(pc + 0x800, IMM(0x18, RD, RD, 0x100));
+			put(pc + 0x804, BR_SELF);
+			set_registers(SUPER, 0);
+			cr[M88K_CR_EPSR] = psr;
+			cr[M88K_CR_SNIP] = pc | V;
+			cr[M88K_CR_SFIP] = pc + 4;
+			cpu->pc = RTE_CODE;
+			cpu->run_instr(cpu);
+			CHECK_EQ((uint32_t) cpu->pc, pc + (taken ? 0x804 : 16));
+			CHECK_EQ(r[RD], OLD_RD + (taken ? 0x100 : 0xc));
+
+			/*  The program still works afterwards:  */
+			r[RD] = OLD_RD;
+			cpu->pc = pc;
+			cpu->run_instr(cpu);
+			CHECK_EQ(r[RD], OLD_RD + (!taken ? 0xe :
+			    n ? 0x102 : 0x100));
+		}
+
+	if (unit_n_failed != failed)
+		printf("    ^ SFIP is invalid, pc 0x%x\n", (int) pc);
+}
+
+
+/*
  *  The emulator combines the instructions of idle loops. With the E bit of SFIP set,
  *  only the first one may be executed.
  */
@@ -862,6 +1045,11 @@ int main(void)
 	test_e_bits(CODE + 0x100);
 	test_e_bits(CODE + 0xffc);
 	test_e_bit_idle(CODE + 0x100);
+	test_branch_to_next(CODE + 0x100);
+	test_branch_to_next(CODE + 0xff8);
+	test_branch_to_next(CODE + 0xffc);
+	test_invalid_sfip(CODE + 0x100);
+	test_invalid_sfip(CODE + 0xffc);
 
 	return unit_result();
 }

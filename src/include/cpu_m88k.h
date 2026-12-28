@@ -268,8 +268,9 @@ struct m88k_cpu {
 	uint32_t	delay_target;
 
 	/*  MC88100: rte is executing the instruction at SNIP, and the E bit was
-	    set in SFIP (see m88k_rte_e()). An exception clears this.  */
-	bool		sfip_e;
+	    set in SFIP, or the V bit was clear (see m88k_rte_one()). An
+	    exception sets this to normal.  */
+	enum { M88K_SFIP_NORMAL, M88K_SFIP_E, M88K_SFIP_INVALID }	sfip_state;
 
 	/*  Spin (idle) loops: the closing branch's own function, and the
 	    loop's first instruction (see m88k_spin_loop()).  */
