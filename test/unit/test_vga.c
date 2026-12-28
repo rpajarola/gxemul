@@ -172,6 +172,8 @@ int main(void)
 
 	for (i = 0; i < N_ELEM(modes); i++) {
 		set_mode(modes[i]);
+		test_window("vga_gfx", VIDEOMEM, 0x18000, modes[i],
+		    modes[i] == MODE_8BIT);
 		test_window("vga_charcells", VIDEOMEM + 0x18000, 0x8000,
 		    modes[i], true);
 	}

@@ -596,7 +596,7 @@ DEVICE_ACCESS(vga_graphics)
 	int j, x=0, y=0, x2=0, y2=0, modified = 0;
 	size_t i;
 
-	if (relative_addr + len >= GFX_ADDR_WINDOW)
+	if (relative_addr + len > GFX_ADDR_WINDOW)
 		return 0;
 
 	if (d->cur_mode != MODE_GRAPHICS)
