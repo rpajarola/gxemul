@@ -362,8 +362,11 @@ static int bad_device(struct cpu *c, struct memory *mem, uint64_t addr,
  *  Bus errors: ISR or DSR says what happened, and the logical and physical addresses
  *  are in ILAR and IPAR, or DLAR and DPAR. (8.7.3, table 8-14.) They aren't updated
  *  while exceptions are frozen (pages 8-62 and 8-70).
+ *
+ *  bad is the address of something which doesn't accept any access: a device, or
+ *  nothing at all.
  */
-static void test_bus_errors(void)
+static void test_bus_errors(uint32_t bad)
 {
 	static const struct {
 		uint32_t	iword;
@@ -383,9 +386,6 @@ static void test_bus_errors(void)
 	size_t i;
 	int cr_nr, frozen;
 
-	memory_device_register(cpu->mem, "bad", BAD, 0x1000, bad_device, NULL,
-	    DM_DEFAULT, NULL);
-
 	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
 		for (frozen = 0; frozen <= 1; frozen++) {
 			int failed = unit_n_failed;
@@ -394,40 +394,68 @@ static void test_bus_errors(void)
 				cr[cr_nr] = cr[cr_nr + DATA] = 0x003c0000;
 			put(CODE, tests[i].iword);
 			put(CODE + 4, BR_SELF);
-			cpu->cd.m88k.r[RA] = BAD;
+			cpu->cd.m88k.r[RA] = bad;
+			cpu->cd.m88k.r[RD] = 0x01234567;
 			run(CODE, tests[i].psr | (frozen ? M88K_PSR_SFRZ : 0));
 
+			CHECK_EQ(cpu->cd.m88k.r[RD], 0x01234567);
 			CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * (frozen ?
 			    M88K_EXCEPTION_ERROR : M88K_EXCEPTION_DATA_ACCESS));
 			CHECK_EQ(get_cr(SR + DATA), frozen ? 0x003c0000 :
 			    tests[i].dsr);
 			CHECK_EQ(get_cr(LAR + DATA), frozen ? 0x003c0000 :
-			    BAD + tests[i].offset);
+			    bad + tests[i].offset);
 			CHECK_EQ(get_cr(PAR + DATA), frozen ? 0x003c0000 :
-			    BAD + tests[i].offset);
+			    bad + tests[i].offset);
 			for (cr_nr = SR; cr_nr <= PAR; cr_nr++)
 				CHECK_EQ(cr[cr_nr], 0x003c0000);
 
 			if (unit_n_failed != failed)
-				printf("    ^ instruction 0x%x, PSR 0x%x\n",
-				    (int) tests[i].iword, (int) tests[i].psr);
+				printf("    ^ instruction 0x%x, PSR 0x%x, address "
+				    "0x%x\n", (int) tests[i].iword,
+				    (int) tests[i].psr, (int) bad);
 		}
 
 	/*  Instructions:  */
 	for (i = 0; i <= 1; i++) {
 		for (cr_nr = SR; cr_nr <= PAR; cr_nr++)
 			cr[cr_nr] = cr[cr_nr + DATA] = 0x003c0000;
-		run(BAD + 0x100, i ? SUPER : USER);
+		run(bad + 0x100, i ? SUPER : USER);
 		CHECK_EQ((uint32_t) cpu->pc, VBR +
 		    8 * M88K_EXCEPTION_INSTRUCTION_ACCESS);
-		CHECK_EQ(cr[M88K_CR_EXIP], BAD + 0x100);
+		CHECK_EQ(cr[M88K_CR_EXIP], bad + 0x100);
 		CHECK_EQ(get_cr(SR), (i ? SU : 0) | BE);
 		/*  The lower 5 bits of ILAR are undefined (8.9.1.11):  */
-		CHECK_EQ(get_cr(LAR) & ~31, BAD + 0x100);
-		CHECK_EQ(get_cr(PAR), BAD + 0x100);
+		CHECK_EQ(get_cr(LAR) & ~31, bad + 0x100);
+		CHECK_EQ(get_cr(PAR), bad + 0x100);
 		for (cr_nr = SR; cr_nr <= PAR; cr_nr++)
 			CHECK_EQ(cr[cr_nr + DATA], 0x003c0000);
 	}
+}
+
+
+/*
+ *  Reads which must not cause exceptions, such as those of the debugger, still don't. And
+ *  the last word of the memory can be accessed.
+ */
+static void test_end_of_memory(uint32_t end)
+{
+	unsigned char buf[4];
+
+	cpu->pc = CODE;
+	CHECK_EQ(cpu->memory_rw(cpu, cpu->mem, end, buf, sizeof(buf), MEM_READ,
+	    CACHE_NONE | NO_EXCEPTIONS), MEMORY_ACCESS_OK);
+	CHECK_EQ((uint32_t) cpu->pc, CODE);
+
+	put(end - 4, 0x12345678);
+	put(CODE, IMM(0x05, RD, RA, 0));
+	put(CODE + 4, IMM(0x05, RD, RA, 4));
+	cpu->cd.m88k.r[RA] = end - 4;
+	run(CODE, SUPER);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_DATA_ACCESS);
+	CHECK_EQ(cpu->cd.m88k.cr[M88K_CR_EXIP], CODE + 4);
+	CHECK_EQ(cpu->cd.m88k.r[RD], 0x12345678);
+	CHECK_EQ(get_cr(PAR + DATA), end);
 }
 
 
@@ -437,6 +465,7 @@ int main(void)
 	static char type[] = "barem88k";
 	char *files[1] = { program };
 	struct machine *m;
+	uint32_t end;
 	int i;
 
 	debugmsg_init();
@@ -469,7 +498,17 @@ int main(void)
 	test_registers();
 	test_entries();
 	test_probe();
-	test_bus_errors();
+	memory_device_register(cpu->mem, "bad", BAD, 0x1000, bad_device, NULL,
+	    DM_DEFAULT, NULL);
+	test_bus_errors(BAD);
+
+	/*  Where there is no memory:  */
+	end = m->physical_ram_in_mb * 1048576;
+	test_bus_errors(end);
+	test_bus_errors(end + 0x40000);
+	test_bus_errors(BAD + 0x1000);
+	test_bus_errors(0xfffff000);
+	test_end_of_memory(end);
 
 	return unit_result();
 }
