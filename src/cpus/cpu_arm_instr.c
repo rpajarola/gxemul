@@ -1936,11 +1936,15 @@ X(netbsd_memset)
  *  f01bc53c:  e8a05018     stmia   r0!,{r3,r4,ip,lr}
  *  f01bc540:  e2522020     subs    r2,r2,#0x20
  *  f01bc544:  aafffff9     bge     0xf01bc530
+ *
+ *  The registers must be loaded here, too. That also gives the same result as the
+ *  separate instructions if the source and the destination overlap.
  */
 X(netbsd_memcpy)
 {
 	unsigned char *page_0, *page_1;
-	uint32_t addr_r0, addr_r1;
+	uint32_t addr_r0, addr_r1, *p0, *p1;
+	int i;
 
 	do {
 		addr_r0 = cpu->cd.arm.r[0];
@@ -1966,8 +1970,18 @@ X(netbsd_memcpy)
 			return;
 		}
 
-		memcpy(page_0 + (addr_r0 & 0xfff),
-		    page_1 + (addr_r1 & 0xfff), 32);
+		p0 = (uint32_t *) (page_0 + (addr_r0 & 0xfff));
+		p1 = (uint32_t *) (page_1 + (addr_r1 & 0xfff));
+		for (i = 0; i < 2; i++, p0 += 4, p1 += 4) {
+			cpu->cd.arm.r[3] = p1[0];
+			cpu->cd.arm.r[4] = p1[1];
+			cpu->cd.arm.r[ARM_IP] = p1[2];
+			cpu->cd.arm.r[ARM_LR] = p1[3];
+			p0[0] = cpu->cd.arm.r[3];
+			p0[1] = cpu->cd.arm.r[4];
+			p0[2] = cpu->cd.arm.r[ARM_IP];
+			p0[3] = cpu->cd.arm.r[ARM_LR];
+		}
 		cpu->cd.arm.r[0] = addr_r0 + 32;
 		cpu->cd.arm.r[1] = addr_r1 + 32;
 

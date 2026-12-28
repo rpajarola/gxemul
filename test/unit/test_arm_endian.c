@@ -299,7 +299,39 @@ static void test_combinations(void)
 		for (i = 0; i < 24; i++)
 			CHECK_EQ(get(PAGE + 0x100 + 4 * i, 4), i < 16 ?
 			    w[i % N_WORDS] + i : 0x42424242);
+		/*  The registers have the last 4 words:  */
+		CHECK_EQ(r[3], w[12 % N_WORDS] + 12);
+		CHECK_EQ(r[4], w[13 % N_WORDS] + 13);
+		CHECK_EQ(r[12], w[14 % N_WORDS] + 14);
+		CHECK_EQ(r[14], w[15 % N_WORDS] + 15);
 		failed_in(failed, "memcpy", pass);
+	}
+
+	/*  Overlapping, 8 bytes up: 4 words are loaded, and then stored, at a
+	    time.  */
+	for (pass = 0; pass < 2; pass++) {
+		uint32_t m[24];
+		int j, failed = unit_n_failed;
+
+		for (i = 0; i < 24; i++) {
+			m[i] = w[i % N_WORDS] + i;
+			put(PAGE + 4 * i, m[i], 4);
+		}
+		for (i = 0; i < 16; i += 4) {
+			uint32_t t[4];
+
+			for (j = 0; j < 4; j++)
+				t[j] = m[i + j];
+			for (j = 0; j < 4; j++)
+				m[i + j + 2] = t[j];
+		}
+		r[0] = PAGE + 8;
+		r[1] = PAGE;
+		r[2] = 64 - 32;
+		run();
+		for (i = 0; i < 24; i++)
+			CHECK_EQ(get(PAGE + 4 * i, 4), m[i]);
+		failed_in(failed, "overlapping memcpy", pass);
 	}
 
 	/*  Twice with zeros, and then with something else:  */
