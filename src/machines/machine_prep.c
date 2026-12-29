@@ -210,8 +210,11 @@ MACHINE_SETUP(prep)
 	/*
 	 *  r4 should point to first free byte after the loaded kernel.
 	 *  r6 should point to bootinfo.
+	 *
+	 *  TODO: The real end of the kernel isn't known here. NetBSD 9.3's
+	 *  GENERIC ends at 6.1 MB, and uses r4 as the start of free memory.
 	 */
-	cpu->cd.ppc.gpr[4] = 6 * 1048576;
+	cpu->cd.ppc.gpr[4] = (machine->physical_ram_in_mb > 8? 8 : 6) * 1048576;
 	cpu->cd.ppc.gpr[6] = machine->physical_ram_in_mb*1048576-0x8000;
 
 	/*

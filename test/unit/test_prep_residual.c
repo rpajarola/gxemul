@@ -1,6 +1,7 @@
 /*
  *  Unit test of PReP's residual data (src/machines/machine_prep.c), which tells
- *  the operating system what interrupts the PCI devices use.
+ *  the operating system what interrupts the PCI devices use, and of the start of
+ *  free memory in r4.
  */
 
 #include <stdio.h>
@@ -49,6 +50,9 @@ static bool read_residual(char *subtype)
 		return false;
 	}
 	cpu = m->cpus[0];
+
+	/*  The start of free memory, after a kernel of 6.1 MB:  */
+	CHECK(cpu->cd.ppc.gpr[4] >= 0x6220d8);
 
 	addr = cpu->cd.ppc.gpr[6];
 	do {
