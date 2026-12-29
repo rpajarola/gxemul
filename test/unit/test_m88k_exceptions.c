@@ -36,8 +36,11 @@
 #define	SEGMENT_TABLE	0x50000
 #define	PAGE_TABLE	0x51000
 
-#define	SUPER		(M88K_PSR_MODE | M88K_PSR_IND)
-#define	USER		M88K_PSR_IND
+/*  Bits 9 to 4 of the PSR are always set (pages 2-13 and 2-14).  */
+#define	SFD		(M88K_PSR_SFD | M88K_PSR_SFD2)
+#define	SUPER		(M88K_PSR_MODE | M88K_PSR_IND | SFD)
+#define	USER		(M88K_PSR_IND | SFD)
+#define	SUPER_INTERRUPT	(M88K_PSR_MODE | SFD)
 #define	V		2	/*  the valid bit of SXIP, SNIP, and SFIP  */
 #define	E		1	/*  the exception bit  */
 
@@ -264,19 +267,19 @@ static void run_interrupt(uint32_t pc, uint32_t addr, uint32_t next)
 	put(addr, TRAP(0, RONE, TB1, 128));
 	put(next, BR_SELF);
 	set_registers(SUPER, next);
-	cpu->cd.m88k.r[RPSR] = M88K_PSR_MODE;
+	cpu->cd.m88k.r[RPSR] = SUPER_INTERRUPT;
 	cpu->cd.m88k.irq_asserted = true;
 	run(pc - 4);
 	cpu->cd.m88k.irq_asserted = false;
 
 	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_INTERRUPT);
-	CHECK_EQ(cr[M88K_CR_EPSR], M88K_PSR_MODE);
+	CHECK_EQ(cr[M88K_CR_EPSR], SUPER_INTERRUPT);
 	CHECK_EQ(cr[M88K_CR_SXIP], (addr - 4) | V);
 	CHECK_EQ(cr[M88K_CR_SNIP], addr | V);
 	CHECK_EQ(cr[M88K_CR_SFIP], next | V);
 
 	run(RTE_CODE);
-	check_exception(128, M88K_PSR_MODE, addr, next, next + 4);
+	check_exception(128, SUPER_INTERRUPT, addr, next, next + 4);
 	run(RTE_CODE);
 	CHECK_EQ((uint32_t) cpu->pc, next);
 
@@ -600,7 +603,7 @@ static void test_e_bits(uint32_t pc)
 
 	/*  tb0 also takes pending interrupts. It is not executed then:  */
 	set_registers(SUPER, 0);
-	cr[M88K_CR_EPSR] = M88K_PSR_MODE;
+	cr[M88K_CR_EPSR] = SUPER_INTERRUPT;
 	cr[M88K_CR_SNIP] = pc | V;
 	cr[M88K_CR_SFIP] = (pc + 4) | V | E;
 	cpu->cd.m88k.irq_asserted = true;
@@ -809,7 +812,7 @@ static void test_invalid_sfip(uint32_t pc)
 
 	/*  An interrupt before the instruction at SNIP (see test_e_bits):  */
 	set_registers(SUPER, 0);
-	cr[M88K_CR_EPSR] = M88K_PSR_MODE;
+	cr[M88K_CR_EPSR] = SUPER_INTERRUPT;
 	cr[M88K_CR_SNIP] = pc | V;
 	cr[M88K_CR_SFIP] = pc + 4;
 	cpu->cd.m88k.irq_asserted = true;
@@ -975,6 +978,113 @@ static void test_shadow_registers(void)
 }
 
 
+/*
+ *  Of the PSR, only bits 31 to 28 and 3 to 0 can be modified. Bits 27 to 10 are always
+ *  read as zero, and bits 9 to 4 as ones (pages 2-13 and 2-14). The EPSR has the same
+ *  format (page 6-7).
+ */
+static void test_psr(void)
+{
+	static const uint32_t values[] = {
+		M88K_PSR_MODE | M88K_PSR_IND, 0xbfffffff, 0x8ffffc0e, 0xb000000e
+	};
+	uint32_t *cr = cpu->cd.m88k.cr, *r = cpu->cd.m88k.r;
+	size_t i;
+	int n;
+
+	/*  The CPU has been set up, but nothing has been executed yet:  */
+	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
+	CHECK_EQ(cr[M88K_CR_EPSR] & SFD, SFD);
+
+	for (n = M88K_CR_PSR; n <= M88K_CR_EPSR; n++)
+		for (i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+			uint32_t expected = (values[i] & 0xf000000f) | 0x3f0;
+
+			put(CODE, CR(0, RPSR, 0x8000, n));		/*  stcr  */
+			put(CODE + 4, CR(RD, 0, 0x4000, n));		/*  ldcr  */
+			put(CODE + 8, CR(RD + 1, RPSR, 0xc000, n));	/*  xcr  */
+			put(CODE + 12, BR_SELF);
+			set_registers(SUPER, 0);
+			r[RPSR] = values[i];
+			run(CODE);
+			CHECK_EQ((uint32_t) cpu->pc, CODE + 12);
+			CHECK_EQ(r[RD], expected);
+			CHECK_EQ(r[RD + 1], expected);
+			CHECK_EQ(cr[n], expected);
+		}
+
+	/*  rte:  */
+	set_registers(SUPER, 0);
+	cr[M88K_CR_EPSR] = M88K_PSR_MODE | M88K_PSR_IND;
+	cr[M88K_CR_SNIP] = (CODE + 12) | V;
+	cr[M88K_CR_SFIP] = (CODE + 16) | V;
+	run(RTE_CODE);
+	CHECK_EQ((uint32_t) cpu->pc, CODE + 12);
+	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
+
+	m88k_cpu_reset(cpu);
+	CHECK_EQ(cr[M88K_CR_PSR] & SFD, SFD);
+}
+
+
+/*
+ *  Writing to any other control register doesn't cause an exception, and doesn't stop
+ *  the emulator. PID is read-only (page 2-11). Reserved bits are read as zero (pages
+ *  2-11, 6-22, and 6-25). The registers after cr20 don't exist.
+ */
+static void test_control_registers(void)
+{
+	static const uint32_t values[] = { 0xffffffff, 0x12345678, 0 };
+	uint32_t *r = cpu->cd.m88k.r;
+	uint32_t pid = cpu->cd.m88k.cr[M88K_CR_PID];
+	size_t i;
+	int cr;
+
+	CHECK(pid != 0);
+
+	for (cr = 0; cr < N_M88K_CONTROL_REGS; cr++) {
+		int failed = unit_n_failed;
+		uint32_t mask = 0xffffffff;
+
+		if (cr >= M88K_CR_PSR && cr <= M88K_CR_VBR)
+			continue;
+
+		if (cr == M88K_CR_PID || cr > M88K_CR_SR3)
+			mask = 0;
+		else if (cr == M88K_CR_DMT0 || cr == M88K_CR_DMT1 ||
+		    cr == M88K_CR_DMT2)
+			mask = 0xffff;
+		else if (cr == M88K_CR_DMA0 || cr == M88K_CR_DMA1 ||
+		    cr == M88K_CR_DMA2)
+			mask = 0xfffffffc;
+
+		for (i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+			uint32_t expected = cr == M88K_CR_PID ? pid :
+			    values[i] & mask;
+
+			put(CODE, CR(0, RMAX, 0x8000, cr));		/*  stcr  */
+			put(CODE + 4, CR(RD, 0, 0x4000, cr));		/*  ldcr  */
+			put(CODE + 8, CR(RD + 1, RMIN, 0xc000, cr));	/*  xcr  */
+			put(CODE + 12, CR(RJ, 0, 0x4000, cr));
+			put(CODE + 16, BR_SELF);
+			set_registers(SUPER, 0);
+			r[RMAX] = values[i];
+			r[RMIN] = ~values[i];
+			run(CODE);
+			CHECK_EQ((uint32_t) cpu->pc, CODE + 16);
+			CHECK_EQ(r[RD], expected);
+			CHECK_EQ(r[RD + 1], expected);
+			CHECK_EQ(r[RJ], cr == M88K_CR_PID ? pid :
+			    ~values[i] & mask);
+			cpu->running = true;	/*  (or else the others fail, too)  */
+		}
+
+		if (unit_n_failed != failed)
+			printf("    ^ cr%i\n", cr);
+	}
+}
+
+
 /*  A trap doesn't modify the shadow registers if they are frozen (6.5.5).  */
 static void test_frozen_trap(void)
 {
@@ -1032,8 +1142,10 @@ int main(void)
 		put(VBR + 8 * i, BR_SELF);
 	put(RTE_CODE, RTE);
 
+	test_psr();
 	test_xcr_r0();
 	test_shadow_registers();
+	test_control_registers();
 	test_delay_slots(CODE + 0x100);
 	test_delay_slots(CODE + 0xffc);
 	for (i = 0; i < N_TESTS; i++)

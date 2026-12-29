@@ -475,6 +475,18 @@ not just the device in question.
 				    (cpu, mem, writeflag, paddr, len))
 					return MEMORY_ACCESS_FAILED;
 
+#ifdef MEM_M88K
+			/*  The MC88110 has no CMMUs. The bus cycle ends with TEA,
+			    which is a bus error, too. (User's Manual, 7.5.3 and
+			    8.7.3.)  */
+			if (cpu->cd.m88k.cpu_type.type == 88110 &&
+			    !no_exceptions) {
+				m88k_bus_error(cpu, cache == CACHE_INSTRUCTION,
+				    paddr);
+				return MEMORY_ACCESS_FAILED;
+			}
+#endif
+
 			if (writeflag == MEM_READ) {
 				/*  Return all zeroes? (Or 0xff? TODO)  */
 				memset(data, 0, len);
