@@ -78,13 +78,17 @@ DEVICE_ACCESS(algor)
 		/*
 		 *  TODO: See how ISAINT is implemented.
 		 *
-		 *  Implemented so far: COM1 only.
+		 *  Implemented so far: COM1, COM2, and the RTC.
 		 */
 		n = "P5064_LOCINT";
 		if (writeflag == MEM_READ) {
-			/*  Ugly hack for NetBSD startup.  TODO: fix  */
-			static int x = 0;
-			if (((++ x) & 0xffff) == 0)
+			/*
+			 *  The RTC is ISA interrupt 8. Reading its register C
+			 *  ends the request. (NetBSD measures the speed of
+			 *  the CPU's count register with this.)
+			 */
+			if (cpu->machine->isa_pic_data.pic2->irr &
+			    ~cpu->machine->isa_pic_data.pic2->ier & 0x01)
 				odata |= LOCINT_RTC;
 
 			if (cpu->machine->isa_pic_data.pic1->irr &
@@ -102,6 +106,10 @@ DEVICE_ACCESS(algor)
 				cpu->machine->isa_pic_data.pic1->ier &= ~0x10;
 			else
 				cpu->machine->isa_pic_data.pic1->ier |= 0x10;
+			if (idata & LOCINT_RTC)
+				cpu->machine->isa_pic_data.pic2->ier &= ~0x01;
+			else
+				cpu->machine->isa_pic_data.pic2->ier |= 0x01;
 			if (idata & LOCINT_COM2)
 				cpu->machine->isa_pic_data.pic1->ier &= ~0x08;
 			else
