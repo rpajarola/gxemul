@@ -1,13 +1,14 @@
 /*
  *  Unit test of the interrupts of the 8253 timer (src/devices/dev_8253.c) on
  *  an ISA bus: they come at the programmed rate, however often the device's
- *  tick function runs. The time is the host's.
+ *  tick function runs. The test has its own clock, so that it doesn't depend
+ *  on how busy the host is.
  */
 
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
-#include <unistd.h>
 
 #include "bus_isa.h"
 #include "console.h"
@@ -47,6 +48,17 @@ static struct machine *machine;
 static struct cpu *cpu;
 static int cpu_irq;
 
+/*  The host's clock, in us, used instead of the C library's:  */
+static int64_t clock_us = 1000000000000000LL;
+static int64_t next_alarm_us;
+
+int gettimeofday(struct timeval *restrict tv, void *restrict tz)
+{
+	tv->tv_sec = clock_us / 1000000;
+	tv->tv_usec = clock_us % 1000000;
+	return 0;
+}
+
 
 static void cpu_irq_assert(struct interrupt *interrupt)
 {
@@ -73,23 +85,20 @@ static void set_timer(int mode, int count)
 }
 
 
-static double now(void)
-{
-	struct timeval tv;
-
-	gettimeofday(&tv, NULL);
-	return tv.tv_sec + tv.tv_usec * 0.000001;
-}
-
-
-/*  Runs the devices' tick functions for some time, many times more often than
-    the timer ends. Returns the number of interrupts that the CPU got.  */
+/*  Runs the devices' tick functions every 0.1 ms for some time, and the host's
+    timer as often as usual. Returns the number of interrupts that the CPU got.  */
 static int run(double seconds)
 {
-	double end = now() + seconds;
+	int64_t end = clock_us + (int64_t) (seconds * 1000000);
 	int i, n = 0;
 
-	while (now() < end) {
+	while (clock_us < end) {
+		clock_us += 100;
+		if (clock_us >= next_alarm_us) {
+			next_alarm_us += 1000000 / TIMER_BASE_FREQUENCY;
+			raise(SIGALRM);
+		}
+
 		for (i = 0; i < machine->tick_functions.n_entries; i++)
 			machine->tick_functions.f[i](cpu,
 			    machine->tick_functions.extra[i]);
@@ -101,8 +110,6 @@ static int run(double seconds)
 			outb(PIC1, EOI);
 			n ++;
 		}
-
-		usleep(100);
 	}
 
 	return n;
@@ -144,7 +151,7 @@ static bool new_machine(void)
 
 int main(void)
 {
-	double start;
+	struct itimerval none;
 	int n;
 
 	debugmsg_init();
@@ -159,6 +166,11 @@ int main(void)
 		return unit_result();
 	timer_start();
 
+	/*  run() causes the timer's signals:  */
+	memset(&none, 0, sizeof(none));
+	setitimer(ITIMER_REAL, &none, NULL);
+	next_alarm_us = clock_us + 1000000 / TIMER_BASE_FREQUENCY;
+
 	/*  Only the timer's interrupt:  */
 	outb(PIC1, 0x11);
 	outb(PIC1 + 1, BASE);
@@ -169,12 +181,10 @@ int main(void)
 	/*  Nothing before it is set:  */
 	CHECK_EQ(run(0.1), 0);
 
-	/*  100 Hz, with some room for the timers of a busy host:  */
+	/*  100 Hz. (The host's timer lets one or two end at once.)  */
 	set_timer(RATE_GENERATOR, PIT_HZ / 100);
-	start = now();
 	n = run(1.5);
-	CHECK(n >= 100 * (now() - start) * 0.6);
-	CHECK(n <= 100 * (now() - start) * 1.4);
+	CHECK(n >= 147 && n <= 153);
 
 	/*  The ones that the CPU doesn't want are lost, except for one:  */
 	outb(PIC1 + 1, 0xff);
