@@ -69,7 +69,6 @@ DEVICE_ACCESS(fdc)
 {
 	struct fdc_data *d = (struct fdc_data *) extra;
 	uint64_t idata = 0, odata = 0;
-	size_t i;
 
 	if (writeflag == MEM_WRITE)
 		idata = memory_readmax64(cpu, data, len);
@@ -82,10 +81,9 @@ DEVICE_ACCESS(fdc)
 			    (int)relative_addr);
 			odata = d->reg[relative_addr];
 		} else {
-			debugmsg(SUBSYS_DEVICE, "fdc", VERBOSITY_DEBUG, "[ fdc: write to reg %i:", (int)relative_addr);
-			for (i=0; i<len; i++)
-				fatal_error(SUBSYS_DEVICE, "fdc", " %02x", data[i]);
-			fatal_error(SUBSYS_DEVICE, "fdc", " ]\n");
+			debugmsg(SUBSYS_DEVICE, "fdc", VERBOSITY_DEBUG,
+			    "[ fdc: write to reg %i: 0x%02x ]",
+			    (int)relative_addr, (int)idata);
 			d->reg[relative_addr] = idata;
 		}
 	}

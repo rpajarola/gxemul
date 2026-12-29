@@ -1254,7 +1254,8 @@ int arcbios_emul(struct cpu *cpu)
 		return 1;
 	}
 
-	if (machine->md.arc->arc_64bit)
+	/*  The default exception handlers' address is the same in 64-bit mode:  */
+	if (machine->md.arc->arc_64bit && vector != 0x888)
 		vector /= 2;
 
 	/*  Special case for reboot by jumping to 0xbfc00000:  */
@@ -1990,6 +1991,9 @@ void arcbios_set_default_exception_handler(struct cpu *cpu)
 	store_32bit_word(cpu, 0xffffffff80000184ULL, 0x375a8888);
 	store_32bit_word(cpu, 0xffffffff80000188ULL, 0x03400008);
 	store_32bit_word(cpu, 0xffffffff8000018cULL, 0x00000000);
+
+	/*  "Magic trap" instruction:  */
+	store_32bit_word(cpu, ARC_FIRMWARE_ENTRIES + 0x888, 0x00c0de0c);
 }
 
 
