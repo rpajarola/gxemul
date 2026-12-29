@@ -232,7 +232,8 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 #endif
 
 #ifndef LS_NO_PC_SYNC
-	m88k_check_pending_irq(cpu);
+	if (unlikely(addr >= 0xfff80000U))
+		m88k_check_pending_irq(cpu);
 #endif
 }
 #endif	/*  LS_INCLUDE_GENERIC  */

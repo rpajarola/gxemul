@@ -2110,8 +2110,6 @@ X(xmem_slow)
 
 	if (d != M88K_ZERO_REG)
 		cpu->cd.m88k.r[d] = loaded;
-
-	m88k_check_pending_irq(cpu);
 }
 
 

@@ -1,0 +1,14 @@
+{
+	"gxemul": 1,
+	"name": "Motorola MVME188 - OpenBSD 5.5 (4-CPU)",
+	"machine": { "type": "mvme88k", "model": "mvme188", "cpus": 4, "memory_mb": 64 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_mvme188/188bug5.2.bin"
+	},
+	"drives": [
+		{ "file": "disks/m88k_mvme187_openbsd-5.5/disk0.img",
+		  "kind": "disk", "id": 0, "overlay": true,
+		  "vendor": "FUJITSU", "product": "M2624F-512" }
+	]
+}

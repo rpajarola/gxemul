@@ -1,0 +1,115 @@
+# Guest definition: Quad-CPU Motorola MVME188 with 188Bug 5.2 and MVME327A SCSI,
+# booting OpenBSD/mvme88k 5.5.
+#
+# Reuses the OpenBSD/mvme88k 5.5 disk image (overlay-only) which lacks a boot
+# block, /dev entries, and /etc/fstab:
+#  - Verifies 188Bug 5.2 cold boot and MVME327A (CLUN 2) discovery via IOI
+#  - Loads /usr/mdec/bootsd from MVME327A via IOP and boots /bsd.rd
+#  - Completes fsck, MAKEDEV, fstab, installboot in the overlay, and reboots
+#  - Boots installed OpenBSD 5.5 GENERIC multi-user via 188Bug "BO 2 0" to login:
+NAME="Motorola MVME188 - OpenBSD 5.5 (4-CPU)"
+MACHINE_JSON="mvme188-openbsd-5.5.json"
+
+expect "MVME188 Debugger/Diagnostics Release Version 5.2" 30
+expect "Local Memory Found =04000000" 30
+expect "Mezzanine Configuration: 4-MPU 8-CMMU" 30
+expect "188-Bug>" 30
+
+# Verify MVME327A SCSI controller and disk discovery
+send "ioi\r"
+expect "VME327" 30
+expect "FUJITSU" 30
+expect "188-Bug>" 30
+
+# Read /usr/mdec/bootsd (31744 bytes, 256-byte blocks) to 0x77ffe0 via MVME327A
+send "IOP\r"
+expect "Controller LUN" 30
+send "2\r"
+expect "Device LUN" 30
+send "0\r"
+expect "Read/Write/Format" 30
+send "R\r"
+expect "Memory Address" 30
+send "77FFE0\r"
+expect "Starting Block" 30
+send "C3E40\r"
+expect "Number of Blocks" 30
+send "80\r"
+expect "Address Modifier" 30
+send "\r"
+
+# Set boot arguments and registers as 188Bug passes to a boot loader:
+# r2 = dev (0), r3 = ctrl (2), r5 = MVME327A CSR (0xffffa600),
+# r6 = entry (0x780008), r8..r9 = arg string ("bsd.rd").
+expect "188-Bug>" 30
+send "MS 700000 'bsd.rd' 00\r"
+expect "188-Bug>" 30
+send "RM R02\r"
+expect "R02" 30
+send "0\r"
+expect "R03" 30
+send "2\r"
+expect "R04" 30
+send "\r"
+expect "R05" 30
+send "FFFFA600\r"
+expect "R06" 30
+send "780008\r"
+expect "R07" 30
+send "\r"
+expect "R08" 30
+send "700000\r"
+expect "R09" 30
+send "700007\r"
+expect "R10" 30
+send ".\r"
+expect "188-Bug>" 30
+send "GO 780008\r"
+expect "OpenBSD/mvme88k bootsd" 30
+expect "boot: : Input/output error" 60
+expect "boot: " 30
+send "bsd.rd\r"
+
+# Verify MVME188 board detection and MVME327A (vsbic0) attachment
+expect "MVME188 board configuration #0" 60
+expect "4 CPUs 8 CMMUs" 60
+expect "OpenBSD 5.5" 60
+expect "vsbic0 at vmes0 addr 0xffffa600" 60
+expect "sd0 at scsibus0 targ 0 lun 0" 60
+expect "OpenBSD/mvme88k 5.5 installation program" 60
+expect "hell" 30
+send "s\r"
+expect "# " 30
+send "fsck -fy /dev/rsd0a\r"
+expect "Phase 5 - Check Cyl groups" 120
+expect "FILE SYSTEM WAS MODIFIED" 30
+expect "# " 30
+send "mount /dev/sd0a /mnt && rm /mnt/bsd.rd && cd /mnt/dev\r"
+expect "# " 30
+send "sh MAKEDEV all\r"
+expect "# " 240
+send "echo /dev/sd0a / ffs rw 1 1 >/mnt/etc/fstab\r"
+expect "# " 30
+send "sed '/^make_keys$/d' /mnt/etc/rc >/tmp/rc; cat /tmp/rc >/mnt/etc/rc\r"
+expect "# " 30
+send "echo sshd_flags=NO >>/mnt/etc/rc.conf.local\r"
+expect "# " 30
+send "cp /mnt/usr/mdec/bootsd /mnt/boot; cd /mnt/usr/mdec\r"
+expect "# " 30
+send "./installboot /mnt/boot bootxx /dev/rsd0a\r"
+expect "# " 30
+send "cd /; umount /mnt; reboot\r"
+expect "syncing disks... done" 60
+
+# Cold reboot back to 188Bug, then boot OpenBSD 5.5 GENERIC multi-user via BO 2 0
+expect "MVME188 Debugger/Diagnostics Release Version 5.2" 60
+expect "188-Bug>" 60
+send "BO 2 0\r"
+expect "IPL loaded at" 30
+expect "OpenBSD/mvme88k bootsd" 30
+expect "GENERIC" 60
+expect "vsbic0 at vmes0 addr 0xffffa600" 60
+expect "root on sd0a" 60
+expect "file system is clean; not checking" 60
+expect "starting network" 60
+expect "login: " 300

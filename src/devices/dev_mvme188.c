@@ -53,6 +53,7 @@
 #include <time.h>
 
 #include "cpu.h"
+#include "dev_mvme327.h"
 #include "dev_z8036.h"
 #include "device.h"
 #include "devices.h"
@@ -179,6 +180,10 @@ struct mvme188_data {
 	struct z8036_data	*cio;
 	struct m8820x_data	*cmmu_dev[8];
 
+	/*  VMEbus boards (e.g. MVME327A SCSI, MVME374 Ethernet):  */
+	struct mvme327_data	*mvme327;
+	uint8_t			vme_board_irq_mask;	/*  bits 1..7  */
+
 	/*  MK48T02 RTC/NVRAM:  */
 	uint8_t			nvram[MVME188_NVRAM_SIZE];
 	time_t			boot_time;
@@ -233,6 +238,43 @@ static void mvme188_duart_irq_deassert(struct interrupt *interrupt)
 static void mvme188_duart_ct_irq(void *extra, int asserted)
 {
 	mvme188_set_ist((struct mvme188_data *) extra, IRQ_DTI, asserted);
+}
+
+static uint32_t mvme188_vme_irq_bit(unsigned int level)
+{
+	static const uint32_t bits[8] = {
+		0, IRQ_VME1, IRQ_VME2, IRQ_VME3,
+		IRQ_VME4, IRQ_VME5, IRQ_VME6, IRQ_VME7
+	};
+	return level < 8 ? bits[level] : 0;
+}
+
+static void mvme188_update_vme_irqs(struct mvme188_data *d)
+{
+	unsigned int lvl;
+	uint32_t vme_bits = 0;
+
+	for (lvl = 1; lvl <= 7; lvl++) {
+		if ((d->virqlv & 7U) == lvl ||
+		    (d->vme_board_irq_mask & (1U << lvl)) != 0)
+			vme_bits |= mvme188_vme_irq_bit(lvl);
+	}
+	d->ist = (d->ist & ~(IRQ_VME1 | IRQ_VME2 | IRQ_VME3 | IRQ_VME4 |
+	    IRQ_VME5 | IRQ_VME6 | IRQ_VME7)) | vme_bits;
+	mvme188_update_irqs(d);
+}
+
+static void mvme188_vme327_irq(void *extra, int level, int asserted)
+{
+	struct mvme188_data *d = (struct mvme188_data *) extra;
+
+	if (level < 1 || level > 7)
+		return;
+	if (asserted)
+		d->vme_board_irq_mask |= (uint8_t) (1U << level);
+	else
+		d->vme_board_irq_mask &= (uint8_t) ~(1U << level);
+	mvme188_update_vme_irqs(d);
 }
 
 static void mvme188_cio_irq(void *extra, int asserted)
@@ -381,6 +423,9 @@ static void mvme188_board_reset(struct mvme188_data *d, bool power_up)
 		dev_scn2681_reset(d->duart);
 	if (d->cio != NULL)
 		dev_z8036_reset(d->cio);
+	if (d->mvme327 != NULL)
+		dev_mvme327_reset(d->mvme327);
+	d->vme_board_irq_mask = 0;
 
 	mvme188_update_irqs(d);
 }
@@ -432,6 +477,101 @@ static void mvme188_nvram_save_atexit(void)
 {
 	if (mvme188_nvram_dev != NULL)
 		mvme188_nvram_save(mvme188_nvram_dev);
+}
+
+static void mvme188_nvram_be32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t) (v >> 24);
+	p[1] = (uint8_t) (v >> 16);
+	p[2] = (uint8_t) (v >> 8);
+	p[3] = (uint8_t) v;
+}
+
+static uint8_t mvme188_nvram_eac8(const uint8_t *p, size_t len)
+{
+	unsigned int sum = 0;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		sum += p[i];
+		if (sum > 0xffU)
+			sum = (sum + 1U) & 0xffU;
+	}
+	return (uint8_t) sum;
+}
+
+/*
+ *  Populate clean factory defaults in blank MK48T02 NVRAM (ENV directory +
+ *  SPCF/GNRL blocks in Bug mode with I/O controller probing enabled, plus
+ *  BRDI board configuration with 20 MHz clock) so 188Bug cold-boots cleanly
+ *  with MVME327A discovered and OpenBSD reads the board speed without warning.
+ */
+static void mvme188_nvram_defaults(struct mvme188_data *d)
+{
+	static const struct {
+		uint16_t	off;
+		uint8_t		len;
+		const char	*bytes;
+	} env_init[] = {
+		/*  ENV directory (0x4f8..0x557, stride-4 addresses):  */
+		{ 0x4f8, 8, "PRVT\xff\xf8\x15\x60" },
+		{ 0x505, 11, "\x08\x00\x00SPCF\xff\xf8\x15\x80" },
+		{ 0x515, 11, "\x34\x00\x00GNRL\xff\xf8\x16\x50" },
+		{ 0x524, 12, "\x01\x18\x06\x00" "FREE\xff\xf8\x1a\xb0" },
+		{ 0x535, 11, "\x4c\x00\x00" "BRDI\xff\xf8\x1b\xe0" },
+		{ 0x544, 8, "\x01\x00\x02\x00" "NCNF" },
+		/*  SPCF (0x560..0x593):  */
+		{ 0x57c, 16, "\x01\x00\x00\x00\xff\xc0\x00\x00\xc0\x00\x00\x00"
+		    "\x00\x00\x06\x10" },
+		{ 0x58d, 4, "YYYE" },
+		{ 0x594, 4, "\xff\xff\xff\xff" },
+		/*  GNRL (0x594..0x6ab):  */
+		{ 0x5e8, 4, "\xff\xff\xff\xff" },
+		{ 0x640, 8, "\x00\x00\x00\x14\xff\xc7\xff\xfc" },
+		{ 0x65c, 25, "\x00\x01\x00\x00\xff\xff\xc8\x07" "NYNYNNY\x00"
+		    "BNBY\x00\x00\x0f" "NN" },
+		{ 0x687, 3, "NY\x05" },
+		{ 0x6aa, 1, "Y" },
+	};
+	uint32_t ram = (uint32_t) d->ram_size;
+	size_t i;
+	bool brdi_blank = true;
+
+	/*  If ENV directory is absent, install Bug-mode defaults:  */
+	if (memcmp(d->nvram + 0x4f8, "PRVT", 4) != 0 ||
+	    memcmp(d->nvram + 0x508, "SPCF", 4) != 0 ||
+	    memcmp(d->nvram + 0x518, "GNRL", 4) != 0) {
+		memset(d->nvram + 0x4f0, 0, 0x6f8 - 0x4f0);
+		for (i = 0; i < sizeof(env_init) / sizeof(env_init[0]); i++)
+			memcpy(d->nvram + env_init[i].off, env_init[i].bytes,
+			    env_init[i].len);
+		/*  Fill configured RAM size in SPCF and GNRL:  */
+		mvme188_nvram_be32(d->nvram + 0x564, ram);
+		mvme188_nvram_be32(d->nvram + 0x578, ram);
+		mvme188_nvram_be32(d->nvram + 0x650, ram);
+		mvme188_nvram_be32(d->nvram + 0x658, ram);
+		d->nvram[0x517] = mvme188_nvram_eac8(d->nvram + 0x560, 0x34);
+		d->nvram[0x527] = mvme188_nvram_eac8(d->nvram + 0x594, 0x118);
+	}
+
+	/*  If BRDI block (0x6f8..0x7f7) is blank, populate MVME188 20 MHz:  */
+	for (i = 0x6f8; i < 0x730; i++) {
+		if (d->nvram[i] != 0x00 && d->nvram[i] != 0xff) {
+			brdi_blank = false;
+			break;
+		}
+	}
+	if (brdi_blank) {
+		uint8_t *b = d->nvram + 0x6f8;
+		memset(b, 0, 0x100);
+		memcpy(b + 0x00, "0100", 4);
+		memcpy(b + 0x04, "000000000001", 12);
+		memcpy(b + 0x10, "MVME188         ", 16);
+		memcpy(b + 0x20, "01-W3627B01A    ", 16);
+		snprintf((char *) b + 0x30, 5, "%02u00",
+		    MVME188_CPU_HZ / 1000000U);
+		b[0xff] = mvme188_nvram_eac8(b, 0xff);
+	}
 }
 
 static void mvme188_nvram_load(struct mvme188_data *d)
@@ -699,15 +839,6 @@ DEVICE_ACCESS(mvme188_intc)
 	return 1;
 }
 
-static uint32_t mvme188_vme_irq_bit(unsigned int level)
-{
-	static const uint32_t bits[8] = {
-		0, IRQ_VME1, IRQ_VME2, IRQ_VME3,
-		IRQ_VME4, IRQ_VME5, IRQ_VME6, IRQ_VME7
-	};
-	return level < 8 ? bits[level] : 0;
-}
-
 DEVICE_ACCESS(mvme188_viack)
 {
 	struct mvme188_data *d = (struct mvme188_data *) extra;
@@ -719,15 +850,9 @@ DEVICE_ACCESS(mvme188_viack)
 	switch (off & ~3U) {
 	case 0x00:	/*  VIRQLV: VME interrupter level (1..7, 0=none)  */
 		if (writeflag == MEM_WRITE) {
-			uint32_t old_lvl = d->virqlv & 7U;
-			uint32_t new_lvl = (uint32_t) memory_readmax64(cpu,
+			d->virqlv = (uint32_t) memory_readmax64(cpu,
 			    data, len) & 7U;
-			if (old_lvl != 0)
-				d->ist &= ~mvme188_vme_irq_bit(old_lvl);
-			d->virqlv = new_lvl;
-			if (new_lvl != 0)
-				d->ist |= mvme188_vme_irq_bit(new_lvl);
-			mvme188_update_irqs(d);
+			mvme188_update_vme_irqs(d);
 		} else {
 			odata = d->virqlv;
 		}
@@ -735,12 +860,21 @@ DEVICE_ACCESS(mvme188_viack)
 	case 0x04: case 0x08: case 0x0c: case 0x10:
 	case 0x14: case 0x18: case 0x1c: {
 		uint32_t lvl = (off >> 2) & 7U;
-		if (writeflag == MEM_READ && (d->virqlv & 7U) == lvl) {
-			d->ist &= ~mvme188_vme_irq_bit(lvl);
-			d->virqlv = 0;
-			mvme188_update_irqs(d);
-			odata = d->virqv & 0xffU;
-			break;
+		if (writeflag == MEM_READ) {
+			if ((d->virqlv & 7U) == lvl) {
+				d->virqlv = 0;
+				mvme188_update_vme_irqs(d);
+				odata = d->virqv & 0xffU;
+				break;
+			}
+			if (d->mvme327 != NULL) {
+				int vec = dev_mvme327_vme_iack(d->mvme327,
+				    (int) lvl);
+				if (vec >= 0) {
+					odata = (uint32_t) vec & 0xffU;
+					break;
+				}
+			}
 		}
 		/*  No VME interrupter active at this level: MVME188 SYSCON
 		    sets bit 8 (0x100) rather than asserting TEA.  */
@@ -760,6 +894,22 @@ DEVICE_ACCESS(mvme188_viack)
 	if (writeflag == MEM_READ)
 		memory_writemax64(cpu, data, len, odata);
 	return 1;
+}
+
+DEVICE_ACCESS(mvme188_vme_a16)
+{
+	struct mvme188_data *d = (struct mvme188_data *) extra;
+	uint32_t a16 = (uint32_t) (relative_addr & 0xffffU);
+
+	if (d->mvme327 != NULL &&
+	    a16 >= MVME327_A16_ADDR0 &&
+	    a16 + len <= MVME327_A16_ADDR0 + MVME327_CSR_SIZE) {
+		return dev_mvme327_csr_access(cpu, mem,
+		    a16 - MVME327_A16_ADDR0, data, len, writeflag, d->mvme327);
+	}
+
+	/*  Unmapped VME A16 short I/O ends with TEA (bus error).  */
+	return 0;
 }
 
 DEVICE_ACCESS(mvme188_gcsr)
@@ -949,7 +1099,7 @@ DEVICE_ACCESS(mvme188_cmmus)
 				break;
 		}
 	}
-	return matched;
+	return matched ? 1 : (writeflag == MEM_WRITE ? 1 : 0);
 }
 
 DEVICE_TICK(mvme188)
@@ -1045,7 +1195,17 @@ struct mvme188_data *dev_mvme188_init(struct machine *machine)
 	d->cio = dev_z8536_init(machine, "mvme188_cio", MVME188_CIO_BASE, 4,
 	    MVME188_CIO_PCLK_HZ, MVME188_CPU_HZ / 2, &cio_cb);
 
-	/*  NVRAM persistence:  */
+	/*  MVME327A SCSI IPC controller at VME A16 0xffffa600 (ID 7):  */
+	{
+		struct mvme327_callbacks m327_cb;
+		memset(&m327_cb, 0, sizeof(m327_cb));
+		m327_cb.extra = d;
+		m327_cb.vme_irq_cb = mvme188_vme327_irq;
+		d->mvme327 = dev_mvme327_create(machine,
+		    MVME327_DEFAULT_HOST_ID, &m327_cb);
+	}
+
+	/*  NVRAM persistence and factory defaults:  */
 	if (machine->nvram_filename != NULL && machine->nvram_filename[0]) {
 		CHECK_ALLOCATION(d->nvram_file = strdup(machine->nvram_filename));
 		mvme188_nvram_load(d);
@@ -1054,6 +1214,7 @@ struct mvme188_data *dev_mvme188_init(struct machine *machine)
 			atexit(mvme188_nvram_save_atexit);
 		}
 	}
+	mvme188_nvram_defaults(d);
 
 	mvme188_board_reset(d, true);
 
@@ -1101,9 +1262,9 @@ struct mvme188_data *dev_mvme188_init(struct machine *machine)
 	memory_device_register(mem, "mvme188_ccsr", MVME188_CCSR_BASE,
 	    0x100, dev_mvme188_ccsr_access, d, DM_DEFAULT, NULL);
 
-	/*  Unmapped utility / VME A16 space -> TEA bus error:  */
+	/*  VME A16 short I/O space (MVME327A at 0xffffa600, rest TEA):  */
 	memory_device_register(mem, "mvme188_vme_a16", MVME188_VMEA16_BASE,
-	    0x10000, dev_mvme188_nodev_access, d, DM_DEFAULT, NULL);
+	    0x10000, dev_mvme188_vme_a16_access, d, DM_DEFAULT, NULL);
 
 	/*  HYPERmodule MC88200 CMMUs (2 per active CPU, rev 9) with dynamic
 	    IDR[31:24] address decoding across 0xfff00000..0xfff7ffff:  */
