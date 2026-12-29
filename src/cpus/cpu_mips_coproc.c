@@ -421,9 +421,16 @@ struct mips_coproc *mips_coproc_new(struct cpu *cpu, int coproc_nr)
  *  Otherwise, count counts instructions (see cpu_dyntrans.c).
  *
  *  Count is brought up to date before each run of the CPU, and when the guest
- *  reads it, so the guest never sees a count beyond compare without the
- *  interrupt. (NetBSD would think that it has missed one, and set compare
- *  further ahead.) This is the only place where count gets the time from.
+ *  reads it. That may be some time after count should have reached compare,
+ *  since an idle CPU sleeps, and the host may be busy. Then count stops at
+ *  compare, and the guest gets the interrupt at that time. The rest is not
+ *  lost, but count catches up at twice its speed. So the guest doesn't see that
+ *  the interrupt was late: NetBSD would think that it has missed one, and Linux
+ *  can set compare to count plus a constant each time, which would add up all
+ *  delays. If the guest is more than 100 ms behind, then the host is too slow
+ *  for it, and count gets the rest at once.
+ *
+ *  This is the only place where count gets the time from.
  */
 static int64_t host_time_us(void)
 {
@@ -448,7 +455,7 @@ void mips_count_update(struct cpu *cpu, bool read)
 	uint32_t left = (uint32_t) cop0[COP0_COMPARE] - old;
 	uint32_t hz = cpu->machine->emulated_hz >>
 	    cpu->cd.mips.count_half_speed;
-	uint32_t n = 0;
+	int64_t *behind = &cpu->cd.mips.count_behind, n = 0;
 	int64_t now = host_time_us(), us = now - cpu->cd.mips.count_updated;
 
 	cpu->cd.mips.count_updated = now;
@@ -461,24 +468,18 @@ void mips_count_update(struct cpu *cpu, bool read)
 		cpu->cd.mips.count_remainder = t % 1000000;
 	}
 
-	if (n >= cpu->cd.mips.count_ahead) {
-		n -= cpu->cd.mips.count_ahead;
-		cpu->cd.mips.count_ahead = 0;
-	} else {
-		cpu->cd.mips.count_ahead -= n;
-		n = 0;
-	}
+	*behind += n;
+	n *= 2;
+	if (n > *behind || *behind > hz / 10)
+		n = *behind > 0? *behind : 0;
 
 	/*  Two reads in the same microsecond differ too, as long as count
 	    stays within that microsecond:  */
-	if (read && n == 0 && cpu->cd.mips.count_ahead <= hz / 1000000) {
-		cpu->cd.mips.count_ahead ++;
+	if (read && n == 0 && *behind >= -(int64_t) (hz / 1000000))
 		n = 1;
-	}
-
-	cop0[COP0_COUNT] = (int32_t) (old + n);
 
 	if (cpu->cd.mips.compare_register_set && left != 0 && n >= left) {
+		n = left;
 		INTERRUPT_ASSERT(cpu->cd.mips.irq_compare);
 
 		/*  Interrupts are taken between runs, so end this one soon
@@ -486,6 +487,9 @@ void mips_count_update(struct cpu *cpu, bool read)
 		if (cpu->dyntrans_chunk > cpu->n_translated_instrs + 120)
 			cpu->dyntrans_chunk = cpu->n_translated_instrs + 120;
 	}
+
+	*behind -= n;
+	cop0[COP0_COUNT] = (int32_t) (old + n);
 }
 
 
@@ -867,9 +871,11 @@ void coproc_register_write(struct cpu *cpu,
 				    " to the COUNT register! ]\n");
 			tmp = (int64_t)(int32_t)tmp;
 			if (mips_count_is_host_time(cpu)) {
-				/*  The new value counts from now on:  */
+				/*  The new value counts from now on (but
+				    what is missing is still added):  */
 				mips_count_update(cpu, false);
-				cpu->cd.mips.count_ahead = 0;
+				if (cpu->cd.mips.count_behind < 0)
+					cpu->cd.mips.count_behind = 0;
 			}
 			unimpl = 0;
 			break;

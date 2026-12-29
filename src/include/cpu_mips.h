@@ -255,7 +255,7 @@ struct mips_cpu {
 	bool		count_half_speed; /*  half of emulated_hz  */
 	int64_t		count_updated;	/*  host time in us, or 0  */
 	uint32_t	count_remainder; /*  less than one count  */
-	uint32_t	count_ahead;	/*  added by reads, before their time  */
+	int64_t		count_behind;	/*  < 0: ahead, because of reads  */
 
 	/*  The R2010/R3010 FPU's interrupt (MIPS I):  */
 	struct interrupt irq_fpu;

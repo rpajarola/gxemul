@@ -4,8 +4,8 @@
  *
  *  Where the CPU's speed is known, count follows the host's clock, whether the
  *  CPU is busy or idle, and the timer interrupt comes when count reaches
- *  compare. The clock is this test's own, so it doesn't matter how busy the
- *  host is.
+ *  compare. If the emulator runs late, count catches up afterwards. The clock
+ *  is this test's own, so it doesn't matter how busy the host is.
  */
 
 #include <stdio.h>
@@ -255,13 +255,6 @@ static void test_compare(void)
 		CHECK(!timer_interrupt());
 	}
 
-	/*  A guest whose compare is a bit late catches up with the time:  */
-	set_compare(cop0[COP0_COUNT] + 10000 * HZ);
-	clock_us += 25000;
-	cpu->run_instr(cpu);
-	CHECK(timer_interrupt());
-	CHECK_EQ((uint32_t) cop0[COP0_COUNT], c + 125000 * HZ);
-
 	/*  The handler of the interrupt sees the time, and not a count before
 	    compare:  */
 	for (int busy = 0; busy < 2; busy++) {
@@ -277,6 +270,68 @@ static void test_compare(void)
 		CHECK_EQ(cpu->cd.mips.gpr[K1], 5000 + 1000 * HZ);
 		CHECK(cpu->cd.mips.gpr[K0] - cpu->cd.mips.gpr[K1] <= HZ);
 	}
+}
+
+
+/*  The CPU is run too late for the timer interrupt. Count is compare then, and
+    catches up at twice its speed, so no time is lost:  */
+static void test_late(void)
+{
+	int64_t t0;
+	uint32_t c = 1000, next;
+	int n = 0;
+
+	start(WAIT, c);
+	set_compare(c + 10000 * HZ);
+	clock_us += 35000;
+	cpu->run_instr(cpu);
+	CHECK(timer_interrupt());
+	CHECK_EQ((uint32_t) cop0[COP0_COUNT], c + 10000 * HZ);
+	CHECK(read_count() - c - 10000 * HZ <= 1);
+	set_compare(c + 20000 * HZ);
+	clock_us += 4999;
+	cpu->run_instr(cpu);
+	CHECK(!timer_interrupt());
+	clock_us += 1;
+	cpu->run_instr(cpu);
+	CHECK(timer_interrupt());
+	CHECK_EQ((uint32_t) cop0[COP0_COUNT], c + 20000 * HZ);
+	clock_us += 30000;	/*  at 70 ms now  */
+	cpu->run_instr(cpu);
+	CHECK_EQ((uint32_t) cop0[COP0_COUNT], c + 70000 * HZ);
+
+	/*  A guest which sets compare to 4 ms from now in each interrupt, and is
+	    run every 700 us only, gets 250 interrupts per second:  */
+	start(WAIT, c);
+	t0 = clock_us;
+	set_compare(c + 4000 * HZ);
+	while (clock_us - t0 < 10000000) {
+		clock_us += 700;
+		cpu->run_instr(cpu);
+		if (timer_interrupt()) {
+			set_compare(read_count() + 4000 * HZ);
+			n ++;
+		}
+	}
+	CHECK(n >= 2499 && n <= 2500);
+
+	/*  If the guest is far behind, then it can't get all interrupts, but
+	    count is right:  */
+	start(WAIT, c);
+	t0 = clock_us;
+	next = c + 1000 * HZ;
+	set_compare(next);
+	for (int i = 0; i < 1000; i++) {
+		clock_us += 1700;
+		cpu->run_instr(cpu);
+		CHECK(timer_interrupt());
+		next += 1000 * HZ;
+		if ((int32_t) (next - read_count()) <= 0)
+			next = read_count() + 1000 * HZ;
+		set_compare(next);
+	}
+	CHECK((clock_us - t0) * HZ - (uint32_t) (read_count() - c) <=
+	    103000 * HZ);
 }
 
 
@@ -325,6 +380,7 @@ int main(void)
 	test_rate(SPIN);
 	test_reads();
 	test_compare();
+	test_late();
 
 	m->emulated_hz = 0;
 	test_instructions();
