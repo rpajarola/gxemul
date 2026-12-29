@@ -1338,6 +1338,40 @@ uint16_t dev_le_reg_access(struct cpu *cpu, struct le_data *d, int rap,
 			result = d->reg[d->reg_select];
 	}
 
-	dev_le_tick(cpu, d);
+	if (cpu != NULL)
+		dev_le_tick(cpu, d);
 	return result;
+}
+
+const uint8_t *dev_le_mac(const struct le_data *d)
+{
+	return d != NULL ? &d->rom[0] : NULL;
+}
+
+void dev_le_reset(struct le_data *d)
+{
+	if (d == NULL)
+		return;
+	d->reg_select = 0;
+	d->reg[0] = LE_STOP;
+	d->reg[1] = 0;
+	d->reg[2] = 0;
+	d->reg[3] = 0;
+	if (d->tx_packet != NULL) {
+		free(d->tx_packet);
+		d->tx_packet = NULL;
+	}
+	d->tx_packet_len = 0;
+	if (d->rx_packet != NULL) {
+		free(d->rx_packet);
+		d->rx_packet = NULL;
+	}
+	d->rx_packet_len = 0;
+	d->rx_packet_offset = 0;
+	d->rx_middle_bit = 0;
+	d->rx_packet_crc_error = 0;
+	if (d->irq_asserted) {
+		INTERRUPT_DEASSERT(d->irq);
+		d->irq_asserted = 0;
+	}
 }

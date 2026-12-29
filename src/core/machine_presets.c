@@ -237,6 +237,25 @@ static const struct machine_preset presets[] = {
 		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 5 } ] }"
 	},
 	{
+		"mvme88k", "mvme188",
+		"Motorola MVME188, a quad-CPU HYPERmodule VMEbus board "
+		"(1, 2, or 4 MC88100 CPUs with 2 MC88200 CMMUs each, SYSCON, "
+		"MC68681 DUART, Z8536 CIO, MK48T02 RTC/NVRAM) with VMEbus "
+		"MVME327A SCSI and MVME376/MVME374 Ethernet controllers. "
+		"Runs the real 188Bug 5.2 firmware (choose its image under "
+		"Firmware) and OpenBSD/mvme88k; see doc/machine_mvme188.html.",
+		"{ \"gxemul\": 1, \"name\": \"Motorola MVME188\","
+		"  \"machine\": { \"type\": \"mvme88k\", \"model\": \"mvme188\","
+		"                 \"cpus\": 4, \"memory_mb\": 64 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"188bug5.2.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 0 },"
+		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 2 },"
+		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 4 } ],"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
 		"tp881v", "tp881v",
 		"Tadpole Technology TP881V, an MC88100 VMEbus single-board "
 		"computer with dual MC88200 CMMUs, dual NCR 53C90A SCSI "

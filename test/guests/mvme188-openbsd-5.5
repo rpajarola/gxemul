@@ -21,6 +21,14 @@ expect "VME327" 30
 expect "FUJITSU" 30
 expect "188-Bug>" 30
 
+# Verify MVME376 (CLUN 2) and MVME374 (CLUN 10) Ethernet over GXemul NAT
+send "nping 2 0 10.0.0.1 10.0.0.254 2\r"
+expect "Number of Packets Transmitted =2, Packets Lost =0" 30
+expect "188-Bug>" 30
+send "nping 10 0 10.0.0.2 10.0.0.254 2\r"
+expect "Number of Packets Transmitted =2, Packets Lost =0" 30
+expect "188-Bug>" 30
+
 # Read /usr/mdec/bootsd (31744 bytes, 256-byte blocks) to 0x77ffe0 via MVME327A
 send "IOP\r"
 expect "Controller LUN" 30
@@ -70,15 +78,20 @@ expect "boot: : Input/output error" 60
 expect "boot: " 30
 send "bsd.rd\r"
 
-# Verify MVME188 board detection and MVME327A (vsbic0) attachment
+# Verify MVME188 board detection, MVME376 (le0), and MVME327A (vsbic0) attachment
 expect "MVME188 board configuration #0" 60
 expect "4 CPUs 8 CMMUs" 60
 expect "OpenBSD 5.5" 60
+expect "le0 at vmes0 addr 0xffff1200 ipl 3" 60
+expect "address 08:00:3e:18:80:01" 60
 expect "vsbic0 at vmes0 addr 0xffffa600" 60
 expect "sd0 at scsibus0 targ 0 lun 0" 60
 expect "OpenBSD/mvme88k 5.5 installation program" 60
 expect "hell" 30
 send "s\r"
+expect "# " 30
+send "ifconfig le0 10.0.0.1 netmask 255.0.0.0 up && ping -c 2 10.0.0.254\r"
+expect "2 packets transmitted, 2 packets received, 0.0% packet loss" 60
 expect "# " 30
 send "fsck -fy /dev/rsd0a\r"
 expect "Phase 5 - Check Cyl groups" 120

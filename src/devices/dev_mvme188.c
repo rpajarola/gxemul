@@ -54,6 +54,8 @@
 
 #include "cpu.h"
 #include "dev_mvme327.h"
+#include "dev_mvme374.h"
+#include "dev_mvme376.h"
 #include "dev_z8036.h"
 #include "device.h"
 #include "devices.h"
@@ -180,9 +182,11 @@ struct mvme188_data {
 	struct z8036_data	*cio;
 	struct m8820x_data	*cmmu_dev[8];
 
-	/*  VMEbus boards (e.g. MVME327A SCSI, MVME374 Ethernet):  */
+	/*  VMEbus boards (MVME327A SCSI, MVME376 & MVME374 Ethernet):  */
 	struct mvme327_data	*mvme327;
-	uint8_t			vme_board_irq_mask;	/*  bits 1..7  */
+	struct mvme376_data	*mvme376;
+	struct mvme374_data	*mvme374;
+	uint8_t			vme_irq_src[8];	/*  per-IPL board bitmask  */
 
 	/*  MK48T02 RTC/NVRAM:  */
 	uint8_t			nvram[MVME188_NVRAM_SIZE];
@@ -255,8 +259,7 @@ static void mvme188_update_vme_irqs(struct mvme188_data *d)
 	uint32_t vme_bits = 0;
 
 	for (lvl = 1; lvl <= 7; lvl++) {
-		if ((d->virqlv & 7U) == lvl ||
-		    (d->vme_board_irq_mask & (1U << lvl)) != 0)
+		if ((d->virqlv & 7U) == lvl || d->vme_irq_src[lvl] != 0)
 			vme_bits |= mvme188_vme_irq_bit(lvl);
 	}
 	d->ist = (d->ist & ~(IRQ_VME1 | IRQ_VME2 | IRQ_VME3 | IRQ_VME4 |
@@ -264,17 +267,28 @@ static void mvme188_update_vme_irqs(struct mvme188_data *d)
 	mvme188_update_irqs(d);
 }
 
-static void mvme188_vme327_irq(void *extra, int level, int asserted)
+static void mvme188_set_vme_irq(struct mvme188_data *d, uint8_t src_bit,
+	int level, int asserted)
 {
-	struct mvme188_data *d = (struct mvme188_data *) extra;
-
 	if (level < 1 || level > 7)
 		return;
 	if (asserted)
-		d->vme_board_irq_mask |= (uint8_t) (1U << level);
+		d->vme_irq_src[level] |= src_bit;
 	else
-		d->vme_board_irq_mask &= (uint8_t) ~(1U << level);
+		d->vme_irq_src[level] &= (uint8_t) ~src_bit;
 	mvme188_update_vme_irqs(d);
+}
+
+static void mvme188_vme327_irq(void *extra, int level, int asserted)
+{
+	mvme188_set_vme_irq((struct mvme188_data *) extra, 0x01, level,
+	    asserted);
+}
+
+static void mvme188_vme376_irq(void *extra, int level, int asserted)
+{
+	mvme188_set_vme_irq((struct mvme188_data *) extra, 0x02, level,
+	    asserted);
 }
 
 static void mvme188_cio_irq(void *extra, int asserted)
@@ -384,7 +398,7 @@ static void mvme188_init_decoders(struct mvme188_data *d)
 		if ((uint64_t) i < ram_segs)
 			d->mbus_dec[i] = 0;	/*  Memory board 0  */
 		else
-			d->mbus_dec[i] = 6;	/*  VME / unmapped  */
+			d->mbus_dec[i] = 4;	/*  VMEbus  */
 		d->vme_dec[i] = 6;
 	}
 	d->mbus_dec[1023] = 7;			/*  0xffc00000: local ROM/IO  */
@@ -425,7 +439,11 @@ static void mvme188_board_reset(struct mvme188_data *d, bool power_up)
 		dev_z8036_reset(d->cio);
 	if (d->mvme327 != NULL)
 		dev_mvme327_reset(d->mvme327);
-	d->vme_board_irq_mask = 0;
+	if (d->mvme376 != NULL)
+		dev_mvme376_reset(d->mvme376);
+	if (d->mvme374 != NULL)
+		dev_mvme374_reset(d->mvme374);
+	memset(d->vme_irq_src, 0, sizeof(d->vme_irq_src));
 
 	mvme188_update_irqs(d);
 }
@@ -875,6 +893,14 @@ DEVICE_ACCESS(mvme188_viack)
 					break;
 				}
 			}
+			if (d->mvme376 != NULL) {
+				int vec = dev_mvme376_vme_iack(d->mvme376,
+				    (int) lvl);
+				if (vec >= 0) {
+					odata = (uint32_t) vec & 0xffU;
+					break;
+				}
+			}
 		}
 		/*  No VME interrupter active at this level: MVME188 SYSCON
 		    sets bit 8 (0x100) rather than asserting TEA.  */
@@ -907,9 +933,28 @@ DEVICE_ACCESS(mvme188_vme_a16)
 		return dev_mvme327_csr_access(cpu, mem,
 		    a16 - MVME327_A16_ADDR0, data, len, writeflag, d->mvme327);
 	}
+	if (d->mvme376 != NULL &&
+	    a16 >= MVME376_A16_ADDR0 &&
+	    a16 + len <= MVME376_A16_ADDR0 + MVME376_CSR_SIZE) {
+		return dev_mvme376_csr_access(cpu, mem,
+		    a16 - MVME376_A16_ADDR0, data, len, writeflag, d->mvme376);
+	}
 
 	/*  Unmapped VME A16 short I/O ends with TEA (bus error).  */
 	return 0;
+}
+
+DEVICE_ACCESS(mvme188_mvme374)
+{
+	struct mvme188_data *d = (struct mvme188_data *) extra;
+
+	/*  Only route 0xff000000 to VMEbus when MBus decoder selects VME (4);
+	    otherwise (e.g. 188Bug ADT/NELA test), assert TEA.  */
+	if (d->mbus_dec[MVME374_BASE0 >> 22] != 4)
+		return 0;
+
+	return dev_mvme374_access(cpu, mem, relative_addr, data, len,
+	    writeflag, d->mvme374);
 }
 
 DEVICE_ACCESS(mvme188_gcsr)
@@ -1205,6 +1250,19 @@ struct mvme188_data *dev_mvme188_init(struct machine *machine)
 		    MVME327_DEFAULT_HOST_ID, &m327_cb);
 	}
 
+	/*  MVME376 Ethernet (Am7990 LANCE) at VME A16 0xffff1200 + 256 KB
+	    dual-ported SRAM at 0xfd6c0000:  */
+	{
+		struct mvme376_callbacks m376_cb;
+		memset(&m376_cb, 0, sizeof(m376_cb));
+		m376_cb.extra = d;
+		m376_cb.vme_irq_cb = mvme188_vme376_irq;
+		d->mvme376 = dev_mvme376_create(machine, &m376_cb);
+	}
+
+	/*  MVME374 Ethernet IPC controller at VME 0xff000000 (1 MB):  */
+	d->mvme374 = dev_mvme374_create(machine, NULL);
+
 	/*  NVRAM persistence and factory defaults:  */
 	if (machine->nvram_filename != NULL && machine->nvram_filename[0]) {
 		CHECK_ALLOCATION(d->nvram_file = strdup(machine->nvram_filename));
@@ -1262,7 +1320,17 @@ struct mvme188_data *dev_mvme188_init(struct machine *machine)
 	memory_device_register(mem, "mvme188_ccsr", MVME188_CCSR_BASE,
 	    0x100, dev_mvme188_ccsr_access, d, DM_DEFAULT, NULL);
 
-	/*  VME A16 short I/O space (MVME327A at 0xffffa600, rest TEA):  */
+	/*  VMEbus board memory windows: MVME376 SRAM (0xfd6c0000, 256 KB)
+	    and MVME374 shared RAM/IPC (0xff000000, 1 MB):  */
+	memory_device_register(mem, "mvme376_sram", MVME376_SRAM_BASE0,
+	    MVME376_SRAM_SIZE, dev_mvme376_sram_access, d->mvme376,
+	    DM_DYNTRANS_OK | DM_DYNTRANS_WRITE_OK |
+	    DM_READS_HAVE_NO_SIDE_EFFECTS, dev_mvme376_sram(d->mvme376));
+	memory_device_register(mem, "mvme374", MVME374_BASE0,
+	    MVME374_RAM_SIZE, dev_mvme188_mvme374_access, d,
+	    DM_DEFAULT, NULL);
+
+	/*  VME A16 short I/O space (MVME327A, MVME376; rest TEA):  */
 	memory_device_register(mem, "mvme188_vme_a16", MVME188_VMEA16_BASE,
 	    0x10000, dev_mvme188_vme_a16_access, d, DM_DEFAULT, NULL);
 

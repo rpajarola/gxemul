@@ -10,5 +10,6 @@
 		{ "file": "disks/m88k_mvme187_openbsd-5.5/disk0.img",
 		  "kind": "disk", "id": 0, "overlay": true,
 		  "vendor": "FUJITSU", "product": "M2624F-512" }
-	]
+	],
+	"network": { "mac": "08:00:3e:18:80:01", "nat": true }
 }
