@@ -790,8 +790,8 @@ struct pci_data *dev_macepci_init(struct machine *machine,
 
 	d->pci_data = bus_pci_init(machine,
 	    irq_path,
-	    0,
-	    0,
+	    0x18000000,		/*  PCI I/O space  */
+	    0x1a000000,		/*  PCI memory space  */
 	    0,
 	    0,
 	    "TODO: pci irq path",

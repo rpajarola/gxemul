@@ -292,6 +292,21 @@ static void test_ide(void)
 }
 
 
+/*  A SCSI controller whose I/O space is off until the guest has set it up:  */
+static void test_scsi(void)
+{
+	add(MACHINE_SGI, 9, "ahc");
+	check_sizes(9, 0xffffff01, 0xfffff000, 0, 0, 0, 0);
+	CHECK(at(IO_BASE) == NULL);
+	cfg_write(9, PCI_MAPREG_START, 0x3001);
+	CHECK(at(IO_BASE + 0x3000) == NULL);
+	cfg_write(9, PCI_COMMAND_STATUS_REG, 1);
+	CHECK(is_at(IO_BASE + 0x3000, "ahc"));
+	CHECK(is_at(IO_BASE + 0x30ff, "ahc"));
+	CHECK(at(IO_BASE + 0x3100) == NULL);
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -357,6 +372,7 @@ int main(void)
 	CHECK_EQ(cfg_read(17, PCI_COMMAND_STATUS_REG), 5);
 
 	test_graphics();
+	test_scsi();
 	test_ethernet();
 	test_ide();
 

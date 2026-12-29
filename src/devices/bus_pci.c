@@ -890,6 +890,8 @@ PCIINIT(ali_m5229)
 
 PCIINIT(ahc)
 {
+	char tmpstr[200];
+
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_ADP,
 	    PCI_PRODUCT_ADP_AIC7880));
 
@@ -922,13 +924,16 @@ PCIINIT(ahc)
 
 
 	/*
-	 *  TODO:  this address is based on what NetBSD/sgimips uses
-	 *  on SGI IP32 (O2). Fix this! Allow devices to move? Or
-	 *  implement PCI space redirection at least!
+	 *  The registers are at the I/O base address, once that is set. (The
+	 *  first address here is temporary.)
+	 *
+	 *  TODO: They are also at the memory base address.
 	 */
-
-	// device_add(machine, "ahc addr=0x1a001000");
-	device_add(machine, "ahc addr=0x18002000");
+	snprintf(tmpstr, sizeof(tmpstr), "ahc addr=0x%llx",
+	    (long long)pd->pcibus->pci_actual_io_offset);
+	device_add(machine, tmpstr);
+	pci_add_window(pd, 0, PCI_COMMAND_IO_ENABLE, 0,
+	    pd->pcibus->pci_actual_io_offset);
 }
 
 
