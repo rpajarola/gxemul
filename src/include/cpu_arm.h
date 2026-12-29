@@ -162,7 +162,6 @@ struct arm_cpu {
 	uint32_t		und_r13_r14[2];
 
 	uint32_t		tmp_pc;		/*  Used for load/stores  */
-	uint32_t		tmp_branch;	/*  Set by THUMB branch prefix instruction  */
 
 	/*
 	 *  Flag/status registers:
@@ -333,6 +332,7 @@ int arm_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
 void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr);
+bool arm_multiple_aligned(struct cpu *cpu, uint32_t vaddr);
 int arm_unaligned_rw(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
 	int len, int writeflag, int misc_flags, bool swap);
 

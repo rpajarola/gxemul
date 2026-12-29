@@ -1393,13 +1393,37 @@ X(cmps_regshort);
 
 
 /*
+ *  Returns false, after an alignment fault, if the address of a load or store of
+ *  multiple registers isn't aligned, and the CPU doesn't ignore that.
+ */
+static bool arm_check_multiple(struct cpu *cpu, uint32_t addr, int p_bit,
+	int u_bit, uint32_t regs)
+{
+	int n = 0;
+
+	if ((addr & 3) == 0)
+		return true;
+
+	/*  Find the lowest address:  */
+	for (regs &= 0xffff; regs != 0; regs &= regs - 1)
+		n ++;
+	if (u_bit)
+		addr += p_bit ? 4 : 0;
+	else
+		addr -= 4 * n - (p_bit ? 0 : 4);
+
+	return arm_multiple_aligned(cpu, addr);
+}
+
+
+/*
  *  Shared between regular ARM and the THUMB encoded 'pop'.
  *
  *  Returns 1 on success, 0 if a load failed; no register is changed then.
  *
- *  The lowest two bits of the address are ignored.
- *  TODO: Alignment faults, if they are enabled. The fast variants in
- *  generate_arm_multi.c need them, too.
+ *  The lowest two bits of the address are ignored, if they don't cause an
+ *  alignment fault. (The fast variants in generate_arm_multi.c leave unaligned
+ *  addresses to this function.)
  */
 int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int w_bit, uint32_t iw)
 {
@@ -1408,6 +1432,9 @@ int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int 
 	unsigned char *page;
 	int i, return_flag = 0;
 	uint32_t new_values[16];
+
+	if (!arm_check_multiple(cpu, addr, p_bit, u_bit, iw))
+		return 0;
 
 	if (s_bit) {
 		/*  Load to USR registers:  */
@@ -1582,6 +1609,9 @@ int arm_push(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int
 	uint32_t value, addr = *np;
 	unsigned char data[4];
 	unsigned char *page;
+
+	if (!arm_check_multiple(cpu, addr, p_bit, u_bit, regs))
+		return 0;
 
 	for (i=(u_bit? 0 : 15); i>=0 && i<=15; i+=(u_bit? 1 : -1)) {
 		if (!((regs >> i) & 1)) {
@@ -1894,7 +1924,7 @@ X(netbsd_memset)
 		if ((addr & 0xfff) + 128 > 0x1000)
 			return;
 
-		/*  Not aligned? stm ignores the lowest bits.  */
+		/*  Not aligned? Leave that to the separate stm.  */
 		if (addr & 3)
 			return;
 
@@ -1953,7 +1983,7 @@ X(netbsd_memcpy)
 		/*  printf("addr_r0 = %08x  r1 = %08x\n", addr_r0, addr_r1);  */
 
 		/*  Crossing a page boundary, or not aligned? Then continue
-		    non-combined. (ldm and stm ignore the lowest bits.)  */
+		    non-combined.  */
 		if ((addr_r0 | addr_r1) & 3 ||
 		    (addr_r0 & 0xfff) + 32 > 0x1000 ||
 		    (addr_r1 & 0xfff) + 32 > 0x1000) {
@@ -2010,14 +2040,30 @@ X(netbsd_memcpy)
  *  f015f890:  e2511020     subs    r1,r1,#0x20
  *  f015f894:  1afffffc     bne     0xf015f88c
  *  f015f898:  ee070f9a     mcr     15,0,r0,cr7,cr10,4
+ *
+ *  This skips all iterations which load from the same page, except the last one.
+ *  That one is executed as usual, so that r2, the flags, and memory faults are
+ *  those of the real loop.
  */
 X(netbsd_cacheclean)
 {
-	uint32_t r1 = cpu->cd.arm.r[1];
-	cpu->n_translated_instrs += ((r1 >> 5) * 3);
-	cpu->cd.arm.r[0] += r1;
-	cpu->cd.arm.r[1] = 0;
-	cpu->cd.arm.next_ic = &ic[4];
+	uint32_t addr = cpu->cd.arm.r[0], n = cpu->cd.arm.r[1] >> 5;
+	uint32_t n_page = (0x1000 - (addr & 0xfff) + 31) >> 5;
+
+	if (n > n_page)
+		n = n_page;
+
+	/*  (Without a page translation, or if the address isn't aligned, any
+	    load could cause an exception.)  */
+	if (n > 1 && (addr & 3) == 0 &&
+	    cpu->cd.arm.host_load[addr >> 12] != NULL) {
+		n --;
+		cpu->cd.arm.r[0] += n * 32;
+		cpu->cd.arm.r[1] -= n * 32;
+		cpu->n_translated_instrs += n * 3;
+	}
+
+	instr(load_w0_word_u1_p0_imm)(cpu, ic);
 }
 
 
@@ -2031,11 +2077,23 @@ X(netbsd_cacheclean)
  *  f015f944:  e2800020     add     r0,r0,#0x20
  *  f015f948:  e2511020     subs    r1,r1,#0x20
  *  f015f94c:  8afffffa     bhi     0xf015f93c
+ *
+ *  The cache isn't emulated, so all iterations except the last one can be
+ *  skipped; that one gives the right flags. (At most 128 iterations, i.e. 4 KB,
+ *  are skipped at a time, to not delay interrupts too much.)
  */
 X(netbsd_cacheclean2)
 {
-	cpu->n_translated_instrs += ((cpu->cd.arm.r[1] >> 5) * 5) - 1;
-	cpu->cd.arm.next_ic = &ic[5];
+	uint32_t r1 = cpu->cd.arm.r[1], n = r1 == 0 ? 0 : (r1 - 1) >> 5;
+
+	if (n > 128)
+		n = 128;
+
+	cpu->cd.arm.r[0] += n * 32;
+	cpu->cd.arm.r[1] -= n * 32;
+	cpu->n_translated_instrs += n * 5;
+
+	instr(mcr_mrc)(cpu, ic);
 }
 
 
@@ -2698,7 +2756,11 @@ void COMBINE(netbsd_cacheclean)(struct cpu *cpu,
 
 	if (n_back >= 3) {
 		if (ic[-3].f==instr(load_w0_word_u1_p0_imm) &&
+		    ic[-3].arg[0] == (size_t)(&cpu->cd.arm.r[0]) &&
+		    ic[-3].arg[1] == 0x20 &&
+		    ic[-3].arg[2] == (size_t)(&cpu->cd.arm.r[2]) &&
 		    ic[-2].f == instr(subs) &&
+		    ic[-2].arg[0] == (size_t)(&cpu->cd.arm.r[1]) &&
 		    ic[-2].arg[0]==ic[-2].arg[2] && ic[-2].arg[1] == 0x20 &&
 		    ic[-1].f == instr(b_samepage__ne) &&
 		    ic[-1].arg[0] == (size_t)&ic[-3]) {
@@ -2723,8 +2785,10 @@ void COMBINE(netbsd_cacheclean2)(struct cpu *cpu,
 		if (ic[-4].f == instr(mcr_mrc) && ic[-4].arg[0] == 0xee070f3a &&
 		    ic[-3].f == instr(mcr_mrc) && ic[-3].arg[0] == 0xee070f36 &&
 		    ic[-2].f == instr(add) &&
+		    ic[-2].arg[0] == (size_t)(&cpu->cd.arm.r[0]) &&
 		    ic[-2].arg[0]==ic[-2].arg[2] && ic[-2].arg[1] == 0x20 &&
 		    ic[-1].f == instr(subs) &&
+		    ic[-1].arg[0] == (size_t)(&cpu->cd.arm.r[1]) &&
 		    ic[-1].arg[0]==ic[-1].arg[2] && ic[-1].arg[1] == 0x20) {
 			ic[-4].f = instr(netbsd_cacheclean2);
 		}

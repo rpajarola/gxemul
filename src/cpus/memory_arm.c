@@ -308,6 +308,54 @@ void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr)
 
 
 /*
+ *  arm_unaligned_ok():
+ *
+ *  Returns true if the CPU can access unaligned halfwords and words: always in
+ *  ARMv7, and with the U bit in the control register in ARMv6.
+ */
+static bool arm_unaligned_ok(struct cpu *cpu)
+{
+	uint32_t id = cpu->cd.arm.cpu_type.cpu_id;
+	int arch = (id >> 16) & 15;
+
+	/*
+	 *  The architecture code is 7 for ARMv6, and 15 for later CPUs. ARM7 and
+	 *  older CPUs have something else in those bits. (ARM DDI 0100I, B3.3.1.)
+	 */
+	if ((id & 0xf000) == 0 || (id & 0xf000) == 0x7000)
+		arch = 0;
+
+	return arch == 15 ||
+	    (arch == 7 && cpu->cd.arm.control & ARM_CONTROL_U);
+}
+
+
+/*
+ *  arm_multiple_aligned():
+ *
+ *  Called before a load or store of multiple registers, where vaddr is the lowest
+ *  address. Returns false if that isn't aligned, and caused an alignment fault.
+ *
+ *  Unlike for a single word, there is no unaligned access: a CPU which could do
+ *  that causes an alignment fault even without the A bit. Otherwise, the lowest
+ *  bits of the address are ignored. (ARM DDI 0100I, table A2-10; ARM DDI
+ *  0406C.d, table A3-1.)
+ *
+ *  XXX guess: the fault address is the lowest one also before ARMv6, and if the
+ *  registers are stored downwards.
+ */
+bool arm_multiple_aligned(struct cpu *cpu, uint32_t vaddr)
+{
+	if ((vaddr & 3) == 0 || (!(cpu->cd.arm.control & ARM_CONTROL_ALIGN) &&
+	    !arm_unaligned_ok(cpu)))
+		return true;
+
+	arm_alignment_fault(cpu, vaddr);
+	return false;
+}
+
+
+/*
  *  arm_unaligned_rw():
  *
  *  Load or store a halfword, word, or doubleword at an address which isn't
@@ -324,21 +372,13 @@ void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr)
 int arm_unaligned_rw(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
 	int len, int writeflag, int misc_flags, bool swap)
 {
-	uint32_t id = cpu->cd.arm.cpu_type.cpu_id, control = cpu->cd.arm.control;
 	unsigned char tmp[4];
-	int i, n, arch = (id >> 16) & 15;
-	bool unaligned_ok, word_aligned = (vaddr & 3) == 0;
-
-	/*
-	 *  The architecture code is 7 for ARMv6, and 15 for later CPUs. ARM7 and
-	 *  older CPUs have something else in those bits. (ARM DDI 0100I, B3.3.1.)
-	 */
-	if ((id & 0xf000) == 0 || (id & 0xf000) == 0x7000)
-		arch = 0;
-	unaligned_ok = arch == 15 || (arch == 7 && control & ARM_CONTROL_U);
+	int i, n;
+	bool unaligned_ok = arm_unaligned_ok(cpu);
+	bool word_aligned = (vaddr & 3) == 0;
 
 	/*  ldrd and strd need only word-alignment with the U bit.  */
-	if ((control & ARM_CONTROL_ALIGN &&
+	if ((cpu->cd.arm.control & ARM_CONTROL_ALIGN &&
 	    !(unaligned_ok && len == 8 && word_aligned)) ||
 	    (unaligned_ok && (swap || (len == 8 && !word_aligned)))) {
 		arm_alignment_fault(cpu, vaddr);

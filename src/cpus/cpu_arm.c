@@ -1024,7 +1024,7 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 	case 0xe:
 		// Unconditional branch.
 		if (iw & 0x0800) {
-			uint32_t addr = (dumpaddr + 4 + (cpu->cd.arm.tmp_branch + (((iw >> 1) & 0x3ff) << 2))) & ~3;
+			uint32_t addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) & ~3;
 			
 			printf("blx\t");
 			if (running) {
@@ -1050,7 +1050,7 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 
 	case 0xf:
 		if (iw & 0x0800) {
-			uint32_t addr = (dumpaddr + 2 + (cpu->cd.arm.tmp_branch + ((iw & 0x7ff) << 1)));
+			uint32_t addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) | 1;
 			
 			printf("bl\t");
 			if (running) {
@@ -1108,6 +1108,33 @@ static int thumb_rw(struct cpu *cpu, uint32_t addr, unsigned char *data,
 
 	return cpu->memory_rw(cpu, cpu->mem, addr, data, len, writeflag,
 	    CACHE_DATA);
+}
+
+
+/*
+ *  thumb_add_sub():
+ *
+ *  Returns a + b, or a - b, and sets the N, Z, C, and V flags. C is the carry of
+ *  an addition, but NOT borrow of a subtraction, i.e. it is set when 0 is
+ *  subtracted. (ARM DDI 0100I, e.g. A7.1.3 and A7.1.65.)
+ */
+static uint32_t thumb_add_sub(struct cpu *cpu, uint32_t a, uint32_t b, int sub)
+{
+	uint32_t result = sub ? a - b : a + b;
+
+	cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
+	if (result == 0)
+		cpu->cd.arm.flags |= ARM_F_Z;
+	if (result & 0x80000000)
+		cpu->cd.arm.flags |= ARM_F_N;
+	if (sub ? a >= b : result < a)
+		cpu->cd.arm.flags |= ARM_F_C;
+	/*  Overflow: both operands have the same sign (after negating b, for a
+	    subtraction), and the result has another one.  */
+	if ((a ^ result) & (sub ? a ^ b : ~(a ^ b)) & 0x80000000)
+		cpu->cd.arm.flags |= ARM_F_V;
+
+	return result;
 }
 
 
@@ -1182,11 +1209,11 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	{
 	case 0x0:
 		if (iw & 0x0800) {
-			// lsr
-			tmp = cpu->cd.arm.r[r3];
-			if (imm6 > 1)
-				tmp >>= (imm6 - 1);
-			cpu->cd.arm.r[rd] = cpu->cd.arm.r[r3] >> imm6;
+			// lsr; a shift by 32 is encoded as 0 (ARM DDI 0100I, A7.1.40)
+			if (imm6 == 0)
+				imm6 = 32;
+			tmp = cpu->cd.arm.r[r3] >> (imm6 - 1);
+			cpu->cd.arm.r[rd] = tmp >> 1;
 			tmp &= 1;
 		} else {
 			// lsl
@@ -1211,69 +1238,34 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 
 	case 0x1:
 		if (!(iw & 0x0800)) {
-			// asr
-			tmp = cpu->cd.arm.r[r3];
-			if (imm6 > 1)
-				tmp = (int32_t)tmp >> (imm6 - 1);
-			cpu->cd.arm.r[rd] = (int32_t)cpu->cd.arm.r[r3] >> imm6;
+			// asr; a shift by 32 is encoded as 0 (ARM DDI 0100I, A7.1.11)
+			if (imm6 == 0)
+				imm6 = 32;
+			tmp = (int32_t)cpu->cd.arm.r[r3] >> (imm6 - 1);
+			cpu->cd.arm.r[rd] = (int32_t)tmp >> 1;
 			tmp &= 1;
-			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N);
-			if (cpu->cd.arm.r[rd8] == 0)
+			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C);
+			if (cpu->cd.arm.r[rd] == 0)
 				cpu->cd.arm.flags |= ARM_F_Z;
-			if ((int32_t)cpu->cd.arm.r[rd8] < 0)
+			if ((int32_t)cpu->cd.arm.r[rd] < 0)
 				cpu->cd.arm.flags |= ARM_F_N;
-			if (imm6 != 0) {
-				// tmp is "last bit shifted out"
-				cpu->cd.arm.flags &= ~ARM_F_C;
-				if (tmp)
-					cpu->cd.arm.flags |= ARM_F_C;
-			}
+			// tmp is "last bit shifted out"
+			if (tmp)
+				cpu->cd.arm.flags |= ARM_F_C;
 		} else {
 			// add or sub
 			int isSub = iw & 0x0200;
 			int isImm3 = iw & 0x0400;
-			uint64_t old = cpu->cd.arm.r[r3];
-			uint64_t tmp64 = isImm3 ? (uint64_t)r6 : cpu->cd.arm.r[r6];
-			tmp64 = (uint32_t)(isSub ? -tmp64 : tmp64);
-			uint64_t result = old + tmp64;
-			cpu->cd.arm.r[rd] = result;
-			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-			if (result == 0)
-				cpu->cd.arm.flags |= ARM_F_Z;
-			if ((int32_t)result < 0)
-				cpu->cd.arm.flags |= ARM_F_N;
-			if (result & 0x100000000ULL)
-				cpu->cd.arm.flags |= ARM_F_C;
-			if (result & 0x80000000) {
-				if ((tmp64 & 0x80000000) == 0 && (old & 0x80000000) == 0)
-					cpu->cd.arm.flags |= ARM_F_V;
-			} else {
-				if ((tmp64 & 0x80000000) != 0 && (old & 0x80000000) != 0)
-					cpu->cd.arm.flags |= ARM_F_V;
-			}
+			tmp = isImm3 ? (uint32_t)r6 : cpu->cd.arm.r[r6];
+			cpu->cd.arm.r[rd] = thumb_add_sub(cpu,
+			    cpu->cd.arm.r[r3], tmp, isSub);
 		}
 		break;
 
 	case 0x2:
 		// movs or cmp
 		if (iw & 0x0800) {
-			uint64_t old = cpu->cd.arm.r[rd8];
-			uint64_t tmp64 = (uint32_t)(-(iw & 0xff));
-			uint64_t result = old + tmp64;
-			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-			if (result == 0)
-				cpu->cd.arm.flags |= ARM_F_Z;
-			if ((int32_t)result < 0)
-				cpu->cd.arm.flags |= ARM_F_N;
-			if (result & 0x100000000ULL)
-				cpu->cd.arm.flags |= ARM_F_C;
-			if (result & 0x80000000) {
-				if ((tmp64 & 0x80000000) == 0 && (old & 0x80000000) == 0)
-					cpu->cd.arm.flags |= ARM_F_V;
-			} else {
-				if ((tmp64 & 0x80000000) != 0 && (old & 0x80000000) != 0)
-					cpu->cd.arm.flags |= ARM_F_V;
-			}
+			thumb_add_sub(cpu, cpu->cd.arm.r[rd8], iw & 0xff, 1);
 		} else {
 			cpu->cd.arm.r[rd8] = iw & 0xff;
 			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N);
@@ -1284,31 +1276,8 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 
 	case 0x3:
 		// adds or sub
-		{
-			uint64_t old = cpu->cd.arm.r[rd8];
-			uint64_t tmp64 = iw & 0xff;
-			
-			if (iw & 0x0800)
-				tmp64 = (uint32_t)(-tmp64);
-
-			uint64_t result = old + tmp64;
-			cpu->cd.arm.r[rd8] = result;
-
-			cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-			if (result == 0)
-				cpu->cd.arm.flags |= ARM_F_Z;
-			if ((int32_t)result < 0)
-				cpu->cd.arm.flags |= ARM_F_N;
-			if (result & 0x100000000ULL)
-				cpu->cd.arm.flags |= ARM_F_C;
-			if (result & 0x80000000) {
-				if ((tmp64 & 0x80000000) == 0 && (old & 0x80000000) == 0)
-					cpu->cd.arm.flags |= ARM_F_V;
-			} else {
-				if ((tmp64 & 0x80000000) != 0 && (old & 0x80000000) != 0)
-					cpu->cd.arm.flags |= ARM_F_V;
-			}
-		}
+		cpu->cd.arm.r[rd8] = thumb_add_sub(cpu, cpu->cd.arm.r[rd8],
+		    iw & 0xff, iw & 0x0800);
 		break;
 
 	case 0x4:
@@ -1354,6 +1323,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 							cpu->cd.arm.flags |= ARM_F_C;
 					}
 					
+					cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N);
 					if (cpu->cd.arm.r[rd] == 0)
 						cpu->cd.arm.flags |= ARM_F_Z;
 					if ((int32_t)cpu->cd.arm.r[rd] < 0)
@@ -1369,25 +1339,8 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					cpu->cd.arm.flags |= ARM_F_N;
 				break;
 			case 10:	// cmp
-				{
-					uint64_t old = cpu->cd.arm.r[rd];
-					uint64_t tmp64 = (uint32_t) (-cpu->cd.arm.r[r3]);
-					uint64_t result = old + tmp64;
-					cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
-					if (result == 0)
-						cpu->cd.arm.flags |= ARM_F_Z;
-					if ((int32_t)result < 0)
-						cpu->cd.arm.flags |= ARM_F_N;
-					if (result & 0x100000000ULL)
-						cpu->cd.arm.flags |= ARM_F_C;
-					if (result & 0x80000000) {
-						if ((tmp64 & 0x80000000) == 0 && (old & 0x80000000) == 0)
-							cpu->cd.arm.flags |= ARM_F_V;
-					} else {
-						if ((tmp64 & 0x80000000) != 0 && (old & 0x80000000) != 0)
-							cpu->cd.arm.flags |= ARM_F_V;
-					}
-				}
+				thumb_add_sub(cpu, cpu->cd.arm.r[rd],
+				    cpu->cd.arm.r[r3], 1);
 				break;
 			case 12:// orrs
 				cpu->cd.arm.r[rd] |= cpu->cd.arm.r[r3];
@@ -1417,21 +1370,16 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					rd += 8;
 				if (hm)
 					r3 += 8;
-				cpu->cd.arm.r[rd] = cpu->cd.arm.r[r3];
-				if (r3 == ARM_PC) {
-					if (cpu->pc & 1) {
-						fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: double check with manual whether it is correct to use old pc + 8 here; at pc 0x%08x", (int)cpu->pc);
-						return 0;
-					}
-					cpu->cd.arm.r[rd] = cpu->pc + 8;
-				}
+				// pc is read as the address of the instruction + 4
+				// (ARM DDI 0100I, A2.4.3).
+				tmp = r3 == ARM_PC ? addr + 4 : cpu->cd.arm.r[r3];
 				if (rd == ARM_PC) {
-					cpu->pc = cpu->cd.arm.r[rd];
-					cpu->cd.arm.cpsr |= ARM_FLAG_T;
-					if (!(cpu->pc & 1))
-						cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-					cpu->pc = addr - sizeof(uint16_t);
+					// This doesn't change to ARM state, even if
+					// the lowest bit is clear (A7.1.44).
+					cpu->pc = tmp | 1;
+					return 1;
 				}
+				cpu->cd.arm.r[rd] = tmp;
 				break;
 			case 7:
 				if ((iw & 0xff87) == 0x4700) {
@@ -1675,8 +1623,8 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 
 	case 0xe:
 		if (iw & 0x0800) {
-			// blx
-			addr = (cpu->pc + 4 + (cpu->cd.arm.tmp_branch + (((iw >> 1) & 0x3ff) << 2))) & ~3;
+			// blx; see bl
+			addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) & ~3;
 
 			if (iw & 1) {
 				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "lowest bit set in thumb blx instruction?\n");
@@ -1702,19 +1650,21 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	case 0xf:
 		if (iw & 0x0800) {
 			// bl
-			addr = (cpu->pc + 2 + (cpu->cd.arm.tmp_branch + ((iw & 0x7ff) << 1)));
+			addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) | 1;
 			cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;
 			cpu->pc = addr;
 			if (cpu->machine->show_trace_tree)
 				cpu_functioncall_trace(cpu, cpu->pc);
 			return 1;
 		} else {
-			// "branch prefix".
+			// First half of bl or blx. The second one may be executed
+			// much later, if there is an exception in between, so this
+			// is kept in lr (ARM DDI 0100I, A7.1.17).
 			uint32_t tmp32 = iw & 0x07ff;
 			if (tmp32 & 0x0400)
 				tmp32 |= 0xfffff800;
 			tmp32 <<= 12;
-			cpu->cd.arm.tmp_branch = tmp32;
+			cpu->cd.arm.r[ARM_LR] = addr + 4 + tmp32;
 		}
 		break;
 
