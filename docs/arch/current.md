@@ -240,8 +240,7 @@ then `machine_run()` for each machine.
   `INTERRUPT_ASSERT`.
 - Users: `dev_8253`, `dev_footbridge`, `dev_gt`, `dev_i80321`, `dev_jazz`,
   `dev_luna88k`, `dev_pvr`, `dev_rtc` (test machine), `dev_sh4`,
-  `dev_vr41xx`, and the MIPS CP0 COMPARE timer
-  (`cpu_mips_coproc.c` ~799, when `emulated_hz > 0`).
+  `dev_vr41xx`.
 
 ### 7.6 Other host-time reads
 - Wall-clock in devices: `dev_mc146818` (periodic-interrupt catch-up via
@@ -259,10 +258,17 @@ then `machine_run()` for each machine.
   to the next tick/event (`cpu_dyntrans.c` ~414) and `emul_idle_realtime()`
   sleeps so emulated time leads wall time by ≤ 100 ms. Only `dev_mvme187.c`
   sets it (`BCLK_HZ`).
-- CPU-internal counters advance by instruction count at the end of each
-  `run_instr()`: MIPS `COUNT` (+ compare check unless `emulated_hz > 0`),
-  PPC `DEC`/`TBL`/`TBU` (`cpu_dyntrans.c` ~468–510); Alpha EV4 cycle counter
-  uses `emulated_hz` (`cpu_alpha_ev4.c` ~727).
+- MIPS `COUNT` follows `gettimeofday()` at `emulated_hz` (or half of it, with
+  `count_half_speed`), when that is set, `realtime_hz` isn't, and the CPU isn't
+  an R3000 (`mips_count_is_host_time()`). `mips_count_update()`
+  (`cpu_mips_coproc.c` ~451) brings it up to date before each `run_instr()` and
+  when the guest reads it, and asserts the timer interrupt when it reaches
+  `COMPARE`. If that is late, `COUNT` stops at `COMPARE`, and then catches up.
+- Other CPU-internal counters advance by instruction count at the end of each
+  `run_instr()`: MIPS `COUNT` otherwise, with the compare check
+  (`cpu_dyntrans.c` ~485; not on an R3000), and PPC `DEC`/`TBL`/`TBU`
+  (`ppc_timers()` in `cpu_ppc.c`); Alpha EV4 cycle counter uses `emulated_hz`
+  (`cpu_alpha_ev4.c` ~727).
 - `emulated_hz` is a per-machine nominal clock (CLI `-I`, setup default),
   used by a handful of devices to scale periods (`dev_bt459`, `dev_sfb`,
   `dev_tga`, `dev_pckbc`, `dev_sym53c810`, `dev_footbridge`).
@@ -338,7 +344,8 @@ most machines; runs are not reproducible.
   disassembly) and statistics. Instructions adjust `n_translated_instrs`
   for multi-instruction combos or early exits ("nothing" instruction).
   After the loop: idle skip-ahead (§7.6), PC resync from `next_ic`,
-  MIPS COUNT / PPC DEC update, `cpu->ninstrs += n`.
+  MIPS COUNT update (unless it follows the host's clock, §7.6),
+  `cpu->ninstrs += n`. PPC's DEC and time base are updated after that.
 - Branches within a page jump `next_ic` directly; cross-page branches go
   through `PC_TO_POINTERS`. Delay slots are handled per arch
   (`DYNTRANS_DELAYSLOT`, `end_of_page2`).
