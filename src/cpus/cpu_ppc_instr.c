@@ -2209,6 +2209,13 @@ X(mfspr_rtcl) {
 		CHECK_PRIVILEGE;
 	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_RTCL_W] & PPC601_RTCL_BITS;
 }
+X(mfspr_dec_601) {
+	/*  SPR 6 can be read in user mode, and SPR 22 can't. (PowerPC 601 User's
+	    Manual, 2.3.3.5.2.)  */
+	if (ic->arg[2])
+		CHECK_PRIVILEGE;
+	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_DEC] & ~PPC601_NO_DEC_BITS;
+}
 X(mftb) {
 	/*  NOTE/TODO: This increments the time base (slowly) if it
 	    is being polled.  */
@@ -2256,6 +2263,36 @@ X(mtspr_rtcl) {
 	/*  601: The other bits are ignored. (Its manual, 2.2.5.3.1.)  */
 	CHECK_PRIVILEGE;
 	cpu->cd.ppc.spr[SPR_RTCL_W] = reg(ic->arg[0]) & PPC601_RTCL_BITS;
+}
+X(mtspr_dec) {
+	/*
+	 *  "If the DEC is altered by software and the content of bit 0 is changed
+	 *  from 0 to 1, an exception request is signaled." (PowerPC Programming
+	 *  Environments Manual, 32-bit edition, 2.3.13.1; PowerPC 601 User's
+	 *  Manual, 2.3.3.5.1.)
+	 *
+	 *  601: The low 7 bits aren't implemented, and bit 24 changes every 128 ns.
+	 *  They are kept, as those of RTCL, but the guest can't see them. DEC
+	 *  counts down, so they start at 127, for the value which the guest has
+	 *  written to last for 128 ns.
+	 */
+	uint32_t old, value;
+
+	CHECK_PRIVILEGE;
+	old = cpu->cd.ppc.spr[SPR_DEC];
+	value = reg(ic->arg[0]);
+	if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+		value |= PPC601_NO_DEC_BITS;
+	cpu->cd.ppc.spr[SPR_DEC] = value;
+
+	if (!(old >> 31) && value >> 31) {
+		cpu->cd.ppc.dec_intr_pending = 1;
+
+		/*  Interrupts are taken between runs, so end this one soon
+		    (after the 120 instructions which are run at a time):  */
+		if (cpu->dyntrans_chunk > cpu->n_translated_instrs + 120)
+			cpu->dyntrans_chunk = cpu->n_translated_instrs + 120;
+	}
 }
 X(mtspr_translation) {
 	/*  A register which is used by the address translation:  */
@@ -4988,6 +5025,12 @@ mfspr:
 				ic->arg[2] = spr & PPC_SPR_SUPERVISOR;
 				ic->f = instr(mfspr_rtcl);
 				break;
+			case 6:	/*  DEC, for user mode  */
+			case SPR_DEC:
+				ic->arg[2] = spr & PPC_SPR_SUPERVISOR;
+				if (cpu->cd.ppc.cpu_type.flags & PPC_601)
+					ic->f = instr(mfspr_dec_601);
+				break;
 			// Reuse SPR_TB* for TBR_TB*:
 			case TBR_TBL: ic->f = instr(mftb); break;
 			case TBR_TBU: ic->f = instr(mftbu); break;
@@ -5033,6 +5076,9 @@ mfspr:
 				break;
 			case SPR_RTCL_W:
 				ic->f = instr(mtspr_rtcl);
+				break;
+			case SPR_DEC:
+				ic->f = instr(mtspr_dec);
 				break;
 			case SPR_SDR1:
 				ic->f = instr(mtspr_translation);
