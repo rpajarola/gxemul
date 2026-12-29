@@ -80,8 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5, X.42 and X.46–X.49 can run at any
-time (X.47 and X.49 not at the same time: both change the MIPS and PowerPC CPUs).
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.49–X.52 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -1113,6 +1112,7 @@ mode, which isn't implemented. What it found is in X.45.*
   `-C PPC601`, `-C PPC750` and `-C PPC970`, and on `macppc -e g4`.
 
 ### X.42 — M88K: what X.38 left
+*Done (PR #82), except for 5, which waits for `opcode-gym`. What it found is in X.51.*
 - **Scope:** only read in the code, so confirm each one in the manuals and with a test
   first. In this order:
   1. `m88k_stcr()` in `src/cpus/cpu_m88k.c`: writing PID (cr0, read-only) stops the
@@ -1214,6 +1214,8 @@ hardware accepts. This and what it found is in X.46.*
   with `-C R3000` and `-C R4400`; `test/boot.sh --all` passes.
 
 ### X.46 — ARM: Thumb flags, and other things X.44 left
+*Done (PR #83). All flags of the Thumb instructions that exist are tested now. What it
+found is in X.50.*
 - **Scope:** the first one and the VGA one were seen when run, the others only read in the
   code, so confirm each one in the manuals and with a test first. In this order:
   1. Thumb `cmp`, `adds` and `subs` (`src/cpus/cpu_arm.c`, near lines 1241, 1264, 1298 and
@@ -1238,6 +1240,8 @@ hardware accepts. This and what it found is in X.46.*
   NetBSD install kernels for CATS still reach their installers.
 
 ### X.47 — Clocks: MIPS count and compare, PowerPC time base and decrementer
+*Done (PR #85). With a known CPU speed, the MIPS count register always follows the host's
+clock now (`mips_count_update()`). What it found is in X.52.*
 - **Scope:** in this order:
   1. MIPS: with a known CPU speed (`emulated_hz`), count follows the host's clock while the
      CPU is idle, but counts instructions while it is busy (`src/cpus/cpu_dyntrans.c`). So
@@ -1264,6 +1268,8 @@ hardware accepts. This and what it found is in X.46.*
   build; `opcode-gym` still passes on `testmips` and `testppc`; `test/boot.sh --all` passes.
 
 ### X.48 — PCI and machines: what X.43 and X.45 left
+*Done (PR #84), except for the clock chip (5 and 7), and NetBSD 9.3 on NetWinder, whose
+kernel file seems to be broken: `.text` is loaded over the start code. The rest is in X.52.*
 - **Scope:** 5 to 7 were seen with guests, the others only read in the code, so confirm each
   one first. In this order:
   1. `src/devices/bus_pci.c`: wrong size masks for base addresses (near lines 396 and 407),
@@ -1287,7 +1293,7 @@ hardware accepts. This and what it found is in X.46.*
 - **Done when:** a unit test covers each fix where that is possible, and fails before it;
   `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
 
-### X.49 — MIPS and PowerPC: small things X.41 and X.45 left (after X.47)
+### X.49 — MIPS and PowerPC: small things X.41 and X.45 left
 - **Scope:** only read in the code or the manuals, so confirm each one first:
   - MIPS (`src/cpus/cpu_mips_instr.c`): HWREna isn't implemented, and `rdhwr` lacks SYNCI_Step
     and CCRes; on the R4400 with CU2 set, COP2 instructions should do nothing (VR10000
@@ -1305,6 +1311,77 @@ hardware accepts. This and what it found is in X.46.*
 - **Done when:** a unit test covers each fix, and fails before it; `make check` passes
   with the normal and the sanitizer build; `opcode-gym` still passes on `testmips` and
   `testppc`; `test/boot.sh --all` passes.
+
+### X.50 — ARM: missing Thumb instructions, and what X.46 left
+- **Scope:** only `bx pc` was seen when run, the others only read in the code, so confirm
+  each one in the manual and with a test first. In this order:
+  1. Thumb `bx pc` (`src/cpus/cpu_arm.c`, `arm_cpu_interpret_thumb_SLOW()`) uses an old r15
+     instead of the instruction's address + 4. Compilers use it to switch to ARM code.
+  2. These Thumb instructions stop the emulator: `lsls`, `lsrs` and `asrs` by a register;
+     `adcs`, `sbcs`, `negs`, `cmn`, `bics`, `mvns`; `add` and `cmp` with high registers;
+     `blx rX`; loads and stores with a register offset; `add rX,pc` and `add rX,sp`;
+     `ldmia` and `stmia`.
+  3. Undefined Thumb instructions, such as `blx` with its lowest bit set, should cause an
+     undefined instruction exception. `blx` and `pop {pc}` to ARM code are only in ARMv5.
+  4. ARM `ldm` with pc doesn't switch to Thumb on ARMv5 (`cpu_arm_instr.c`), and the fast
+     variants (`generate_arm_multi.c`) don't clear the lowest bits of pc.
+  5. The disassembler shows Thumb `lsr` and `asr` by 32 as `#0`.
+  6. `src/devices/dev_vga.c`: with a high display start address, drawing text reads past the
+     end of `charcells`; reading the graphics window in text mode, or in the 4-bit modes,
+     returns undefined values.
+- **Not in this job:** Thumb-2, and Thumb in the dyntrans core.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`,
+  `src/cpus/generate_arm_multi.c`, `src/include/cpu_arm.h`, `src/devices/dev_vga.c`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each instruction and each fix, and fails before it;
+  `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes;
+  the OpenBSD and NetBSD install kernels for CATS still reach their installers.
+
+### X.51 — M88K: what X.42 left
+- **Scope:** only read in the code, so confirm each one first:
+  1. MC88100: the PSR after a reset should have SFD1, MXM and SFRZ set (User's Manual, table
+     6-8; TODO in `m88k_cpu_reset()`, `src/cpus/cpu_m88k.c`).
+  2. The low 12 bits of VBR should always read as zero (MC88100 manual, p. 6-5).
+  3. A guest that changes the byte order (BO in the PSR) stops the emulator
+     (`m88k_stcr()`).
+  4. With instruction tracing, a pc without memory probably ends in the fatal error "could
+     not read the instruction" (`src/cpus/cpu_dyntrans.c`, near line 319), and tracing reads
+     the delay slot without `NO_EXCEPTIONS` (near line 339), so it can cause an exception in
+     the guest. This is for all CPUs.
+  5. X.42's item 5, once `opcode-gym` has been changed (also lines 236 and 256 of
+     `rt/m88k/rt_mvme_bug.S`).
+- **May touch:** `src/cpus/cpu_m88k*.c`, `src/include/cpu_m88k.h`,
+  `src/cpus/cpu_dyntrans.c`, `src/cpus/memory_rw.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k` with
+  `-C 88100` and `-C 88110`; `test/boot.sh --all` passes.
+
+### X.52 — Devices and machines: what X.47 and X.48 left
+- **Scope:** 1 and 2 were seen with guests, the others only read in the code, so confirm
+  each one first. In this order:
+  1. `src/devices/dev_mc146818.c`: NetBSD/prep 2.1 prints "mc146818_gettime: timeout",
+     because UIP is set only every 9th second (`uip_threshold`). It must not be set at the
+     very first read, or NetBSD rejects the chip. MIPS CPUs whose count register counts
+     instructions need the 9 seconds for Linux.
+  2. `dev_mc146818.c` (near line 567): NetBSD on Malta shows the year 2126. NetBSD counts from
+     1920 there; the comment says that Linux wants another value.
+  3. `fatal_error()` is used for debug messages, which stops the guest:
+     `src/devices/dev_pckbc.c` (near line 1278), `src/devices/dev_lca.c` (near line 302),
+     `src/promemul/arcbios.c` (near line 260), `src/devices/dev_dreamcast_gdrom.c` (near line
+     479) and `src/devices/dev_ram.c` (near line 73). Look for others, too.
+  4. `src/machines/machine_mvmeppc.c` (near line 65) doesn't store the PCI bus, so the
+     mvme1600 always stops with "pci_data == NULL".
+  5. PReP: the residual data has no ISA devices, so NetBSD 5.1 and 9.3 find no clock and no
+     disk (TODO in `store_residual()`, `src/machines/machine_prep.c`).
+  6. Algor: an RTC interrupt would go to CPU interrupt 2, but LOCINT belongs to 4
+     (`secondary_mask1` in `src/devices/dev_v3.c`).
+  7. `memory_device_remove()` in `src/core/memory.c` doesn't free the device's name.
+  8. `-e ip22` with a raw file aborts in `machine_setup_sgi()`.
+- **Not in this job:** a real `dev_ahc.c` (the O2 has no disks).
+- **May touch:** `src/devices/` (not `dev_vga.c`), `src/machines/`, `src/promemul/`,
+  `src/core/memory.c`, `src/include/` (not `cpu_*.h`), `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix where that is possible, and fails before it;
+  `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
