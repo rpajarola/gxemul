@@ -411,9 +411,9 @@ void dev_crime_init(struct machine *machine, struct memory *mem,
 	for (i=0; i<32; i++) {
 		struct interrupt templ;
 		char name[400];
-		snprintf(name, sizeof(name), "%s.crime.0x%x", irq_path, 1 << i);
+		snprintf(name, sizeof(name), "%s.crime.0x%x", irq_path, 1U << i);
 		memset(&templ, 0, sizeof(templ));
-                templ.line = 1 << i;
+                templ.line = 1U << i;
 		templ.name = name;
 		templ.extra = d;
 		templ.interrupt_assert = crime_interrupt_assert;
@@ -790,8 +790,8 @@ struct pci_data *dev_macepci_init(struct machine *machine,
 
 	d->pci_data = bus_pci_init(machine,
 	    irq_path,
-	    0,
-	    0,
+	    0x18000000,		/*  PCI I/O space  */
+	    0x1a000000,		/*  PCI memory space  */
 	    0,
 	    0,
 	    "TODO: pci irq path",

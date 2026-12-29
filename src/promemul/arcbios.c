@@ -566,7 +566,7 @@ static uint64_t arcbios_addchild(struct cpu *cpu,
 			tmp2 = buf[0]; buf[0] = buf[3]; buf[3] = tmp2;
 			tmp2 = buf[1]; buf[1] = buf[2]; buf[2] = tmp2;
 		}
-		epeer   = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24);
+		epeer   = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24);
 
 		cpu->memory_rw(cpu, cpu->mem, peeraddr + 1 *
 		    machine->md.arc->wordlen,
@@ -576,7 +576,7 @@ static uint64_t arcbios_addchild(struct cpu *cpu,
 			tmp2 = buf[0]; buf[0] = buf[3]; buf[3] = tmp2;
 			tmp2 = buf[1]; buf[1] = buf[2]; buf[2] = tmp2;
 		}
-		echild  = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24);
+		echild  = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24);
 
 		cpu->memory_rw(cpu, cpu->mem, peeraddr + 2 *
 		    machine->md.arc->wordlen,
@@ -586,7 +586,7 @@ static uint64_t arcbios_addchild(struct cpu *cpu,
 			tmp2 = buf[0]; buf[0] = buf[3]; buf[3] = tmp2;
 			tmp2 = buf[1]; buf[1] = buf[2]; buf[2] = tmp2;
 		}
-		eparent = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24);
+		eparent = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24);
 
 		/*  debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_DEBUG, "  epeer=%x echild=%x eparent=%x\n",
 		    (int)epeer,(int)echild,(int)eparent);  */
@@ -615,7 +615,7 @@ static uint64_t arcbios_addchild(struct cpu *cpu,
 			tmp2 = buf[1]; buf[1] = buf[2]; buf[2] = tmp2;
 		}
 		
-		tmp = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24);
+		tmp = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24);
 		peeraddr += 0x30;
 		peeraddr += tmp + 1;
 		peeraddr = ((peeraddr - 1) | 3) + 1;
@@ -719,7 +719,7 @@ static uint64_t arcbios_addchild64(struct cpu *cpu,
 			tmp2 = buf[2]; buf[2] = buf[5]; buf[5] = tmp2;
 			tmp2 = buf[3]; buf[3] = buf[4]; buf[4] = tmp2;
 		}
-		epeer   = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24)
+		epeer   = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24)
 		    + ((uint64_t)buf[4] << 32) + ((uint64_t)buf[5] << 40)
 		    + ((uint64_t)buf[6] << 48) + ((uint64_t)buf[7] << 56);
 
@@ -733,7 +733,7 @@ static uint64_t arcbios_addchild64(struct cpu *cpu,
 			tmp2 = buf[2]; buf[2] = buf[5]; buf[5] = tmp2;
 			tmp2 = buf[3]; buf[3] = buf[4]; buf[4] = tmp2;
 		}
-		echild  = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24)
+		echild  = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24)
 		    + ((uint64_t)buf[4] << 32) + ((uint64_t)buf[5] << 40)
 		    + ((uint64_t)buf[6] << 48) + ((uint64_t)buf[7] << 56);
 
@@ -747,7 +747,7 @@ static uint64_t arcbios_addchild64(struct cpu *cpu,
 			tmp2 = buf[2]; buf[2] = buf[5]; buf[5] = tmp2;
 			tmp2 = buf[3]; buf[3] = buf[4]; buf[4] = tmp2;
 		}
-		eparent = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24)
+		eparent = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24)
 		    + ((uint64_t)buf[4] << 32) + ((uint64_t)buf[5] << 40)
 		    + ((uint64_t)buf[6] << 48) + ((uint64_t)buf[7] << 56);
 
@@ -780,7 +780,7 @@ static uint64_t arcbios_addchild64(struct cpu *cpu,
 			tmp2 = buf[0]; buf[0] = buf[3]; buf[3] = tmp2;
 			tmp2 = buf[1]; buf[1] = buf[2]; buf[2] = tmp2;
 		}
-		tmp = buf[0] + (buf[1]<<8) + (buf[2]<<16) + (buf[3]<<24);
+		tmp = buf[0] + (buf[1]<<8) + (buf[2]<<16) + ((uint32_t)buf[3]<<24);
 
 		tmp &= 0xfffff;
 
@@ -1254,7 +1254,8 @@ int arcbios_emul(struct cpu *cpu)
 		return 1;
 	}
 
-	if (machine->md.arc->arc_64bit)
+	/*  The default exception handlers' address is the same in 64-bit mode:  */
+	if (machine->md.arc->arc_64bit && vector != 0x888)
 		vector /= 2;
 
 	/*  Special case for reboot by jumping to 0xbfc00000:  */
@@ -1990,6 +1991,9 @@ void arcbios_set_default_exception_handler(struct cpu *cpu)
 	store_32bit_word(cpu, 0xffffffff80000184ULL, 0x375a8888);
 	store_32bit_word(cpu, 0xffffffff80000188ULL, 0x03400008);
 	store_32bit_word(cpu, 0xffffffff8000018cULL, 0x00000000);
+
+	/*  "Magic trap" instruction:  */
+	store_32bit_word(cpu, ARC_FIRMWARE_ENTRIES + 0x888, 0x00c0de0c);
 }
 
 

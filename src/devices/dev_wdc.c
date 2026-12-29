@@ -56,7 +56,6 @@ struct wdc_data {
 	int		addr_mult;
 	int		base_drive;
 	int		data_debug;
-	int		io_enabled;
 
 	/*  Cached values:  */
 	int		cyls[2];
@@ -104,23 +103,6 @@ DEVICE_TICK(wdc)
 
 	if (d->int_assert)
 		INTERRUPT_ASSERT(d->irq);
-}
-
-
-/*
- *  wdc_set_io_enabled():
- *
- *  Set io_enabled to zero to disable the I/O registers temporarily (e.g.
- *  used by PCI code in NetBSD to detect whether multiple controllers collide
- *  in I/O space).
- *
- *  Return value is old contents of the io_enabled variable.
- */
-int wdc_set_io_enabled(struct wdc_data *d, int io_enabled)
-{
-	int old = d->io_enabled;
-	d->io_enabled = io_enabled;
-	return old;
 }
 
 
@@ -546,9 +528,6 @@ DEVICE_ACCESS(wdc)
 
 	relative_addr /= d->addr_mult;
 
-	if (!d->io_enabled)
-		goto ret;
-
 	if (writeflag == MEM_WRITE) {
 		if (relative_addr == wd_data)
 			idata = memory_readmax64(cpu, data, len);
@@ -901,7 +880,6 @@ DEVICE_ACCESS(wdc)
 	/*  Assert interrupt, if necessary:  */
 	dev_wdc_tick(cpu, extra);
 
-ret:
 	if (writeflag == MEM_READ) {
 		if (relative_addr == wd_data)
 			memory_writemax64(cpu, data, len, odata);
@@ -929,7 +907,6 @@ DEVINIT(wdc)
 	d->subsys     = debugmsg_register_subsystem("wdc");
 	d->addr_mult  = devinit->addr_mult;
 	d->data_debug = 0;
-	d->io_enabled = 1;
 	d->error      = 1;
 
 	d->inbuf = (unsigned char *) zeroed_alloc(WDC_INBUF_SIZE);

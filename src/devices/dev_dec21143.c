@@ -1639,14 +1639,13 @@ DEVINIT(dec21143)
 	    d->nic.mac_address[4], d->nic.mac_address[5]);
 
 	memory_device_register(devinit->machine->memory, name2,
-	    devinit->addr, 0x100, dev_dec21143_access, d, DM_DEFAULT, NULL);
+	    devinit->addr, DEC21143_BAR_SIZE, dev_dec21143_access, d,
+	    DM_DEFAULT, NULL);
 
-	/*
-	 *  NetBSD/cats uses memory accesses, OpenBSD/cats uses I/O registers.
-	 *  Let's make a mirror from the memory range to the I/O range:
-	 */
-	dev_ram_init(devinit->machine, devinit->addr2, 0x100, DEV_RAM_MIRROR
-	    | DEV_RAM_MIGHT_POINT_TO_DEVICES, devinit->addr, NULL);
+	/*  NetBSD/cats uses memory accesses, OpenBSD/cats uses I/O registers.  */
+	memory_device_register(devinit->machine->memory, "dec21143_mem",
+	    devinit->addr2, DEC21143_BAR_SIZE, dev_dec21143_access, d,
+	    DM_DEFAULT, NULL);
 
 	return 1;
 }

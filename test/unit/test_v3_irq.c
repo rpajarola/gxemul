@@ -1,7 +1,8 @@
 /*
  *  Unit test of the ISA interrupts of the V3 PCI controller (dev_v3.c), as on
  *  the Algor P5064: ISA interrupts 3 and 4 go to the CPU's interrupt 4, and
- *  the others to its interrupt 2.
+ *  the others to its interrupt 2. The P5064's own interrupt registers
+ *  (dev_algor.c) mask them, too.
  */
 
 #include <stdio.h>
@@ -18,6 +19,8 @@
 #include "misc.h"
 #include "settings.h"
 #include "timer.h"
+
+#include "thirdparty/algor_p5064reg.h"
 
 #include "unit.h"
 
@@ -67,10 +70,28 @@ static uint8_t inb(int port)
 }
 
 
+/*  The P5064's interrupt registers (the CPU here is big-endian):  */
+static void algor_write(uint64_t addr, uint8_t value)
+{
+	uint8_t b[4] = { 0, 0, 0, value };
+
+	memory_device_dispatch(cpu, cpu->mem, addr, b, 4, MEM_WRITE);
+}
+
+static uint8_t algor_read(uint64_t addr)
+{
+	uint8_t b[4] = { 0, 0, 0, 0 };
+
+	memory_device_dispatch(cpu, cpu->mem, addr, b, 4, MEM_READ);
+	return b[3];
+}
+
+
 static bool new_machine(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
 	static char type[] = "barem88k", v3[] = "v3 irq=test addr=0";
+	static char algor[] = "algor irq=test addr=0x1ff00000";
 	char *files[1] = { program };
 	char name[20];
 	struct interrupt templ;
@@ -91,7 +112,7 @@ static bool new_machine(void)
 	}
 	cpu = machine->cpus[0];
 
-	for (i = 2; i <= 4; i += 2) {
+	for (i = 2; i <= 4; i++) {
 		snprintf(name, sizeof(name), "test.%i", i);
 		memset(&templ, 0, sizeof(templ));
 		templ.line = i;
@@ -103,6 +124,7 @@ static bool new_machine(void)
 
 	machine->machine_type = MACHINE_ALGOR;
 	device_add(machine, v3);
+	device_add(machine, algor);
 
 	return true;
 }
@@ -182,6 +204,37 @@ int main(void)
 	CHECK_EQ(cpu_irqs, ISA);
 	INTERRUPT_DEASSERT(irq[6]);
 	CHECK_EQ(cpu_irqs, 0);
+
+	/*  A serial port, masked in the P5064's register. It stays pending when
+	    that is read, and interrupts once it is unmasked.  */
+	algor_write(P5064_LOCINT, 0);
+	INTERRUPT_ASSERT(irq[4]);
+	CHECK_EQ(cpu_irqs, 0);
+	CHECK_EQ(algor_read(P5064_LOCINT), 0);
+	algor_write(P5064_LOCINT, LOCINT_COM1);
+	CHECK_EQ(cpu_irqs, LOCAL);
+	CHECK_EQ(algor_read(P5064_LOCINT), LOCINT_COM1);
+	CHECK_EQ(cpu_irqs, LOCAL);
+	algor_write(P5064_LOCINT, LOCINT_COM2);
+	CHECK_EQ(cpu_irqs, 0);
+	INTERRUPT_ASSERT(irq[3]);
+	CHECK_EQ(cpu_irqs, LOCAL);
+	CHECK_EQ(algor_read(P5064_LOCINT), LOCINT_COM2);
+	INTERRUPT_DEASSERT(irq[3]);
+	INTERRUPT_DEASSERT(irq[4]);
+	CHECK_EQ(cpu_irqs, 0);
+
+	/*  An IDE channel:  */
+	algor_write(P5064_ISAINT, 0);
+	INTERRUPT_ASSERT(irq[15]);
+	CHECK_EQ(cpu_irqs, 0);
+	CHECK_EQ(algor_read(P5064_ISAINT), 0);
+	algor_write(P5064_ISAINT, ISAINT_IDE1);
+	CHECK_EQ(cpu_irqs, ISA);
+	CHECK_EQ(algor_read(P5064_ISAINT), ISAINT_IDE1);
+	algor_write(P5064_ISAINT, ISAINT_IDE0);
+	CHECK_EQ(cpu_irqs, 0);
+	INTERRUPT_DEASSERT(irq[15]);
 
 	return unit_result();
 }

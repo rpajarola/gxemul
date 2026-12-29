@@ -43,6 +43,107 @@
 
 
 
+/*
+ *  Residual data: what the firmware tells the operating system about the
+ *  machine. (IBM Power Personal Systems Architecture: Residual Data, document
+ *  number PPS-AR-FW0001; the layout is as in NetBSD's prep/include/residual.h,
+ *  pnp.h, and pcipnp.h, which are based on it.) There is room for 256 devices,
+ *  followed by a heap of Plug and Play packets which describe them.
+ */
+#define	RESIDUAL_REVISION		0x0005
+#define	RESIDUAL_MODEL			0x0008
+#define	RESIDUAL_TOTAL_MEMORY		0x01f8
+#define	RESIDUAL_ACTUAL_NUM_DEVICES	0x0608
+#define	RESIDUAL_DEVICES		0x060c
+#define	RESIDUAL_HEAP			0x2a0c
+#define	RESIDUAL_SIZE			0x6a0c
+
+/*  In a device:  */
+#define	DEVICE_BUSID			0x00
+#define	DEVICE_DEVID			0x04
+#define	DEVICE_BASETYPE			0x10	/*  type, subtype, interface  */
+#define	DEVICE_BUSNR			0x14	/*  PCI: bus, device/function  */
+#define	DEVICE_ALLOCATED_OFFSET		0x18
+
+#define	BUSID_PROCESSOR			0x80
+#define	DEVID_PNP0A03			0x41d00a03	/*  "PNP0A03", PCI bus  */
+#define	BRIDGE_PCI_INDIRECT		0x06040100
+
+#define	PNP_LARGE_VENDOR		0x84
+#define	PNP_VENDOR_PCI_BRIDGE		3
+#define	PNP_END				0x78
+#define	PCI_BRIDGE_SIZE			21	/*  without interrupt map  */
+#define	PCI_BRIDGE_MAP_SIZE		12
+#define	INTR_8259			1
+
+
+/*
+ *  store_residual():
+ *
+ *  Stores the residual data at addr: the model name, the amount of memory, and
+ *  the PCI host bridge with its interrupt routing, i.e. the ISA interrupts that
+ *  the devices' pins are connected to.
+ *
+ *  TODO: The other devices. NetBSD 5 and later find e.g. the real-time clock
+ *  and the IDE controller only here.
+ */
+static void store_residual(struct cpu *cpu, uint64_t addr,
+	const char *model_name)
+{
+	/*  The devices with an interrupt on the IBM 6050, and it is always 15;
+	    from NetBSD 2.1's pci_intr_fixup_ibm_6050().  */
+	static const int pci_devs[] = { 12, 13, 16, 18, 22 };
+	int n_devs = cpu->machine->machine_subtype == MACHINE_PREP_IBM6050?
+	    sizeof(pci_devs) / sizeof(pci_devs[0]) : 0;
+	int i, pin, size = PCI_BRIDGE_SIZE + n_devs * PCI_BRIDGE_MAP_SIZE;
+	uint64_t dev = addr + RESIDUAL_DEVICES, p = addr + RESIDUAL_HEAP;
+
+	store_32bit_word(cpu, addr, RESIDUAL_SIZE);
+
+	/*  Revision 0 has no information about PCI bridges:  */
+	store_byte(cpu, addr + RESIDUAL_REVISION, 1);
+
+	store_string(cpu, addr + RESIDUAL_MODEL, model_name);
+	store_32bit_word(cpu, addr + RESIDUAL_TOTAL_MEMORY,
+	    cpu->machine->physical_ram_in_mb * 1048576);
+
+	store_32bit_word(cpu, addr + RESIDUAL_ACTUAL_NUM_DEVICES, 1);
+	store_32bit_word(cpu, dev + DEVICE_BUSID, BUSID_PROCESSOR);
+	store_32bit_word(cpu, dev + DEVICE_DEVID, DEVID_PNP0A03);
+	store_32bit_word(cpu, dev + DEVICE_BASETYPE, BRIDGE_PCI_INDIRECT);
+	store_32bit_word(cpu, dev + DEVICE_BUSNR, 0);
+	store_32bit_word(cpu, dev + DEVICE_ALLOCATED_OFFSET, 0);
+
+	/*  The packet. Its numbers are little-endian. The addresses are those
+	    of the configuration address and data registers.  */
+	store_byte(cpu, p++, PNP_LARGE_VENDOR);
+	store_byte(cpu, p++, size & 255);
+	store_byte(cpu, p++, size >> 8);
+	store_byte(cpu, p++, PNP_VENDOR_PCI_BRIDGE);
+	for (i = 0; i < 8; i++)
+		store_byte(cpu, p++, 0x80000cf8ULL >> (8 * i));
+	for (i = 0; i < 8; i++)
+		store_byte(cpu, p++, 0x80000cfcULL >> (8 * i));
+	for (i = 0; i < 4; i++)
+		store_byte(cpu, p++, 0);	/*  bus 0, and 3 reserved  */
+
+	for (i = 0; i < n_devs; i++) {
+		/*  XXX guess: slot number 0 (integrated) for all of them  */
+		store_byte(cpu, p++, 0);
+		store_byte(cpu, p++, pci_devs[i] << 3);
+		store_byte(cpu, p++, INTR_8259);
+		store_byte(cpu, p++, 0);
+		for (pin = 0; pin < 4; pin++) {
+			store_byte(cpu, p++, 15);
+			store_byte(cpu, p++, 0);
+		}
+	}
+
+	store_byte(cpu, p++, PNP_END);
+	store_byte(cpu, p, 0);
+}
+
+
 MACHINE_SETUP(prep)
 {
 	char tmpstr[300];
@@ -109,8 +210,11 @@ MACHINE_SETUP(prep)
 	/*
 	 *  r4 should point to first free byte after the loaded kernel.
 	 *  r6 should point to bootinfo.
+	 *
+	 *  TODO: The real end of the kernel isn't known here. NetBSD 9.3's
+	 *  GENERIC ends at 6.1 MB, and uses r4 as the start of free memory.
 	 */
-	cpu->cd.ppc.gpr[4] = 6 * 1048576;
+	cpu->cd.ppc.gpr[4] = (machine->physical_ram_in_mb > 8? 8 : 6) * 1048576;
 	cpu->cd.ppc.gpr[6] = machine->physical_ram_in_mb*1048576-0x8000;
 
 	/*
@@ -140,11 +244,7 @@ MACHINE_SETUP(prep)
 	store_32bit_word(cpu, cpu->cd.ppc.gpr[6]+40,/*  addr of data  */
 	    cpu->cd.ppc.gpr[6] + 0x100);
 
-	/*  Residual data:  (TODO)  */
-	store_32bit_word(cpu, cpu->cd.ppc.gpr[6]+0x100, 0x200);
-	store_string(cpu, cpu->cd.ppc.gpr[6]+0x100+0x8, model_name);
-	store_32bit_word(cpu, cpu->cd.ppc.gpr[6]+0x100+0x1f8,
-	    machine->physical_ram_in_mb * 1048576);  /*  memsize  */
+	store_residual(cpu, cpu->cd.ppc.gpr[6] + 0x100, model_name);
 }
 
 

@@ -67,7 +67,12 @@ MACHINE_SETUP(netwinder)
 	if (!machine->prom_emulation)
 		return;
 
-	arm_setup_initial_translation_table(cpu, 0x4000);
+	/*  At the end of the memory, because the files of NetBSD 7 to 9 are
+	    loaded from address 0 on. NetBSD soon switches to its own table. (A
+	    real NetWinder's firmware starts it with the MMU off, according to
+	    NetBSD's nwmmu.S.)  */
+	arm_setup_initial_translation_table(cpu,
+	    machine->physical_ram_in_mb * 1048576 - 32768);
 }
 
 

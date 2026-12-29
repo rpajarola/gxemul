@@ -99,6 +99,7 @@ MACHINE_SETUP(sgi)
 
 	char *eaddr_string;
 	CHECK_ALLOCATION(eaddr_string = (char *) malloc(ETHERNET_STRING_MAXLEN));
+	eaddr_string[0] = '\0';	/*  Only the O2 sets it.  */
 
 	switch (machine->machine_subtype) {
 
