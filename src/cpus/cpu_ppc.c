@@ -2592,8 +2592,10 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 /*
  *  ppc_timers():
  *
- *  Called when n instructions have been executed, after DEC and the time base have
- *  been changed, for the timers which only some CPUs have.
+ *  Called when n instructions have been executed. DEC and the time base count
+ *  instructions. TBL and TBU are 32 bits each, with a carry from TBL to TBU.
+ *  (PowerPC Programming Environments Manual, 32-bit edition, 2.2 and 2.3.13.)
+ *  Then there are the timers which only some CPUs have.
  *
  *  601: RTCU counts seconds, and RTCL nanoseconds. DEC runs at the same rate as RTCL.
  *  (PowerPC 601 User's Manual, 2.2.5.3 and 2.3.3.5.) So one instruction, which is one
@@ -2608,6 +2610,17 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 static void ppc_timers(struct cpu *cpu, int n)
 {
 	uint64_t *spr = cpu->cd.ppc.spr;
+	uint32_t old = spr[SPR_DEC];
+
+	spr[SPR_DEC] = (uint32_t) (old - n);
+	if ((old >> 31) == 0 && (spr[SPR_DEC] >> 31) == 1 &&
+	    !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC))
+		cpu->cd.ppc.dec_intr_pending = 1;
+
+	old = spr[SPR_TBL];
+	spr[SPR_TBL] = (uint32_t) (old + n);
+	if (spr[SPR_TBL] < old)
+		spr[SPR_TBU] = (uint32_t) (spr[SPR_TBU] + 1);
 
 	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
 		spr[SPR_RTCL_W] += n;
@@ -2631,7 +2644,7 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 	void (*trace)(struct cpu *, struct ppc_instr_call *))
 {
 	uint64_t trace_bits;
-	uint32_t iword, old;
+	uint32_t iword;
 	int n = 0;
 
 	/*  ("run" does the same for the other interrupts.)  */
@@ -2683,16 +2696,6 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 	} while (n < cpu->dyntrans_chunk && cpu->running &&
 	    ppc_trace_bits(cpu) != 0);
 
-	/*  The same as at the end of "run":  */
-	old = cpu->cd.ppc.spr[SPR_DEC];
-	cpu->cd.ppc.spr[SPR_DEC] = (uint32_t) (old - n);
-	if ((old >> 31) == 0 && (cpu->cd.ppc.spr[SPR_DEC] >> 31) == 1 &&
-	    !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC))
-		cpu->cd.ppc.dec_intr_pending = 1;
-	old = cpu->cd.ppc.spr[SPR_TBL];
-	cpu->cd.ppc.spr[SPR_TBL] = (uint32_t) (old + n);
-	if (cpu->cd.ppc.spr[SPR_TBL] < old)
-		cpu->cd.ppc.spr[SPR_TBU] ++;
 	ppc_timers(cpu, n);
 	cpu->ninstrs += n;
 	cpu->n_translated_instrs = 0;

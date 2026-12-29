@@ -187,8 +187,8 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 	cpu->wants_to_idle = false;
 
 #ifdef DYNTRANS_MIPS
-	if (cpu->cd.mips.idle_since != 0)
-		mips_idle_end(cpu);
+	if (mips_count_is_host_time(cpu))
+		mips_count_update(cpu, false);
 #endif
 
 	/*
@@ -483,8 +483,10 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 	}
 
 #ifdef DYNTRANS_MIPS
-	/*  Update the count register (on everything except EXC3K):  */
-	if (cpu->cd.mips.cpu_type.exc_model != EXC3K) {
+	/*  Update the count register (on everything except EXC3K), unless it
+	    follows the host's clock:  */
+	if (cpu->cd.mips.cpu_type.exc_model != EXC3K &&
+	    !mips_count_is_host_time(cpu)) {
 		uint32_t old;
 		int32_t diff1, diff2;
 		cpu->cd.mips.coproc[0]->reg[COP0_COUNT] -= cpu->cd.mips.count_register_read_count;
@@ -496,40 +498,12 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 		diff2 = cpu->cd.mips.coproc[0]->reg[COP0_COMPARE] -
 		    cpu->cd.mips.coproc[0]->reg[COP0_COUNT];
 
-		if (cpu->cd.mips.compare_register_set) {
-#if 1
-/*  Not yet.  TODO  */
-			if (cpu->machine->emulated_hz > 0) {
-				if (cpu->cd.mips.compare_interrupts_pending > 0)
-					INTERRUPT_ASSERT(
-					    cpu->cd.mips.irq_compare);
-			} else
-#endif
-			{
-				if (diff1 > 0 && diff2 <= 0)
-					INTERRUPT_ASSERT(
-					    cpu->cd.mips.irq_compare);
-			}
-		}
-
-		if (cpu->wants_to_idle)
-			mips_idle_begin(cpu);
+		if (cpu->cd.mips.compare_register_set &&
+		    diff1 > 0 && diff2 <= 0)
+			INTERRUPT_ASSERT(cpu->cd.mips.irq_compare);
 	}
 #endif
-#ifdef DYNTRANS_PPC
-	/*  Update the Decrementer and Time base registers:  */
-	{
-		uint32_t old = cpu->cd.ppc.spr[SPR_DEC];
-		cpu->cd.ppc.spr[SPR_DEC] = (uint32_t) (old - n_instrs);
-		if ((old >> 31) == 0 && (cpu->cd.ppc.spr[SPR_DEC] >> 31) == 1
-		    && !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC))
-			cpu->cd.ppc.dec_intr_pending = 1;
-		old = cpu->cd.ppc.spr[SPR_TBL];
-		cpu->cd.ppc.spr[SPR_TBL] += n_instrs;
-		if ((old >> 31) == 1 && (cpu->cd.ppc.spr[SPR_TBL] >> 31) == 0)
-			cpu->cd.ppc.spr[SPR_TBU] ++;
-	}
-#endif
+	/*  (PPC: the timers are updated by ppc_timers(), after this.)  */
 
 	cpu->ninstrs += n_instrs;
 

@@ -46,7 +46,6 @@
 #include "mips_cpu_types.h"
 #include "misc.h"
 #include "opcodes_mips.h"
-#include "timer.h"
 
 
 static const char *cop0_names[] = COP0_NAMES;
@@ -414,31 +413,24 @@ struct mips_coproc *mips_coproc_new(struct cpu *cpu, int coproc_nr)
 
 
 /*
- *  mips_timer_tick():
- */
-static void mips_timer_tick(struct timer *timer, void *extra)
-{
-	struct cpu *cpu = (struct cpu *) extra;
-
-	cpu->cd.mips.compare_interrupts_pending ++;
-	cpu->cd.mips.compare_tick_due = 0;
-
-	if ((int32_t) (cpu->cd.mips.coproc[0]->reg[COP0_COUNT] -
-	    cpu->cd.mips.coproc[0]->reg[COP0_COMPARE]) < 0) {
-		cpu->cd.mips.coproc[0]->reg[COP0_COUNT] =
-		    cpu->cd.mips.coproc[0]->reg[COP0_COMPARE];
-	}
-}
-
-
-/*
- *  mips_idle_begin(), mips_idle_end():
+ *  mips_count_is_host_time(), mips_count_update():
  *
- *  The count register counts instructions, but an idle CPU runs almost none.
- *  If the CPU's speed is known, count then follows the host's clock, as the
- *  timer that compare sets does. mips_idle_begin() is called after a run which
- *  left the CPU idle, and mips_idle_end() before the next one, whether or not
- *  the CPU stays idle in that one.
+ *  Where the CPU's speed is known (emulated_hz), count follows the host's
+ *  clock, whether the CPU is busy or idle, and the timer interrupt depends on
+ *  nothing but count: it is asserted when count reaches or passes compare.
+ *  Otherwise, count counts instructions (see cpu_dyntrans.c).
+ *
+ *  Count is brought up to date before each run of the CPU, and when the guest
+ *  reads it. That may be some time after count should have reached compare,
+ *  since an idle CPU sleeps, and the host may be busy. Then count stops at
+ *  compare, and the guest gets the interrupt at that time. The rest is not
+ *  lost, but count catches up at twice its speed. So the guest doesn't see that
+ *  the interrupt was late: NetBSD would think that it has missed one, and Linux
+ *  can set compare to count plus a constant each time, which would add up all
+ *  delays. If the guest is more than 100 ms behind, then the host is too slow
+ *  for it, and count gets the rest at once.
+ *
+ *  This is the only place where count gets the time from.
  */
 static int64_t host_time_us(void)
 {
@@ -449,47 +441,55 @@ static int64_t host_time_us(void)
 	return (int64_t) tv.tv_sec * 1000000 + tv.tv_usec;
 }
 
-void mips_idle_begin(struct cpu *cpu)
+bool mips_count_is_host_time(struct cpu *cpu)
 {
-	if (cpu->machine->emulated_hz <= 0 || cpu->machine->realtime_hz != 0)
-		return;
-
-	cpu->cd.mips.idle_count = cpu->cd.mips.coproc[0]->reg[COP0_COUNT];
-	cpu->cd.mips.idle_since = host_time_us();
+	return cpu->machine->emulated_hz > 0 &&
+	    cpu->machine->realtime_hz == 0 &&
+	    cpu->cd.mips.cpu_type.exc_model != EXC3K;
 }
 
-void mips_idle_end(struct cpu *cpu)
+void mips_count_update(struct cpu *cpu, bool read)
 {
 	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
-	uint32_t compare = cop0[COP0_COMPARE];
-	int64_t us = host_time_us() - cpu->cd.mips.idle_since;
-	uint32_t new_count;
+	uint32_t old = cop0[COP0_COUNT];
+	uint32_t left = (uint32_t) cop0[COP0_COMPARE] - old;
+	uint32_t hz = cpu->machine->emulated_hz >>
+	    cpu->cd.mips.count_half_speed;
+	int64_t *behind = &cpu->cd.mips.count_behind, n = 0;
+	int64_t now = host_time_us(), us = now - cpu->cd.mips.count_updated;
 
-	cpu->cd.mips.idle_since = 0;
+	cpu->cd.mips.count_updated = now;
 
-	/*  An idle CPU is run about every millisecond. If it took much longer,
-	    the emulator was paused, or the host's clock was changed.  */
-	if (us <= 0 || us > 1000000)
-		return;
+	/*  The CPU runs much more often than once per second. If it didn't, the
+	    emulator was paused, or the host's clock was changed.  */
+	if (us > 0 && us <= 1000000) {
+		uint64_t t = (uint64_t) us * hz + cpu->cd.mips.count_remainder;
+		n = t / 1000000;
+		cpu->cd.mips.count_remainder = t % 1000000;
+	}
 
-	new_count = cpu->cd.mips.idle_count +
-	    (uint64_t) us * cpu->machine->emulated_hz / 1000000;
+	*behind += n;
+	n *= 2;
+	if (n > *behind || *behind > hz / 10)
+		n = *behind > 0? *behind : 0;
 
-	/*
-	 *  If the guest waits for the timer interrupt, count stops at compare
-	 *  until mips_timer_tick() has been called, which may be a bit late.
-	 *  Otherwise, NetBSD would think that it has missed an interrupt, and
-	 *  set compare further ahead each time, which makes the timer slower
-	 *  and slower.
-	 */
-	if (cpu->cd.mips.compare_tick_due && cop0[COP0_STATUS] & 0x8000 &&
-	    (int32_t) (new_count - compare) > 0)
-		new_count = compare;
+	/*  Two reads in the same microsecond differ too, as long as count
+	    stays within that microsecond:  */
+	if (read && n == 0 && *behind >= -(int64_t) (hz / 1000000))
+		n = 1;
 
-	/*  mips_timer_tick() may have moved count forward already; the same
-	    time must not be added twice, and count must not go backwards:  */
-	if ((int32_t) (new_count - (uint32_t) cop0[COP0_COUNT]) > 0)
-		cop0[COP0_COUNT] = (int32_t) new_count;
+	if (cpu->cd.mips.compare_register_set && left != 0 && n >= left) {
+		n = left;
+		INTERRUPT_ASSERT(cpu->cd.mips.irq_compare);
+
+		/*  Interrupts are taken between runs, so end this one soon
+		    (after the 120 instructions which are run at a time):  */
+		if (cpu->dyntrans_chunk > cpu->n_translated_instrs + 120)
+			cpu->dyntrans_chunk = cpu->n_translated_instrs + 120;
+	}
+
+	*behind -= n;
+	cop0[COP0_COUNT] = (int32_t) (old + n);
 }
 
 
@@ -675,9 +675,14 @@ void coproc_register_read(struct cpu *cpu,
 	if (cp->coproc_nr==0 && reg_nr==COP0_WIRED)	unimpl = 0;
 	if (cp->coproc_nr==0 && reg_nr==COP0_BADVADDR)	unimpl = 0;
 	if (cp->coproc_nr==0 && reg_nr==COP0_COUNT) {
-		/*  TODO: Increase count in a more meaningful way!  */
-		cp->reg[COP0_COUNT] = (int32_t) (cp->reg[COP0_COUNT] + 1);
-		cpu->cd.mips.count_register_read_count ++;
+		if (mips_count_is_host_time(cpu)) {
+			mips_count_update(cpu, true);
+		} else {
+			/*  TODO: Increase count in a more meaningful way!  */
+			cp->reg[COP0_COUNT] =
+			    (int32_t) (cp->reg[COP0_COUNT] + 1);
+			cpu->cd.mips.count_register_read_count ++;
+		}
 		unimpl = 0;
 	}
 	if (cp->coproc_nr==0 && reg_nr==COP0_ENTRYHI)	unimpl = 0;
@@ -865,38 +870,19 @@ void coproc_register_write(struct cpu *cpu,
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING: trying to write a 64-bit value"
 				    " to the COUNT register! ]\n");
 			tmp = (int64_t)(int32_t)tmp;
+			if (mips_count_is_host_time(cpu)) {
+				/*  The new value counts from now on (but
+				    what is missing is still added):  */
+				mips_count_update(cpu, false);
+				if (cpu->cd.mips.count_behind < 0)
+					cpu->cd.mips.count_behind = 0;
+			}
 			unimpl = 0;
 			break;
 		case COP0_COMPARE:
-			if (cpu->machine->emulated_hz > 0) {
-				int32_t compare_diff = tmp -
-				    cp->reg[COP0_COMPARE];
-				double hz;
-
-				if (compare_diff < 0)
-					hz = tmp - cp->reg[COP0_COUNT];
-
-				if (compare_diff == 0)
-					hz = 0;
-				else
-					hz = (double)cpu->machine->emulated_hz
-					    / (double)compare_diff;
-
-				/*  Initialize or re-set the periodic timer:  */
-				if (hz > 0) {
-					if (cpu->cd.mips.timer == NULL)
-						cpu->cd.mips.timer = timer_add(
-						    hz, mips_timer_tick, cpu);
-					else
-						timer_update_frequency(
-						    cpu->cd.mips.timer, hz);
-				}
-			}
-
-			/*  Ack the periodic timer, if it was asserted:  */
-			if (cp->reg[COP0_CAUSE] & 0x8000 &&
-			    cpu->cd.mips.compare_interrupts_pending > 0)
-				cpu->cd.mips.compare_interrupts_pending --;
+			/*  (Count isn't updated here: if compare is ahead of
+			    the count that the guest has seen, then the
+			    interrupt must come.)  */
 
 			/*  Clear the timer interrupt assertion (bit 7):  */
 			cp->reg[COP0_CAUSE] &= ~0x8000;
@@ -907,8 +893,6 @@ void coproc_register_write(struct cpu *cpu,
 
 			tmp = (int64_t)(int32_t)tmp;
 			cpu->cd.mips.compare_register_set = 1;
-			cpu->cd.mips.compare_tick_due =
-			    cpu->cd.mips.timer != NULL;
 			unimpl = 0;
 			break;
 		case COP0_ENTRYHI:

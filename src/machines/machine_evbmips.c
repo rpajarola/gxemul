@@ -66,6 +66,18 @@ MACHINE_SETUP(evbmips)
 			cpu->byte_order = EMUL_BIG_ENDIAN;
 		}
 
+		/*
+		 *  The count registers run at half the speed of the CPUs, as
+		 *  on many MIPS CPUs (e.g. VR4300 User's Manual, U10504EJ7V0,
+		 *  p. 164). NetBSD gets the CPU's speed from YAMON, and
+		 *  expects count to run at half of that ("33.00MHz (hz cycles
+		 *  = 165000"), so its clock was 2 times too fast. Linux
+		 *  measures the speed of count, and prints 2 times that as
+		 *  the CPU's.
+		 */
+		for (i = 0; i < machine->ncpus; i++)
+			machine->cpus[i]->cd.mips.count_half_speed = true;
+
 		/*  ISA bus at MIPS irq 2:  */
 		snprintf(tmpstr, sizeof(tmpstr), "%s.cpu[%i].2",
 		    machine->path, machine->bootstrap_cpu);

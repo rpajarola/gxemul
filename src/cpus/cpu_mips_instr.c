@@ -2762,6 +2762,9 @@ X(rdhwr_cpunum)
  */
 X(rdhwr_cc)
 {
+	if (mips_count_is_host_time(cpu))
+		mips_count_update(cpu, true);
+
 	reg(ic->arg[0]) = cpu->cd.mips.coproc[0]->reg[COP0_COUNT];
 }
 

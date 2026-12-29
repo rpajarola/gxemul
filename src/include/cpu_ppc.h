@@ -343,6 +343,9 @@ struct ppc_cpu {
 /*  The bits of RTCL which the 601 has:  */
 #define	PPC601_RTCL_BITS	0x3fffff80
 
+/*  The bits of DEC which the 601 doesn't have:  */
+#define	PPC601_NO_DEC_BITS	0x7f
+
 /*  XER bits:  */
 #define	PPC_XER_SO	(1UL << 31)	/*  Summary Overflow  */
 #define	PPC_XER_OV	(1 << 30)	/*  Overflow  */
