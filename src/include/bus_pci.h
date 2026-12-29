@@ -40,6 +40,7 @@ struct machine;
 struct memory;
 
 struct pci_device;
+struct pci_window;
 
 /*  Translates a bus master's PCI memory address to a physical address
     (through the host bridge's DMA windows); returns 0 if there is none.  */
@@ -54,6 +55,8 @@ struct pci_data;
 #else
 
 struct pci_data {
+	struct machine	*machine;
+
 	/*
 	 *  IRQ paths:
 	 *
@@ -123,6 +126,10 @@ struct pci_device {
 	/*  A BAR can place the device at address 0. (Otherwise, 0 means that
 	    the BAR isn't set yet.)  */
 	int			bar_zero_valid;
+
+	/*  What responds at the device's I/O and memory addresses, if
+	    pci_update_windows() in bus_pci.c takes care of that:  */
+	struct pci_window	*windows;
 
 	/*  Function to handle device-specific cfg register writes. It is
 	    called after the registers which are the same in all devices, such

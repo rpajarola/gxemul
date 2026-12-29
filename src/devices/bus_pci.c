@@ -34,9 +34,6 @@
  *
  *  TODO:
  *
- *	x) Allow guest OSes to do runtime address fixups (i.e. actually
- *	   move a device from one address to another).
- *
  *	x) Generalize the PCI and legacy ISA interrupt routing stuff.
  *
  *	x) Make sure that pci_little_endian is used correctly everywhere.
@@ -57,9 +54,9 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
-#include "wdc.h"
 
 #include "thirdparty/cpc700reg.h"
+#include "thirdparty/igsfbreg.h"
 
 extern int verbose;
 
@@ -123,9 +120,6 @@ static int pci_common_reg(int reg)
  *	that don't exist are always 0.
  *	The interrupt line is writable, but not the interrupt pin.
  *
- *  TODO: Most devices still respond at a fixed address, also when their I/O and
- *  memory space are disabled.
- *
  *  Returns 1 if the register was handled, 0 otherwise.
  */
 #define	PCI_COMMAND_BITS	0x03ff
@@ -158,6 +152,168 @@ static int pci_common_cfg_reg_write(struct pci_device *pd, int reg,
 
 	PCI_SET_DATA(reg, value);
 	return 1;
+}
+
+
+/*
+ *  A part of a device (something registered with memory_device_register()) which
+ *  responds only while the command register allows it, and which moves with a
+ *  base address, unless that is a fixed one (e.g. the legacy addresses of VGA
+ *  and IDE).
+ */
+#define	BAR_FIXED	-1
+
+struct pci_window {
+	struct pci_window	*next;
+	int			bar;	/*  0..5, or BAR_FIXED  */
+	uint32_t		space;	/*  PCI_COMMAND_IO_ENABLE or
+					    PCI_COMMAND_MEM_ENABLE  */
+	uint64_t		offset;	/*  from the base address, or the
+					    fixed address  */
+	int			mapped;
+	struct memory_device	dev;	/*  as it is or was registered  */
+};
+
+
+/*
+ *  pci_add_window():
+ *
+ *  Makes what is registered at address addr now a window of the device pd.
+ */
+static void pci_add_window(struct pci_device *pd, int bar, uint32_t space,
+	uint64_t offset, uint64_t addr)
+{
+	struct memory *mem = pd->pcibus->machine->memory;
+	struct pci_window *w;
+	int i;
+
+	for (i = 0; i < mem->n_mmapped_devices; i++)
+		if (mem->devices[i].baseaddr == addr)
+			break;
+	if (i == mem->n_mmapped_devices) {
+		fatal_error(SUBSYS_DEVICE, "bus_pci", "%s: nothing at 0x%llx",
+		    pd->name, (long long) addr);
+		return;
+	}
+
+	CHECK_ALLOCATION(w = (struct pci_window *) malloc(sizeof(struct pci_window)));
+	memset(w, 0, sizeof(struct pci_window));
+	w->bar = bar;
+	w->space = space;
+	w->offset = offset;
+	w->mapped = 1;
+	w->dev = mem->devices[i];
+
+	w->next = pd->windows;
+	pd->windows = w;
+}
+
+static void pci_add_fixed_window(struct pci_device *pd, uint32_t space,
+	uint64_t addr)
+{
+	pci_add_window(pd, BAR_FIXED, space, addr, addr);
+}
+
+
+/*
+ *  pci_window_wanted():
+ *
+ *  Does the device respond at this window, and where?
+ */
+static int pci_window_wanted(struct pci_device *pd, struct pci_window *w,
+	uint64_t *addrp)
+{
+	struct pci_data *d = pd->pcibus;
+	uint32_t base;
+
+	*addrp = w->offset;
+	if (!(pci_cfg32(pd, PCI_COMMAND_STATUS_REG) & w->space))
+		return 0;
+	if (w->bar == BAR_FIXED)
+		return 1;
+
+	base = pci_cfg32(pd, PCI_MAPREG_START + 4 * w->bar);
+	if (w->space == PCI_COMMAND_IO_ENABLE)
+		*addrp += PCI_MAPREG_IO_ADDR(base) + d->pci_actual_io_offset;
+	else
+		*addrp += PCI_MAPREG_MEM_ADDR(base) + d->pci_actual_mem_offset;
+
+	/*  The CPU has its own memory there, not the PCI bus. (Some host
+	    bridges have no offset, so a base address of 0 ends up here.)  */
+	return *addrp >= d->machine->memory->physical_max;
+}
+
+
+static int pci_space_is_free(struct memory *mem, uint64_t addr, uint64_t len)
+{
+	int i;
+
+	for (i = 0; i < mem->n_mmapped_devices; i++)
+		if (addr < mem->devices[i].endaddr &&
+		    addr + len > mem->devices[i].baseaddr)
+			return 0;
+	return 1;
+}
+
+
+/*
+ *  pci_update_windows():
+ *
+ *  Moves the windows of the devices on a bus to where their base addresses say,
+ *  and hides those which are switched off. (PCI Local Bus Specification,
+ *  revision 2.2, page 194.) First, all windows are removed which must be, so
+ *  that others can take their place.
+ */
+static void pci_update_windows(struct pci_data *d)
+{
+	struct memory *mem = d->machine->memory;
+	struct pci_device *pd;
+	struct pci_window *w;
+	uint64_t addr;
+	int i, wanted, changed = 0;
+
+	for (pd = d->first_device; pd != NULL; pd = pd->next)
+		for (w = pd->windows; w != NULL; w = w->next) {
+			wanted = pci_window_wanted(pd, w, &addr);
+			if (!w->mapped ||
+			    (wanted && addr == w->dev.baseaddr))
+				continue;
+			for (i = 0; i < mem->n_mmapped_devices; i++)
+				if (mem->devices[i].baseaddr ==
+				    w->dev.baseaddr)
+					break;
+			w->mapped = 0;
+			if (i == mem->n_mmapped_devices)
+				continue;
+			w->dev = mem->devices[i];
+			memory_device_remove(mem, i);
+			changed |= w->dev.flags;
+		}
+
+	for (pd = d->first_device; pd != NULL; pd = pd->next)
+		for (w = pd->windows; w != NULL; w = w->next) {
+			wanted = pci_window_wanted(pd, w, &addr);
+			if (!wanted || w->mapped)
+				continue;
+			if (!pci_space_is_free(mem, addr, w->dev.length)) {
+				debugmsg(pci_subsys, "pci", VERBOSITY_WARNING,
+				    "%s: 0x%llx is taken; not mapped\n",
+				    pd->name, (long long) addr);
+				continue;
+			}
+			memory_device_register(mem, w->dev.name, addr,
+			    w->dev.length, w->dev.f, w->dev.extra,
+			    w->dev.flags, w->dev.dyntrans_data);
+			w->dev.baseaddr = addr;
+			w->mapped = 1;
+			changed |= w->dev.flags;
+		}
+
+	/*  The CPUs may know addresses of pages in such a device:  */
+	if (changed & (DM_DYNTRANS_OK | DM_DYNTRANS_WRITE_OK))
+		for (i = 0; i < d->machine->ncpus; i++)
+			d->machine->cpus[i]->invalidate_translation_caches(
+			    d->machine->cpus[i], 0, INVALIDATE_ALL);
 }
 
 
@@ -257,6 +413,10 @@ void bus_pci_data_access(struct cpu *cpu, struct pci_data *pci_data,
 		if (dev->cfg_reg_write != NULL &&
 		    dev->cfg_reg_write(dev, reg, value))
 			handled = 1;
+
+		if (reg == PCI_COMMAND_STATUS_REG ||
+		    (reg >= PCI_MAPREG_START && reg < PCI_MAPREG_END))
+			pci_update_windows(pci_data);
 
 		if (!handled) {
 			/*  Print a warning for unhandled writes:  */
@@ -414,6 +574,7 @@ void bus_pci_add(struct machine *machine, struct pci_data *pci_data,
 
 	/*  Call the PCI device' init function:  */
 	init(machine, mem, pd);
+	pci_update_windows(pci_data);
 }
 
 
@@ -519,6 +680,8 @@ struct pci_data *bus_pci_init(struct machine *machine, const char *irq_path,
 	if (pci_subsys < 0)
 		pci_subsys = debugmsg_register_subsystem("pci");
 
+	d->machine = machine;
+
 	CHECK_ALLOCATION(d->irq_path     = strdup(irq_path));
 	CHECK_ALLOCATION(d->irq_path_isa = strdup(isa_irqbase));
 	CHECK_ALLOCATION(d->irq_path_pci = strdup(pci_irqbase));
@@ -582,6 +745,10 @@ PCIINIT(igsfb)
 	snprintf(tmpstr, sizeof(tmpstr), "igsfb addr=0x%llx",
 	    (long long)(pd->pcibus->isa_membase + 0x08000000));
 	device_add(machine, tmpstr);
+	pci_add_window(pd, 0, PCI_COMMAND_MEM_ENABLE, 0x400000,
+	    pd->pcibus->isa_membase + 0x08400000);
+	pci_add_window(pd, 0, PCI_COMMAND_MEM_ENABLE, IGS_MEM_MMIO_SELECT,
+	    pd->pcibus->isa_membase + 0x08000000 + IGS_MEM_MMIO_SELECT);
 }
 
 
@@ -607,6 +774,49 @@ PCIINIT(s3_virge)
 
 	dev_vga_init(machine, mem, pd->pcibus->isa_membase + 0xa0000,
 	    pd->pcibus->isa_portbase + 0x3c0, machine->machine_name);
+
+	/*  The registers, graphics memory, and text memory:  */
+	pci_add_fixed_window(pd, PCI_COMMAND_IO_ENABLE,
+	    pd->pcibus->isa_portbase + 0x3c0);
+	pci_add_fixed_window(pd, PCI_COMMAND_MEM_ENABLE,
+	    pd->pcibus->isa_membase + 0xa0000);
+	pci_add_fixed_window(pd, PCI_COMMAND_MEM_ENABLE,
+	    pd->pcibus->isa_membase + 0xb8000);
+}
+
+
+
+/*
+ *  add_legacy_ide():
+ *
+ *  Adds the primary (0) or secondary (1) channel of an IDE controller in legacy
+ *  mode, if there is a disk on it: 8 ports at 0x1f0 or 0x170, and the alternate
+ *  status register at 0x3f6 or 0x376.
+ */
+static void add_legacy_ide(struct machine *machine, struct pci_device *pd,
+	int channel, const char *irq_path)
+{
+	char tmpstr[2000];
+	uint64_t addr = pd->pcibus->isa_portbase + (channel? 0x170 : 0x1f0);
+
+	if (!diskimage_exist(machine, 2 * channel, DISKIMAGE_IDE) &&
+	    !diskimage_exist(machine, 2 * channel + 1, DISKIMAGE_IDE))
+		return;
+
+	snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s.%i",
+	    (long long) addr, irq_path, 14 + channel);
+	device_add(machine, tmpstr);
+	pci_add_fixed_window(pd, PCI_COMMAND_IO_ENABLE, addr);
+	pci_add_fixed_window(pd, PCI_COMMAND_IO_ENABLE, addr + 0x206);
+}
+
+static void add_legacy_isa_ide(struct machine *machine, struct pci_device *pd)
+{
+	char irqstr[1000];
+
+	snprintf(irqstr, sizeof(irqstr), "%s.isa", pd->pcibus->irq_path_isa);
+	add_legacy_ide(machine, pd, 0, irqstr);
+	add_legacy_ide(machine, pd, 1, irqstr);
 }
 
 
@@ -647,7 +857,7 @@ PCIINIT(ali_m1543)
 
 PCIINIT(ali_m5229)
 {
-	char tmpstr[2000], irqstr[1000];
+	char irqstr[1000];
 
 	PCI_SET_DATA(PCI_ID_REG,
 	    PCI_ID_CODE(PCI_VENDOR_ALI, PCI_PRODUCT_ALI_M5229));
@@ -664,13 +874,7 @@ PCIINIT(ali_m5229)
 	default:fatal_error(SUBSYS_DEVICE, "bus_pci", "ali_m5229 init: unimplemented machine type\n");
 	}
 
-	if (diskimage_exist(machine, 0, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 1, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s.%i",
-		    (long long)(pd->pcibus->isa_portbase + 0x1f0),
-		    irqstr, 14);
-		device_add(machine, tmpstr);
-	}
+	add_legacy_ide(machine, pd, 0, irqstr);
 
 	/*  The secondary channel is disabled. TODO: fix this.  */
 }
@@ -861,8 +1065,10 @@ PCIINIT(i31244)
 
 	PCI_SET_DATA(PCI_INTERRUPT_REG, 0x01100000 | irq);
 
-	allocate_device_space(pd, 0x1000, 0, &port, &memaddr);
-	allocate_device_space(pd, 0x1000, 0, &port, &memaddr);
+	/*  The primary channel's command and control blocks, as in all IDE
+	    controllers in native mode:  */
+	allocate_device_space(pd, 8, 0, &port, &memaddr);
+	allocate_device_space(pd, 4, 0, &port, &memaddr);
 
 	/*  PCI IDE using dev_wdc:  */
 	if (diskimage_exist(machine, 0, DISKIMAGE_IDE) ||
@@ -872,6 +1078,13 @@ PCIINIT(i31244)
 		    (long long)(pd->pcibus->pci_actual_io_offset + 0),
 		    pd->pcibus->irq_path_pci, irq & 255);
 		device_add(machine, tmpstr);
+
+		/*  The alternate status register (at 0x402 for this machine
+		    in dev_wdc.c) is in byte 2 of the control block:  */
+		pci_add_window(pd, 0, PCI_COMMAND_IO_ENABLE, 0,
+		    pd->pcibus->pci_actual_io_offset + 0);
+		pci_add_window(pd, 1, PCI_COMMAND_IO_ENABLE, 2,
+		    pd->pcibus->pci_actual_io_offset + 0x402);
 	}
 }
 
@@ -1002,38 +1215,18 @@ PCIINIT(i82378zb)
 	PCI_SET_DATA(0x60, 0x0f0e0b0a);
 }
 
-struct piix_ide_extra {
-	void	*wdc0;
-	void	*wdc1;
-};
-
-int piix_ide_cfg_reg_write(struct pci_device *pd, int reg, uint32_t value)
+/*  The other registers (e.g. IDETIM) are kept as written.  */
+static int piix_ide_cfg_reg_write(struct pci_device *pd, int reg,
+	uint32_t value)
 {
-	void *wdc0 = ((struct piix_ide_extra *)pd->extra)->wdc0;
-	void *wdc1 = ((struct piix_ide_extra *)pd->extra)->wdc1;
-	int enabled = 0;
-
 	if (!pci_common_reg(reg))
 		PCI_SET_DATA(reg, value);
-
-	switch (reg) {
-	case PCI_COMMAND_STATUS_REG:
-		if (value & PCI_COMMAND_IO_ENABLE)
-			enabled = 1;
-		if (wdc0 != NULL)
-			wdc_set_io_enabled((struct wdc_data *) wdc0, enabled);
-		if (wdc1 != NULL)
-			wdc_set_io_enabled((struct wdc_data *) wdc1, enabled);
-		return 1;
-	}
 
 	return 0;
 }
 
 PCIINIT(piix3_ide)
 {
-	char tmpstr[2000];
-
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_INTEL,
 	    PCI_PRODUCT_INTEL_82371SB_IDE));
 
@@ -1045,35 +1238,13 @@ PCIINIT(piix3_ide)
 	/*  channel 0 and 1 enabled as IDE  */
 	PCI_SET_DATA(0x40, 0x80008000);
 
-	CHECK_ALLOCATION(pd->extra = malloc(sizeof(struct piix_ide_extra)));
-	((struct piix_ide_extra *)pd->extra)->wdc0 = NULL;
-	((struct piix_ide_extra *)pd->extra)->wdc1 = NULL;
-
-	if (diskimage_exist(machine, 0, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 1, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx "
-		    "irq=%s.isa.%i", (long long)(pd->pcibus->isa_portbase +
-		    0x1f0), pd->pcibus->irq_path_isa, 14);
-		((struct piix_ide_extra *)pd->extra)->wdc0 =
-		    device_add(machine, tmpstr);
-	}
-
-	if (diskimage_exist(machine, 2, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 3, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx "
-		    "irq=%s.isa.%i", (long long)(pd->pcibus->isa_portbase +
-		    0x170), pd->pcibus->irq_path_isa, 15);
-		((struct piix_ide_extra *)pd->extra)->wdc1 =
-		    device_add(machine, tmpstr);
-	}
+	add_legacy_isa_ide(machine, pd);
 
 	pd->cfg_reg_write = piix_ide_cfg_reg_write;
 }
 
 PCIINIT(piix4_ide)
 {
-	char tmpstr[2000];
-
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_INTEL,
 	    PCI_PRODUCT_INTEL_82371AB_IDE));
 
@@ -1092,27 +1263,7 @@ PCIINIT(piix4_ide)
 	/*  channel 0 and 1 enabled as IDE  */
 	PCI_SET_DATA(0x40, 0x80008000);
 
-	CHECK_ALLOCATION(pd->extra = malloc(sizeof(struct piix_ide_extra)));
-	((struct piix_ide_extra *)pd->extra)->wdc0 = NULL;
-	((struct piix_ide_extra *)pd->extra)->wdc1 = NULL;
-
-	if (diskimage_exist(machine, 0, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 1, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s."
-		    "isa.%i", (long long)(pd->pcibus->isa_portbase + 0x1f0),
-		    pd->pcibus->irq_path_isa, 14);
-		((struct piix_ide_extra *)pd->extra)->wdc0 =
-		    device_add(machine, tmpstr);
-	}
-
-	if (diskimage_exist(machine, 2, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 3, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s."
-		    "isa.%i", (long long)(pd->pcibus->isa_portbase + 0x170),
-		    pd->pcibus->irq_path_isa, 15);
-		((struct piix_ide_extra *)pd->extra)->wdc1 =
-		    device_add(machine, tmpstr);
-	}
+	add_legacy_isa_ide(machine, pd);
 
 	pd->cfg_reg_write = piix_ide_cfg_reg_write;
 }
@@ -1199,35 +1350,8 @@ PCIINIT(vt82c586_isa)
 	}
 }
 
-struct vt82c586_ide_extra {
-	void	*wdc0;
-	void	*wdc1;
-};
-
-int vt82c586_ide_cfg_reg_write(struct pci_device *pd, int reg, uint32_t value)
-{
-	void *wdc0 = ((struct vt82c586_ide_extra *)pd->extra)->wdc0;
-	void *wdc1 = ((struct vt82c586_ide_extra *)pd->extra)->wdc1;
-	int enabled = 0;
-
-	switch (reg) {
-	case PCI_COMMAND_STATUS_REG:
-		if (value & PCI_COMMAND_IO_ENABLE)
-			enabled = 1;
-		if (wdc0 != NULL)
-			wdc_set_io_enabled((struct wdc_data *) wdc0, enabled);
-		if (wdc1 != NULL)
-			wdc_set_io_enabled((struct wdc_data *) wdc1, enabled);
-		return 1;
-	}
-
-	return 0;
-}
-
 PCIINIT(vt82c586_ide)
 {
-	char tmpstr[2000];
-
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_VIATECH,
 	    PCI_PRODUCT_VIATECH_VT82C586_IDE));
 
@@ -1239,29 +1363,7 @@ PCIINIT(vt82c586_ide)
 	/*  channel 0 and 1 enabled  */
 	PCI_SET_DATA(0x40, 0x00000003);
 
-	CHECK_ALLOCATION(pd->extra = malloc(sizeof(struct vt82c586_ide_extra)));
-	((struct vt82c586_ide_extra *)pd->extra)->wdc0 = NULL;
-	((struct vt82c586_ide_extra *)pd->extra)->wdc1 = NULL;
-
-	if (diskimage_exist(machine, 0, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 1, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s."
-		    "isa.%i", (long long)(pd->pcibus->isa_portbase + 0x1f0),
-		    pd->pcibus->irq_path_isa, 14);
-		((struct vt82c586_ide_extra *)pd->extra)->wdc0 =
-		    device_add(machine, tmpstr);
-	}
-
-	if (diskimage_exist(machine, 2, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 3, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s."
-		    "isa.%i", (long long)(pd->pcibus->isa_portbase + 0x170),
-		    pd->pcibus->irq_path_isa, 15);
-		((struct vt82c586_ide_extra *)pd->extra)->wdc1 =
-		    device_add(machine, tmpstr);
-	}
-
-	pd->cfg_reg_write = vt82c586_ide_cfg_reg_write;
+	add_legacy_isa_ide(machine, pd);
 }
 
 
@@ -1295,35 +1397,8 @@ PCIINIT(symphony_83c553)
 	}
 }
 
-struct symphony_82c105_extra {
-	void	*wdc0;
-	void	*wdc1;
-};
-
-int symphony_82c105_cfg_reg_write(struct pci_device *pd, int reg,
-	uint32_t value)
-{
-	void *wdc0 = ((struct symphony_82c105_extra *)pd->extra)->wdc0;
-	void *wdc1 = ((struct symphony_82c105_extra *)pd->extra)->wdc1;
-	int enabled = 0;
-
-	switch (reg) {
-	case PCI_COMMAND_STATUS_REG:
-		if (value & PCI_COMMAND_IO_ENABLE)
-			enabled = 1;
-		if (wdc0 != NULL)
-			wdc_set_io_enabled((struct wdc_data *) wdc0, enabled);
-		if (wdc1 != NULL)
-			wdc_set_io_enabled((struct wdc_data *) wdc1, enabled);
-		return 1;
-	}
-
-	return 0;
-}
-
 PCIINIT(symphony_82c105)
 {
-	char tmpstr[2000];
 	int i;
 
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_SYMPHONY,
@@ -1349,30 +1424,7 @@ PCIINIT(symphony_82c105)
 		    i == 4? 0xfffffff1 : i & 1? 0xfffffffd : 0xfffffff9);
 	}
 
-	CHECK_ALLOCATION(pd->extra =
-	    malloc(sizeof(struct symphony_82c105_extra)));
-	((struct symphony_82c105_extra *)pd->extra)->wdc0 = NULL;
-	((struct symphony_82c105_extra *)pd->extra)->wdc1 = NULL;
-
-	if (diskimage_exist(machine, 0, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 1, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s."
-		    "isa.%i", (long long)(pd->pcibus->isa_portbase + 0x1f0),
-		    pd->pcibus->irq_path_isa, 14);
-		((struct symphony_82c105_extra *)pd->extra)->wdc0 =
-		    device_add(machine, tmpstr);
-	}
-
-	if (diskimage_exist(machine, 2, DISKIMAGE_IDE) ||
-	    diskimage_exist(machine, 3, DISKIMAGE_IDE)) {
-		snprintf(tmpstr, sizeof(tmpstr), "wdc addr=0x%llx irq=%s."
-		    "isa.%i", (long long)(pd->pcibus->isa_portbase + 0x170),
-		    pd->pcibus->irq_path_isa, 15);
-		((struct symphony_82c105_extra *)pd->extra)->wdc1 =
-		    device_add(machine, tmpstr);
-	}
-
-	pd->cfg_reg_write = symphony_82c105_cfg_reg_write;
+	add_legacy_isa_ide(machine, pd);
 }
 
 
@@ -1417,6 +1469,7 @@ PCIINIT(rtl8139c)
 	    "irq=%s pci_little_endian=1", (long long)port, irqstr);
 
 	device_add(machine, tmpstr);
+	pci_add_window(pd, 0, PCI_COMMAND_IO_ENABLE, 0, port);
 }
 
 
@@ -1541,9 +1594,7 @@ PCIINIT(dec21143)
 		/*  NetBSD/prep sets the base addresses itself, the memory one
 		    to 0:  */
 		pd->bar_zero_valid = 1;
-		allocate_device_space(pd, 0x100, 0x100, &port, &memaddr);
-		PCI_SET_DATA_SIZE(PCI_MAPREG_START, 0xffffff81);
-		PCI_SET_DATA_SIZE(PCI_MAPREG_START + 4, 0xffffff80);
+		allocate_device_space(pd, 0x80, 0x80, &port, &memaddr);
 		/*  IRQ 15 for PCI device 13, as in NetBSD 2.1's
 		    pci_intr_fixup_ibm_6050():  */
 		PCI_SET_DATA(PCI_INTERRUPT_REG, 0x2814020f);
@@ -1586,7 +1637,7 @@ PCIINIT(dec21143)
 
 	PCI_SET_DATA(PCI_INTERRUPT_REG, 0x28140000 | pci_int_line);
 
-	allocate_device_space(pd, 0x100, 0x100, &port, &memaddr);
+	allocate_device_space(pd, 0x80, 0x80, &port, &memaddr);
 
 	snprintf(irqstr, sizeof(irqstr), "%s.%i", pd->pcibus->irq_path_pci, irq);
 
@@ -1595,6 +1646,8 @@ PCIINIT(dec21143)
 	    (long long)memaddr, irqstr);
 
 	device_add(machine, tmpstr);
+	pci_add_window(pd, 0, PCI_COMMAND_IO_ENABLE, 0, port);
+	pci_add_window(pd, 1, PCI_COMMAND_MEM_ENABLE, 0, memaddr);
 }
 
 

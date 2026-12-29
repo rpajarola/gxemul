@@ -1,6 +1,7 @@
 /*
  *  Unit test of the PCI base addresses of the devices in bus_pci.c: which there
- *  are, and their sizes; and of writes to their command and status registers.
+ *  are, and their sizes; of writes to their command and status registers; and
+ *  that the devices respond where these registers say, and only then.
  */
 
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include "cpu.h"
 #include "device.h"
 #include "devices.h"
+#include "diskimage.h"
 #include "emul.h"
 #include "interrupt.h"
 #include "machine.h"
@@ -83,6 +85,25 @@ static void check_sizes(int device, uint32_t s0, uint32_t s1, uint32_t s2,
 }
 
 
+/*  What responds at this address? NULL if there is nothing.  */
+static const char *at(uint64_t addr)
+{
+	int i;
+
+	for (i = 0; i < cpu->mem->n_mmapped_devices; i++)
+		if (addr >= cpu->mem->devices[i].baseaddr &&
+		    addr < cpu->mem->devices[i].endaddr)
+			return cpu->mem->devices[i].name;
+	return NULL;
+}
+
+/*  Is it the device with this name (or the start of it)?  */
+static bool is_at(uint64_t addr, const char *name)
+{
+	return at(addr) != NULL && strncmp(at(addr), name, strlen(name)) == 0;
+}
+
+
 /*  Adds a device, as on a machine of that type:  */
 static void add(int machine_type, int device, const char *name)
 {
@@ -130,11 +151,144 @@ static bool new_machine(struct emul *emul)
 	for (i = 0; i < 32; i++) {
 		add_irq("pci", i);
 		add_irq("pci.pirq", i);
+		add_irq("pci.isa", i);
+		add_irq("pci.10.isa", i);
 	}
 
 	pci = bus_pci_init(machine, "pci", IO_BASE, MEM_BASE, 0, 0, "pci",
 	    IO_BASE, MEM_BASE, "pci");
 	return true;
+}
+
+
+/*  A device with an I/O and a memory base address:  */
+static void test_ethernet(void)
+{
+	uint32_t io = cfg_read(10, PCI_MAPREG_START) & ~3;
+	uint32_t mem = cfg_read(10, PCI_MAPREG_START + 4);
+
+	CHECK(is_at(IO_BASE + io, "dec21143"));
+	CHECK(is_at(MEM_BASE + mem, "dec21143"));
+
+	/*  Finding the sizes doesn't move it:  */
+	cfg_write(10, PCI_MAPREG_START, 0xffffffff);
+	CHECK(is_at(IO_BASE + io, "dec21143"));
+	cfg_write(10, PCI_MAPREG_START, io | 1);
+	CHECK(is_at(IO_BASE + io, "dec21143"));
+
+	/*  Only memory, only I/O, and nothing:  */
+	cfg_write(10, PCI_COMMAND_STATUS_REG, 2);
+	CHECK(at(IO_BASE + io) == NULL);
+	CHECK(is_at(MEM_BASE + mem, "dec21143"));
+	cfg_write(10, PCI_COMMAND_STATUS_REG, 1);
+	CHECK(is_at(IO_BASE + io, "dec21143"));
+	CHECK(at(MEM_BASE + mem) == NULL);
+	cfg_write(10, PCI_COMMAND_STATUS_REG, 0);
+	CHECK(at(IO_BASE + io) == NULL);
+
+	/*  To other addresses; 0 is as good as any:  */
+	cfg_write(10, PCI_MAPREG_START, 0x4001);
+	cfg_write(10, PCI_MAPREG_START + 4, 0);
+	CHECK(at(IO_BASE + 0x4000) == NULL);
+	cfg_write(10, PCI_COMMAND_STATUS_REG, 3);
+	CHECK(is_at(IO_BASE + 0x4000, "dec21143"));
+	CHECK(is_at(IO_BASE + 0x407f, "dec21143"));
+	CHECK(at(IO_BASE + 0x4080) == NULL);
+	CHECK(is_at(MEM_BASE, "dec21143"));
+	CHECK(at(IO_BASE + io) == NULL);
+	CHECK(at(MEM_BASE + mem) == NULL);
+
+	/*  A second one, which takes the address of the first one, before that
+	    moves away:  */
+	add(MACHINE_CATS, 12, "dec21143");
+	cfg_write(12, PCI_MAPREG_START, 0x4001);
+	cfg_write(10, PCI_MAPREG_START, 0x5001);
+	CHECK(is_at(IO_BASE + 0x4000, "dec21143"));
+	CHECK(is_at(IO_BASE + 0x5000, "dec21143"));
+	cfg_write(10, PCI_COMMAND_STATUS_REG, 0);
+	CHECK(is_at(IO_BASE + 0x4000, "dec21143"));
+	CHECK(at(IO_BASE + 0x5000) == NULL);
+
+	/*  Not on top of the CPU's memory:  */
+	pci = bus_pci_init(machine, "pci", 0, 0, 0x90000000, 0x98000000, "pci",
+	    0x90000000, 0x98000000, "pci");
+	add(MACHINE_PMPPC, 8, "dec21143");
+	mem = cfg_read(8, PCI_MAPREG_START + 4);
+	CHECK(is_at(mem, "dec21143"));
+	cfg_write(8, PCI_MAPREG_START + 4, 0);
+	CHECK(at(0) == NULL);
+	CHECK(at(mem) == NULL);
+	cfg_write(8, PCI_MAPREG_START + 4, mem + 0x1000);
+	CHECK(is_at(mem + 0x1000, "dec21143"));
+}
+
+
+/*  Graphics cards: VGA is at fixed addresses, the other one moves.  */
+static void test_graphics(void)
+{
+	CHECK(is_at(IO_BASE + 0x3c0, "vga_ctrl"));
+	CHECK(is_at(MEM_BASE + 0xa0000, "vga_gfx"));
+	CHECK(is_at(MEM_BASE + 0xb8000, "vga_charcells"));
+	cfg_write(8, PCI_COMMAND_STATUS_REG, 1);
+	CHECK(is_at(IO_BASE + 0x3c0, "vga_ctrl"));
+	CHECK(at(MEM_BASE + 0xa0000) == NULL);
+	CHECK(at(MEM_BASE + 0xb8000) == NULL);
+	cfg_write(8, PCI_COMMAND_STATUS_REG, 2);
+	CHECK(at(IO_BASE + 0x3c0) == NULL);
+	CHECK(is_at(MEM_BASE + 0xa0000, "vga_gfx"));
+	CHECK(is_at(MEM_BASE + 0xb8000, "vga_charcells"));
+
+	CHECK(is_at(MEM_BASE + 0x08800000, "igsfb"));
+	cfg_write(19, PCI_MAPREG_START, 0x0a000000);
+	CHECK(is_at(MEM_BASE + 0x0a800000, "igsfb"));
+	CHECK(at(MEM_BASE + 0x0a400000) != NULL);
+	CHECK(at(MEM_BASE + 0x08800000) == NULL);
+	CHECK(at(MEM_BASE + 0x08400000) == NULL);
+}
+
+
+/*  IDE controllers with a disk, in legacy mode at fixed ports, and in native
+    mode:  */
+static void test_ide(void)
+{
+	static char disk[] = "ir0:test/FileLoader_A.OUT_M88K";
+	static const struct {
+		int machine_type;
+		const char *name;
+	} legacy[] = {
+		{ MACHINE_CATS, "ali_m5229" },
+		{ MACHINE_EVBMIPS, "piix3_ide" },
+		{ MACHINE_EVBMIPS, "piix4_ide" },
+		{ MACHINE_COBALT, "vt82c586_ide" },
+		{ MACHINE_NETWINDER, "symphony_82c105" }
+	};
+	int i, dev;
+
+	diskimage_add(machine, disk);
+	for (i = 0; i < 5; i++) {
+		dev = 20 + i;
+		pci = bus_pci_init(machine, "pci", IO_BASE, MEM_BASE, 0, 0,
+		    "pci", IO_BASE, MEM_BASE, "pci");
+		add(legacy[i].machine_type, dev, legacy[i].name);
+		CHECK(is_at(IO_BASE + 0x1f0, "wdc"));
+		CHECK(is_at(IO_BASE + 0x3f6, "wdc_altstatus"));
+		cfg_write(dev, PCI_COMMAND_STATUS_REG, 0);
+		CHECK(at(IO_BASE + 0x1f0) == NULL);
+		CHECK(at(IO_BASE + 0x3f6) == NULL);
+		cfg_write(dev, PCI_COMMAND_STATUS_REG, 1);
+		CHECK(is_at(IO_BASE + 0x1f0, "wdc"));
+		CHECK(is_at(IO_BASE + 0x3f6, "wdc_altstatus"));
+		cfg_write(dev, PCI_COMMAND_STATUS_REG, 0);
+		if (is_at(IO_BASE + 0x1f0, "wdc"))
+			return;
+	}
+
+	add(MACHINE_IQ80321, 6, "i31244");
+	check_sizes(6, 0xfffffff9, 0xfffffffd, 0, 0, 0, 0);
+	cfg_write(6, PCI_MAPREG_START, 0x6001);
+	cfg_write(6, PCI_MAPREG_START + 4, 0x7001);
+	CHECK(is_at(IO_BASE + 0x6000, "wdc"));
+	CHECK(is_at(IO_BASE + 0x7002, "wdc_altstatus"));
 }
 
 
@@ -157,7 +311,7 @@ int main(void)
 
 	/*  I/O and memory:  */
 	add(MACHINE_CATS, 10, "dec21143");
-	check_sizes(10, 0xffffff01, 0xffffff00, 0, 0, 0, 0);
+	check_sizes(10, 0xffffff81, 0xffffff80, 0, 0, 0, 0);
 	add(MACHINE_MACPPC, 15, "gc_obio");
 	check_sizes(15, 0xffff0001, 0xffff0000, 0, 0, 0, 0);
 	add(MACHINE_MACPPC, 16, "ati_radeon_9200_2");
@@ -201,6 +355,10 @@ int main(void)
 	CHECK_EQ(cfg_read(18, PCI_COMMAND_STATUS_REG), 5);
 	cfg_write(17, PCI_COMMAND_STATUS_REG, 5);
 	CHECK_EQ(cfg_read(17, PCI_COMMAND_STATUS_REG), 5);
+
+	test_graphics();
+	test_ethernet();
+	test_ide();
 
 	return unit_result();
 }
