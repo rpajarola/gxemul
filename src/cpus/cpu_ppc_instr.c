@@ -2212,9 +2212,17 @@ X(mfspr_rtcl) {
 X(mftb) {
 	/*  NOTE/TODO: This increments the time base (slowly) if it
 	    is being polled.  */
-	if (++cpu->cd.ppc.spr[SPR_TBL] == 0)
-		cpu->cd.ppc.spr[SPR_TBU] ++;
-	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_TBL];
+	uint64_t *spr = cpu->cd.ppc.spr;
+
+	spr[SPR_TBL] = (uint32_t) (spr[SPR_TBL] + 1);
+	if (spr[SPR_TBL] == 0)
+		spr[SPR_TBU] = (uint32_t) (spr[SPR_TBU] + 1);
+
+	/*  A 64-bit CPU reads the whole time base. (PowerPC Programming
+	    Environments Manual, 64-bit edition, 2.2.1.1.)  */
+	reg(ic->arg[0]) = spr[SPR_TBL];
+	if (cpu->cd.ppc.bits == 64)
+		reg(ic->arg[0]) = spr[SPR_TBU] << 32 | spr[SPR_TBL];
 }
 X(mftbu) {
 	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_TBU];
@@ -2262,6 +2270,11 @@ X(mtspr_clear_bits) {
 	    Core User's Manual, 5.18 and 8.5.2.)  */
 	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) &= ~reg(ic->arg[0]);
+}
+X(mtspr_32) {
+	/*  A register with 32 bits, also on a 64-bit CPU:  */
+	CHECK_PRIVILEGE;
+	reg(ic->arg[1]) = (uint32_t) reg(ic->arg[0]);
 }
 X(mtspr_tbl_405) {
 	CHECK_PRIVILEGE;
@@ -5016,7 +5029,7 @@ mfspr:
 			case TBR_TBU:
 				/*  Only the supervisor may write these. (MPC750
 				    manual, table 2-48.)  */
-				ic->f = instr(mtspr_supervisor);
+				ic->f = instr(mtspr_32);
 				break;
 			case SPR_RTCL_W:
 				ic->f = instr(mtspr_rtcl);
@@ -5035,8 +5048,11 @@ mfspr:
 					ic->f = instr(mtspr_clear_bits);
 				break;
 			case SPR_TBL:
-				if (is_405)
-					ic->f = instr(mtspr_tbl_405);
+				ic->f = is_405? instr(mtspr_tbl_405) :
+				    instr(mtspr_32);
+				break;
+			case SPR_TBU:
+				ic->f = instr(mtspr_32);
 				break;
 			case SPR_TCR:
 				if (is_405)

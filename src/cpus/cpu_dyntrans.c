@@ -503,20 +503,7 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 			INTERRUPT_ASSERT(cpu->cd.mips.irq_compare);
 	}
 #endif
-#ifdef DYNTRANS_PPC
-	/*  Update the Decrementer and Time base registers:  */
-	{
-		uint32_t old = cpu->cd.ppc.spr[SPR_DEC];
-		cpu->cd.ppc.spr[SPR_DEC] = (uint32_t) (old - n_instrs);
-		if ((old >> 31) == 0 && (cpu->cd.ppc.spr[SPR_DEC] >> 31) == 1
-		    && !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC))
-			cpu->cd.ppc.dec_intr_pending = 1;
-		old = cpu->cd.ppc.spr[SPR_TBL];
-		cpu->cd.ppc.spr[SPR_TBL] += n_instrs;
-		if ((old >> 31) == 1 && (cpu->cd.ppc.spr[SPR_TBL] >> 31) == 0)
-			cpu->cd.ppc.spr[SPR_TBU] ++;
-	}
-#endif
+	/*  (PPC: the timers are updated by ppc_timers(), after this.)  */
 
 	cpu->ninstrs += n_instrs;
 
