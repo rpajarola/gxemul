@@ -248,6 +248,20 @@ void dev_mvme187_set_vme_iack(struct mvme187_data *d,
 	void *extra);
 void dev_mvme187_vme_irq(struct mvme187_data *d, int irq_line, int assert);
 
+/*  dev_m8820x.c:  */
+struct m8820x_data;
+struct m8820x_data *dev_m8820x_create(int cpu_nr, int cmmu_nr);
+int dev_m8820x_access_reg(struct cpu *cpu, struct memory *mem,
+	uint64_t relative_addr, unsigned char *data, size_t len,
+	int writeflag, struct m8820x_data *d);
+
+/*  dev_mvme188.c:  */
+struct mvme188_data;
+struct mvme188_data *dev_mvme188_init(struct machine *machine);
+void dev_mvme188_set_rom(struct mvme188_data *d, const unsigned char *image,
+	size_t len);
+int dev_mvme188_console_handle(struct mvme188_data *d);
+
 /*  dev_mvme393.c:  */
 void dev_mvme393_init(struct machine *machine, struct mvme187_data *mvme187);
 
@@ -466,6 +480,8 @@ typedef void (*le_mem_access_t)(void *extra, uint32_t addr,
 	unsigned char *buf, size_t len, int writeflag);
 struct le_data *dev_le_mem_init(struct machine *machine,
 	const char *irq_path, le_mem_access_t mem_access, void *mem_extra);
+const uint8_t *dev_le_mac(const struct le_data *d);
+void dev_le_reset(struct le_data *d);
 
 /*  dev_de422.c:  */
 void dev_de422_init(struct machine *machine, struct memory *mem,
@@ -616,6 +632,11 @@ struct scn2681_data *dev_scn2681_init(struct machine *machine,
 uint8_t dev_scn2681_read(struct scn2681_data *d, int reg);
 void dev_scn2681_write(struct scn2681_data *d, int reg, uint8_t idata);
 void dev_scn2681_set_input(struct scn2681_data *d, uint8_t ip);
+void dev_scn2681_reset(struct scn2681_data *d);
+void dev_scn2681_set_clock(struct scn2681_data *d, uint32_t xtal_hz,
+	uint32_t cpu_hz);
+void dev_scn2681_set_ct_irq(struct scn2681_data *d,
+	void (*cb)(void *extra, int asserted), void *extra);
 int dev_scn2681_console_handle(struct scn2681_data *d, int channel);
 void dev_scn2681_connect(struct scn2681_data *d, int channel,
 	void (*tx)(void *extra, uint8_t ch), void *extra);

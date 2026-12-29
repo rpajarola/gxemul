@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: Motorola MVME188 emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: Motorola MVME188 emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Rico Pajarola.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+-->
+
+
+<p>The Motorola <b>MVME188</b> is a multiprocessor VMEbus board set based on
+the <a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a>
+RISC architecture using a HYPERmodule mezzanine carrying 1, 2, or 4 MC88100
+CPUs with two MC88200 CMMUs per processor. GXemul emulates the MVME188 SYSCON
+board, HYPERmodule, and VMEbus SCSI/Ethernet cards closely enough to run the
+genuine <b>188Bug 5.2</b> firmware (including its multi-CPU self-test suite)
+and boot <b>OpenBSD/mvme88k</b> with SCSI disk/tape and Ethernet networking.
+The machine type is <tt>mvme88k</tt>, and the model is <tt>mvme188</tt>.
+
+<p>Emulated hardware:
+<ul>
+	<li>1, 2, or 4 Motorola MC88100 CPUs (20 MHz) with 2, 4, or 8 MC88200
+		CMMUs (dynamic <tt>IDR[31:24]</tt> address relocation across
+		<tt>0xfff00000</tt>&ndash;<tt>0xfff7ffff</tt>).
+	<li>16 MB to 128 MB of local DRAM (default 64 MB) with 4 MB M-bus and
+		VMEbus address decoders (<tt>WMAD</tt>/<tt>RMAD</tt>/<tt>WVAD</tt>/<tt>RVAD</tt>),
+		512 KB EPROM at <tt>0xffc00000</tt> (aliased at <tt>0x00000000</tt>
+		at reset), and 128 KB SRAM at <tt>0xffe00000</tt>.
+	<li>MVME188 SYSCON: per-CPU interrupt controller
+		(<tt>IEN0</tt>&ndash;<tt>IEN3</tt>, <tt>IENALL</tt>, <tt>IST</tt>,
+		<tt>SETSWI</tt>/<tt>CLRSWI</tt>, <tt>ISTATE</tt>, <tt>CLRINT</tt>),
+		VMEbus interrupter and <tt>VIACK1</tt>&ndash;<tt>VIACK7</tt>,
+		global CSRs, <tt>UCSR</tt>/<tt>GLBRES</tt>, and <tt>WHOAMI</tt>.
+	<li>MC68681 DUART (<tt>0xfff82000</tt>, serial console on port A,
+		counter/timer output on <tt>IRQ_DTI</tt>).
+	<li>Zilog Z8536 CIO in multiplexed bus mode (<tt>0xfff83000</tt>,
+		system clock tick on <tt>IRQ_CIOI</tt>).
+	<li>SGS-Thomson MK48T02 real-time clock and 2 KB battery-backed NVRAM
+		(<tt>0xfff80000</tt>, stride-4 layout, persisted in
+		<tt>nvram.bin</tt>). Blank NVRAM is initialized with Bug-mode
+		factory defaults (<tt>ENV</tt> and <tt>BRDI</tt>) so 188Bug
+		cold-boots cleanly and probes VMEbus controllers immediately.
+	<li><b>MVME327A</b> VMEbus SCSI IPC controller at VME A16
+		<tt>0xffffa600</tt> (188Bug <tt>CLUN 2</tt>, OpenBSD
+		<tt>vsbic0</tt>), emulated at the Buffered Pipe Protocol (BPP)
+		level for SCSI disks, CD-ROMs, and tapes.
+	<li><b>MVME376</b> VMEbus Ethernet controller at VME A16
+		<tt>0xffff1200</tt> with 256 KB dual-ported SRAM at
+		<tt>0xfd6c0000</tt> and X2444 serial NOVRAM (AMD Am7990 LANCE;
+		188Bug <tt>CLUN 2</tt>, OpenBSD <tt>le0</tt>).
+	<li><b>MVME374</b> VMEbus Ethernet IPC controller at
+		<tt>0xff000000</tt> (1 MB shared-memory mailbox + Am7990 LANCE;
+		188Bug <tt>CLUN 10</tt>).
+</ul>
+
+<p>There is no PROM emulation for the MVME188: it requires a genuine 512 KB
+188Bug EPROM image (such as <tt>188bug5.2.bin</tt>).
+
+
+<p><br>
+<a name="188bug"></a>
+<h3>188Bug 5.2 and Configuration:</h3>
+
+<p>A configuration file for a quad-CPU MVME188 with SCSI disk, CD-ROM, tape,
+and NAT networking (also available as the <i>Motorola MVME188</i> preset in
+the configuration window):
+<pre>
+{
+  "gxemul": 1,
+  "name": "Motorola MVME188",
+  "machine": { "type": "mvme88k", "model": "mvme188",
+               "cpus": 4, "memory_mb": 64 },
+  "boot": { "prom_emulation": false, "rom": "188bug5.2.bin",
+            "nvram": "nvram.bin" },
+  "drives": [
+    { "file": "disk.img", "kind": "disk", "id": 0 },
+    { "file": "", "kind": "cdrom", "id": 2 },
+    { "file": "", "kind": "tape", "id": 4 }
+  ],
+  "network": { "nat": true }
+}
+</pre>
+
+<p>At power-on, 188Bug displays the detected memory, 20 MHz MPU clock, and
+mezzanine layout (<tt>4-MPU 8-CMMU</tt> for <tt>"cpus": 4</tt>,
+<tt>2-MPU 4-CMMU</tt> for <tt>"cpus": 2</tt>, or <tt>1-MPU 2-CMMU</tt> for
+<tt>"cpus": 1</tt>) and enters <tt>188-Bug&gt;</tt>:
+<pre>
+188-Bug&gt; <b>ioi</b>                          (list MVME327A SCSI devices on CLUN 2)
+188-Bug&gt; <b>bo 2 0</b>                       (boot SCSI disk at ID 0)
+188-Bug&gt; <b>bo 2 40</b>                      (boot SCSI tape at ID 4)
+188-Bug&gt; <b>nping 2 0 10.0.0.1 10.0.0.254</b>  (ping NAT gateway via MVME376)
+188-Bug&gt; <b>nping 10 0 10.0.0.2 10.0.0.254</b> (ping NAT gateway via MVME374)
+</pre>
+
+<p>To run the full power-on self-test suite, run <tt>env;d</tt> (answer
+<tt>y</tt> to update NVRAM and <tt>y</tt> to reset). After the power-on tests
+pass (RAM, SRAM, ADT, RTC, IRQ/SWI across all 4 CPUs, MC68681 DUART, and VME
+IRQ), select <tt>3</tt> at the Field Service Menu to enter
+<tt>188-Diag&gt;</tt>, where <tt>st z8536</tt>, <tt>st irq</tt>, and
+<tt>st cmmumpu0</tt> can also be run interactively.
+
+
+<p><br>
+<a name="openbsd"></a>
+<h3>OpenBSD/mvme88k:</h3>
+
+<p><b>OpenBSD/mvme88k 5.5</b> boots multi-user on a 4-CPU MVME188 via
+<tt>bo 2 0</tt> (attaching <tt>syscon0</tt>, <tt>nvram0</tt>, <tt>dart0</tt>,
+<tt>vme0</tt>, <tt>vmes0</tt>, <tt>le0</tt> at <tt>0xffff1200</tt>, and
+<tt>vsbic0</tt> at <tt>0xffffa600</tt> with <tt>sd0</tt>/<tt>cd0</tt>):
+<pre>
+# <b>ifconfig le0 10.0.0.1 netmask 255.0.0.0 up</b>
+# <b>route add default 10.0.0.254</b>
+# <b>ping -c 3 10.0.0.254</b>
+</pre>
+
+<p>For SMP kernels, <b>OpenBSD/mvme88k 4.5</b> (<tt>bsd.mp</tt>) boots both
+CPUs online (<tt>cpu0</tt> and <tt>cpu1</tt>) with <tt>"cpus": 2</tt>
+(OpenBSD 4.5's <tt>GENERIC.MP</tt> has a known upstream scheduler race on
+4-CPU systems where <tt>idle0</tt> is placed on the global run queue before
+secondary CPUs start).
+
+<p>Debug logging can be enabled per subsystem (<tt>mvme188</tt>,
+<tt>mvme327</tt>, <tt>mvme376</tt>, <tt>mvme374</tt>, <tt>z8036</tt>,
+<tt>le</tt>).
+
+</body>
+</html>

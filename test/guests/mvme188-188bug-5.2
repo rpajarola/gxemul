@@ -1,0 +1,106 @@
+# Guest definition: Quad-CPU Motorola MVME188 with real 188Bug 5.2 EPROM
+#
+# Verifies 188Bug 5.2 boot, NVRAM auto-configuration + GLBRES reset, and
+# hardware diagnostics across all 4 MC88100 CPUs and 8 MC88200 CMMUs:
+#  - 4-MPU 8-CMMU mezzanine detection, 20 MHz clock calibration, 16 MB DRAM
+#  - env;d auto-configuration and GLBRES system reset
+#  - power-on RAM (8/8), SRAM (8/8), ADT (3/3), RTC (3/3), IRQ (EN + 4-CPU SWI),
+#    MC68681 DUART (4/4), and VME/IRQ self-tests
+#  - interactive Z8536 CIO (4/4), 4-CPU IRQ/SWI, and CMMU MMU tests
+NAME="Motorola MVME188 - 188Bug 5.2 (4-CPU)"
+MACHINE_JSON="mvme188-188bug-5.2.json"
+
+expect "MVME188 Debugger/Diagnostics Release Version 5.2" 30
+expect "Local Memory Found =01000000" 30
+expect "MPU Clock Speed =20Mhz" 30
+expect "Mezzanine Configuration: 4-MPU 8-CMMU" 30
+expect "Current M-Bus Master   : MPU0" 30
+expect "MPU1 MPU2 MPU3" 30
+expect "188-Bug>" 30
+
+# Configure NVRAM defaults and reset so Board 0 DRAM is mapped at 0x00000000
+send "env;d\r"
+expect "Update Non-Volatile RAM" 30
+send "y\r"
+expect "Reset Local System" 30
+send "y\r"
+
+# Verify power-on self-test suite after reset
+expect "Local Memory Found =01000000" 60
+expect "Mezzanine Configuration: 4-MPU 8-CMMU" 60
+expect "RAM      BTOG: Bit Toggle" 120
+expect "PASSED" 60
+expect "SRAM     BTOG: Bit Toggle" 60
+expect "PASSED" 60
+expect "ADT      MAD: M-Bus Address Decoders" 60
+expect "PASSED" 60
+expect "ADT      NELA: Non-Existent Local Address" 60
+expect "PASSED" 60
+expect "ADT      VAD: VMEBus Address Decoders" 60
+expect "PASSED" 60
+expect "RTC      CLK: MK48T0x Real Time Clock" 60
+expect "PASSED" 60
+expect "RTC      RAM: MK48T0x Battery Backed Up RAM" 60
+expect "PASSED" 60
+expect "RTC      ADR: MK48T0x RAM Addressing" 60
+expect "PASSED" 60
+expect "IRQ      EN: Enable Control Register" 60
+expect "PASSED" 60
+expect "IRQ      SWI: SoftWare Interrupts" 60
+expect "PASSED" 60
+expect "MC68681  TXRX: Transmit/Receive" 60
+expect "PASSED" 60
+expect "MC68681  IRQ: Interrupt" 60
+expect "PASSED" 60
+expect "MC68681  CNT: Counter/Timer" 60
+expect "PASSED" 60
+expect "MC68681  BAUD: Baud Rate" 60
+expect "PASSED" 60
+expect "VME      IRQ: Interrupter" 60
+expect "PASSED" 60
+expect "Enter Menu #:" 60
+
+# Enter 188-Diag> and verify Z8536 CIO, 4-CPU IRQ/SWI, and CMMU MMU tests
+send "3\r"
+expect "188-Diag>" 30
+
+send "st z8536\r"
+expect "Z8536    CNT: Counter" 60
+expect "PASSED" 60
+expect "Z8536    LNK: Linked Counter" 60
+expect "PASSED" 60
+expect "Z8536    IRQ: Interrupt" 60
+expect "PASSED" 60
+expect "Z8536    REG: Register" 60
+expect "PASSED" 60
+expect "188-Diag>" 30
+
+send "st irq\r"
+expect "IRQ      EN: Enable Control Register" 60
+expect "PASSED" 60
+expect "IRQ      SWI: SoftWare Interrupts" 60
+expect "PASSED" 60
+expect "188-Diag>" 30
+
+send "st cmmumpu0\r"
+expect "CMMUMPU0 MMUTB: Toggle Bits in Registers" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUIDR: MMU ID Register" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUSD: MMU Supervisor Data" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUSC: MMU Supervisor Code" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUUD: MMU User Data" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUUC: MMU User Code" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUMU: MMU Modified/Used Data/Code" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUWP: MMU Write Protect" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUSP: MMU Supervisor Protect Data/Code" 60
+expect "PASSED" 60
+expect "CMMUMPU0 MMUSPF: MMU Segment/Page Fault Data/Code" 60
+expect "PASSED" 60
+expect "188-Diag>" 120

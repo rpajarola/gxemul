@@ -115,10 +115,18 @@ MACHINE_SETUP(mvme88k)
 
 		break;
 
-	case MACHINE_MVME88K_188:
+	case MACHINE_MVME88K_188: {
+		int i;
 		machine->machine_name = strdup("MVME188");
-		/*  TODO  */
+		machine->md.mvme188 = dev_mvme188_init(machine);
+		machine->main_console_handle =
+		    (size_t) dev_mvme188_console_handle(machine->md.mvme188);
+		/*  All CPUs start from reset simultaneously and elect CPU 0
+		    in firmware via the DUART IVR semaphore.  */
+		for (i = 0; i < machine->ncpus; i++)
+			machine->cpus[i]->running = true;
 		break;
+	}
 
 	case MACHINE_MVME88K_197:
 		machine->machine_name = strdup("MVME197");
@@ -174,7 +182,8 @@ int mvme187_load_rom(struct machine *machine, const char *filename,
 	FILE *f;
 	long size;
 
-	if (machine->md.mvme187 == NULL || machine->prom_emulation)
+	if (machine->machine_subtype != MACHINE_MVME88K_187 ||
+	    machine->md.mvme187 == NULL || machine->prom_emulation)
 		return 0;
 
 	f = fopen(filename, "rb");
@@ -197,6 +206,49 @@ int mvme187_load_rom(struct machine *machine, const char *filename,
 	fclose(f);
 
 	dev_mvme187_set_rom(machine->md.mvme187, buf, size);
+	free(buf);
+
+	*entrypointp = 0;
+	return 1;
+}
+
+
+/*
+ *  mvme188_load_rom():
+ *
+ *  Loads a 188Bug EPROM image (512 KB at 0xffc00000, aliased at 0 on reset).
+ */
+int mvme188_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp)
+{
+	unsigned char *buf;
+	FILE *f;
+	long size;
+
+	if (machine->machine_subtype != MACHINE_MVME88K_188 ||
+	    machine->md.mvme188 == NULL || machine->prom_emulation)
+		return 0;
+
+	f = fopen(filename, "rb");
+	if (f == NULL)
+		return 0;
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (size < 0x1000 || size > 0x80000) {
+		fclose(f);
+		return 0;
+	}
+
+	CHECK_ALLOCATION(buf = (unsigned char *) malloc(size));
+	if (fread(buf, 1, size, f) != (size_t) size) {
+		fclose(f);
+		free(buf);
+		return 0;
+	}
+	fclose(f);
+
+	dev_mvme188_set_rom(machine->md.mvme188, buf, size);
 	free(buf);
 
 	*entrypointp = 0;

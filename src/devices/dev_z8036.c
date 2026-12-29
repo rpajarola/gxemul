@@ -126,6 +126,9 @@ struct z8036_data {
 	char		*name;
 	unsigned int	stride;
 	uint64_t	instrs_per_tick;
+	bool		is_z8536;
+	int		z8536_state;	/*  0=RESET, 1=STATE_0, 2=STATE_1  */
+	int		z8536_ptr;
 
 	struct z8036_callbacks cb;
 
@@ -364,6 +367,8 @@ static void trigger_counter(struct z8036_data *d, int id)
 	    (d->reg[Z8036_CT1_CSR + id] & CTCS_CIP))
 		return;
 	d->load_pending[id] = true;
+	if (counter_gated(d, id))
+		d->reg[Z8036_CT1_CSR + id] |= CTCS_CIP;
 }
 
 static void count_step(struct z8036_data *d, int id)
@@ -537,6 +542,9 @@ void dev_z8036_reset(struct z8036_data *d)
 	}
 
 	d->reg[Z8036_MICR] = MICR_RESET;
+	d->z8536_state = 0;
+	d->z8536_ptr = 0;
+	d->scheduled_when = 0;
 	d->reg[Z8036_PA_CSR] = PCS_ORE;
 	d->reg[Z8036_PB_CSR] = PCS_ORE;
 	d->reg[Z8036_CVR] = 0xff;
@@ -559,6 +567,11 @@ uint8_t dev_z8036_read_reg(struct z8036_data *d, int reg)
 	mie = (d->reg[Z8036_MICR] & MICR_MIE) != 0;
 
 	switch (reg) {
+	case Z8036_MICR:
+		val = d->reg[Z8036_MICR];
+		if (d->is_z8536 && !(val & MICR_RESET))
+			val |= MICR_RJA;
+		break;
 	case Z8036_PA_IVR:
 		val = get_port_vector(d, Z8036_PORT_A, mie);
 		break;
@@ -703,6 +716,8 @@ void dev_z8036_write_reg(struct z8036_data *d, int reg, uint8_t data)
 		d->reg[reg] = (uint8_t) ((d->reg[reg] & ~CTCS_GCB) | (data & CTCS_GCB));
 		if (data & CTCS_TCB)
 			trigger_counter(d, id);
+		if (d->load_pending[id] && counter_gated(d, id))
+			d->reg[reg] |= CTCS_CIP;
 		if (counter_enabled(d, id) && (data & CTCS_RCC)) {
 			d->reg[reg] |= CTCS_RCC;
 			d->reg[Z8036_CT1_CUR_MSB + id * 2] = (uint8_t) (d->counter[id] >> 8);
@@ -824,17 +839,92 @@ static int dev_z8036_access(struct cpu *cpu, struct memory *mem,
 	return 1;
 }
 
-struct z8036_data *dev_z8036_init(struct machine *machine, const char *name,
-	uint64_t baseaddr, unsigned int stride, uint32_t pclk_hz,
-	uint32_t cpu_hz, const struct z8036_callbacks *cb)
+uint8_t dev_z8536_read_port(struct z8036_data *d, int port_idx)
+{
+	switch (port_idx & 3) {
+	case 0:
+		return dev_z8036_read_reg(d, Z8036_PC_DATA);
+	case 1:
+		return dev_z8036_read_reg(d, Z8036_PB_DATA);
+	case 2:
+		return dev_z8036_read_reg(d, Z8036_PA_DATA);
+	default:	/*  Control register (multiplexed)  */
+		if (d->z8536_state == 2) {
+			uint8_t v = dev_z8036_read_reg(d, d->z8536_ptr);
+			d->z8536_state = 1;
+			return v;
+		}
+		if (d->z8536_state == 1)
+			return dev_z8036_read_reg(d, d->z8536_ptr);
+		/*  In RESET (0): returns MICR, state unchanged.  */
+		return dev_z8036_read_reg(d, Z8036_MICR);
+	}
+}
+
+void dev_z8536_write_port(struct z8036_data *d, int port_idx, uint8_t data)
+{
+	switch (port_idx & 3) {
+	case 0:
+		dev_z8036_write_reg(d, Z8036_PC_DATA, data);
+		break;
+	case 1:
+		dev_z8036_write_reg(d, Z8036_PB_DATA, data);
+		break;
+	case 2:
+		dev_z8036_write_reg(d, Z8036_PA_DATA, data);
+		break;
+	default:	/*  Control register (multiplexed)  */
+		if (d->z8536_state == 0) {
+			if (!(data & MICR_RESET)) {
+				dev_z8036_write_reg(d, Z8036_MICR, data);
+				d->z8536_state = 1;
+			}
+		} else if (d->z8536_state == 1) {
+			d->z8536_ptr = data & 0x3f;
+			d->z8536_state = 2;
+		} else {
+			dev_z8036_write_reg(d, d->z8536_ptr, data);
+			if (d->z8536_ptr == Z8036_MICR && (data & MICR_RESET))
+				d->z8536_state = 0;
+			else
+				d->z8536_state = 1;
+		}
+		break;
+	}
+}
+
+static int dev_z8536_access(struct cpu *cpu, struct memory *mem,
+	uint64_t relative_addr, unsigned char *data, size_t len,
+	int writeflag, void *extra)
+{
+	struct z8036_data *d = (struct z8036_data *) extra;
+	int port_idx = (int) (relative_addr / d->stride);
+
+	(void) mem;
+
+	if (writeflag == MEM_WRITE) {
+		uint64_t idata = memory_readmax64(cpu, data, len);
+		dev_z8536_write_port(d, port_idx, (uint8_t) (idata & 0xff));
+	} else {
+		uint8_t odata = dev_z8536_read_port(d, port_idx);
+		memory_writemax64(cpu, data, len, odata);
+	}
+
+	return 1;
+}
+
+static struct z8036_data *z8036_alloc(struct machine *machine, const char *name,
+	unsigned int stride, uint32_t pclk_hz, uint32_t cpu_hz,
+	const struct z8036_callbacks *cb, bool is_z8536)
 {
 	struct z8036_data *d;
 	uint64_t tick_hz;
 
 	CHECK_ALLOCATION(d = (struct z8036_data *) calloc(1, sizeof(*d)));
 	d->machine = machine;
-	d->name = strdup(name != NULL ? name : "z8036");
+	d->name = strdup(name != NULL ? name : (is_z8536 ? "z8536" : "z8036"));
 	d->stride = stride > 0 ? stride : 1;
+	d->is_z8536 = is_z8536;
 
 	tick_hz = pclk_hz / 2;
 	if (tick_hz == 0)
@@ -847,10 +937,35 @@ struct z8036_data *dev_z8036_init(struct machine *machine, const char *name,
 		d->cb = *cb;
 
 	dev_z8036_reset(d);
+	return d;
+}
+
+struct z8036_data *dev_z8036_init(struct machine *machine, const char *name,
+	uint64_t baseaddr, unsigned int stride, uint32_t pclk_hz,
+	uint32_t cpu_hz, const struct z8036_callbacks *cb)
+{
+	struct z8036_data *d = z8036_alloc(machine, name, stride, pclk_hz,
+	    cpu_hz, cb, false);
 
 	if (machine != NULL && machine->memory != NULL) {
 		memory_device_register(machine->memory, d->name, baseaddr,
 		    (uint64_t) Z8036_NREGS * d->stride, dev_z8036_access, d,
+		    DM_DEFAULT, NULL);
+	}
+
+	return d;
+}
+
+struct z8036_data *dev_z8536_init(struct machine *machine, const char *name,
+	uint64_t baseaddr, unsigned int stride, uint32_t pclk_hz,
+	uint32_t cpu_hz, const struct z8036_callbacks *cb)
+{
+	struct z8036_data *d = z8036_alloc(machine, name, stride, pclk_hz,
+	    cpu_hz, cb, true);
+
+	if (machine != NULL && machine->memory != NULL) {
+		memory_device_register(machine->memory, d->name, baseaddr,
+		    (uint64_t) 4 * d->stride, dev_z8536_access, d,
 		    DM_DEFAULT, NULL);
 	}
 

@@ -92,6 +92,7 @@ it.
 | `decstation_5000_240/kn03_aa_5.1b.bin` | 256 KB | DECstation 5000/240 (3max+) system ROM, KN03-AA V5.1b | dump |
 | `decstation_3100/kn01_aa_7.0.bin` | 256 KB | DECstation 2100/3100 (pmax) PROM, KN01 V7.0. Docs call it `kn01-aa.v7.01.img` | own dump of the two AM27C1024 chips (`23-054E8-00`, `23-055E8-00`, both kept), interleaved per `README` |
 | `m88k_mvme187/187bug2.2.bin` | 1 MB | MVME187 187Bug EPROM | dump |
+| `m88k_mvme188/188bug5.2.bin` | 512 KB | MVME188 188Bug 5.2 EPROM (04/23/93) | 4-way byte interleave of `188BUG_5.2_5741B7{5,7,8,6}E.SMJ27C010A` |
 | `m88k_tp881v/tp881v_5.04.bin` | 256 KB | Tadpole TP881V Multiprocessor Monitor V5.04 EPROM | 16-bit byte-swapped interleave of `881V_5.04H_AM27C1024@DIP40.BIN` + `881V_5.04L_AM27C1024@DIP40.BIN` (both kept) |
 | `sgi_ip6/ip6prom.BE.bin` | 512 KB | SGI Personal IRIS 4D/20 (IP6) PROM 4D1-3.1 Rev C (`doc/machine_sgi_ip6.html`) | dump |
 | `axp_dec3000_400/m400_v3_3.rom` | 512 KB | DEC 3000/400 SRM V3.3. Docs use `media/rom/m400_v3_3.rom` | `experiments/dec3000_extract_rom.py` from the firmware update kit |
@@ -108,6 +109,7 @@ it.
 
 ```
 47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7  roms/decstation_5000_200/kn02_aa_5.3s.bin
+e3c0d73e7091b7c12e25e3b6a064b899d6a5ccf2622f54579598442277a79e72  roms/m88k_mvme188/188bug5.2.bin
 12e0a9f9c15236a10fbaf927516ced75fb558fb34ffef6a1bc698bb73b55d0da  roms/decstation_5000_200/pmag_ba_5.3a.bin
 ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1  roms/decstation_5000_200/pmaz_aa_5.3d.bin
 ab93e56f3346a44dc6fe84d9aaf4d9ae797e1e353173e2202f5aa277b8c65adb  roms/decstation_5000_200/pmad_aa_5.3a.bin

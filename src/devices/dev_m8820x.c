@@ -266,7 +266,7 @@ DEVICE_ACCESS(m8820x)
 }
 
 
-DEVINIT(m8820x)
+struct m8820x_data *dev_m8820x_create(int cpu_nr, int cmmu_nr)
 {
 	struct m8820x_data *d;
 	int i;
@@ -274,14 +274,33 @@ DEVINIT(m8820x)
 	CHECK_ALLOCATION(d = (struct m8820x_data *) malloc(sizeof(struct m8820x_data)));
 	memset(d, 0, sizeof(struct m8820x_data));
 
-	// Hack: Use the addr2 field to select cpu and cmmu numbers.
-	// cmmu nr 0 = instruction, 1 = data.
-	d->cmmu_nr = devinit->addr2 & 1;
-	d->cpu_nr = devinit->addr2 >> 1;
+	d->cmmu_nr = cmmu_nr & 1;
+	d->cpu_nr = cpu_nr;
 
 	/*  All lines invalid after reset:  */
 	for (i = 0; i < N_SETS; i++)
 		d->cache_status[i] = 0x0000ff00;
+
+	return d;
+}
+
+
+int dev_m8820x_access_reg(struct cpu *cpu, struct memory *mem,
+	uint64_t relative_addr, unsigned char *data, size_t len,
+	int writeflag, struct m8820x_data *d)
+{
+	return dev_m8820x_access(cpu, mem, relative_addr, data, len,
+	    writeflag, (void *) d);
+}
+
+
+DEVINIT(m8820x)
+{
+	struct m8820x_data *d;
+
+	// Hack: Use the addr2 field to select cpu and cmmu numbers.
+	// cmmu nr 0 = instruction, 1 = data.
+	d = dev_m8820x_create(devinit->addr2 >> 1, devinit->addr2 & 1);
 
 	memory_device_register(devinit->machine->memory, devinit->name,
 	    devinit->addr, M8820X_LENGTH, dev_m8820x_access, (void *)d,

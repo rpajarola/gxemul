@@ -86,6 +86,7 @@
   <a href="machine_avanti.html">AlphaStation 200/400 Guide</a>
   <a href="machine_sgi_ip6.html">SGI Personal IRIS 4D/20 Guide</a>
   <a href="machine_mvme88k.html">MVME187 Guide</a>
+  <a href="machine_mvme188.html">MVME188 Guide</a>
   <a href="machine_tp881v.html">TP881V Guide</a>
   <a href="configfiles.html">Configuration Files</a>
   <a href="networking.html">Networking</a>
@@ -185,6 +186,18 @@ as if they were running on real physical hardware. It executes original firmware
       <li><span class="tested-ok">Works</span> <a href="machine_mvme88k.html#openbsdmvme88kinstall">OpenBSD/mvme88k</a> (4.5 &amp; 5.5)</li>
     </ul>
     <p>&rarr; <b><a href="machine_mvme88k.html">Open MVME187 Guide</a></b></p>
+  </div>
+
+  <!-- Motorola MVME188 (M88K) -->
+  <div class="card">
+    <h3><span class="tested-ok">Works</span><a href="machine_mvme188.html">Motorola MVME188 (M88K)</a></h3>
+    <p><b>Architecture:</b> Quad-CPU Motorola MC88100 HYPERmodule (1/2/4 CPUs, 2/4/8 MC88200 CMMUs), SYSCON, MC68681 DUART, Z8536 CIO, MK48T02 RTC/NVRAM, MVME327A SCSI, MVME376 &amp; MVME374 Ethernet.</p>
+    <ul>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme188.html#188bug">Genuine 188Bug 5.2 Firmware</a> (4-CPU self-tests, Z8536 CIO, CMMU MMU, MVME327A SCSI, and MVME376/MVME374 <code>nping</code>)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme188.html#openbsd">OpenBSD/mvme88k 5.5</a> (4-CPU board boot, <code>vsbic0</code> SCSI, <code>le0</code> Ethernet over NAT, multi-user login)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_mvme188.html#openbsd">OpenBSD/mvme88k 4.5 SMP</a> (2-CPU <code>GENERIC.MP</code> with both CPUs online)</li>
+    </ul>
+    <p>&rarr; <b><a href="machine_mvme188.html">Open MVME188 Guide</a></b></p>
   </div>
 
   <!-- Tadpole TP881V (M88K) -->
