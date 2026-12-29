@@ -1469,6 +1469,48 @@ Milestones (branch `mvme188`, worktree `../gx-mvme188`):
       over GXemul NAT, configuration window preset, unit & guest tests, and
       `doc/machine_mvme188.html`.
 
+### Network Computing Devices NCD 19c / MCX (M88K X Terminals)
+
+Target: emulate the **NCD 19c** (NCD88k base) and **NCD MCX** MC88100 X
+terminals running the genuine **Boot Monitor V2.7.3** (and V2.6.0) EPROM and
+booting **NCDware** X11 servers (`NCD88K_V3.2.1` Server PROMs and NCDware 3.5
+`Xncd19c` over BOOTP/TFTP) with 8-bit color framebuffer, keyboard, mouse, and
+Am7990 LANCE Ethernet.
+
+Hardware summary (from Boot Monitor V2.7.3 EPROM and MAME's BSD-3 `ncd88k.cpp`
+/ `ncd88k_ram.cpp`):
+- Single MC88100 CPU (15 MHz on `ncd19c`, 20 MHz on `ncdmcx`), no CMMUs (flat
+  physical addressing)
+- 256 KB Boot PROM (`0x00000000`–`0x0003ffff`, plus optional Server PROM banks)
+- Dynamic NCD88K RAM controller (`0x02000000`–`0x03ffffff`, address-encoded
+  writes) mapping 2 code SIMMs (`0x04000000`–`0x07ffffff`) and 3 data SIMMs
+  (`0x08000000`–`0x0dffffff`)
+- AMD Am7990 LANCE Ethernet (`0x00c00000`, DMA into Data RAM at `0x08000000`)
+- Signetics SCN2681 DUART (`0x01000000`, serial mouse/aux + bit-banged 93C66
+  16-bit serial EEPROM on OP4–6 / IP2)
+- 8-bit indexed color framebuffer (`0x0e000000`, 2 MB / 1280×1024 stride-2048
+  with Bt458 RAMDAC on `ncd19c`; 4 MB / 1024×768 or 1152×900 with Bt477 RAMDAC
+  and monitor ID pins on `ncdmcx`)
+- Interrupt controller (`0x01d80000`), 312.5 kHz timer (`0x01dc0000`), AT/PS2
+  keyboard shift register (`0x01d80001`–`0x01e00001` on `ncd19c`,
+  `0x01440000`–`0x014c0000` on `ncdmcx`)
+
+Milestones (branch `ncd88k`, worktree `../gx-ncd88k`):
+- [ ] **NCD88k M1 — Core board, RAM controller, NVRAM & Boot Monitor V2.7.3:**
+      NCD88K dynamic RAM controller, 93C66 serial EEPROM + SCN2681 OP callback,
+      interrupt controller & 312.5 kHz timer, Bt458/Bt477 RAMDAC + 8-bit
+      framebuffer, AT keyboard interface, boots `roms/m88k_ncd88k/ncd88k_2.7.3.bin`
+      to interactive Boot Monitor prompt on `ncd19c` and `ncdmcx`, with unit
+      and guest boot tests.
+- [ ] **NCD88k M2 — LANCE Ethernet, Server PROMs & NCDware X11 boot:**
+      wire Am7990 LANCE (`0x00c00000`, DMA at `0x08000000`) and Server PROM
+      banks (`NCD88K_V3.2.1` `bp`), boot real NCDware X11 server (Server PROMs
+      and/or TFTP `Xncd19c`) to graphical X11 desktop / Setup menu.
+- [ ] **NCD88k M3 — Input polish, MCX model, presets & docs:**
+      full SDL2/VNC keyboard and serial mouse (DUART A) support in X11,
+      `ncdmcx` verification, configuration window presets, guest tests, and
+      `doc/machine_ncd88k.html`.
+
 ---
 
 ## Ways of working

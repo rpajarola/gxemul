@@ -248,6 +248,7 @@ struct machine {
 		struct mvme187_data	*mvme187;
 		struct mvme188_data	*mvme188;
 		struct tp881v_data	*tp881v;
+		struct ncd88k_data	*ncd88k;
 	} md;
 
 	/*  Bus-specific interrupt data:  */
@@ -330,6 +331,7 @@ struct machine {
 #define	MACHINE_MVME88K		7002
 #define	MACHINE_LUNA88K		7003
 #define	MACHINE_TP881V		7004
+#define	MACHINE_NCD88K		7005
 
 /*  i960:  */
 #define	MACHINE_BAREI960	8000
@@ -418,6 +420,10 @@ struct machine {
 /*  TP881V  */
 #define MACHINE_TP881V_V		1
 
+/*  NCD88K  */
+#define	MACHINE_NCD88K_19C		1
+#define	MACHINE_NCD88K_MCX		2
+
 /*  Android ARM  */
 #define MACHINE_ANDROIDARM_SONYXPERIAMINI	1
 #define MACHINE_ANDROIDARM_FINOWX5AIR		2
@@ -504,6 +510,10 @@ int mvme188_load_rom(struct machine *machine, const char *filename,
 
 /*  machine_tp881v.c:  */
 int tp881v_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp);
+
+/*  machine_ncd88k.c:  */
+int ncd88k_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 
 void machine_entry_add_subtype(struct machine_entry *me, const char *name,

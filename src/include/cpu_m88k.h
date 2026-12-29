@@ -287,6 +287,7 @@ struct m88k_cpu {
 	    SYSCON, where firmware clears the source or masks PSR_IND within
 	    3-4 instructions of asserting it).  */
 	bool			immediate_irq;
+	int			irq_just_asserted;
 
 	/*  CMMUs (Cache/Memory Management Units):  */
 	struct m8820x_cmmu	*cmmu[MAX_M8820X_CMMUS];

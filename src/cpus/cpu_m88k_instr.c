@@ -1235,8 +1235,11 @@ X(stcr)
 	if (!m88k_cr_exception(cpu, ic->arg[1], false, true)) {
 		m88k_stcr(cpu, reg(ic->arg[0]), ic->arg[1], 0);
 
-		if (!cpu->running)
+		if (!cpu->running) {
 			ABORT_EXECUTION;
+		} else if (ic->arg[1] == M88K_CR_PSR) {
+			m88k_check_pending_irq(cpu);
+		}
 	}
 }
 X(fstcr)
@@ -1676,6 +1679,8 @@ X(xcr)
 		} else {
 			m88k_stcr(cpu, tmp, ic->arg[2], 0);
 			reg(ic->arg[0]) = tmp2;
+			if (ic->arg[2] == M88K_CR_PSR)
+				m88k_check_pending_irq(cpu);
 		}
 	}
 }

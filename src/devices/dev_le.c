@@ -934,8 +934,10 @@ void le_register_write(struct le_data *d, int r, uint32_t x)
 		    word aligned  */
 		d->reg[r] = x & 0xffff;
 		break;
-	case 2:	/*  CSR2: only the high 8 bits of the address  */
-		d->reg[r] = x & 0x00ff;
+	case 2:	/*  CSR2: real Am7990 LANCE stores all 16 bits (checked by
+		    NCD88K and MIPS diagnostics), though only the low 8 bits
+		    are used as the high byte of init_block_addr  */
+		d->reg[r] = x & 0xffff;
 		break;
 	default:
 		/*  CSR3: BSWP, ACON, and BCON  */

@@ -454,6 +454,8 @@ void m88k_irq_interrupt_assert(struct interrupt *interrupt)
 {
 	struct cpu *cpu = (struct cpu *) interrupt->extra;
 	cpu->cd.m88k.irq_asserted = 1;
+	if (cpu->cd.m88k.immediate_irq)
+		cpu->cd.m88k.irq_just_asserted = 1;
 
 	/*  Asserted by a device during a dyntrans run (and interrupts are
 	    enabled): end the run soon, so that it is taken (at the start of
@@ -466,6 +468,7 @@ void m88k_irq_interrupt_deassert(struct interrupt *interrupt)
 {
 	struct cpu *cpu = (struct cpu *) interrupt->extra;
 	cpu->cd.m88k.irq_asserted = 0;
+	cpu->cd.m88k.irq_just_asserted = 0;
 }
 
 
