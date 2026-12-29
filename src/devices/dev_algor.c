@@ -49,10 +49,21 @@
 
 struct algor_data {
 	uint64_t		base_addr;
-	struct interrupt	mips_irq_2;
 	struct interrupt	mips_irq_3;
-	struct interrupt	mips_irq_4;
 };
+
+
+/*
+ *  algor_update_isa_irqs():
+ *
+ *  The interrupt registers here change the masks in the 8259s directly, so
+ *  dev_v3.c has to look at them again: something that was masked can be
+ *  pending. (It uses the interrupt line of the first 8259 for that.)
+ */
+static void algor_update_isa_irqs(struct cpu *cpu)
+{
+	INTERRUPT_ASSERT(cpu->machine->isa_pic_data.pic1->irq);
+}
 
 
 DEVICE_ACCESS(algor)
@@ -93,10 +104,6 @@ DEVICE_ACCESS(algor)
 			if (cpu->machine->isa_pic_data.pic1->irr &
 			    ~cpu->machine->isa_pic_data.pic1->ier & 0x08)
 				odata |= LOCINT_COM2;
-
-			/*  Read => ack:  */
-			cpu->machine->isa_pic_data.pic1->irr &= ~0x18;
-			INTERRUPT_DEASSERT(d->mips_irq_4);
 		} else {
 			if (idata & LOCINT_COM1)
 				cpu->machine->isa_pic_data.pic1->ier &= ~0x10;
@@ -106,6 +113,7 @@ DEVICE_ACCESS(algor)
 				cpu->machine->isa_pic_data.pic1->ier &= ~0x08;
 			else
 				cpu->machine->isa_pic_data.pic1->ier |= 0x08;
+			algor_update_isa_irqs(cpu);
 		}
 		break;
 
@@ -148,6 +156,7 @@ DEVICE_ACCESS(algor)
 			else
 				cpu->machine->isa_pic_data.pic2->ier |= 0x80;
 			cpu->machine->isa_pic_data.pic1->ier &= ~0x04;
+			algor_update_isa_irqs(cpu);
 		} else {
 			if (cpu->machine->isa_pic_data.pic2->irr &
 			    ~cpu->machine->isa_pic_data.pic2->ier & 0x40)
@@ -155,10 +164,6 @@ DEVICE_ACCESS(algor)
 			if (cpu->machine->isa_pic_data.pic2->irr &
 			    ~cpu->machine->isa_pic_data.pic2->ier & 0x80)
 				odata |= ISAINT_IDE1;
-
-			/*  Read => ack:  */
-			cpu->machine->isa_pic_data.pic2->irr &= ~0xc0;
-			INTERRUPT_DEASSERT(d->mips_irq_2);
 		}
 		break;
 
@@ -210,13 +215,9 @@ DEVINIT(algor)
 		fatal_error(SUBSYS_DEVICE, "algor", "The Algor base address should be 0x1ff00000.\n");
 	}
 
-	/*  Connect to MIPS irq 2, 3, and 4:  */
-	snprintf(tmpstr, sizeof(tmpstr), "%s.2", devinit->interrupt_path);
-	INTERRUPT_CONNECT(tmpstr, d->mips_irq_2);
+	/*  Connect to MIPS irq 3. (dev_v3.c does 2 and 4.)  */
 	snprintf(tmpstr, sizeof(tmpstr), "%s.3", devinit->interrupt_path);
 	INTERRUPT_CONNECT(tmpstr, d->mips_irq_3);
-	snprintf(tmpstr, sizeof(tmpstr), "%s.4", devinit->interrupt_path);
-	INTERRUPT_CONNECT(tmpstr, d->mips_irq_4);
 
 	memory_device_register(devinit->machine->memory, devinit->name,
 	    devinit->addr, 0x100000, dev_algor_access, d, DM_DEFAULT, NULL);
