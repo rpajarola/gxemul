@@ -81,6 +81,17 @@ static void m8820x_command(struct cpu *cpu, struct m8820x_data *d)
 		if ((cmd & 3) == 3 && (cmd & 0x0c) != 0x08)
 			for (i = 0; i < N_SETS; i++)
 				d->cache_status[i] |= 0x0000ff00;
+		if (d->cmmu_nr == 0 && (cmd & 0x04) != 0 &&
+		    cpu->invalidate_code_translation != NULL) {
+			/*  I-CMMU invalidate (0x14..0x17, 0x1c..0x1f):
+			    invalidate translated code on the owning CPU.  */
+			if ((cmd & 3) <= 1)
+				cpu->invalidate_code_translation(cpu, sar,
+				    INVALIDATE_PADDR);
+			else
+				cpu->invalidate_code_translation(cpu, 0,
+				    INVALIDATE_ALL);
+		}
 		return;
 	}
 

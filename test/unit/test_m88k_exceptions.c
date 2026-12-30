@@ -26,6 +26,7 @@
 
 #include "thirdparty/m8820x.h"
 #include "thirdparty/m8820x_pte.h"
+#include "thirdparty/m88k_dmt.h"
 
 #include "unit.h"
 
@@ -1091,7 +1092,8 @@ static void test_frozen_trap(void)
 	uint32_t *cr = cpu->cd.m88k.cr;
 	int vector;
 
-	for (vector = 1; vector <= 2; vector++) {
+	/*  A trap doesn't modify the shadow registers if they are frozen (6.5.5).  */
+	for (vector = 0; vector <= 2; vector++) {
 		put(CODE, TRAP(0, 0, TB0, (uint32_t) vector));
 		set_registers(SUPER | M88K_PSR_SFRZ, 0);
 		cr[M88K_CR_SXIP] = 0x1002;
@@ -1099,10 +1101,88 @@ static void test_frozen_trap(void)
 		cr[M88K_CR_SFIP] = 0x3002;
 		run(CODE);
 		CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * vector);
+		CHECK(cpu->running);
 		CHECK_EQ(cr[M88K_CR_SXIP], 0x1002);
 		CHECK_EQ(cr[M88K_CR_SNIP], 0x2002);
 		CHECK_EQ(cr[M88K_CR_SFIP], 0x3002);
 	}
+}
+
+
+/*
+ *  Supervisor trap to vector 0 (e.g. tcnd eq0, r0, 0 used by OMRON LUNA-88K
+ *  ROMs to enter the monitor) vectors to VBR + 0 instead of halting the CPU.
+ */
+static void test_trap_vector_0(void)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+
+	put(CODE, TRAP(2, 0, TCND, 0));
+	put(CODE + 4, BR_SELF);
+	set_registers(SUPER, 0);
+	run(CODE);
+	CHECK(cpu->running);
+	check_exception(0, SUPER, CODE, CODE + 4, CODE + 8);
+
+	/*  Returning with rte resumes at CODE + 4.  */
+	run(RTE_CODE);
+	CHECK_EQ((uint32_t) cpu->pc, CODE + 4);
+	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
+}
+
+
+/*
+ *  MC88100 imprecise Data Access Exception (6.7.3) with a valid DMT0:
+ *  when the next instruction does not read the load's destination register,
+ *  SXIP has advanced to NIP | V; when NIP stalls on the load's scoreboard
+ *  bit, SXIP stays at PC with V = 0.
+ */
+static void test_data_access_sxip(void)
+{
+	uint32_t *cr = cpu->cd.m88k.cr;
+	uint32_t pc = CODE + 0x100;
+
+	/*  Case 1: ld r6,r2,0 followed by an unrelated instruction (or r8,r0,0).
+	    No scoreboard stall -> SXIP = (pc + 4) | V.  */
+	put(pc, IMM(0x05, RD, RA, 0));
+	put(pc + 4, IMM(0x16, RJ, 0, 0));
+	set_registers(SUPER, 0);
+	cpu->pc = pc;
+	cpu->delay_slot = NOT_DELAYED;
+	cpu->cd.m88k.dmt[0] = DMT_VALID | ((uint32_t) RD << 7);
+	m88k_exception(cpu, M88K_EXCEPTION_DATA_ACCESS, 0);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_DATA_ACCESS);
+	CHECK_EQ(cr[M88K_CR_SXIP], (pc + 4) | V);
+	CHECK_EQ(cr[M88K_CR_SNIP], (pc + 4) | V);
+	CHECK_EQ(cr[M88K_CR_SFIP], (pc + 8) | V);
+
+	/*  Case 2: ld r6,r2,0 followed by cmp r8,r6,r4 (reads r6).
+	    Scoreboard stall on r6 -> SXIP = pc (V = 0).  */
+	put(pc, IMM(0x05, RD, RA, 0));
+	put(pc + 4, REG(RJ, RD, 0x7c00, RONE));
+	set_registers(SUPER, 0);
+	cpu->pc = pc;
+	cpu->delay_slot = NOT_DELAYED;
+	cpu->cd.m88k.dmt[0] = DMT_VALID | ((uint32_t) RD << 7);
+	m88k_exception(cpu, M88K_EXCEPTION_DATA_ACCESS, 0);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_DATA_ACCESS);
+	CHECK_EQ(cr[M88K_CR_SXIP], pc);
+	CHECK_EQ(cr[M88K_CR_SNIP], (pc + 4) | V);
+	CHECK_EQ(cr[M88K_CR_SFIP], (pc + 8) | V);
+
+	/*  Case 3: store fault (DMT_WRITE set) never scoreboard-stalls NIP.  */
+	put(pc, IMM(0x09, RD, RA, 0));
+	put(pc + 4, REG(RJ, RD, 0x7c00, RONE));
+	set_registers(SUPER, 0);
+	cpu->pc = pc;
+	cpu->delay_slot = NOT_DELAYED;
+	cpu->cd.m88k.dmt[0] = DMT_VALID | DMT_WRITE |
+	    ((uint32_t) RD << 7);
+	m88k_exception(cpu, M88K_EXCEPTION_DATA_ACCESS, 0);
+	CHECK_EQ(cr[M88K_CR_SXIP], (pc + 4) | V);
+	CHECK_EQ(cr[M88K_CR_SNIP], (pc + 4) | V);
+	CHECK_EQ(cr[M88K_CR_SFIP], (pc + 8) | V);
+	cpu->cd.m88k.dmt[0] = 0;
 }
 
 
@@ -1152,8 +1232,10 @@ int main(void)
 		test_all(&tests[i]);
 	test_all(NULL);
 	test_memory_access();
+	test_data_access_sxip();
 	test_instruction_access();
 	test_frozen_trap();
+	test_trap_vector_0();
 	test_e_bits(CODE + 0x100);
 	test_e_bits(CODE + 0xffc);
 	test_e_bit_idle(CODE + 0x100);
