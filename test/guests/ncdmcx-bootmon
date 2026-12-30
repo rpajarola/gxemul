@@ -1,0 +1,25 @@
+# Guest definition: NCD MCX with real Boot Monitor V2.7.3 EPROM
+#
+# Runs headlessly (no display, OP0->IP6 serial console loopback on DUART B)
+# so Boot Monitor V2.7.3 automatically redirects its interactive console to
+# the AUX serial port. Verifies:
+#  - MCX board detection (Bt477 RAMDAC + vctrl), monitor ID (1H0H),
+#    dynamic Code (6 MB) + Data (8 MB) SIMM sizing and self-tests
+#  - 93C66 NVRAM checksum & factory defaults, Am7990 LANCE register self-test
+#  - interactive Boot Monitor commands: sm, da
+NAME="NCD MCX - Boot Monitor V2.7.3"
+MACHINE_JSON="ncdmcx-bootmon.json"
+
+expect "Network Computing Devices MCX 8-bit Color Boot Monitor" 30
+expect "> " 30
+
+send "sm\r"
+expect "Code  J10" 30
+expect "On Board" 30
+expect "2 Mbytes" 30
+expect "Data  J11" 30
+expect "> " 30
+
+send "da\r"
+expect "00:00:A7:1C:00:01" 30
+expect "> " 30

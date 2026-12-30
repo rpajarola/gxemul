@@ -202,6 +202,11 @@ void file_load(struct machine *machine, struct memory *mem,
 	    luna88k_load_rom(machine, filename, entrypointp))
 		goto ret;
 
+	/*  NCD 19c / MCX firmware (Boot Monitor / Server PROM image)?  */
+	if (machine->machine_type == MACHINE_NCD88K &&
+	    ncd88k_load_rom(machine, filename, entrypointp))
+		goto ret;
+
 	/*  Is it an ELF?  */
 	if (buf[0] == 0x7f && buf[1]=='E' && buf[2]=='L' && buf[3]=='F') {
 		file_load_elf(machine, mem, filename,

@@ -1,0 +1,27 @@
+# Guest definition: NCD 19c with real Boot Monitor V2.7.3 EPROM
+#
+# Runs headlessly (no display, OP0->IP6 serial console loopback on DUART B)
+# so Boot Monitor V2.7.3 automatically redirects its interactive console to
+# the AUX serial port. Verifies:
+#  - dynamic Code (4 MB) + Data (8 MB) SIMM sizing and self-tests
+#  - 93C66 NVRAM checksum & factory defaults, Am7990 LANCE register self-test
+#  - interactive Boot Monitor commands: sm, da, ?
+NAME="NCD 19c - Boot Monitor V2.7.3"
+MACHINE_JSON="ncd19c-bootmon.json"
+
+expect "Network Computing Devices NCD88K 8-bit Color Boot Monitor" 30
+expect "> " 30
+
+send "sm\r"
+expect "Code  J6" 30
+expect "4 Mbytes" 30
+expect "Data  J8" 30
+expect "> " 30
+
+send "da\r"
+expect "00:00:A7:19:00:01" 30
+expect "> " 30
+
+send "?\r"
+expect "SE NVRAM setup" 30
+expect "> " 30

@@ -78,6 +78,7 @@ struct scn_channel {
 	int		tx_enabled;
 	uint8_t		fifo[SCN_FIFO];
 	int		fifo_len;
+	uint64_t	next_rx_instr;
 	int		break_change;
 	int		break_received;
 
@@ -111,6 +112,8 @@ struct scn2681_data {
 	void		(*ct_irq_cb)(void *extra, int asserted);
 	void		*ct_irq_extra;
 	int		ct_irq_asserted;
+	void		(*outport_cb)(void *extra, uint8_t pins);
+	void		*outport_extra;
 };
 
 static uint64_t scn_current_instrs(const struct scn2681_data *d)
@@ -203,11 +206,13 @@ static void scn_ct_sync(struct scn2681_data *d)
 
 
 /*  Moves a waiting character of the console into the receiver:  */
-static void scn_receive(struct scn_channel *c)
+static void scn_receive(struct scn2681_data *d, struct scn_channel *c)
 {
 	if (c->console_handle < 0 || !c->rx_enabled)
 		return;
 	if ((c->mr[1] & 0xc0) == 0x80)		/*  local loopback  */
+		return;
+	if (c->next_rx_instr != 0 && scn_current_instrs(d) < c->next_rx_instr)
 		return;
 	if (c->fifo_len < 1 && console_charavail(c->console_handle))
 		c->fifo[c->fifo_len++] =
@@ -226,7 +231,7 @@ static uint8_t scn_isr(struct scn2681_data *d)
 		struct scn_channel *c = &d->ch[i];
 		int shift = i * 4;
 
-		scn_receive(c);
+		scn_receive(d, c);
 		if (c->tx_enabled)
 			isr |= ISR_TXRDY << shift;
 		/*  MR1 bit 6 selects FFULL instead of RxRDY:  */
@@ -328,7 +333,7 @@ uint8_t dev_scn2681_read(struct scn2681_data *d, int reg)
 		break;
 
 	case 1:		/*  SRA, SRB  */
-	case 9:	scn_receive(c);
+	case 9:	scn_receive(d, c);
 		if (c->fifo_len > 0)
 			odata |= SR_RXRDY;
 		if (c->fifo_len >= SCN_FIFO)
@@ -341,11 +346,14 @@ uint8_t dev_scn2681_read(struct scn2681_data *d, int reg)
 
 	case 3:		/*  RHRA, RHRB  */
 	case 11:
-		scn_receive(c);
+		scn_receive(d, c);
 		if (c->fifo_len > 0) {
 			odata = c->fifo[0];
 			c->fifo_len --;
 			memmove(c->fifo, c->fifo + 1, c->fifo_len);
+			if (d->cpu_hz != 0)
+				c->next_rx_instr = scn_current_instrs(d) +
+				    4096;
 		}
 		break;
 
@@ -460,10 +468,14 @@ void dev_scn2681_write(struct scn2681_data *d, int reg, uint8_t idata)
 
 	case 14:	/*  set output port bits  */
 		d->opr |= idata;
+		if (d->outport_cb != NULL)
+			d->outport_cb(d->outport_extra, (uint8_t) (d->opr ^ 0xff));
 		break;
 
 	case 15:	/*  reset output port bits  */
 		d->opr &= ~idata;
+		if (d->outport_cb != NULL)
+			d->outport_cb(d->outport_extra, (uint8_t) (d->opr ^ 0xff));
 		break;
 	}
 
@@ -545,6 +557,8 @@ void dev_scn2681_reset(struct scn2681_data *d)
 	d->ct_latched = 0;
 	d->ct_ready = 0;
 	d->ct_running = 0;
+	if (d->outport_cb != NULL)
+		d->outport_cb(d->outport_extra, (uint8_t) (d->opr ^ 0xff));
 	scn_update_irq(d);
 }
 
@@ -563,6 +577,16 @@ void dev_scn2681_set_ct_irq(struct scn2681_data *d,
 	d->ct_irq_cb = cb;
 	d->ct_irq_extra = extra;
 	d->ct_irq_asserted = 0;
+}
+
+
+void dev_scn2681_set_outport_cb(struct scn2681_data *d,
+	void (*cb)(void *extra, uint8_t pins), void *extra)
+{
+	d->outport_cb = cb;
+	d->outport_extra = extra;
+	if (d->outport_cb != NULL)
+		d->outport_cb(d->outport_extra, (uint8_t) (d->opr ^ 0xff));
 }
 
 

@@ -403,7 +403,7 @@ convert_json() {
         add("int", "machine.serial_nr drives[].id display.scale display.cards")
         add("string", "name machine.type machine.model machine.cpu")
         add("string", "machine.byte_order boot.bootname network.mac")
-        add("string", "network.nat.net network.nat.gateway drives[].kind")
+        add("string", "network.nat.net network.nat.gateway network.nat.bootfile drives[].kind")
         add("string", "drives[].bus drives[].vendor drives[].product")
         add("string", "drives[].revision")
         add("bool", "machine.random_memory machine.random_bootstrap_cpu")
@@ -413,7 +413,7 @@ convert_json() {
         add("bool", "network.enabled network.nat.enabled")
         known["network.nat"] = "bool or object"
         known["boot.bootarg"] = "null"          # a string, or null
-        add("file", "boot.rom drives[].file")
+        add("file", "boot.rom drives[].file network.nat.tftp")
         known["boot.load[]"] = "load"
         known["boot.nvram"] = "nvram"
         known["boot.date"] = "date"

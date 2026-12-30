@@ -32,12 +32,14 @@
  */
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <time.h>
 
 #include "sockets.h"
 
 struct emul;
 struct ethernet_packet_link;
+struct machine;
 struct remote_net;
 
 
@@ -166,6 +168,22 @@ struct nic_data {
 
 #define	MAX_TCP_CONNECTIONS	100
 #define	MAX_UDP_CONNECTIONS	100
+#define	MAX_TFTP_SESSIONS	8
+#define	TFTP_BLOCK_SIZE		512
+
+struct tftp_session {
+	int		in_use;
+	int64_t		last_used_timestamp;
+	unsigned char	client_eth[6];
+	unsigned char	client_ip[4];
+	uint16_t	client_port;
+	uint16_t	server_port;
+	uint16_t	block_num;
+	uint16_t	last_data_len;
+	uint8_t		last_data[TFTP_BLOCK_SIZE];
+	int		last_block_sent;
+	FILE		*fp;
+};
 
 struct net {
 	/*  The emul struct which this net belong to:  */
@@ -206,6 +224,13 @@ struct net {
 	int		n_forwards;
 	struct net_forward *forwards;
 	int		forward_next_port;	/*  reserved port to use next  */
+
+	/*  Built-in read-only TFTP server (RFC 1350, UDP port 69):  */
+	char		*tftp_root;
+	bool		tftp_root_is_file;
+	char		*tftp_bootfile;
+	uint16_t	tftp_next_port;
+	struct tftp_session tftp_sessions[MAX_TFTP_SESSIONS];
 
 	/*  Distributed network:  */
 	int		local_port;
@@ -253,6 +278,13 @@ void net_random_mac(int machine_type, unsigned char *macbuf);
 void net_generate_unique_mac(struct machine *, unsigned char *macbuf);
 void send_udp(struct in_addr *addrp, int portnr, unsigned char *packet,
 	size_t len);
+
+/*  net_tftp.c:  */
+bool net_tftp_set_root(struct net *net, const char *path,
+	const char *bootfile);
+bool net_tftp_handle_udp(struct net *net, struct nic_data *nic,
+	const unsigned char *packet, int len);
+void net_tftp_cleanup(struct net *net);
 
 /*  net_ip.c:  */
 void net_ip_checksum(unsigned char *ip_header, int chksumoffset, int len);

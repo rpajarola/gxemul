@@ -1,0 +1,15 @@
+# Guest definition: NCD MCX netbooting NCDware 3.5 (Xncd19c) via BOOTP + TFTP
+#
+# Boots Boot Monitor V2.7.3 on MCX, runs 'bt' over LANCE + BOOTP + TFTP,
+# downloads Xncd19c, and verifies MCX 1024x768 70Hz X11 server startup.
+NAME="NCD MCX - NCDware 3.5 BOOTP+TFTP"
+MACHINE_JSON="ncdmcx-tftp-3.5.json"
+
+expect "Network Computing Devices MCX 8-bit Color Boot Monitor" 30
+expect "> " 30
+
+send "bt\r"
+expect "Used file Xncd19c" 60
+expect "MCX 8-bit Color 19c V3.5.120" 30
+expect "%CONFIGD-I-IPADDR, IP address for this unit: 10.0.0.1" 30
+expect "reading font file: @cursor.snf.Z" 30

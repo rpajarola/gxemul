@@ -2449,6 +2449,18 @@ static void gateway_fields(void)
 	    "the last address)");
 
 	row(1, full);
+	mu_label(ctx, "TFTP boot file or directory (read-only server on port 69):");
+	file_field(&c->net_nat_tftp, "Choose a TFTP boot file", true, false);
+	{
+		int lw[2] = { CH(24), -1 };
+		row(2, lw);
+		mu_label(ctx, "BOOTP bootfile");
+		text_field(&c->net_nat_bootfile);
+		mu_label(ctx, "");
+		mu_label(ctx, "(e.g. Xncd19c; defaults to the file's name)");
+	}
+
+	row(1, full);
 	mu_label(ctx, "Port forwards to the guest "
 	    "([tcp:][hostaddr]:hostport-[guestaddr]:guestport):");
 	mu_push_id(ctx, "forwards", 8);

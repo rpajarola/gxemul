@@ -1,0 +1,16 @@
+# Guest definition: NCD 19c netbooting NCDware 3.5 (Xncd19c) via BOOTP + TFTP
+#
+# Boots Boot Monitor V2.7.3 on the AUX serial console, runs 'bt' over the
+# emulated Am7990 LANCE NIC against GXemul's built-in BOOTP + read-only TFTP
+# server, downloads the 2.4 MB Xncd19c X11 server, and verifies X11 startup.
+NAME="NCD 19c - NCDware 3.5 BOOTP+TFTP"
+MACHINE_JSON="ncd19c-tftp-3.5.json"
+
+expect "Network Computing Devices NCD88K 8-bit Color Boot Monitor" 30
+expect "> " 30
+
+send "bt\r"
+expect "Used file Xncd19c" 60
+expect "NCD88K 8-bit Color 19c V3.5.120" 30
+expect "%CONFIGD-I-IPADDR, IP address for this unit: 10.0.0.1" 30
+expect "reading font file: @cursor.snf.Z" 30

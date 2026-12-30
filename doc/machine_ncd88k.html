@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: NCD 19c / MCX (NCD88K) emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: NCD 19c / MCX (NCD88K) emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Rico Pajarola.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+-->
+
+
+<p>The Network Computing Devices <b>NCD 19c</b> and <b>NCD MCX</b> are color
+X11 network display terminals built around the
+<a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a>
+RISC processor without MC88200 CMMUs (using flat physical addressing). GXemul
+emulates both models closely enough to run the genuine <b>Boot Monitor
+V2.7.3</b> EPROM, boot <b>NCDware V3.2.1</b> directly from Server PROMs
+(<tt>bp</tt>), and netboot <b>NCDware V3.5</b> (<tt>Xncd19c</tt>) over
+BOOTP/TFTP (<tt>bt</tt>) to the full-color Motif X11 desktop with interactive
+keyboard and mouse input. The machine type is <tt>ncd88k</tt>, and the models
+are <tt>ncd19c</tt> and <tt>ncdmcx</tt>.
+
+<p>Emulated hardware:
+<ul>
+	<li>Single Motorola MC88100 CPU without CMMUs (15 MHz on <tt>ncd19c</tt>,
+		20 MHz on <tt>ncdmcx</tt>).
+	<li>256 KB Boot Monitor EPROM at <tt>0x00000000</tt> plus optional
+		Server PROM banks 1 (<tt>0x00400000</tt>, 1 MB) and 2
+		(<tt>0x00800000</tt>, 1 MB) when given a 2.25 MB combined
+		Boot + Server PROM image.
+	<li>Dynamic NCD88K RAM controller (<tt>0x02000000</tt>&ndash;<tt>0x03ffffff</tt>,
+		address-encoded bank/window writes) mapping Code SIMMs
+		(<tt>0x04000000</tt>) and Data SIMMs (<tt>0x08000000</tt>):
+		4 MB Code + 8 MB Data on <tt>ncd19c</tt>, 6 MB Code + 8 MB Data
+		on <tt>ncdmcx</tt>.
+	<li>8-bit indexed color framebuffer at <tt>0x0e000000</tt>:
+		<ul>
+			<li><tt>ncd19c</tt>: 1280&times;1024&times;8 (2 MB VRAM,
+				stride 2048) with Brooktree Bt458 RAMDAC and
+				NCD88K PixBlt 2D graphics accelerator
+				(<tt>0x01c00000</tt>&ndash;<tt>0x01c80000</tt>,
+				<tt>0x20000000</tt>&ndash;<tt>0x37ffffff</tt>).
+			<li><tt>ncdmcx</tt>: 1024&times;768&times;8 (4 MB VRAM,
+				monitor ID <tt>1H0H</tt>) with Brooktree Bt477
+				RAMDAC, PixBlt 2D accelerator, and 16-pixel
+				VRAM block-write apertures
+				(<tt>0x4e/0x8e/0xce000000</tt>).
+		</ul>
+	<li>AMD Am7990 LANCE Ethernet (<tt>0x00c00000</tt>, DMA in Data RAM at
+		<tt>0x08000000</tt>), connected to GXemul's NAT network with
+		built-in BOOTP and read-only RFC 1350 TFTP server.
+	<li>Signetics SCN2681 DUART (<tt>0x01000000</tt>):
+		<ul>
+			<li>Channel A: 3-button Mouse Systems (MSC) serial mouse
+				(9600 8N1) when running with a framebuffer display.
+			<li>Channel B: auxiliary serial console (<tt>aux</tt>),
+				automatically selected by Boot Monitor via
+				<tt>OP0&rarr;IP6</tt> loopback when running headless
+				(without <tt>-X</tt>).
+			<li><tt>OP4</tt>&ndash;<tt>OP6</tt> / <tt>IP2</tt>:
+				bit-banged 93C66 16-bit Microwire serial EEPROM
+				(512 bytes, persisted in <tt>nvram.bin</tt>,
+				pre-initialized with a valid NCD OUI
+				<tt>00:00:a7</tt> MAC address and checksum).
+		</ul>
+	<li>Interrupt controller (<tt>0x01d80000</tt>), 312.5 kHz virtual-time
+		hardware timer (<tt>0x01dc0000</tt>), 70 Hz VSYNC interrupt,
+		and PS/2 AT keyboard interface supporting both Scancode Set 2
+		(Boot Monitor) and Scancode Set 3 (NCDware X11) with full
+		modifiers, arrows, and function keys via SDL2 and VNC.
+</ul>
+
+<p>There is no PROM emulation for the NCD88K: it requires a genuine Boot
+Monitor EPROM image (such as <tt>ncd88k_2.7.3.bin</tt>).
+
+<p>This page has instructions for:
+<ul>
+	<li><a href="#bootmon">Boot Monitor V2.7.3 (graphical and headless)</a>
+	<li><a href="#prom">Booting NCDware V3.2.1 from Server PROMs (<tt>bp</tt>)</a>
+	<li><a href="#tftp">Netbooting NCDware V3.5 over BOOTP/TFTP (<tt>bt</tt>)</a>
+	<li><a href="#input">Keyboard, mouse, and NVRAM notes</a>
+</ul>
+
+
+
+<p><br>
+<a name="bootmon"></a>
+<h3>Boot Monitor V2.7.3:</h3>
+
+<p>In the <a href="configfiles.html#window">configuration window</a>
+(<tt>gxemul</tt> without arguments), choose <b>New...</b>, select the
+<b>M88K</b> architecture, and choose either <b>NCD 19c</b> or <b>NCD MCX</b>.
+Select your 256 KB Boot Monitor EPROM image (<tt>ncd88k_2.7.3.bin</tt>) under
+<b>Firmware</b>.
+
+<p>From the command line, run with <tt>-X</tt> for the graphical framebuffer,
+keyboard, and mouse, or omit <tt>-X</tt> for a headless serial Boot Monitor
+on DUART channel B:
+<pre>
+gxemul -e ncd19c -X ncd88k_2.7.3.bin
+gxemul -e ncdmcx -X ncd88k_2.7.3.bin
+</pre>
+
+<p>At power-on, Boot Monitor runs its memory and hardware probes and presents
+the interactive <tt>&gt; </tt> prompt (useful commands: <tt>?</tt> for help,
+<tt>nv</tt> for NVRAM settings, <tt>bp</tt> to boot from Server PROMs, and
+<tt>bt</tt> to netboot over BOOTP/TFTP):
+<pre>
+Network Computing Devices NCD88K 8-bit Color Boot Monitor V2.7.3
+...
+&gt;
+</pre>
+
+
+
+<p><br>
+<a name="prom"></a>
+<h3>Booting NCDware V3.2.1 from Server PROMs (<tt>bp</tt>):</h3>
+
+<p>If you have a combined 2.25 MB Boot Monitor + Server PROM image
+(<tt>ncd88k_3.2.1_proms.bin</tt>: 256 KB Bank 0 + 1 MB Bank 1 + 1 MB Bank 2),
+pass it as the system ROM image for <tt>ncd19c</tt> and enter <tt>bp</tt> at
+the Boot Monitor prompt:
+<pre>
+{
+  "gxemul": 1,
+  "name": "NCD 19c - NCDware 3.2.1",
+  "machine": { "type": "ncd88k", "model": "ncd19c" },
+  "boot": { "prom_emulation": false, "rom": "ncd88k_3.2.1_proms.bin",
+            "nvram": "nvram.bin" },
+  "display": { "enabled": true },
+  "network": { "nat": true }
+}
+</pre>
+
+<p>Boot Monitor unpacks the compressed X11 server from Server PROM banks 1
+and 2 into Code/Data RAM and launches the NCDware V3.2.1 desktop.
+
+
+
+<p><br>
+<a name="tftp"></a>
+<h3>Netbooting NCDware V3.5 over BOOTP/TFTP (<tt>bt</tt>):</h3>
+
+<p>GXemul's NAT gateway includes a read-only RFC 1350 TFTP server on UDP port
+69 and populates the BOOTP reply's <tt>siaddr</tt> and <tt>file</tt> fields.
+Point it at your <tt>Xncd19c</tt> server binary (or a directory containing it)
+via the <b>Network</b> page of the configuration window, <tt>machine.json</tt>,
+or the command line:
+<pre>
+{
+  "gxemul": 1,
+  "name": "NCD 19c - NCDware 3.5",
+  "machine": { "type": "ncd88k", "model": "ncd19c" },
+  "boot": { "prom_emulation": false, "rom": "ncd88k_2.7.3.bin",
+            "nvram": "nvram.bin" },
+  "display": { "enabled": true },
+  "network": {
+    "nat": {
+      "tftp": "Xncd19c",
+      "bootfile": "Xncd19c"
+    }
+  }
+}
+</pre>
+
+<p>Or directly from the command line (works identically on <tt>ncd19c</tt>
+and <tt>ncdmcx</tt>):
+<pre>
+gxemul -e ncd19c -X --tftp /path/to/Xncd19c --bootfile Xncd19c ncd88k_2.7.3.bin
+gxemul -e ncdmcx -X --tftp /path/to/Xncd19c --bootfile Xncd19c ncd88k_2.7.3.bin
+</pre>
+
+<p>At the Boot Monitor prompt (<tt>&gt; </tt>), type <tt>bt</tt> and press
+Return. Boot Monitor obtains an IP address via BOOTP, downloads
+<tt>Xncd19c</tt> over TFTP, and starts the full-color NCDware V3.5 X11
+server with the Motif Console bar and Login Chooser window.
+
+
+
+<p><br>
+<a name="input"></a>
+<h3>Keyboard, mouse, and NVRAM notes:</h3>
+
+<ul>
+	<li><b>Keyboard:</b> Boot Monitor uses PS/2 Scancode Set 2; NCDware
+		switches the keyboard to PS/2 Scancode Set 3 (<tt>0xf0 0x03</tt>)
+		at startup. GXemul tracks the active scancode set automatically
+		and translates SDL2 and VNC keystrokes, modifiers (Shift, Ctrl,
+		Alt), arrows, editing keys, and function keys (F1&ndash;F12).
+	<li><b>Mouse:</b> In graphical mode (<tt>-X</tt>), GXemul attaches a
+		3-button Mouse Systems (MSC) serial mouse to DUART channel A and
+		automatically synchronizes with NCDware's mouse driver when the
+		X server opens the port.
+	<li><b>NVRAM:</b> Persistent settings (Ethernet MAC address, boot
+		method, autoboot flag, and terminal configuration) are stored in
+		the 512-byte 93C66 serial EEPROM (<tt>nvram.bin</tt>). When no
+		NVRAM file exists yet, GXemul initializes it with factory
+		defaults and autoboot disabled so the terminal drops cleanly to
+		the Boot Monitor prompt.
+</ul>
+
+<p>Per-subsystem debug logging can be enabled for <tt>ncd88k</tt> via
+<tt>--log</tt> or the control socket's <tt>log_set</tt> command.
+
+</body>
+</html>

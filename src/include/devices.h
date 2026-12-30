@@ -644,6 +644,8 @@ void dev_scn2681_set_clock(struct scn2681_data *d, uint32_t xtal_hz,
 	uint32_t cpu_hz);
 void dev_scn2681_set_ct_irq(struct scn2681_data *d,
 	void (*cb)(void *extra, int asserted), void *extra);
+void dev_scn2681_set_outport_cb(struct scn2681_data *d,
+	void (*cb)(void *extra, uint8_t pins), void *extra);
 int dev_scn2681_console_handle(struct scn2681_data *d, int channel);
 void dev_scn2681_connect(struct scn2681_data *d, int channel,
 	void (*tx)(void *extra, uint8_t ch), void *extra);

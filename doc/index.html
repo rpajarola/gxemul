@@ -88,6 +88,7 @@
   <a href="machine_mvme88k.html">MVME187 Guide</a>
   <a href="machine_mvme188.html">MVME188 Guide</a>
   <a href="machine_tp881v.html">TP881V Guide</a>
+  <a href="machine_ncd88k.html">NCD 19c / MCX Guide</a>
   <a href="configfiles.html">Configuration Files</a>
   <a href="networking.html">Networking</a>
   <a href="https://github.com/rpajarola/gxemul">GitHub Repository</a>
@@ -209,6 +210,18 @@ as if they were running on real physical hardware. It executes original firmware
       <li><span class="tested-ok">Works</span> <a href="machine_tp881v.html#tpix">TP-IX/88K Release 1.07 Beta 2</a> (System V.3.2; SCSI disk boot, tape DMA, and TCP/IP networking on <code>oben0</code>)</li>
     </ul>
     <p>&rarr; <b><a href="machine_tp881v.html">Open TP881V Guide</a></b></p>
+  </div>
+
+  <!-- NCD 19c / MCX (M88K X Terminals) -->
+  <div class="card">
+    <h3><span class="tested-ok">Works</span><a href="machine_ncd88k.html">NCD 19c / MCX X Terminals (M88K)</a></h3>
+    <p><b>Architecture:</b> Motorola MC88100 (15/20 MHz, no CMMU), dynamic 5-SIMM RAM controller, Bt458/Bt477 8-bit color framebuffer with PixBlt &amp; MCX block-write acceleration, Am7990 LANCE Ethernet, SCN2681 DUART + 93C66 EEPROM, PS/2 AT keyboard, Mouse Systems serial mouse.</p>
+    <ul>
+      <li><span class="tested-ok">Works</span> <a href="machine_ncd88k.html#bootmon">Genuine Boot Monitor V2.7.3</a> (graphical &amp; headless serial console on both <code>ncd19c</code> and <code>ncdmcx</code>)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_ncd88k.html#prom">NCDware V3.2.1</a> (boots from Server PROM banks via <code>bp</code> to Motif X11 desktop)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_ncd88k.html#tftp">NCDware V3.5 (<code>Xncd19c</code>)</a> (BOOTP/TFTP netboot via <code>bt</code> to 1280&times;1024 and 1024&times;768 X11 desktops with keyboard &amp; mouse)</li>
+    </ul>
+    <p>&rarr; <b><a href="machine_ncd88k.html">Open NCD 19c / MCX Guide</a></b></p>
   </div>
 </div>
 

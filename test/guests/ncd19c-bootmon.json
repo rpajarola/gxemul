@@ -1,0 +1,9 @@
+{
+	"gxemul": 1,
+	"name": "NCD 19c - Boot Monitor V2.7.3",
+	"machine": { "type": "ncd88k", "model": "ncd19c" },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_ncd88k/ncd88k_2.7.3.bin"
+	}
+}

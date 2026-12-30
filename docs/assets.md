@@ -93,6 +93,9 @@ it.
 | `decstation_3100/kn01_aa_7.0.bin` | 256 KB | DECstation 2100/3100 (pmax) PROM, KN01 V7.0. Docs call it `kn01-aa.v7.01.img` | own dump of the two AM27C1024 chips (`23-054E8-00`, `23-055E8-00`, both kept), interleaved per `README` |
 | `m88k_mvme187/187bug2.2.bin` | 1 MB | MVME187 187Bug EPROM | dump |
 | `m88k_mvme188/188bug5.2.bin` | 512 KB | MVME188 188Bug 5.2 EPROM (04/23/93) | 4-way byte interleave of `188BUG_5.2_5741B7{5,7,8,6}E.SMJ27C010A` |
+| `m88k_ncd88k/ncd88k_2.7.3.bin` | 256 KB | NCD88k / MCX Boot Monitor V2.7.3 EPROM | Even/odd byte interleave of `88KmCX_2.7.3_E.bin` + `88KmCX_2.7.3_O.bin` (both kept) |
+| `m88k_ncd88k/ncd88k_3.2.1_proms.bin` | 2.25 MB | NCD88k Boot Monitor V2.6.0 + NCDware 3.2.1 Server PROMs (Banks 0–2) | Even/odd byte interleave of Banks 0, 1, 2 from `NCD88K_V3.2.1.zip` |
+| `os/ncdware-3.5/Xncd19c` | 2.4 MB | NCDware V3.5.120 X11 server for NCD 19c / MCX (88K BCS) | Extracted from `NCDWare35.tgz` (`NCDWare3.5/tftpboot/Xncd19c`) |
 | `m88k_tp881v/tp881v_5.04.bin` | 256 KB | Tadpole TP881V Multiprocessor Monitor V5.04 EPROM | 16-bit byte-swapped interleave of `881V_5.04H_AM27C1024@DIP40.BIN` + `881V_5.04L_AM27C1024@DIP40.BIN` (both kept) |
 | `sgi_ip6/ip6prom.BE.bin` | 512 KB | SGI Personal IRIS 4D/20 (IP6) PROM 4D1-3.1 Rev C (`doc/machine_sgi_ip6.html`) | dump |
 | `axp_dec3000_400/m400_v3_3.rom` | 512 KB | DEC 3000/400 SRM V3.3. Docs use `media/rom/m400_v3_3.rom` | `experiments/dec3000_extract_rom.py` from the firmware update kit |
@@ -110,6 +113,11 @@ it.
 ```
 47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7  roms/decstation_5000_200/kn02_aa_5.3s.bin
 e3c0d73e7091b7c12e25e3b6a064b899d6a5ccf2622f54579598442277a79e72  roms/m88k_mvme188/188bug5.2.bin
+f67a5411b375accd27e7306115bc55b63e6a8f93827785b691765eed69f34bfc  roms/m88k_ncd88k/ncd88k_2.7.3.bin
+aa8ca65b2a5f9bc91d86c3ee2538ef36d42899689ab7cb7905a10a5a07275a40  roms/m88k_ncd88k/ncd88k_3.2.1_proms.bin
+b6f63b86e73c8dd30baf77c36e7f401a684627596b9b74375bf795c92e8aabf9  os/ncdware-3.5/Xncd19c
+8c18d05d115cb6f4c2e17e3ebb552a71cb746377c62eb99592e433c24d17ef26  roms/m88k_ncd88k/88KmCX_2.7.3_E.bin
+cca14b81b236f5137e2d3d06fc0d916f32051c0aef0d37e9875b82a6dc37a84f  roms/m88k_ncd88k/88KmCX_2.7.3_O.bin
 12e0a9f9c15236a10fbaf927516ced75fb558fb34ffef6a1bc698bb73b55d0da  roms/decstation_5000_200/pmag_ba_5.3a.bin
 ab4f79b207b45796794b918b6ed8cf65c8f930387b00527f86d36cde6d7578d1  roms/decstation_5000_200/pmaz_aa_5.3d.bin
 ab93e56f3346a44dc6fe84d9aaf4d9ae797e1e353173e2202f5aa277b8c65adb  roms/decstation_5000_200/pmad_aa_5.3a.bin
