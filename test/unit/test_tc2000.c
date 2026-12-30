@@ -231,20 +231,21 @@ static void test_aout_loader_and_tcs(void)
 	CHECK_EQ(ram[0x00016000U], 0x00);
 	CHECK_EQ(ram[0x00016fffU], 0x00);
 
-	/*  Verify bootinfo block & TCS node table:  */
+	/*  Verify bootinfo block & TCS node table (1-based pnode = 1):  */
 	CHECK_EQ(ram[TC2000_BOOTINFO_OFFSET + 4U], 7U);
-	CHECK_EQ(rd16(ram + TC2000_TCS_MY_NODE), 0U);
-	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 0U], 'C');
-	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 1U], 0xffU);
+	CHECK_EQ(rd16(ram + TC2000_TCS_MY_NODE), 1U);
+	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 0U], 0xffU);
+	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 1U], 'C');
+	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 2U], 0xffU);
 	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 511U], 0xffU);
 
-	/*  Verify synthetic segment table entries at 0x003e0000:  */
+	/*  Verify synthetic segment table entries at 0x003e0000 (on pnode 1):  */
 	CHECK_EQ(rd32(ram + TC2000_INIT_PT_PHYS + (0xc0000000U >> 22) * 4U),
-	    (TC2000_INIT_PT_PHYS + 0x1000U) | 1U);
+	    tc2000_memoffset_to_paddr(1U, TC2000_INIT_PT_PHYS + 0x1000U, 0) | 1U);
 	CHECK_EQ(rd32(ram + TC2000_INIT_PT_PHYS + (0xc1000000U >> 22) * 4U),
-	    (TC2000_INIT_PT_PHYS + 0x2000U) | 1U);
+	    tc2000_memoffset_to_paddr(1U, TC2000_INIT_PT_PHYS + 0x2000U, 0) | 1U);
 	CHECK_EQ(rd32(ram + TC2000_INIT_PT_PHYS + (0xfe000000U >> 22) * 4U),
-	    (TC2000_INIT_PT_PHYS + 0x3000U) | 1U);
+	    tc2000_memoffset_to_paddr(1U, TC2000_INIT_PT_PHYS + 0x3000U, 0) | 1U);
 
 	/*  Verify bad magic is rejected:  */
 	wr32(aout + 0U, 0xdeadbeefU);
@@ -281,9 +282,9 @@ static void test_aout_loader_and_tcs(void)
 	CHECK_EQ(ram[TC2000_TCS_STATUS], 1);
 	CHECK_EQ(rd32(ram + from_off), 0x12345678U);
 
-	/*  Test TCS COMP_STATE (subcmd 0x05) for online node 0 vs absent 5:  */
+	/*  Test TCS COMP_STATE (subcmd 0x05) for online node 1 vs absent 5:  */
 	ram[to_off] = 0x05U;
-	wr16(ram + to_off + 2U, 0);
+	wr16(ram + to_off + 2U, 1);
 	ram[TC2000_TCS_STATUS] = 0;
 	ram[TC2000_TCS_OFFSET] = 0x11U;
 	dev_tc2000_tcs_poll(d);
@@ -412,6 +413,73 @@ static void test_vme_slave_dma_and_sha(void)
 }
 
 
+static void test_multinode_tcs_and_dma(void)
+{
+	struct tc2000_data *d = dev_tc2000_create_standalone(16, 4);
+	uint8_t *ram0 = dev_tc2000_node_ram(d, 0);
+	uint8_t *ram2 = dev_tc2000_node_ram(d, 2);
+	uint8_t *ram3 = dev_tc2000_node_ram(d, 3);
+	const uint32_t to_off = 0x00030000U;
+	const uint32_t from_off = 0x00030100U;
+	uint8_t wbuf[16], rbuf[16];
+	uint32_t i;
+
+	CHECK(ram0 != NULL && ram2 != NULL && ram3 != NULL);
+	CHECK(dev_tc2000_node_ram(d, 4) == NULL);
+
+	/*  Verify 1-based physical node IDs (1..4) and 512-byte TCS table:  */
+	CHECK_EQ(rd16(ram0 + TC2000_TCS_MY_NODE), 1U);
+	CHECK_EQ(ram0[TC2000_TCS_NODE_TABLE + 0U], 0xffU);
+	for (i = 0; i < 4; i++) {
+		CHECK_EQ(dev_tc2000_node_pnode(d, i), i + 1U);
+		CHECK_EQ(ram0[TC2000_TCS_NODE_TABLE + i + 1U], 'C');
+	}
+	CHECK_EQ(ram0[TC2000_TCS_NODE_TABLE + 5U], 0xffU);
+
+	/*  Test TCS SET_COMP_STATE (0x10) and GET_COMP_STATE (0x11) on pnode 3: */
+	wr32(ram0 + TC2000_TCS_ARGS_TO, to_off);
+	wr32(ram0 + TC2000_TCS_ARGS_FROM, from_off);
+	ram0[to_off] = 0x05U;
+	wr16(ram0 + to_off + 2U, 3U);
+	ram0[to_off + 4U] = 2U;
+	ram0[TC2000_TCS_STATUS] = 0;
+	ram0[TC2000_TCS_OFFSET] = 0x10U;
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram0[TC2000_TCS_STATUS], 1U);
+
+	ram0[to_off] = 0x05U;
+	wr16(ram0 + to_off + 2U, 3U);
+	ram0[TC2000_TCS_STATUS] = 0;
+	ram0[TC2000_TCS_OFFSET] = 0x11U;
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram0[from_off + 4U], 2U);
+	CHECK_EQ(ram0[from_off + 5U], 1U);
+
+	/*  Verify inter-node Host IRQ doorbell on slave node 2 (pnode 3):  */
+	CHECK_EQ(dev_tc2000_hi_pending(d, 2), 0);
+	wr32(ram2 + TC2000_HI_DOORBELL_OFFSET, 1U);
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(dev_tc2000_hi_pending(d, 2), 1);
+	CHECK_EQ(rd32(ram2 + TC2000_HI_DOORBELL_OFFSET), 0U);
+
+	/*  Verify VME Slave DMA straddling 8 KB page from pnode 3 to pnode 4: */
+	dev_tc2000_smram_write(d, 512U + 0U, (3U << 25) | 0x00100000U | 0x10cU);
+	dev_tc2000_smram_write(d, 512U + 1U, (4U << 25) | 0x00200000U | 0x10cU);
+	for (i = 0; i < 16; i++)
+		wbuf[i] = (uint8_t)(0x40U + i);
+	CHECK_EQ(dev_tc2000_vme_dma_rw(d, 0x00401ff8U, wbuf, 16, MEM_WRITE), 1);
+	for (i = 0; i < 8; i++)
+		CHECK_EQ(ram2[0x00101ff8U + i], (uint8_t)(0x40U + i));
+	for (i = 0; i < 8; i++)
+		CHECK_EQ(ram3[0x00200000U + i], (uint8_t)(0x48U + i));
+	memset(rbuf, 0, sizeof(rbuf));
+	CHECK_EQ(dev_tc2000_vme_dma_rw(d, 0x00401ff8U, rbuf, 16, MEM_READ), 1);
+	CHECK_EQ(memcmp(wbuf, rbuf, 16), 0);
+
+	dev_tc2000_free_standalone(d);
+}
+
+
 int main(void)
 {
 	test_numa_paddr_encoding();
@@ -419,5 +487,6 @@ int main(void)
 	test_ufs1_extract();
 	test_aout_loader_and_tcs();
 	test_vme_slave_dma_and_sha();
+	test_multinode_tcs_and_dma();
 	return unit_result();
 }

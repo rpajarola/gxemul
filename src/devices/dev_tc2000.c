@@ -106,12 +106,15 @@
 #define	TC2000_HW_PAGE_SIZE	0x1000U		/*  4 KB MC88200 page  */
 
 /*  TCS mailbox opcodes & status:  */
+#define	TCS_CMD_SET_COMP_OP	0x10U
 #define	TCS_CMD_COMP_OP		0x11U
 #define	TCS_CMD_SHUTDOWN	0x20U
 #define	TCS_CMD_SET_VAR		0x24U
 #define	TCS_CMD_GET_VAR		0x25U
 #define	TCS_CMD_GET_TIME	0x27U
 #define	TCS_CMD_SET_TIME	0x28U
+#define	TCS_CMD_WARM_BOOT	0x2aU
+#define	TCS_CMD_COLD_BOOT	0x2bU
 #define	TCS_SUBCMD_COMP_STATE	0x05U
 #define	TCS_STAT_DONE		0x01U
 #define	TCS_STAT_ERROR		0x03U
@@ -166,29 +169,39 @@ struct tc2000_bank_view {
 	size_t		size;
 };
 
-struct tc2000_data {
-	struct machine	*machine;
+struct tc2000_self_bank_view {
+	struct tc2000_data *d;
+	uint32_t	bank;
+	size_t		size;
+};
+
+struct tc2000_node_view {
+	struct tc2000_data *d;
+	uint32_t	node_idx;
+	uint32_t	bank;
+	size_t		size;
+};
+
+struct tc2000_node {
+	uint32_t	idx;			/*  0-based CPU index  */
+	uint32_t	pnode;			/*  1-based physical node (1..63)  */
+	uint8_t		*ram;
+
+	/*  Per-node MC88200 CMMU device state:  */
+	struct m8820x_data *icmmu;
+	struct m8820x_data *dcmmu;
+	uint32_t	cmmu2_reg[256];
+	uint32_t	cmmu2_batc[N_M88200_BATC_REGS];
+
+	/*  Per-node CPU interrupt & DUART/RTC clock state:  */
 	struct interrupt cpu_irq;
-	int		console_handle;
 	int		irq_asserted;
 	uint32_t	hi_pending;		/*  Host/Soft IRQ pending (0x20)  */
 	uint32_t	clock_irq_en;		/*  0xe07e0000  */
 	uint32_t	clock_cmp;		/*  0xe07e0004  */
 	int		clock_armed;
 	int		clock_pending;		/*  Hardclock IRQ pending (0x40)  */
-	uint32_t	vme_irq_mask;		/*  Pending VME IRQ levels (1..7)  */
-	uint8_t		vme_irq_vec[8];		/*  Pending VME vector per level  */
-
-	uint32_t	ncpus;
-	size_t		node_ram_bytes;
-	uint8_t		node_sig;
-	uint8_t		*node_ram[TC2000_MAX_NODES];
-	struct tc2000_bank_view bank_views[TC2000_MAX_NODES * 4];
-	int		n_bank_views;
-
-	/*  Shadow CMMU #2 register file (0xfff7d000):  */
-	uint32_t	cmmu2_reg[256];
-	uint32_t	cmmu2_batc[N_M88200_BATC_REGS];
+	uint32_t	rtc_hi_bias;		/*  Writable upper 16 bits of 0xe07e8018  */
 
 	/*  Local node hardware state (0xe0700000..0xe07fffff):  */
 	uint32_t	b2vme_74[16];		/*  0xe0740000..0xe074003f  */
@@ -204,7 +217,28 @@ struct tc2000_data {
 	uint32_t	vme_master_map[1024];
 	uint32_t	vme_slave_map[TC2000_SMRAM_ENTRIES];
 
-	/*  Interphase V/SCSI 4210 (Jaguar / SHA) host adapter:  */
+	uint8_t		tcs_comp_state;
+	int		slave_started;
+};
+
+struct tc2000_data {
+	struct machine	*machine;
+	int		console_handle;
+	uint32_t	vme_irq_mask;		/*  Pending VME IRQ levels (1..7)  */
+	uint8_t		vme_irq_vec[8];		/*  Pending VME vector per level  */
+
+	uint32_t	ncpus;
+	size_t		node_ram_bytes;
+	uint8_t		node_sig;
+	struct tc2000_node *nodes;
+
+	struct tc2000_bank_view bank_views[TC2000_MAX_NODES * 4];
+	int		n_bank_views;
+	struct tc2000_self_bank_view self_views[4];
+	struct tc2000_node_view node_views[TC2000_MAX_NODES * 4];
+	int		n_node_views;
+
+	/*  Interphase V/SCSI 4210 (Jaguar / SHA) host adapter (on Node 0):  */
 	struct tc2000_sha sha;
 
 	/*  TCS variables:  */
@@ -473,7 +507,164 @@ int tc2000_ufs1_extract_file(const uint8_t *img, size_t img_len,
 
 
 /*****************************************************************************
- *  NUMA RAM bank access (fast dyntrans + fallback)
+ *  Per-node lookup, interrupts, slave bootstrap, and virtual clock helpers
+ */
+
+static struct tc2000_node *tc2000_calling_node(struct tc2000_data *d,
+	struct cpu *cpu)
+{
+	uint32_t idx = 0;
+
+	if (cpu != NULL && cpu->cpu_id >= 0 && (uint32_t)cpu->cpu_id < d->ncpus)
+		idx = (uint32_t)cpu->cpu_id;
+	return &d->nodes[idx];
+}
+
+static uint32_t tc2000_shared_us(const struct tc2000_data *d,
+	const struct cpu *cpu)
+{
+	if (d->machine != NULL && d->machine->ncpus > 0 &&
+	    d->machine->cpus[0] != NULL)
+		return (uint32_t)(d->machine->cpus[0]->ninstrs / 20ULL);
+	if (cpu != NULL)
+		return (uint32_t)(cpu->ninstrs / 20ULL);
+	return 0;
+}
+
+static uint32_t tc2000_node_clock_us(const struct tc2000_data *d,
+	const struct tc2000_node *node, const struct cpu *cpu)
+{
+	return tc2000_shared_us(d, cpu) + node->rtc_hi_bias;
+}
+
+static uint32_t tc2000_highest_vme_irq(const struct tc2000_data *d)
+{
+	uint32_t enabled = d->vme_irq_mask & (d->nodes[0].b2vme_78[5] & 0xfeU);
+	uint32_t lvl;
+
+	for (lvl = 7U; lvl >= 1U; lvl--) {
+		if ((enabled & (1U << lvl)) != 0)
+			return lvl;
+	}
+	return 0;
+}
+
+static void tc2000_update_irq(struct tc2000_data *d, struct tc2000_node *node)
+{
+	int want;
+
+	if (d->machine == NULL || node == NULL)
+		return;
+	want = (node->hi_pending != 0 && (node->b2vme_78[5] & 0x01U) != 0) ||
+	    (node->clock_pending != 0 && (node->clock_irq_en & 0x01U) != 0) ||
+	    (node->idx == 0 && tc2000_highest_vme_irq(d) != 0);
+	if (want && !node->irq_asserted) {
+		node->irq_asserted = 1;
+		INTERRUPT_ASSERT(node->cpu_irq);
+	} else if (!want && node->irq_asserted) {
+		node->irq_asserted = 0;
+		INTERRUPT_DEASSERT(node->cpu_irq);
+	}
+}
+
+void dev_tc2000_raise_hi(struct tc2000_data *d, uint32_t node_idx)
+{
+	if (d == NULL || d->nodes == NULL || node_idx >= d->ncpus)
+		return;
+	d->nodes[node_idx].hi_pending = 1;
+	tc2000_update_irq(d, &d->nodes[node_idx]);
+}
+
+int dev_tc2000_hi_pending(const struct tc2000_data *d, uint32_t node_idx)
+{
+	if (d == NULL || d->nodes == NULL || node_idx >= d->ncpus)
+		return 0;
+	return d->nodes[node_idx].hi_pending ? 1 : 0;
+}
+
+uint32_t dev_tc2000_node_pnode(const struct tc2000_data *d, uint32_t node_idx)
+{
+	if (d == NULL || d->nodes == NULL || node_idx >= d->ncpus)
+		return 0;
+	return d->nodes[node_idx].pnode;
+}
+
+static void tc2000_start_slave(struct tc2000_data *d, struct tc2000_node *node,
+	uint32_t entry_pa)
+{
+	struct cpu *scpu;
+	struct m8820x_cmmu *icmmu, *dcmmu;
+
+	if (d->machine == NULL || node->idx == 0 ||
+	    (int)node->idx >= d->machine->ncpus)
+		return;
+
+	scpu = d->machine->cpus[node->idx];
+	if (scpu == NULL)
+		return;
+
+	/*  Reset slave CMMUs with translation disabled (MMU off) while
+	    preserving hardware IDRs and hardwired BATC8/BATC9:  */
+	icmmu = scpu->cd.m88k.cmmu[0];
+	dcmmu = scpu->cd.m88k.cmmu[1];
+	if (icmmu != NULL) {
+		uint32_t idr = icmmu->reg[CMMU_IDR];
+		memset(icmmu, 0, sizeof(*icmmu));
+		icmmu->reg[CMMU_IDR] = idr;
+		icmmu->batc[8] = BATC8;
+		icmmu->batc[9] = BATC9;
+	}
+	if (dcmmu != NULL) {
+		uint32_t idr = dcmmu->reg[CMMU_IDR];
+		memset(dcmmu, 0, sizeof(*dcmmu));
+		dcmmu->reg[CMMU_IDR] = idr;
+		dcmmu->batc[8] = BATC8;
+		dcmmu->batc[9] = BATC9;
+	}
+
+	scpu->byte_order = EMUL_BIG_ENDIAN;
+	scpu->pc = entry_pa;
+	scpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
+	scpu->cd.m88k.cr[M88K_CR_PSR] = M88K_PSR_MODE | M88K_PSR_IND |
+	    M88K_PSR_SER | M88K_PSR_SFD | M88K_PSR_SFD2;
+	if (scpu->invalidate_translation_caches != NULL)
+		scpu->invalidate_translation_caches(scpu, 0, INVALIDATE_ALL);
+	scpu->running = true;
+	node->slave_started = 1;
+
+	debugmsg(SUBSYS_MACHINE, "tc2000", VERBOSITY_INFO,
+	    "started slave CPU %u (pnode %u) at PA 0x%08x",
+	    node->idx, node->pnode, entry_pa);
+}
+
+static void tc2000_node_doorbell_check(struct tc2000_data *d,
+	struct tc2000_node *node, uint64_t off, size_t len)
+{
+	/*  Host / Inter-Processor Interrupt doorbell (offset 0x2000):  */
+	if (off < TC2000_HI_DOORBELL_OFFSET + 4U &&
+	    off + len > TC2000_HI_DOORBELL_OFFSET) {
+		if (rd_be32(node->ram + TC2000_HI_DOORBELL_OFFSET) != 0) {
+			wr_be32(node->ram + TC2000_HI_DOORBELL_OFFSET, 0);
+			node->hi_pending = 1;
+			tc2000_update_irq(d, node);
+		}
+	}
+
+	/*  Slave uboot start mailbox (0x1704 = cmd 1, 0x1708 = entry PA):  */
+	if (node->idx > 0 && off < TC2000_UBOOT_CMD_OFFSET + 4U &&
+	    off + len > TC2000_UBOOT_CMD_OFFSET) {
+		if (rd_be32(node->ram + TC2000_UBOOT_CMD_OFFSET) == 1U) {
+			uint32_t entry_pa = rd_be32(
+			    node->ram + TC2000_UBOOT_ENTRY_OFFSET);
+			wr_be32(node->ram + TC2000_UBOOT_CMD_OFFSET, 0);
+			tc2000_start_slave(d, node, entry_pa);
+		}
+	}
+}
+
+
+/*****************************************************************************
+ *  NUMA RAM bank access (fast dyntrans, local-self pnode=0, and doorbells)
  */
 
 DEVICE_ACCESS(tc2000_ram)
@@ -491,17 +682,83 @@ DEVICE_ACCESS(tc2000_ram)
 	return 1;
 }
 
+/*
+ *  Local-self RAM window (pnode == 0, both switch and bypass):
+ *  Always routes to the calling CPU's own node RAM.
+ */
+DEVICE_ACCESS(tc2000_self_ram)
+{
+	struct tc2000_self_bank_view *v = (struct tc2000_self_bank_view *)extra;
+	struct tc2000_node *node = tc2000_calling_node(v->d, cpu);
+	size_t off = ((size_t)v->bank << 23) + (size_t)relative_addr;
+	(void)mem;
+
+	if (relative_addr + len > v->size || off + len > v->d->node_ram_bytes)
+		return 0;
+	if (writeflag == MEM_WRITE) {
+		memcpy(node->ram + off, data, len);
+		if (v->bank == 0)
+			tc2000_node_doorbell_check(v->d, node,
+			    relative_addr, len);
+	} else {
+		memcpy(data, node->ram + off, len);
+	}
+	return 1;
+}
+
+/*
+ *  Per-node Bank 0 low RAM (0x0000..0x3fff) & bypass window:
+ *  Accesses a specific target node's RAM and intercepts uboot & HI doorbells.
+ */
+DEVICE_ACCESS(tc2000_node_ram_db)
+{
+	struct tc2000_node_view *v = (struct tc2000_node_view *)extra;
+	struct tc2000_node *node = &v->d->nodes[v->node_idx];
+	size_t off = ((size_t)v->bank << 23) + (size_t)relative_addr;
+	(void)cpu;
+	(void)mem;
+
+	if (relative_addr + len > v->size || off + len > v->d->node_ram_bytes)
+		return 0;
+	if (writeflag == MEM_WRITE) {
+		memcpy(node->ram + off, data, len);
+		if (v->bank == 0)
+			tc2000_node_doorbell_check(v->d, node,
+			    relative_addr, len);
+	} else {
+		memcpy(data, node->ram + off, len);
+	}
+	return 1;
+}
+
 
 /*****************************************************************************
- *  Shadow Code CMMU #2 (0xfff7d000)
- *
- *  On single-ICMMU boards (such as type 'C'), nX still writes SAPR/UAPR and
- *  commands to 0xfff7d000 during _mmu_setup_for_mach and _load_area_pointers.
+ *  Per-node MC88200 CMMU dispatch (0xfff7f000 Code #1, 0xfff7e000 Data,
+ *  0xfff7d000 Shadow Code #2)
  */
+
+DEVICE_ACCESS(tc2000_icmmu)
+{
+	struct tc2000_data *d = (struct tc2000_data *)extra;
+	struct tc2000_node *node = tc2000_calling_node(d, cpu);
+
+	return dev_m8820x_access_reg(cpu, mem, relative_addr, data, len,
+	    writeflag, node->icmmu);
+}
+
+DEVICE_ACCESS(tc2000_dcmmu)
+{
+	struct tc2000_data *d = (struct tc2000_data *)extra;
+	struct tc2000_node *node = tc2000_calling_node(d, cpu);
+
+	return dev_m8820x_access_reg(cpu, mem, relative_addr, data, len,
+	    writeflag, node->dcmmu);
+}
 
 DEVICE_ACCESS(tc2000_cmmu2)
 {
 	struct tc2000_data *d = (struct tc2000_data *)extra;
+	struct tc2000_node *node = tc2000_calling_node(d, cpu);
 	uint64_t idata = 0, odata = 0;
 	size_t r = (size_t)(relative_addr / 4U);
 	(void)mem;
@@ -512,15 +769,15 @@ DEVICE_ACCESS(tc2000_cmmu2)
 	if (r >= 0x100 && r < 0x100 + N_M88200_BATC_REGS) {
 		size_t bi = r - 0x100;
 		if (writeflag == MEM_WRITE)
-			d->cmmu2_batc[bi] = (uint32_t)idata;
+			node->cmmu2_batc[bi] = (uint32_t)idata;
 		else
-			odata = d->cmmu2_batc[bi];
+			odata = node->cmmu2_batc[bi];
 	} else if (r < 256) {
 		if (writeflag == MEM_WRITE) {
 			if (r != CMMU_IDR)
-				d->cmmu2_reg[r] = (uint32_t)idata;
+				node->cmmu2_reg[r] = (uint32_t)idata;
 		} else {
-			odata = d->cmmu2_reg[r];
+			odata = node->cmmu2_reg[r];
 		}
 	}
 
@@ -557,22 +814,23 @@ DEVICE_ACCESS(tc2000_empty_cmmu)
 DEVICE_ACCESS(tc2000_cmram_intercept)
 {
 	struct tc2000_data *d = (struct tc2000_data *)extra;
-	uint32_t entry = d->cmram[tc2000_cmram_index(
+	struct tc2000_node *caller = tc2000_calling_node(d, cpu);
+	uint32_t entry = caller->cmram[tc2000_cmram_index(
 	    TC2000_CMRAM_INTERCEPT_SRC)];
 	uint32_t bank = (entry >> 16) & TC2000_BANK_MASK;
 	uint32_t pnode = (entry >> 18) & TC2000_PNODE_MASK;
+	uint32_t target_idx = (pnode == 0) ? caller->idx : (pnode - 1U);
 	size_t off = ((size_t)bank << 23) + (size_t)relative_addr;
-	(void)cpu;
 	(void)mem;
 
-	if (pnode >= d->ncpus || d->node_ram[pnode] == NULL ||
+	if (target_idx >= d->ncpus || d->nodes[target_idx].ram == NULL ||
 	    off + len > d->node_ram_bytes)
 		return 0;
 
 	if (writeflag == MEM_WRITE)
-		memcpy(d->node_ram[pnode] + off, data, len);
+		memcpy(d->nodes[target_idx].ram + off, data, len);
 	else
-		memcpy(data, d->node_ram[pnode] + off, len);
+		memcpy(data, d->nodes[target_idx].ram + off, len);
 	return 1;
 }
 
@@ -583,47 +841,17 @@ DEVICE_ACCESS(tc2000_cmram_intercept)
 
 void dev_tc2000_cmram_write(struct tc2000_data *d, uint32_t addr, uint32_t val)
 {
-	d->cmram[tc2000_cmram_index(addr)] = val;
+	d->nodes[0].cmram[tc2000_cmram_index(addr)] = val;
 }
 
 uint32_t dev_tc2000_cmram_read(struct tc2000_data *d, uint32_t addr)
 {
-	return d->cmram[tc2000_cmram_index(addr)];
-}
-
-static uint32_t tc2000_highest_vme_irq(const struct tc2000_data *d)
-{
-	uint32_t enabled = d->vme_irq_mask & (d->b2vme_78[5] & 0xfeU);
-	uint32_t lvl;
-
-	for (lvl = 7U; lvl >= 1U; lvl--) {
-		if ((enabled & (1U << lvl)) != 0)
-			return lvl;
-	}
-	return 0;
+	return d->nodes[0].cmram[tc2000_cmram_index(addr)];
 }
 
 uint32_t dev_tc2000_vme_irq_pending(const struct tc2000_data *d)
 {
 	return d != NULL ? d->vme_irq_mask : 0;
-}
-
-static void tc2000_update_irq(struct tc2000_data *d)
-{
-	int want;
-
-	if (d->machine == NULL)
-		return;
-	want = (d->hi_pending != 0 && (d->b2vme_78[5] & 0x01U) != 0) ||
-	    (d->clock_pending != 0 && (d->clock_irq_en & 0x01U) != 0) ||
-	    (tc2000_highest_vme_irq(d) != 0);
-	if (want && !d->irq_asserted) {
-		d->irq_asserted = 1;
-		INTERRUPT_ASSERT(d->cpu_irq);
-	} else if (!want && d->irq_asserted) {
-		d->irq_asserted = 0;
-		INTERRUPT_DEASSERT(d->cpu_irq);
-	}
 }
 
 static void tc2000_vme_raise_irq(struct tc2000_data *d, uint8_t level,
@@ -633,7 +861,7 @@ static void tc2000_vme_raise_irq(struct tc2000_data *d, uint8_t level,
 		return;
 	d->vme_irq_mask |= (1U << level);
 	d->vme_irq_vec[level] = vec;
-	tc2000_update_irq(d);
+	tc2000_update_irq(d, &d->nodes[0]);
 }
 
 uint8_t dev_tc2000_vme_iack(struct tc2000_data *d, uint32_t level)
@@ -645,7 +873,7 @@ uint8_t dev_tc2000_vme_iack(struct tc2000_data *d, uint32_t level)
 	if ((d->vme_irq_mask & (1U << level)) != 0) {
 		vec = d->vme_irq_vec[level];
 		d->vme_irq_mask &= ~(1U << level);
-		tc2000_update_irq(d);
+		tc2000_update_irq(d, &d->nodes[0]);
 	}
 	return vec;
 }
@@ -657,8 +885,26 @@ uint8_t dev_tc2000_vme_iack(struct tc2000_data *d, uint32_t level)
 
 void dev_tc2000_smram_write(struct tc2000_data *d, uint32_t idx, uint32_t val)
 {
-	if (d != NULL && idx < TC2000_SMRAM_ENTRIES)
-		d->vme_slave_map[idx] = val;
+	if (d != NULL && d->nodes != NULL && idx < TC2000_SMRAM_ENTRIES)
+		d->nodes[0].vme_slave_map[idx] = val;
+}
+
+DEVICE_ACCESS(tc2000_remote_smram)
+{
+	struct tc2000_node_view *v = (struct tc2000_node_view *)extra;
+	struct tc2000_node *node = &v->d->nodes[v->node_idx];
+	uint32_t idx = (uint32_t)(relative_addr >> 2);
+	(void)mem;
+
+	if (idx >= TC2000_SMRAM_ENTRIES)
+		return 0;
+	if (writeflag == MEM_WRITE) {
+		node->vme_slave_map[idx] =
+		    (uint32_t)memory_readmax64(cpu, data, len);
+	} else {
+		memory_writemax64(cpu, data, len, node->vme_slave_map[idx]);
+	}
+	return 1;
 }
 
 int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
@@ -666,14 +912,14 @@ int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
 {
 	size_t done = 0;
 
-	if (d == NULL || buf == NULL)
+	if (d == NULL || d->nodes == NULL || buf == NULL)
 		return 0;
 
 	while (done < len) {
 		uint32_t cur = vme_addr + (uint32_t)done;
 		uint32_t pg_off = cur & 0x1fffU;
 		size_t chunk = TC2000_PAGE_SIZE - pg_off;
-		uint32_t sm_idx, entry, pnode;
+		uint32_t sm_idx, entry, pnode, target_idx;
 		size_t mem_off;
 
 		if (chunk > len - done)
@@ -685,18 +931,22 @@ int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
 			return 0;
 
 		sm_idx = 512U + ((cur - TC2000_VME_SLAVE_DMA_BASE) >> 13);
-		entry = d->vme_slave_map[sm_idx];
+		entry = d->nodes[0].vme_slave_map[sm_idx];
 		pnode = (entry >> 25) & TC2000_PNODE_MASK;
+		target_idx = (pnode == 0) ? 0U : (pnode - 1U);
 		mem_off = (size_t)(entry & 0x01ffe000U) | pg_off;
 
-		if (pnode >= d->ncpus || d->node_ram[pnode] == NULL ||
+		if (target_idx >= d->ncpus ||
+		    d->nodes[target_idx].ram == NULL ||
 		    mem_off + chunk > d->node_ram_bytes)
 			return 0;
 
 		if (writeflag == MEM_WRITE)
-			memcpy(d->node_ram[pnode] + mem_off, buf + done, chunk);
+			memcpy(d->nodes[target_idx].ram + mem_off,
+			    buf + done, chunk);
 		else
-			memcpy(buf + done, d->node_ram[pnode] + mem_off, chunk);
+			memcpy(buf + done,
+			    d->nodes[target_idx].ram + mem_off, chunk);
 
 		done += chunk;
 	}
@@ -732,7 +982,8 @@ static void tc2000_sha_reset(struct tc2000_data *d)
 	sha->sram[0x788U + 0x0fU] = 'I';
 
 	d->vme_irq_mask &= ~(1U << 6);
-	tc2000_update_irq(d);
+	if (d->nodes != NULL)
+		tc2000_update_irq(d, &d->nodes[0]);
 }
 
 static void tc2000_sha_post_next(struct tc2000_data *d)
@@ -1049,7 +1300,7 @@ DEVICE_ACCESS(tc2000_vme_master)
 	if (slot >= 512U)
 		return 0;
 
-	entry = d->vme_master_map[slot];
+	entry = d->nodes[0].vme_master_map[slot];
 	am = (entry >> 19) & 0x3fU;
 
 	/*  Slot 0 with AM=0 is the VMEbus IACK cycle window (mapped at VA
@@ -1083,6 +1334,7 @@ DEVICE_ACCESS(tc2000_vme_master)
 DEVICE_ACCESS(tc2000_node_io)
 {
 	struct tc2000_data *d = (struct tc2000_data *)extra;
+	struct tc2000_node *node = tc2000_calling_node(d, cpu);
 	uint32_t off = (uint32_t)relative_addr;
 	uint64_t idata = 0, odata = 0;
 	(void)mem;
@@ -1092,23 +1344,42 @@ DEVICE_ACCESS(tc2000_node_io)
 	    off + len <= TC2000_SMRAM_OFFSET + TC2000_SMRAM_ENTRIES * 4U) {
 		uint32_t idx = (off - TC2000_SMRAM_OFFSET) >> 2;
 		if (writeflag == MEM_WRITE) {
-			d->vme_slave_map[idx] =
+			node->vme_slave_map[idx] =
 			    (uint32_t)memory_readmax64(cpu, data, len);
 		} else {
 			memory_writemax64(cpu, data, len,
-			    d->vme_slave_map[idx]);
+			    node->vme_slave_map[idx]);
 		}
 		return 1;
 	}
 
 	/*  0xe0790000..0xe0790fff: zeroed segment table for Code CMMU SAPR  */
 	if (off >= TC2000_SEGTAB_OFFSET &&
-	    off + len <= TC2000_SEGTAB_OFFSET + sizeof(d->zero_segtable)) {
+	    off + len <= TC2000_SEGTAB_OFFSET + sizeof(node->zero_segtable)) {
 		uint32_t soff = off - TC2000_SEGTAB_OFFSET;
 		if (writeflag == MEM_WRITE)
-			memcpy(d->zero_segtable + soff, data, len);
+			memcpy(node->zero_segtable + soff, data, len);
 		else
-			memcpy(data, d->zero_segtable + soff, len);
+			memcpy(data, node->zero_segtable + soff, len);
+		return 1;
+	}
+
+	/*  0xe07e8018..0xe07e801b: 32-bit 1 MHz hardware microsecond counter
+	    with writable upper 16 bits (used by _initrtclock / _synchrtclock):  */
+	if (off >= 0xe8018U && off + len <= 0xe801cU) {
+		uint32_t shared_us = tc2000_shared_us(d, cpu);
+		if (writeflag == MEM_READ) {
+			uint8_t tmp[4];
+			wr_be32(tmp, shared_us + node->rtc_hi_bias);
+			memcpy(data, tmp + (off - 0xe8018U), len);
+		} else if (off == 0xe8018U && len == 2U) {
+			uint32_t hi = (uint32_t)rd_be16(data) << 16;
+			node->rtc_hi_bias = hi - (shared_us & 0xffff0000U);
+		} else if (off == 0xe8018U && len == 4U) {
+			uint32_t val = rd_be32(data);
+			node->rtc_hi_bias = (val & 0xffff0000U) -
+			    (shared_us & 0xffff0000U);
+		}
 		return 1;
 	}
 
@@ -1118,15 +1389,15 @@ DEVICE_ACCESS(tc2000_node_io)
 	if (off >= 0x40000U && off < 0x40040U) {
 		size_t idx = (off - 0x40000U) >> 2;
 		if (writeflag == MEM_WRITE)
-			d->b2vme_74[idx] = (uint32_t)idata;
+			node->b2vme_74[idx] = (uint32_t)idata;
 		else
-			odata = d->b2vme_74[idx];
+			odata = node->b2vme_74[idx];
 	} else if (off >= 0x60000U && off < 0x60040U) {
 		size_t idx = (off - 0x60000U) >> 2;
 		if (writeflag == MEM_WRITE)
-			d->b2vme_76[idx] = (uint32_t)idata;
+			node->b2vme_76[idx] = (uint32_t)idata;
 		else
-			odata = d->b2vme_76[idx];
+			odata = node->b2vme_76[idx];
 	} else if (off >= 0x80000U && off < 0x80040U) {
 		size_t idx = (off - 0x80000U) >> 2;
 		if (off == 0x80018U && writeflag == MEM_READ) {
@@ -1134,106 +1405,105 @@ DEVICE_ACCESS(tc2000_node_io)
 			 *    bit 0 + bits 3:1 : highest enabled VME IRQ level
 			 *    bit 5 (0x20)     : Host/Soft Interrupt (HI)
 			 *    bit 6 (0x40)     : 100 Hz DUART/RTC hardclock  */
-			uint32_t vme_lvl = tc2000_highest_vme_irq(d);
-			odata = d->b2vme_78[idx];
+			uint32_t vme_lvl = (node->idx == 0)
+			    ? tc2000_highest_vme_irq(d) : 0U;
+			odata = node->b2vme_78[idx];
 			if (vme_lvl != 0)
 				odata |= 0x01U | (vme_lvl << 1);
-			if (d->hi_pending && (d->b2vme_78[5] & 0x01U) != 0) {
+			if (node->hi_pending &&
+			    (node->b2vme_78[5] & 0x01U) != 0) {
 				odata |= 0x20U;
-				d->hi_pending = 0;
+				node->hi_pending = 0;
 			}
-			if (d->clock_pending && (d->clock_irq_en & 0x01U) != 0) {
+			if (node->clock_pending &&
+			    (node->clock_irq_en & 0x01U) != 0) {
 				odata |= 0x40U;
-				d->clock_pending = 0;
+				node->clock_pending = 0;
 			}
-			tc2000_update_irq(d);
+			tc2000_update_irq(d, node);
 		} else if (writeflag == MEM_WRITE) {
-			d->b2vme_78[idx] = (uint32_t)idata;
+			node->b2vme_78[idx] = (uint32_t)idata;
 			if (off == 0x80014U)
-				tc2000_update_irq(d);
+				tc2000_update_irq(d, node);
 		} else {
-			odata = d->b2vme_78[idx];
+			odata = node->b2vme_78[idx];
 		}
 	} else if (off == 0xe0000U) {
 		if (writeflag == MEM_WRITE) {
-			d->clock_irq_en = (uint32_t)idata;
-			tc2000_update_irq(d);
+			node->clock_irq_en = (uint32_t)idata;
+			tc2000_update_irq(d, node);
 		} else {
-			odata = d->clock_irq_en;
+			odata = node->clock_irq_en;
 		}
 	} else if (off == 0xe0004U) {
 		if (writeflag == MEM_WRITE) {
-			d->clock_cmp = (uint32_t)idata;
-			d->clock_armed = 1;
-			d->clock_pending = 0;
-			tc2000_update_irq(d);
+			node->clock_cmp = (uint32_t)idata;
+			node->clock_armed = 1;
+			node->clock_pending = 0;
+			tc2000_update_irq(d, node);
 		} else {
-			odata = d->clock_cmp;
+			odata = node->clock_cmp;
 		}
 	} else if (off >= 0xe8000U && off < 0xe8040U) {
 		size_t idx = (off - 0xe8000U) >> 2;
-		if (off == 0xe8018U && writeflag == MEM_READ) {
-			/*  Free-running 1 MHz hardware microsecond counter
-			    derived deterministically from virtual time:  */
-			odata = (uint32_t)(cpu->ninstrs / 20ULL);
-		} else if (writeflag == MEM_WRITE) {
-			d->b2vme_e8[idx] = (uint32_t)idata;
-		} else {
-			odata = d->b2vme_e8[idx];
-		}
+		if (writeflag == MEM_WRITE)
+			node->b2vme_e8[idx] = (uint32_t)idata;
+		else
+			odata = node->b2vme_e8[idx];
 	} else if (off == 0xea00cU) {
 		/*  CMRAM / Interleaver address register:  */
 		if (writeflag == MEM_WRITE)
-			d->cmram_addr = (uint32_t)idata;
+			node->cmram_addr = (uint32_t)idata;
 		else
-			odata = d->cmram_addr;
+			odata = node->cmram_addr;
 	} else if (off == 0xeb000U) {
 		/*  CMRAM / Interleaver data register:  */
 		if (writeflag == MEM_WRITE)
-			d->cmram_data = (uint32_t)idata;
+			node->cmram_data = (uint32_t)idata;
 		else
-			odata = d->cmram_data;
+			odata = node->cmram_data;
 	} else if (off == 0xea010U) {
 		/*  Read triggers CMRAM write:  */
 		if (writeflag == MEM_READ) {
-			dev_tc2000_cmram_write(d, d->cmram_addr,
-			    d->cmram_data);
+			node->cmram[tc2000_cmram_index(node->cmram_addr)] =
+			    node->cmram_data;
 			odata = 0;
 		}
 	} else if (off == 0xea030U) {
 		/*  Read triggers CMRAM read into data register:  */
 		if (writeflag == MEM_READ) {
-			d->cmram_data = dev_tc2000_cmram_read(d,
-			    d->cmram_addr);
-			odata = d->cmram_data;
+			node->cmram_data = node->cmram[
+			    tc2000_cmram_index(node->cmram_addr)];
+			odata = node->cmram_data;
 		}
 	} else if (off == 0xea008U) {
 		/*  Read triggers VME master mapper RAM write:  */
 		if (writeflag == MEM_READ) {
-			d->vme_master_map[(d->cmram_addr >> 13) & 0x3ffU] =
-			    d->cmram_data;
+			node->vme_master_map[(node->cmram_addr >> 13) & 0x3ffU]
+			    = node->cmram_data;
 			odata = 0;
 		}
 	} else if (off == 0xea028U) {
 		/*  Read triggers VME master mapper RAM read:  */
 		if (writeflag == MEM_READ) {
-			d->cmram_data = d->vme_master_map[
-			    (d->cmram_addr >> 13) & 0x3ffU];
-			odata = d->cmram_data;
+			node->cmram_data = node->vme_master_map[
+			    (node->cmram_addr >> 13) & 0x3ffU];
+			odata = node->cmram_data;
 		}
 	} else if (off == 0xea000U) {
 		/*  Read triggers Interleaver pool RAM write:  */
 		if (writeflag == MEM_READ) {
-			d->interleaver[tc2000_interleaver_index(d->cmram_addr)]
-			    = d->cmram_data;
+			node->interleaver[
+			    tc2000_interleaver_index(node->cmram_addr)] =
+			    node->cmram_data;
 			odata = 0;
 		}
 	} else if (off == 0xea020U) {
 		/*  Read triggers Interleaver pool RAM read:  */
 		if (writeflag == MEM_READ) {
-			d->cmram_data = d->interleaver[
-			    tc2000_interleaver_index(d->cmram_addr)];
-			odata = d->cmram_data;
+			node->cmram_data = node->interleaver[
+			    tc2000_interleaver_index(node->cmram_addr)];
+			odata = node->cmram_data;
 		}
 	} else {
 		debugmsg(SUBSYS_DEVICE, "tc2000_io", VERBOSITY_DEBUG,
@@ -1294,12 +1564,26 @@ static void tc2000_tcs_handle_cmd(struct tc2000_data *d, uint8_t *ram)
 	case TCS_CMD_SET_TIME:
 		break;
 
+	case TCS_CMD_SET_COMP_OP: {
+		uint8_t subcmd = ram[to_off];
+		if (subcmd == TCS_SUBCMD_COMP_STATE) {
+			uint16_t tcs_node = rd_be16(ram + to_off + 2U);
+			uint32_t pnode = tcs_node & TC2000_PNODE_MASK;
+			if (pnode >= 1U && pnode <= d->ncpus)
+				d->nodes[pnode - 1U].tcs_comp_state =
+				    ram[to_off + 4U];
+		}
+		break;
+	}
+
 	case TCS_CMD_COMP_OP: {
 		uint8_t subcmd = ram[to_off];
 		if (subcmd == TCS_SUBCMD_COMP_STATE) {
 			uint16_t tcs_node = rd_be16(ram + to_off + 2U);
-			if (tcs_node < d->ncpus) {
-				ram[from_off + 4U] = 1;	/*  running/ready  */
+			uint32_t pnode = tcs_node & TC2000_PNODE_MASK;
+			if (pnode >= 1U && pnode <= d->ncpus) {
+				ram[from_off + 4U] =
+				    d->nodes[pnode - 1U].tcs_comp_state;
 				ram[from_off + 5U] = 1;	/*  valid  */
 			} else {
 				ram[from_off + 4U] = 0;
@@ -1311,6 +1595,10 @@ static void tc2000_tcs_handle_cmd(struct tc2000_data *d, uint8_t *ram)
 		}
 		break;
 	}
+
+	case TCS_CMD_WARM_BOOT:
+	case TCS_CMD_COLD_BOOT:
+		break;
 
 	case TCS_CMD_SHUTDOWN:
 		debugmsg(SUBSYS_DEVICE, "tc2000_tcs", VERBOSITY_INFO,
@@ -1331,15 +1619,19 @@ static void tc2000_tcs_handle_cmd(struct tc2000_data *d, uint8_t *ram)
 
 	ram[TC2000_TCS_OFFSET] = 0;
 	ram[TC2000_TCS_STATUS] = status;
+	/*  Wake interrupt-driven TCS callers (_tcs_int_wait / _tcs_intr):  */
+	d->nodes[0].hi_pending = 1;
+	tc2000_update_irq(d, &d->nodes[0]);
 }
 
 void dev_tc2000_tcs_poll(struct tc2000_data *d)
 {
-	uint8_t *ram = d->node_ram[0];
+	uint8_t *ram;
 	uint8_t head, tail;
 
-	if (ram == NULL)
+	if (d == NULL || d->nodes == NULL || d->nodes[0].ram == NULL)
 		return;
+	ram = d->nodes[0].ram;
 
 	/*  Drain console TX ring (head at 0x1802, tail at 0x1803):  */
 	head = ram[TC2000_TCS_TX_HEAD] & (TC2000_TCS_RING_SIZE - 1U);
@@ -1369,8 +1661,8 @@ void dev_tc2000_tcs_poll(struct tc2000_data *d)
 		}
 		ram[TC2000_TCS_RX_TAIL] = tail;
 		if (rx_added) {
-			d->hi_pending = 1;
-			tc2000_update_irq(d);
+			d->nodes[0].hi_pending = 1;
+			tc2000_update_irq(d, &d->nodes[0]);
 		}
 	}
 
@@ -1378,27 +1670,36 @@ void dev_tc2000_tcs_poll(struct tc2000_data *d)
 	if (ram[TC2000_TCS_OFFSET] != 0)
 		tc2000_tcs_handle_cmd(d, ram);
 
-	/*  Check Host/Soft Interrupt doorbell at 0x00002000 (VA 0xfe002000):  */
-	if (rd_be32(ram + 0x2000U) != 0) {
-		wr_be32(ram + 0x2000U, 0);
-		d->hi_pending = 1;
-		tc2000_update_irq(d);
+	/*  Poll Host/Soft Interrupt doorbell for all nodes (fallback if
+	    written via unit tests or dyntrans):  */
+	for (uint32_t n = 0; n < d->ncpus; n++) {
+		uint8_t *nram = d->nodes[n].ram;
+		if (nram != NULL &&
+		    rd_be32(nram + TC2000_HI_DOORBELL_OFFSET) != 0) {
+			wr_be32(nram + TC2000_HI_DOORBELL_OFFSET, 0);
+			d->nodes[n].hi_pending = 1;
+			tc2000_update_irq(d, &d->nodes[n]);
+		}
 	}
 }
 
 DEVICE_TICK(tc2000)
 {
 	struct tc2000_data *d = (struct tc2000_data *)extra;
+	uint32_t n;
 
 	dev_tc2000_tcs_poll(d);
 
-	/*  Check 100 Hz virtual-time hardware clock comparator (0xe07e0004):  */
-	if (d->clock_armed && cpu != NULL) {
-		uint32_t now = (uint32_t)(cpu->ninstrs / 20ULL);
-		if ((int32_t)(now - d->clock_cmp) >= 0) {
-			d->clock_armed = 0;
-			d->clock_pending = 1;
-			tc2000_update_irq(d);
+	/*  Check 100 Hz virtual-time hardware clock comparator on every node:  */
+	for (n = 0; n < d->ncpus; n++) {
+		struct tc2000_node *node = &d->nodes[n];
+		if (node->clock_armed) {
+			uint32_t now = tc2000_node_clock_us(d, node, cpu);
+			if ((int32_t)(now - node->clock_cmp) >= 0) {
+				node->clock_armed = 0;
+				node->clock_pending = 1;
+				tc2000_update_irq(d, node);
+			}
 		}
 	}
 }
@@ -1408,64 +1709,80 @@ DEVICE_TICK(tc2000)
  *  Initial MC88200 page tables, TCS node table, bootinfo, and a.out loader
  */
 
-static void tc2000_write_pt_range(uint8_t *ram, uint32_t segtab_pa,
-	uint32_t pt_pa, uint32_t va_base, uint32_t pa_base, uint32_t n_pages,
-	uint32_t pte_flags)
+static void tc2000_write_pt_range(uint8_t *ram, uint32_t segtab_off,
+	uint32_t pt_off, uint32_t pt_pa, uint32_t va_base, uint32_t pa_base,
+	uint32_t n_pages, uint32_t pte_flags)
 {
 	uint32_t seg_idx = va_base >> 22;
 	uint32_t pg_idx = (va_base >> 12) & 0x3ffU;
 	uint32_t i;
 
-	wr_be32(ram + segtab_pa + seg_idx * 4U,
+	wr_be32(ram + segtab_off + seg_idx * 4U,
 	    (pt_pa & 0xfffff000U) | SG_V);
 	for (i = 0; i < n_pages && pg_idx + i < 1024U; i++) {
 		uint32_t pa = (pa_base + i * TC2000_HW_PAGE_SIZE) &
 		    0xfffff000U;
-		wr_be32(ram + pt_pa + (pg_idx + i) * 4U,
+		wr_be32(ram + pt_off + (pg_idx + i) * 4U,
 		    pa | PG_V | PG_U | PG_M | pte_flags);
 	}
+}
+
+static void tc2000_init_tcs_table(struct tc2000_data *d)
+{
+	uint8_t *ram = d->nodes[0].ram;
+	uint32_t i;
+
+	/*  Empty slots in the 512-byte node table at 0x191c..0x1b1b MUST be
+	 *  0xff (signed < 0 = absent); active nodes are 1-based (pnode = 1..N)
+	 *  because pnode 0 is reserved by hardware for "local / self node".  */
+	memset(ram + TC2000_TCS_OFFSET, 0, 0x800U);
+	memset(ram + TC2000_TCS_NODE_TABLE, 0xff, 512U);
+	wr_be16(ram + TC2000_TCS_MY_NODE, (uint16_t)d->nodes[0].pnode);
+	for (i = 0; i < d->ncpus; i++)
+		ram[TC2000_TCS_NODE_TABLE + d->nodes[i].pnode] = d->node_sig;
 }
 
 static void tc2000_setup_boot_env(struct tc2000_data *d, uint32_t data_pa,
 	uint32_t entry_va)
 {
-	uint8_t *ram = d->node_ram[0];
+	uint8_t *ram = d->nodes[0].ram;
 	struct machine *m = d->machine;
-	uint32_t segtab_pa = TC2000_INIT_PT_PHYS;
-	uint32_t pt_text_pa = segtab_pa + 0x1000U;
-	uint32_t pt_data_pa = segtab_pa + 0x2000U;
-	uint32_t pt_local_pa = segtab_pa + 0x3000U;
-	uint32_t pt_io_pa = segtab_pa + 0x4000U;
+	uint32_t master_pnode = d->nodes[0].pnode;
+	uint32_t segtab_off = TC2000_INIT_PT_PHYS;
+	uint32_t pt_text_off = segtab_off + 0x1000U;
+	uint32_t pt_data_off = segtab_off + 0x2000U;
+	uint32_t pt_local_off = segtab_off + 0x3000U;
+	uint32_t pt_io_off = segtab_off + 0x4000U;
+	uint32_t segtab_pa = tc2000_memoffset_to_paddr(master_pnode,
+	    segtab_off, 0);
 	uint32_t boothowto = 0;
-	uint32_t i;
 
-	/*  Clear synthetic page tables (20 KB at 0x003e0000):  */
-	memset(ram + segtab_pa, 0, 0x5000U);
+	/*  Clear synthetic page tables (20 KB at 0x003e0000 in Master RAM):  */
+	memset(ram + segtab_off, 0, 0x5000U);
 
-	/*  0xc0000000..0xc03fffff -> 0x00000000..0x003fffff (kernel text):  */
-	tc2000_write_pt_range(ram, segtab_pa, pt_text_pa,
+	/*  0xc0000000..0xc03fffff -> 0x00000000..0x003fffff (local-self text): */
+	tc2000_write_pt_range(ram, segtab_off, pt_text_off,
+	    tc2000_memoffset_to_paddr(master_pnode, pt_text_off, 0),
 	    0xc0000000U, 0x00000000U, 1024U, 0);
 
-	/*  0xc1000000..0xc13fffff -> data_pa..data_pa+0x3fffff (data+BSS):  */
-	tc2000_write_pt_range(ram, segtab_pa, pt_data_pa,
-	    0xc1000000U, data_pa, 1024U, 0);
+	/*  0xc1000000..0xc13fffff -> Master pnode shared kernel data+BSS:  */
+	tc2000_write_pt_range(ram, segtab_off, pt_data_off,
+	    tc2000_memoffset_to_paddr(master_pnode, pt_data_off, 0),
+	    0xc1000000U, tc2000_memoffset_to_paddr(master_pnode, data_pa, 0),
+	    1024U, 0);
 
-	/*  0xfe000000..0xfe3fffff -> 0x00000000..0x003fffff (local RAM):  */
-	tc2000_write_pt_range(ram, segtab_pa, pt_local_pa,
-	    TC2000_LOCAL_VA, 0x00000000U, 1024U, CACHE_INH);
+	/*  0xfe000000..0xfe3fffff -> Master pnode local RAM (TCS/bootinfo):  */
+	tc2000_write_pt_range(ram, segtab_off, pt_local_off,
+	    tc2000_memoffset_to_paddr(master_pnode, pt_local_off, 0),
+	    TC2000_LOCAL_VA, tc2000_memoffset_to_paddr(master_pnode, 0, 0),
+	    1024U, CACHE_INH);
 
 	/*  0xe0700000..0xe07fffff -> identity-mapped local hardware I/O:  */
-	tc2000_write_pt_range(ram, segtab_pa, pt_io_pa,
+	tc2000_write_pt_range(ram, segtab_off, pt_io_off,
+	    tc2000_memoffset_to_paddr(master_pnode, pt_io_off, 0),
 	    TC2000_NODE_IO_BASE, TC2000_NODE_IO_BASE, 256U, CACHE_INH);
 
-	/*  Populate TCS shared-memory region (0x00001800..0x00001fff):
-	 *  Empty slots in the 512-byte node table at 0x191c..0x1b1b MUST be
-	 *  0xff (signed < 0 = absent); active nodes hold their board sig.  */
-	memset(ram + TC2000_TCS_OFFSET, 0, 0x800U);
-	memset(ram + TC2000_TCS_NODE_TABLE, 0xff, 512U);
-	wr_be16(ram + TC2000_TCS_MY_NODE, 0);
-	for (i = 0; i < d->ncpus; i++)
-		ram[TC2000_TCS_NODE_TABLE + i] = d->node_sig;
+	tc2000_init_tcs_table(d);
 
 	/*  Populate bootinfo block (0x0000e000, VA 0xfe00e000):  */
 	memset(ram + TC2000_BOOTINFO_OFFSET, 0, 0x100U);
@@ -1477,12 +1794,14 @@ static void tc2000_setup_boot_env(struct tc2000_data *d, uint32_t data_pa,
 		boothowto |= 0x02U;		/*  RB_SINGLE  */
 	wr_be32(ram + TC2000_BOOTINFO_OFFSET + 8U, boothowto);
 
-	/*  Configure CPU 0 and its Code/Data CMMUs for virtual entry:  */
+	/*  Configure Master CPU (CPU 0) for virtual entry; keep slaves halted
+	    until the master starts them via _uboot_request (0x1704):  */
 	if (m != NULL && m->ncpus > 0) {
 		struct cpu *cpu = m->cpus[0];
 		struct m8820x_cmmu *icmmu = cpu->cd.m88k.cmmu[0];
 		struct m8820x_cmmu *dcmmu = cpu->cd.m88k.cmmu[1];
 		uint32_t apr = (segtab_pa & 0xfffff000U) | APR_V;
+		int ci;
 
 		if (icmmu != NULL) {
 			icmmu->reg[CMMU_SAPR] = apr;
@@ -1499,9 +1818,13 @@ static void tc2000_setup_boot_env(struct tc2000_data *d, uint32_t data_pa,
 		cpu->cd.m88k.cr[M88K_CR_VBR] = TC2000_TEXT_VA;
 		cpu->cd.m88k.cr[M88K_CR_PSR] = M88K_PSR_MODE | M88K_PSR_IND |
 		    M88K_PSR_SFD | M88K_PSR_SFD2;
+		cpu->running = true;
 		if (cpu->invalidate_translation_caches != NULL)
 			cpu->invalidate_translation_caches(cpu, 0,
 			    INVALIDATE_ALL);
+
+		for (ci = 1; ci < m->ncpus; ci++)
+			m->cpus[ci]->running = false;
 	}
 }
 
@@ -1549,7 +1872,8 @@ int dev_tc2000_load_aout(struct tc2000_data *d, const uint8_t *buf, size_t len,
 	uint32_t data_pa;
 	uint8_t *ram;
 
-	if (d == NULL || d->node_ram[0] == NULL || buf == NULL || len < 32U)
+	if (d == NULL || d->nodes == NULL || d->nodes[0].ram == NULL ||
+	    buf == NULL || len < 32U)
 		return 0;
 
 	a_magic = rd_be32(buf + 0U);
@@ -1572,7 +1896,7 @@ int dev_tc2000_load_aout(struct tc2000_data *d, const uint8_t *buf, size_t len,
 	if ((uint64_t)data_pa + a_data + a_bss > TC2000_INIT_PT_PHYS)
 		return 0;
 
-	ram = d->node_ram[0];
+	ram = d->nodes[0].ram;
 	memcpy(ram + TC2000_TEXT_PA, buf + TC2000_AOUT_TEXT_OFF, a_text);
 	memcpy(ram + data_pa, buf + TC2000_AOUT_TEXT_OFF + a_text, a_data);
 	memset(ram + data_pa + a_data, 0, a_bss);
@@ -1660,16 +1984,40 @@ int dev_tc2000_load_file(struct machine *machine, const char *filename,
  *  Node RAM sizing & CMMU initialization
  */
 
-uint8_t *dev_tc2000_node_ram(struct tc2000_data *d, uint32_t pnode)
+uint8_t *dev_tc2000_node_ram(struct tc2000_data *d, uint32_t node_idx)
 {
-	if (d == NULL || pnode >= TC2000_MAX_NODES)
+	if (d == NULL || d->nodes == NULL || node_idx >= d->ncpus)
 		return NULL;
-	return d->node_ram[pnode];
+	return d->nodes[node_idx].ram;
 }
 
 size_t dev_tc2000_node_ram_size(const struct tc2000_data *d)
 {
 	return d != NULL ? d->node_ram_bytes : 0;
+}
+
+static uint32_t tc2000_normalize_ram_mb(uint32_t ram_mb)
+{
+	if (ram_mb <= 4U)
+		return 4U;
+	if (ram_mb <= 8U)
+		return 8U;
+	return 16U;
+}
+
+static uint8_t tc2000_ram_mb_to_sig(uint32_t ram_mb)
+{
+	/*
+	 *  TCS EEPROM board signature bytes parsed by nX _tcs_parse_node:
+	 *    'B' =  4 MB (VME 0x40000000, 16 MHz, 1 Code CMMU, CMRAM)
+	 *    'D' =  8 MB (20 MHz, 1 Code CMMU, CMRAM)
+	 *    'C' = 16 MB (VME 0x40000000, 16 MHz, 1 Code CMMU, CMRAM)
+	 */
+	if (ram_mb <= 4U)
+		return 'B';
+	if (ram_mb <= 8U)
+		return 'D';
+	return 'C';
 }
 
 struct tc2000_data *dev_tc2000_create_standalone(uint32_t ram_mb,
@@ -1680,22 +2028,22 @@ struct tc2000_data *dev_tc2000_create_standalone(uint32_t ram_mb,
 
 	CHECK_ALLOCATION(d = (struct tc2000_data *)calloc(1, sizeof(*d)));
 	d->console_handle = -1;
-	d->ncpus = (ncpus > 0 && ncpus <= TC2000_MAX_NODES) ? ncpus : 1U;
-	norm_mb = (ram_mb <= 4U) ? 4U : (ram_mb <= 8U) ? 8U :
-	    (ram_mb <= 16U) ? 16U : 32U;
+	d->ncpus = (ncpus > 0 && ncpus < TC2000_MAX_NODES) ? ncpus : 1U;
+	norm_mb = tc2000_normalize_ram_mb(ram_mb);
 	d->node_ram_bytes = (size_t)norm_mb * 1024U * 1024U;
-	d->node_sig = (norm_mb <= 4U) ? 'B' : (norm_mb <= 8U) ? 'D' :
-	    (norm_mb <= 16U) ? 'C' : 'F';
+	d->node_sig = tc2000_ram_mb_to_sig(norm_mb);
 
+	CHECK_ALLOCATION(d->nodes = (struct tc2000_node *)
+	    calloc(d->ncpus, sizeof(struct tc2000_node)));
 	for (n = 0; n < d->ncpus; n++) {
-		CHECK_ALLOCATION(d->node_ram[n] =
+		d->nodes[n].idx = n;
+		d->nodes[n].pnode = n + 1U;
+		d->nodes[n].tcs_comp_state = 1U;
+		CHECK_ALLOCATION(d->nodes[n].ram =
 		    (uint8_t *)calloc(1, d->node_ram_bytes));
 	}
 
-	memset(d->node_ram[0] + TC2000_TCS_NODE_TABLE, 0xff, 512U);
-	wr_be16(d->node_ram[0] + TC2000_TCS_MY_NODE, 0);
-	for (n = 0; n < d->ncpus; n++)
-		d->node_ram[0][TC2000_TCS_NODE_TABLE + n] = d->node_sig;
+	tc2000_init_tcs_table(d);
 	tc2000_sha_reset(d);
 	return d;
 }
@@ -1706,105 +2054,164 @@ void dev_tc2000_free_standalone(struct tc2000_data *d)
 
 	if (d == NULL)
 		return;
-	for (n = 0; n < TC2000_MAX_NODES; n++)
-		free(d->node_ram[n]);
+	if (d->nodes != NULL) {
+		for (n = 0; n < d->ncpus; n++) {
+			free(d->nodes[n].ram);
+			free(d->nodes[n].icmmu);
+			free(d->nodes[n].dcmmu);
+		}
+		free(d->nodes);
+	}
 	free(d);
-}
-
-static uint8_t tc2000_ram_mb_to_sig(uint32_t ram_mb)
-{
-	/*
-	 *  TCS EEPROM board signature bytes parsed by nX _tcs_parse_node:
-	 *    'B' =  4 MB (VME 0x40000000, 16 MHz, 1 Code CMMU, CMRAM)
-	 *    'D' =  8 MB (20 MHz, 1 Code CMMU, CMRAM)
-	 *    'C' = 16 MB (VME 0x40000000, 16 MHz, 1 Code CMMU, CMRAM)
-	 *    'F' = 32 MB (20 MHz, 1 Code CMMU, CMRAM)
-	 */
-	if (ram_mb <= 4U)
-		return 'B';
-	if (ram_mb <= 8U)
-		return 'D';
-	if (ram_mb <= 16U)
-		return 'C';
-	return 'F';
-}
-
-static uint32_t tc2000_normalize_ram_mb(uint32_t ram_mb)
-{
-	if (ram_mb <= 4U)
-		return 4U;
-	if (ram_mb <= 8U)
-		return 8U;
-	if (ram_mb <= 16U)
-		return 16U;
-	return 32U;
 }
 
 struct tc2000_data *dev_tc2000_init(struct machine *machine)
 {
 	struct tc2000_data *d;
-	uint32_t ram_mb, n, b;
+	uint32_t ram_mb, n, b, nbanks;
 	char tmpstr[128];
 
 	CHECK_ALLOCATION(d = (struct tc2000_data *)calloc(1, sizeof(*d)));
 	d->machine = machine;
 	d->console_handle = console_start_slave(machine, "tc2000_tcs", 1);
 	machine->main_console_handle = (size_t)d->console_handle;
-	if (machine->ncpus > 0 && machine->cpus[0] != NULL) {
-		snprintf(tmpstr, sizeof(tmpstr), "%s", machine->cpus[0]->path);
-		INTERRUPT_CONNECT(tmpstr, d->cpu_irq);
-		machine->cpus[0]->cd.m88k.immediate_irq = true;
-	}
-	d->ncpus = (machine->ncpus > 0 && machine->ncpus <= TC2000_MAX_NODES)
+	d->ncpus = (machine->ncpus > 0 &&
+	    (uint32_t)machine->ncpus < TC2000_MAX_NODES)
 	    ? (uint32_t)machine->ncpus : 1U;
 
 	ram_mb = tc2000_normalize_ram_mb(machine->physical_ram_in_mb);
 	d->node_ram_bytes = (size_t)ram_mb * 1024U * 1024U;
 	d->node_sig = tc2000_ram_mb_to_sig(ram_mb);
+	nbanks = (uint32_t)((d->node_ram_bytes + TC2000_BANK_SIZE - 1U) /
+	    TC2000_BANK_SIZE);
 
-	/*  Allocate & register NUMA RAM banks for each active node:  */
+	CHECK_ALLOCATION(d->nodes = (struct tc2000_node *)
+	    calloc(d->ncpus, sizeof(struct tc2000_node)));
+
+	/*  Local-self RAM window (pnode == 0, switch and bypass):
+	    always routes to the calling CPU's own node RAM.  */
+	for (b = 0; b < nbanks && b < 2U; b++) {
+		size_t off = (size_t)b * TC2000_BANK_SIZE;
+		size_t bsz = d->node_ram_bytes - off;
+		uint32_t switch_pa = tc2000_memoffset_to_paddr(
+		    0, (uint32_t)off, 0);
+		uint32_t bypass_pa = tc2000_memoffset_to_paddr(
+		    0, (uint32_t)off, 1);
+
+		if (bsz > TC2000_BANK_SIZE)
+			bsz = TC2000_BANK_SIZE;
+
+		d->self_views[b].d = d;
+		d->self_views[b].bank = b;
+		d->self_views[b].size = bsz;
+
+		snprintf(tmpstr, sizeof(tmpstr), "tc2000_self_b%u", b);
+		memory_device_register(machine->memory, tmpstr,
+		    switch_pa, bsz, dev_tc2000_self_ram_access,
+		    &d->self_views[b], DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+
+		snprintf(tmpstr, sizeof(tmpstr), "tc2000_self_b%u_bypass", b);
+		memory_device_register(machine->memory, tmpstr,
+		    bypass_pa, bsz, dev_tc2000_self_ram_access,
+		    &d->self_views[b], DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+	}
+
+	/*  Allocate & register per-node NUMA RAM, CMMUs, IRQs & remote SMRAM: */
 	for (n = 0; n < d->ncpus; n++) {
+		struct tc2000_node *node = &d->nodes[n];
+		struct m8820x_cmmu *icmmu, *dcmmu;
 		size_t rem = d->node_ram_bytes;
 		size_t off = 0;
+		uint32_t smram_pa;
 
-		CHECK_ALLOCATION(d->node_ram[n] =
+		node->idx = n;
+		node->pnode = n + 1U;
+		node->tcs_comp_state = 1U;
+		CHECK_ALLOCATION(node->ram =
 		    (uint8_t *)calloc(1, d->node_ram_bytes));
 
-		for (b = 0; rem > 0 && b < 4U; b++) {
+		if ((int)n < machine->ncpus && machine->cpus[n] != NULL) {
+			snprintf(tmpstr, sizeof(tmpstr), "%s",
+			    machine->cpus[n]->path);
+			INTERRUPT_CONNECT(tmpstr, node->cpu_irq);
+			machine->cpus[n]->cd.m88k.immediate_irq = true;
+		}
+
+		for (b = 0; rem > 0 && b < 2U; b++) {
 			size_t bsz = rem > TC2000_BANK_SIZE
 			    ? TC2000_BANK_SIZE : rem;
 			uint32_t switch_pa = tc2000_memoffset_to_paddr(
-			    n, (uint32_t)off, 0);
+			    node->pnode, (uint32_t)off, 0);
 			uint32_t bypass_pa = tc2000_memoffset_to_paddr(
-			    n, (uint32_t)off, 1);
-			struct tc2000_bank_view *v =
-			    &d->bank_views[d->n_bank_views++];
+			    node->pnode, (uint32_t)off, 1);
 
-			v->ptr = d->node_ram[n] + off;
-			v->size = bsz;
+			if (b == 0) {
+				/*  Low 16 KB (0x0000..0x3fff): intercepts
+				    uboot (0x1704) & Host IRQ (0x2000):  */
+				struct tc2000_node_view *nv =
+				    &d->node_views[d->n_node_views++];
+				struct tc2000_bank_view *v =
+				    &d->bank_views[d->n_bank_views++];
 
-			snprintf(tmpstr, sizeof(tmpstr),
-			    "tc2000_ram_n%u_b%u", n, b);
-			memory_device_register(machine->memory, tmpstr,
-			    switch_pa, bsz, dev_tc2000_ram_access, v,
-			    DM_DYNTRANS_OK | DM_READS_HAVE_NO_SIDE_EFFECTS,
-			    v->ptr);
+				nv->d = d;
+				nv->node_idx = n;
+				nv->bank = 0;
+				nv->size = 0x4000U;
+				snprintf(tmpstr, sizeof(tmpstr),
+				    "tc2000_ram_p%u_b0_lo", node->pnode);
+				memory_device_register(machine->memory, tmpstr,
+				    switch_pa, 0x4000U,
+				    dev_tc2000_node_ram_db_access, nv,
+				    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
 
-			snprintf(tmpstr, sizeof(tmpstr),
-			    "tc2000_ram_n%u_b%u_bypass", n, b);
-			memory_device_register(machine->memory, tmpstr,
-			    bypass_pa, bsz, dev_tc2000_ram_access, v,
-			    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+				v->ptr = node->ram + 0x4000U;
+				v->size = bsz - 0x4000U;
+				snprintf(tmpstr, sizeof(tmpstr),
+				    "tc2000_ram_p%u_b0_hi", node->pnode);
+				memory_device_register(machine->memory, tmpstr,
+				    switch_pa + 0x4000U, bsz - 0x4000U,
+				    dev_tc2000_ram_access, v,
+				    DM_DYNTRANS_OK |
+				    DM_READS_HAVE_NO_SIDE_EFFECTS, v->ptr);
+
+				/*  Bypass alias of Bank 0:  */
+				nv = &d->node_views[d->n_node_views++];
+				nv->d = d;
+				nv->node_idx = n;
+				nv->bank = 0;
+				nv->size = bsz;
+				snprintf(tmpstr, sizeof(tmpstr),
+				    "tc2000_ram_p%u_b0_bypass", node->pnode);
+				memory_device_register(machine->memory, tmpstr,
+				    bypass_pa, bsz,
+				    dev_tc2000_node_ram_db_access, nv,
+				    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+			} else {
+				struct tc2000_bank_view *v =
+				    &d->bank_views[d->n_bank_views++];
+				v->ptr = node->ram + off;
+				v->size = bsz;
+
+				snprintf(tmpstr, sizeof(tmpstr),
+				    "tc2000_ram_p%u_b%u", node->pnode, b);
+				memory_device_register(machine->memory, tmpstr,
+				    switch_pa, bsz, dev_tc2000_ram_access, v,
+				    DM_DYNTRANS_OK |
+				    DM_READS_HAVE_NO_SIDE_EFFECTS, v->ptr);
+
+				snprintf(tmpstr, sizeof(tmpstr),
+				    "tc2000_ram_p%u_b%u_bypass",
+				    node->pnode, b);
+				memory_device_register(machine->memory, tmpstr,
+				    bypass_pa, bsz, dev_tc2000_ram_access, v,
+				    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+			}
 
 			off += bsz;
 			rem -= bsz;
 		}
-	}
 
-	/*  Attach MC88200 Code CMMU #1 (0xfff7f000) & Data CMMU (0xfff7e000):  */
-	for (n = 0; n < d->ncpus; n++) {
-		struct m8820x_cmmu *icmmu, *dcmmu;
-
+		/*  Per-node MC88200 Code CMMU #1 & Data CMMU:  */
 		CHECK_ALLOCATION(icmmu = (struct m8820x_cmmu *)
 		    calloc(1, sizeof(struct m8820x_cmmu)));
 		icmmu->reg[CMMU_IDR] = (0x7fU << 24) | (M88200_ID << 21) |
@@ -1820,21 +2227,41 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 		dcmmu->batc[8] = BATC8;
 		dcmmu->batc[9] = BATC9;
 		machine->cpus[n]->cd.m88k.cmmu[1] = dcmmu;
+
+		node->icmmu = dev_m8820x_create((int)n, 0);
+		node->dcmmu = dev_m8820x_create((int)n, 1);
+		node->cmmu2_reg[CMMU_IDR] = 0;
+		node->cmmu2_batc[8] = BATC8;
+		node->cmmu2_batc[9] = BATC9;
+
+		/*  Per-node remote SMRAM window ((pnode << 23) | 0xe0720000): */
+		smram_pa = (node->pnode << TC2000_PNODE_SHIFT) |
+		    (TC2000_NODE_IO_BASE + TC2000_SMRAM_OFFSET);
+		if ((smram_pa & 0xfff00000U) == 0xfff00000U)
+			smram_pa &= ~TC2000_BYPASS_BIT;
+		{
+			struct tc2000_node_view *nv =
+			    &d->node_views[d->n_node_views++];
+			nv->d = d;
+			nv->node_idx = n;
+			nv->bank = 0;
+			nv->size = TC2000_SMRAM_ENTRIES * 4U;
+			snprintf(tmpstr, sizeof(tmpstr),
+			    "tc2000_smram_p%u", node->pnode);
+			memory_device_register(machine->memory, tmpstr,
+			    smram_pa, TC2000_SMRAM_ENTRIES * 4U,
+			    dev_tc2000_remote_smram_access, nv,
+			    DM_DEFAULT, NULL);
+		}
 	}
 
-	/*  Map CPU 0 CMMUs at local board physical addresses:  */
-	snprintf(tmpstr, sizeof(tmpstr), "m8820x addr=0x%x addr2=0",
-	    TC2000_CMMU_CODE1_ADDR);
-	device_add(machine, tmpstr);
-
-	snprintf(tmpstr, sizeof(tmpstr), "m8820x addr=0x%x addr2=1",
-	    TC2000_CMMU_DATA_ADDR);
-	device_add(machine, tmpstr);
-
-	/*  Shadow Code CMMU #2 at 0xfff7d000 (absent on single-ICMMU board):  */
-	d->cmmu2_reg[CMMU_IDR] = 0;
-	d->cmmu2_batc[8] = BATC8;
-	d->cmmu2_batc[9] = BATC9;
+	/*  Per-CPU CMMU windows at local board physical addresses:  */
+	memory_device_register(machine->memory, "tc2000_icmmu",
+	    TC2000_CMMU_CODE1_ADDR, M8820X_LENGTH,
+	    dev_tc2000_icmmu_access, d, DM_DEFAULT, NULL);
+	memory_device_register(machine->memory, "tc2000_dcmmu",
+	    TC2000_CMMU_DATA_ADDR, M8820X_LENGTH,
+	    dev_tc2000_dcmmu_access, d, DM_DEFAULT, NULL);
 	memory_device_register(machine->memory, "tc2000_cmmu2",
 	    TC2000_CMMU_CODE2_ADDR, M8820X_LENGTH,
 	    dev_tc2000_cmmu2_access, d, DM_DEFAULT, NULL);
@@ -1853,13 +2280,21 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	    TC2000_CMRAM_INTERCEPT_PA, TC2000_BANK_SIZE,
 	    dev_tc2000_cmram_intercept_access, d, DM_DEFAULT, NULL);
 
-	/*  b2vme VMEbus Master Mapper window at 0x40000000 (switch) and
-	    0xc0000000 (local bypass bit 31 set), 4 MB each:  */
+	/*  b2vme VMEbus Master Mapper windows (local pnode=0 and master
+	    pnode=1, both switch and local-bypass bit 31):  */
 	memory_device_register(machine->memory, "tc2000_vme_master",
 	    TC2000_VME_MASTER_BASE, TC2000_VME_MASTER_SIZE,
 	    dev_tc2000_vme_master_access, d, DM_DEFAULT, NULL);
 	memory_device_register(machine->memory, "tc2000_vme_master_bypass",
 	    TC2000_VME_MASTER_BASE | TC2000_BYPASS_BIT, TC2000_VME_MASTER_SIZE,
+	    dev_tc2000_vme_master_access, d, DM_DEFAULT, NULL);
+	memory_device_register(machine->memory, "tc2000_vme_master_p1",
+	    TC2000_VME_MASTER_BASE | (1U << TC2000_PNODE_SHIFT),
+	    TC2000_VME_MASTER_SIZE,
+	    dev_tc2000_vme_master_access, d, DM_DEFAULT, NULL);
+	memory_device_register(machine->memory, "tc2000_vme_master_p1_bypass",
+	    TC2000_VME_MASTER_BASE | (1U << TC2000_PNODE_SHIFT) |
+	    TC2000_BYPASS_BIT, TC2000_VME_MASTER_SIZE,
 	    dev_tc2000_vme_master_access, d, DM_DEFAULT, NULL);
 
 	/*  Local node hardware registers (0xe0700000..0xe07fffff):  */
@@ -1867,16 +2302,11 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	    TC2000_NODE_IO_BASE, TC2000_NODE_IO_SIZE,
 	    dev_tc2000_node_io_access, d, DM_DEFAULT, NULL);
 
-	/*  Initialize Interphase V/SCSI 4210 host adapter:  */
+	/*  Initialize Interphase V/SCSI 4210 host adapter & TCS node table:  */
 	tc2000_sha_reset(d);
+	tc2000_init_tcs_table(d);
 
-	/*  Initialize default TCS node table so even raw/test boots see it:  */
-	memset(d->node_ram[0] + TC2000_TCS_NODE_TABLE, 0xff, 512U);
-	wr_be16(d->node_ram[0] + TC2000_TCS_MY_NODE, 0);
-	for (n = 0; n < d->ncpus; n++)
-		d->node_ram[0][TC2000_TCS_NODE_TABLE + n] = d->node_sig;
-
-	/*  Poll TCS mailbox & console rings every 16384 instructions:  */
+	/*  Poll TCS mailbox, console rings & node timers every 16384 instrs:  */
 	machine_add_tickfunction(machine, dev_tc2000_tick, d, 14);
 
 	return d;

@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: BBN Butterfly TC2000 emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: BBN Butterfly TC2000 emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Rico Pajarola.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+-->
+
+
+<p>The <b>BBN Butterfly TC2000</b> (1989) is a massively parallel NUMA
+supercomputer built by Bolt, Beranek and Newman around the
+<a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a>
+RISC processor and MC88200 CMMUs connected over the Butterfly multistage
+interconnection switch. Because no TC2000 Boot PROM or switch firmware image
+is known to survive, GXemul uses built-in PROM emulation to load <b>BBN nX</b>
+(4.3BSD + Mach VM) directly from the recovered 1989 standalone UFS1 boot
+image and boot both single-node and multi-node NUMA clusters to an interactive
+shell. The machine type and model are <tt>tc2000</tt>.
+
+<p>Emulated hardware:
+<ul>
+	<li>1 to 63 Motorola MC88100 processor nodes (<tt>-n</tt> /
+		<tt>"cpus"</tt>), each with split Instruction and Data MC88200
+		CMMUs (<tt>0xfff7f000</tt> Code #1, <tt>0xfff7e000</tt> Data,
+		<tt>0xfff7d000</tt> shadow Code #2) and per-node banked RAM
+		(4, 8, or 16 MB per node; default 16 MB per node).
+	<li>Butterfly NUMA physical address space
+		(<tt>[31] bypass | [30:29] bank | [28:23] pnode | [22:0] offset</tt>):
+		1-based physical node IDs (<tt>1..N</tt>), local-self window
+		(<tt>pnode = 0</tt>) routing to the calling CPU's node RAM,
+		per-node CMRAM &amp; intercept window (<tt>0x60800000</tt>),
+		and interleaver pool RAM.
+	<li>Per-node local I/O space (<tt>0xe0700000</tt>&ndash;<tt>0xe07fffff</tt>):
+		interrupt enable/status registers (<tt>0xe0780014</tt>/<tt>0xe0780018</tt>),
+		synchronized 1 MHz microsecond counter with writable upper halfword
+		(<tt>0xe07e8018</tt>), 100 Hz virtual-time hardclock comparator
+		(<tt>0xe07e0000</tt>/<tt>0xe07e0004</tt>), and inter-node Host
+		Interrupt (IPI) doorbells (<tt>0x00002000</tt>).
+	<li>Test &amp; Control System (TCS) shared-memory console rings and
+		mailbox (<tt>0xfe001800</tt>), 512-slot node EEPROM table
+		(<tt>0xfe00191c</tt>), virtual-time TOY clock, and slave CPU
+		<tt>uboot</tt> bootstrap mailbox (<tt>0x00001704</tt>/<tt>0x00001708</tt>).
+	<li><tt>b2vme</tt> VMEbus Master Mapper (<tt>0x40000000</tt> /
+		<tt>0x40800000</tt> and local bypass aliases) with VME IACK
+		vector cycles, plus per-node VME Slave Mapper RAM (SMRAM) for
+		multi-page DMA across 8 KB boundaries into any node's RAM.
+	<li>Interphase V/SCSI 4210 ("Jaguar" / <tt>sha</tt>) VMEbus SCSI host
+		adapter at VME A16 <tt>0x0800</tt>&ndash;<tt>0x0fff</tt> with
+		flat and scatter/gather DMA backed by GXemul SCSI disks.
+	<li>Built-in 4.3BSD big-endian UFS1 <tt>/vmunix</tt> extractor and
+		ZMAGIC <tt>a.out</tt> loader with synthetic initial MC88200
+		page tables and bootinfo block.
+</ul>
+
+<p>This page has instructions for:
+<ul>
+	<li><a href="#nx">Booting BBN nX (single-node and multi-node)</a>
+	<li><a href="#cluster">Running commands on slave nodes with <tt>runincluster</tt></a>
+	<li><a href="#notes">Architecture and debugging notes</a>
+</ul>
+
+
+
+<p><br>
+<a name="nx"></a>
+<h3>Booting BBN nX:</h3>
+
+<p>In the <a href="configfiles.html#window">configuration window</a>
+(<tt>gxemul</tt> without arguments), choose <b>New...</b>, select the
+<b>M88K</b> architecture, and choose <b>BBN Butterfly TC2000</b>. Point both
+<b>Firmware &rarr; Files to load</b> and <b>Disk 0</b> at your standalone BBN
+nX UFS1 disk image (<tt>nx_standalone.img</tt>).
+
+<p>To boot a 4-node (64 MB total NUMA RAM) TC2000 from a JSON configuration file:
+<pre>
+{
+  "gxemul": 1,
+  "name": "BBN Butterfly TC2000",
+  "machine": { "type": "tc2000", "model": "tc2000", "cpus": 4, "memory_mb": 16 },
+  "boot": { "prom_emulation": true, "load": [ "nx_standalone.img" ] },
+  "drives": [
+    { "file": "nx_standalone.img", "kind": "disk", "bus": "scsi", "id": 0 }
+  ],
+  "network": { "enabled": false }
+}
+</pre>
+
+<p>Or directly from the command line (pass <tt>V:</tt> on <tt>-d</tt> to use a
+throwaway copy-on-write overlay so the original disk image is not modified):
+<pre>
+gxemul -e tc2000 -n 4 -d V:nx_standalone.img nx_standalone.img
+</pre>
+
+<p>BBN nX detects all nodes, sizes NUMA RAM, probes the Interphase 4210 SCSI
+host adapter, synchronizes the hardware clocks across all processor nodes,
+and drops into the standalone root shell:
+<pre>
+0.0.1   0: Configuring the processors ...
+0.0.1   0: System boot: 4 nX cpus 0 bare tcfpv cards
+0.0.1   0: nX Operating System (TC2000) #191: Tue Nov 28 18:33:02 1989
+0.0.1   0: Physical memory = 64.00 megabytes.
+0.0.1   0: Cluster startup: 4 node system ... 1 node public cluster
+0.0.1   0: Interphase firmware 10I, Product Code 421, Product Var 0:
+0.0.1   0: sdprobe:adap 0 bus 0 busid 0:DEFAULT LABEL
+0.0.1   0: Root fstype 4.3
+0.0.1   0: Synching rtc's...
+0.0.1   0:      Done synching rtc's
+...
+#
+</pre>
+
+<p>Note that <tt>/etc/rc.boot</tt> attempts to <tt>fsck /dev/sd0d</tt> on the
+standalone mini-root image and falls through to the interactive <tt># </tt>
+shell, which is normal for the standalone installation image. Shut down
+cleanly with <tt>/etc/halt</tt>.
+
+
+
+<p><br>
+<a name="cluster"></a>
+<h3>Running commands on slave nodes with <tt>runincluster</tt>:</h3>
+
+<p>On a multi-node boot (<tt>-n 2</tt> or more), nX assigns logical node 0
+(physical node <tt>0.0.1</tt>, cluster <b>3</b>) as the system/I/O node,
+places logical node 1 (<tt>0.0.2</tt>) into the <b>public cluster</b>
+(cluster <b>2</b>), and places any additional nodes in the free pool. You can
+run userland commands directly on a slave node using <tt>/bin/runincluster</tt>:
+<pre>
+# /bin/runincluster 2 /bin/expr 6 \* 7
+42
+# /bin/runincluster 2 /bin/dd if=/vmunix of=/dev/null bs=8192 count=8
+8+0 records in
+8+0 records out
+# /etc/halt
+0.0.1   0: syncing disks... done
+</pre>
+
+
+
+<p><br>
+<a name="notes"></a>
+<h3>Architecture and debugging notes:</h3>
+
+<ul>
+	<li><b>Per-node memory:</b> <tt>-M</tt> / <tt>"memory_mb"</tt> sets
+		RAM <i>per processor node</i> (4, 8, or 16 MB; default 16 MB),
+		so <tt>-n 4</tt> provides 64 MB of NUMA RAM across 4 nodes.
+	<li><b>Kernel loading:</b> GXemul accepts either a 4.3BSD UFS1 disk
+		image containing <tt>/vmunix</tt> or a standalone TC2000
+		ZMAGIC <tt>a.out</tt> kernel binary directly.
+	<li><b>Debug logging:</b> per-subsystem diagnostics (<tt>tc2000</tt>,
+		<tt>tc2000_io</tt>, <tt>tc2000_tcs</tt>, <tt>tc2000_sha</tt>)
+		can be enabled via <tt>--log</tt> or the debugger
+		<tt>verbosity</tt> command.
+</ul>
+
+</body>
+</html>

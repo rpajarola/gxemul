@@ -89,6 +89,9 @@ struct tc2000_data;
 #define	TC2000_TCS_RING_SIZE		128U
 #define	TC2000_TCS_NODE_TABLE		0x0000191cU
 #define	TC2000_TCS_MY_NODE		0x00001b2cU
+#define	TC2000_UBOOT_CMD_OFFSET		0x00001704U
+#define	TC2000_UBOOT_ENTRY_OFFSET	0x00001708U
+#define	TC2000_HI_DOORBELL_OFFSET	0x00002000U
 #define	TC2000_BOOT_STACK_OFFSET	0x0000d000U
 #define	TC2000_BOOTINFO_OFFSET		0x0000e000U
 #define	TC2000_INIT_PT_PHYS		0x003e0000U
@@ -130,5 +133,8 @@ int dev_tc2000_sha_access(struct tc2000_data *d, struct cpu *cpu,
 	uint32_t off, uint8_t *data, size_t len, int writeflag);
 uint32_t dev_tc2000_vme_irq_pending(const struct tc2000_data *d);
 uint8_t dev_tc2000_vme_iack(struct tc2000_data *d, uint32_t level);
+void dev_tc2000_raise_hi(struct tc2000_data *d, uint32_t node_idx);
+int dev_tc2000_hi_pending(const struct tc2000_data *d, uint32_t node_idx);
+uint32_t dev_tc2000_node_pnode(const struct tc2000_data *d, uint32_t node_idx);
 
 #endif	/*  DEV_TC2000_H  */

@@ -14,6 +14,6 @@ expect "nX Operating System" 30
 expect "Physical memory = 16.00 megabytes." 30
 expect "Available memory = 10.44 megabytes." 30
 expect "BBN TC2000" 30
-expect "mb0 is iobus 0 on processor node 0.0.0" 30
+expect "mb0 is iobus 0 on processor node 0.0.1" 30
 expect "Cluster startup: 1 node system" 30
 expect "Configuring SCSI devices" 30

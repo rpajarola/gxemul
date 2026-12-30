@@ -90,6 +90,7 @@
   <a href="machine_tp881v.html">TP881V Guide</a>
   <a href="machine_ncd88k.html">NCD 19c / MCX Guide</a>
   <a href="machine_aviion.html">AViiON 4600 Guide</a>
+  <a href="machine_tc2000.html">BBN TC2000 Guide</a>
   <a href="configfiles.html">Configuration Files</a>
   <a href="networking.html">Networking</a>
   <a href="https://github.com/rpajarola/gxemul">GitHub Repository</a>
@@ -234,6 +235,17 @@ as if they were running on real physical hardware. It executes original firmware
       <li><span class="tested-ok">Works</span> <a href="machine_aviion.html#dgux">DG/UX 5.4R3.00</a> (2-CPU SMP CD-ROM install, native kernel build, multi-user SCSI disk boot, and TCP/IP networking on <code>dgen0</code>)</li>
     </ul>
     <p>&rarr; <b><a href="machine_aviion.html">Open AViiON 4600 Guide</a></b></p>
+  </div>
+
+  <!-- BBN Butterfly TC2000 (M88K NUMA Supercomputer) -->
+  <div class="card">
+    <h3><span class="tested-ok">Works</span><a href="machine_tc2000.html">BBN Butterfly TC2000 (M88K)</a></h3>
+    <p><b>Architecture:</b> Multi-node NUMA supercomputer (1&ndash;63 MC88100 processor nodes with split I/D MC88200 CMMUs, banked NUMA RAM, Butterfly switch routing, TCS console/mailbox, <code>b2vme</code> VMEbus mappers, and Interphase V/SCSI 4210 host adapter).</p>
+    <ul>
+      <li><span class="tested-ok">Works</span> <a href="machine_tc2000.html#nx">BBN nX (4.3BSD + Mach VM, 1989)</a> (PROM-emulated UFS1 <code>/vmunix</code> loader, single-node and 4-node NUMA cluster boot, synchronized RTCs, scatter/gather SCSI disk I/O, and interactive <code>/bin/sh</code>)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_tc2000.html#cluster">Multi-node Public Cluster</a> (slave CPU bootstrap via <code>uboot</code>, inter-node Host IRQs, and slave-node execution via <code>runincluster</code>)</li>
+    </ul>
+    <p>&rarr; <b><a href="machine_tc2000.html">Open BBN TC2000 Guide</a></b></p>
   </div>
 </div>
 

@@ -359,6 +359,25 @@ static const struct machine_preset presets[] = {
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
+		"tc2000", "tc2000",
+		"BBN Butterfly TC2000 NUMA multiprocessor supercomputer (1 to "
+		"63 MC88100 processor nodes with split I/D MC88200 CMMUs, "
+		"per-node banked NUMA RAM, Butterfly switch address routing, "
+		"TCS shared-memory console and mailbox, b2vme VMEbus master/"
+		"slave mappers, and Interphase V/SCSI 4210 host adapter). "
+		"Uses built-in PROM emulation to load /vmunix directly from "
+		"the 1989 BBN nX standalone UFS1 disk image and boot a "
+		"multi-node nX cluster; see doc/machine_tc2000.html.",
+		"{ \"gxemul\": 1, \"name\": \"BBN Butterfly TC2000\","
+		"  \"machine\": { \"type\": \"tc2000\", \"model\": \"tc2000\","
+		"                 \"cpus\": 4, \"memory_mb\": 16 },"
+		"  \"boot\": { \"prom_emulation\": true,"
+		"             \"load\": [ \"nx_standalone.img\" ] },"
+		"  \"drives\": [ { \"file\": \"nx_standalone.img\", \"kind\": \"disk\","
+		"                  \"bus\": \"scsi\", \"id\": 0 } ],"
+		"  \"network\": { \"enabled\": false } }"
+	},
+	{
 		"testalpha", "",
 		"gxemul's simple Alpha machine, for running a program of your "
 		"own (add it under Firmware, Files to load).",
