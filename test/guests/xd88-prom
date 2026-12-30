@@ -1,0 +1,26 @@
+# Guest definition: Tektronix XD88/01 with genuine v1.4 Boot EPROM
+#
+# Verifies cold boot through all CE and IOB power-up self-tests (EPROM
+# checksums, Code/Data MC88200 CMMUs, exceptions, DRAM, Futurebus, Xilinx LCA,
+# CE/IOB interrupts, DMACA/DMACB, Z85C30 SCC, LAN RAM, X2444 NOVRAM, Am7990
+# LANCE, NCR 53C90/ESP SCSI, FTV VMEbus) into the interactive boot prompt.
+NAME="Tektronix XD88/01 - Boot EPROM v1.4"
+MACHINE_JSON="xd88-prom.json"
+
+expect "cmmu_cache_march" 30
+expect "CE ram_size= 0x1000000" 30
+expect "TEK CE brd in slot 1, id_string= Tek 6710541-00  XD88 CE" 30
+expect "TEK IOB brd in slot 2, id_string= Tek 6710538-00  XD88 IOB" 30
+expect "IOBnvram_chksum_tst" 30
+expect "LAN crc_error" 30
+expect "IOBscsi_tst" 30
+expect "vme_scan" 30
+expect "Select boot device" 30
+
+send "h\r\n"
+expect "boot from first found hard disk" 15
+expect "Select boot device" 15
+
+send "l\r\n"
+expect "LAN" 15
+expect "Select boot device" 15

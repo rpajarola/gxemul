@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: Tektronix XD88 workstation emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: Tektronix XD88 workstation emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Rico Pajarola.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-->
+
+
+<p>The Tektronix <b>XD88</b> series (XD88/01, XD88/10, XD88/20, XD88/30) is a
+family of graphics workstations based on the
+<a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a>
+RISC architecture with a Futurebus backplane housing a Compute Engine (CE)
+board and an I/O Board (IOB). GXemul emulates the XD88 Compute Engine Module
+(CEM) closely enough to pass all CE and IOB power-up self-tests in the
+genuine <b>v1.4 Boot EPROM</b> and reach the interactive boot monitor (with
+SCSI disk detection and Am7990 LANCE Ethernet ready for UTekV if OS media
+becomes available). The machine type is <tt>xd88</tt>, and the model is
+<tt>xd88_01</tt>.
+
+<p>Emulated hardware:
+<ul>
+	<li>Motorola MC88100 CPU with Data MC88200 CMMU (<tt>0xfff00000</tt>,
+		ID 0) and Code MC88200 CMMU (<tt>0xfff04000</tt>, ID 4).
+	<li>8 MB to 64 MB of CE local DRAM (default 16 MB, configured via CE
+		memory straps in <tt>0xfdfff81b</tt>), and 256 KB Boot EPROM at
+		<tt>0xfe000000</tt> (aliased at <tt>0x00000000</tt> until CE
+		DRAM mapping bit 7 is set).
+	<li>Futurebus (FBUS) 32-slot CSR &amp; geographic slot space
+		(<tt>0xfdfe0000</tt>&ndash;<tt>0xfdffffff</tt>):
+		<ul>
+			<li>Slot 0: Broadcast/Broadcall CSR space.
+			<li>Slot 1 (aliased at local slot 31,
+				<tt>0xfdfff000</tt>): Master CE board
+				(<tt>Tek 6710541-00 XD88 CE</tt>), 512-entry
+				8 MB Memory Map RAM, 14-level CE interrupt
+				controller, 8 message interrupts, and CE
+				Xilinx LCA port.
+			<li>Slot 2 (<tt>0xfdfe2000</tt>): I/O Board
+				(<tt>Tek 6710538-00 XD88 IOB</tt>) with
+				relocatable 16 MB local window
+				(<tt>IOBlocal_bar</tt>, typically mapped at
+				<tt>0xe0000000</tt>), IOB Xilinx LCA, and IOB
+				interrupt controller.
+		</ul>
+	<li>CE local I/O (<tt>0xfff10000</tt>&ndash;<tt>0xfff1bfff</tt>):
+		board control/status registers, CMMU presence mask, rear-panel
+		configuration DIP switches, 7-segment diagnostic LED, and CE
+		<b>Z85C30 SCC</b> (Channel A = Port 1 serial console).
+	<li>IOB peripherals (relative to <tt>IOBlocal_bar</tt>):
+		<ul>
+			<li><b>Xicor X2444</b> 16&times;16-bit serial NOVRAM
+				(<tt>+0x1003</tt> control, <tt>IOB_stat</tt>
+				bit 5 <tt>DO</tt>) initialized with a valid
+				checksum and Tektronix OUI
+				<tt>08:00:11</tt>.
+			<li><b>Am7990 LANCE</b> Ethernet controller
+				(<tt>+0x2002</tt> RDP, <tt>+0x2006</tt> RAP)
+				with 256 KB dedicated LAN RAM
+				(<tt>+0x100000</tt>&ndash;<tt>+0x13ffff</tt>),
+				internal loopback + FCS/CRC-32 checking, and
+				GXemul NAT/tap networking.
+			<li>Dual 4-channel 32-bit DMA controllers
+				(<b>DMACA</b> at <tt>+0x10200</tt> and
+				<b>DMACB</b> at <tt>+0x12200</tt>) supporting
+				fill, memory-to-memory, chained descriptors,
+				and SCSI device DMA with flush strobe
+				(<tt>+0x14000</tt>).
+			<li><b>NCR 53C90 / Emulex ESP</b> SCSI controller
+				(<tt>+0x10083</tt>&ndash;<tt>+0x100ab</tt>)
+				supporting both PIO and chained DMACA ch1
+				transfers for attached GXemul SCSI disks,
+				CD-ROMs, and tapes.
+			<li>IOB <b>Z85C30 SCC</b> (<tt>+0x12003</tt>,
+				<tt>+0x12043</tt>) with per-channel
+				<tt>ser_ctl</tt> registers.
+			<li><b>Futurebus-to-VMEbus (FTV)</b> 512 MB bridge
+				(<tt>IOBftv_bar</tt>, FTV map RAM at
+				<tt>+0x3000</tt>, IOB VME slot 12 register,
+				and VME bus error/interrupt reporting).
+		</ul>
+</ul>
+
+<p>There is no PROM emulation for the XD88: it requires a genuine 256 KB
+4-way byte-interleaved Boot EPROM image (assembled from the four 64 KB
+EPROMs <tt>160-5796-04</tt> u3930, <tt>160-5797-04</tt> u4230,
+<tt>160-5798-04</tt> u4530, and <tt>160-5799-04</tt> u4830).
+
+
+<p><br>
+<a name="prom"></a>
+<h3>Boot EPROM v1.4 and Configuration:</h3>
+
+<p>A configuration file for a Tektronix XD88/01 with 16 MB RAM, a SCSI disk,
+and NAT networking (also available as the <i>Tektronix XD88/01</i> preset in
+the configuration window):
+<pre>
+{
+  "gxemul": 1,
+  "name": "Tektronix XD88/01",
+  "machine": { "type": "xd88", "model": "xd88_01", "memory_mb": 16 },
+  "boot": { "prom_emulation": false, "rom": "xd88_v1.4.bin" },
+  "drives": [
+    { "file": "disk.img", "kind": "disk", "id": 0 }
+  ],
+  "network": { "nat": true }
+}
+</pre>
+
+<p>Or from the command line:
+<pre>
+./gxemul -E xd88 -e xd88_01 -M 16 -d 0:disk.img xd88_v1.4.bin
+</pre>
+
+<p>At power-on, the default rear-panel DIP switches (<tt>0x9b</tt>:
+single-user manual verbose boot, CE board Port 1 console at 9600 baud) run
+the full CE and IOB self-test suite, scan Futurebus, VMEbus, and SCSI, and
+present the interactive boot prompt:
+<pre>
+Select boot device(h for help): <b>h</b>    (list boot monitor commands)
+Select boot device(h for help): <b>v</b>    (verbose SCSI and LAN device list)
+Select boot device(h for help): <b>d</b>    (boot from first SCSI hard disk)
+Select boot device(h for help): <b>n</b>    (network boot from IOB LAN)
+</pre>
+
+</body>
+</html>

@@ -1248,16 +1248,22 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 			if (is_88110)
 				break;
 
-			/*  Update the memory transaction registers:  */
+			/*  Update the memory transaction registers.  On real
+			    MC88100 silicon, a memory op passes through data
+			    unit stages 2 -> 1 -> 0, so DMA1/DMA2 still hold
+			    the faulting address when no newer memory op entered
+			    those stages (DMT1/DMT2 remain invalid).  Tektronix
+			    XD88 PROM's DACC handler reads DMA2 after ld+tb1.  */
 			cpu->cd.m88k.cr[M88K_CR_DMT0] = cpu->cd.m88k.dmt[0];
 			cpu->cd.m88k.cr[M88K_CR_DMD0] = cpu->cd.m88k.dmd[0];
 			cpu->cd.m88k.cr[M88K_CR_DMA0] = cpu->cd.m88k.dma[0];
 			cpu->cd.m88k.cr[M88K_CR_DMT1] = cpu->cd.m88k.dmt[1];
 			cpu->cd.m88k.cr[M88K_CR_DMD1] = cpu->cd.m88k.dmd[1];
-			cpu->cd.m88k.cr[M88K_CR_DMA1] = cpu->cd.m88k.dma[1];
+			cpu->cd.m88k.cr[M88K_CR_DMA1] = cpu->cd.m88k.dmt[1] ?
+			    cpu->cd.m88k.dma[1] : cpu->cd.m88k.dma[0];
 			cpu->cd.m88k.cr[M88K_CR_DMT2] = 0;
 			cpu->cd.m88k.cr[M88K_CR_DMD2] = 0;
-			cpu->cd.m88k.cr[M88K_CR_DMA2] = 0;
+			cpu->cd.m88k.cr[M88K_CR_DMA2] = cpu->cd.m88k.dma[0];
 			m88k_memory_transaction_debug_dump(cpu, 0);
 			m88k_memory_transaction_debug_dump(cpu, 1);
 			break;

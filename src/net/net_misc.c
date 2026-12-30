@@ -102,6 +102,9 @@ void net_random_mac(int machine_type, unsigned char *macbuf)
 	case MACHINE_AVIION:
 		oui[0] = 0x08; oui[1] = 0x00; oui[2] = 0x1b;	/*  Data General  */
 		break;
+	case MACHINE_XD88:
+		oui[0] = 0x08; oui[1] = 0x00; oui[2] = 0x11;	/*  Tektronix  */
+		break;
 	case MACHINE_HP700RX:
 		oui[2] = 0x09;			/*  Hewlett-Packard  */
 		break;

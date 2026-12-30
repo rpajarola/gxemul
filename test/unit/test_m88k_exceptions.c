@@ -1144,18 +1144,23 @@ static void test_data_access_sxip(void)
 	uint32_t pc = CODE + 0x100;
 
 	/*  Case 1: ld r6,r2,0 followed by an unrelated instruction (or r8,r0,0).
-	    No scoreboard stall -> SXIP = (pc + 4) | V.  */
+	    No scoreboard stall -> SXIP = (pc + 4) | V.  DMA2 retains the
+	    faulting address from DMA0 while DMT2 remains 0 (invalid).  */
 	put(pc, IMM(0x05, RD, RA, 0));
 	put(pc + 4, IMM(0x16, RJ, 0, 0));
 	set_registers(SUPER, 0);
 	cpu->pc = pc;
 	cpu->delay_slot = NOT_DELAYED;
 	cpu->cd.m88k.dmt[0] = DMT_VALID | ((uint32_t) RD << 7);
+	cpu->cd.m88k.dma[0] = 0xfe800000U;
 	m88k_exception(cpu, M88K_EXCEPTION_DATA_ACCESS, 0);
 	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * M88K_EXCEPTION_DATA_ACCESS);
 	CHECK_EQ(cr[M88K_CR_SXIP], (pc + 4) | V);
 	CHECK_EQ(cr[M88K_CR_SNIP], (pc + 4) | V);
 	CHECK_EQ(cr[M88K_CR_SFIP], (pc + 8) | V);
+	CHECK_EQ(cr[M88K_CR_DMA0], 0xfe800000U);
+	CHECK_EQ(cr[M88K_CR_DMA2], 0xfe800000U);
+	CHECK_EQ(cr[M88K_CR_DMT2], 0U);
 
 	/*  Case 2: ld r6,r2,0 followed by cmp r8,r6,r4 (reads r6).
 	    Scoreboard stall on r6 -> SXIP = pc (V = 0).  */

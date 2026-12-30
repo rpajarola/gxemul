@@ -359,6 +359,23 @@ static const struct machine_preset presets[] = {
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
+		"xd88", "xd88_01",
+		"Tektronix XD88/01 workstation (MC88100 CPU with Code & Data "
+		"MC88200 CMMUs, Futurebus CE and IOB boards, dual Z85C30 SCCs, "
+		"X2444 serial NOVRAM, Am7990 LANCE Ethernet with 256 KB LAN "
+		"RAM, NCR 53C90/ESP SCSI with dual 4-channel DMACs, and "
+		"FTV VMEbus bridge). Runs the genuine 256 KB v1.4 Boot EPROM "
+		"(choose under Firmware; there is no PROM emulation); see "
+		"doc/machine_xd88.html.",
+		"{ \"gxemul\": 1, \"name\": \"Tektronix XD88/01\","
+		"  \"machine\": { \"type\": \"xd88\", \"model\": \"xd88_01\","
+		"                 \"memory_mb\": 16 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"xd88_v1.4.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 0 } ],"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
 		"testalpha", "",
 		"gxemul's simple Alpha machine, for running a program of your "
 		"own (add it under Firmware, Files to load).",

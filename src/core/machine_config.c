@@ -2143,6 +2143,7 @@ uint64_t machine_config_rom_address(const char *type)
 	case MACHINE_MVME88K:	return 0xff800000ULL;	/*  (the EPROM)  */
 	case MACHINE_LUNA88K:	return 0x41000000ULL;	/*  (the EPROM)  */
 	case MACHINE_AVIION:	return 0xffc00000ULL;	/*  (the SCM EPROM)  */
+	case MACHINE_XD88:	return 0xfe000000ULL;	/*  (the Boot EPROM)  */
 	}
 	return 0;
 }
@@ -2272,7 +2273,8 @@ bool machine_config_has_prom_emulation(const struct machine_config *c)
 
 	if (machine_config_machine_type(c->type) == MACHINE_TP881V ||
 	    machine_config_machine_type(c->type) == MACHINE_NCD88K ||
-	    machine_config_machine_type(c->type) == MACHINE_AVIION)
+	    machine_config_machine_type(c->type) == MACHINE_AVIION ||
+	    machine_config_machine_type(c->type) == MACHINE_XD88)
 		return false;
 	if (machine_config_rom_address(c->type) == 0)
 		return true;
@@ -3731,7 +3733,8 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		    machine_config_machine_type(c->type) == MACHINE_TP881V ||
 		    machine_config_machine_type(c->type) == MACHINE_LUNA88K ||
 		    machine_config_machine_type(c->type) == MACHINE_NCD88K ||
-		    machine_config_machine_type(c->type) == MACHINE_AVIION)
+		    machine_config_machine_type(c->type) == MACHINE_AVIION ||
+		    machine_config_machine_type(c->type) == MACHINE_XD88)
 			/*  A firmware update file, or ROM images, which the
 			    machine's serial ROM emulation takes apart:  */
 			s = xstrdup(f);

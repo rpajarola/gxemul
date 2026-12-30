@@ -212,6 +212,11 @@ void file_load(struct machine *machine, struct memory *mem,
 	    aviion_load_rom(machine, filename, entrypointp))
 		goto ret;
 
+	/*  Tektronix XD88 firmware (Boot EPROM image)?  */
+	if (machine->machine_type == MACHINE_XD88 &&
+	    xd88_load_rom(machine, filename, entrypointp))
+		goto ret;
+
 	/*  Is it an ELF?  */
 	if (buf[0] == 0x7f && buf[1]=='E' && buf[2]=='L' && buf[3]=='F') {
 		file_load_elf(machine, mem, filename,
