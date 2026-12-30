@@ -273,6 +273,37 @@ static const struct machine_preset presets[] = {
 		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 2 } ] }"
 	},
 	{
+		"ncd88k", "ncd19c",
+		"Network Computing Devices NCD 19c, a 15 MHz MC88100 color X "
+		"terminal (1280x1024x8, Bt458 RAMDAC, PixBlt 2D accelerator, "
+		"Am7990 LANCE Ethernet, PS/2 AT keyboard, and serial Mouse "
+		"Systems mouse on DUART A). Runs the real Boot Monitor V2.7.3 "
+		"EPROM (choose under Firmware) and boots NCDware V3.2.1 from "
+		"Server PROMs ('bp') or NCDware V3.5 (Xncd19c) over BOOTP/TFTP "
+		"('bt'); see doc/machine_ncd88k.html.",
+		"{ \"gxemul\": 1, \"name\": \"NCD 19c X Terminal\","
+		"  \"machine\": { \"type\": \"ncd88k\", \"model\": \"ncd19c\" },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"ncd88k_2.7.3.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"display\": { \"enabled\": true },"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
+		"ncd88k", "ncdmcx",
+		"Network Computing Devices NCD MCX, a 20 MHz MC88100 color X "
+		"terminal (1024x768x8, Bt477 RAMDAC, PixBlt and 16-pixel VRAM "
+		"block-write acceleration, Am7990 LANCE Ethernet, PS/2 AT "
+		"keyboard, and serial Mouse Systems mouse on DUART A). Runs "
+		"the real Boot Monitor V2.7.3 EPROM and boots NCDware V3.5 "
+		"(Xncd19c) over BOOTP/TFTP ('bt'); see doc/machine_ncd88k.html.",
+		"{ \"gxemul\": 1, \"name\": \"NCD MCX X Terminal\","
+		"  \"machine\": { \"type\": \"ncd88k\", \"model\": \"ncdmcx\" },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"ncd88k_2.7.3.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"display\": { \"enabled\": true },"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
 		"testalpha", "",
 		"gxemul's simple Alpha machine, for running a program of your "
 		"own (add it under Firmware, Files to load).",

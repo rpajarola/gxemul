@@ -6,9 +6,12 @@
  *   - PS/2 AT keyboard byte-level state machine
  */
 
+#include <stdlib.h>
 #include <string.h>
 
+#include "console.h"
 #include "dev_ncd88k.h"
+#include "machine_config.h"
 #include "memory.h"
 #include "unit.h"
 
@@ -314,6 +317,188 @@ static void test_kbd_protocol(void)
 	CHECK_EQ(k.scancode_set, 2);
 }
 
+static void feed_str(struct ncd88k_kbd *k, const char *s)
+{
+	while (*s != '\0')
+		ncd88k_kbd_feed_key(k, (unsigned char) *s++, 1000, 500);
+}
+
+static void test_kbd_set2_and_set3_translation(void)
+{
+	struct ncd88k_kbd k;
+
+	ncd88k_kbd_init(&k);
+
+	/*  Set 2: 'A' -> LShift make, 'a' make, 'a' break, LShift break:  */
+	ncd88k_kbd_feed_key(&k, 'A', 1000, 500);
+	CHECK_EQ(kbd_pop(&k), 0x12);
+	CHECK_EQ(kbd_pop(&k), 0x1c);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x1c);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x12);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 2: Left arrow (ESC [ D) -> E0 6B / E0 F0 6B:  */
+	feed_str(&k, "\x1b[D");
+	CHECK_EQ(kbd_pop(&k), 0xe0);
+	CHECK_EQ(kbd_pop(&k), 0x6b);
+	CHECK_EQ(kbd_pop(&k), 0xe0);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x6b);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 2: Ctrl+C (0x03) -> LCtrl (0x14) + 'c' (0x21):  */
+	ncd88k_kbd_feed_key(&k, 0x03, 1000, 500);
+	CHECK_EQ(kbd_pop(&k), 0x14);
+	CHECK_EQ(kbd_pop(&k), 0x21);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x21);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x14);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 2: F1 (ESC O P) -> 0x05 / F0 05:  */
+	feed_str(&k, "\x1bOP");
+	CHECK_EQ(kbd_pop(&k), 0x05);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x05);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 2: lone ESC flushes to 0x76 / F0 76:  */
+	ncd88k_kbd_feed_key(&k, 0x1b, 1000, 500);
+	CHECK_EQ(k.rx_ready, false);
+	ncd88k_kbd_flush_esc(&k);
+	CHECK_EQ(kbd_pop(&k), 0x76);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x76);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Switch to Scancode Set 3 (as NCDware X11 does via 0xf0 0x03):  */
+	ncd88k_kbd_host_write(&k, 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0xfa);
+	ncd88k_kbd_host_write(&k, 0x03);
+	CHECK_EQ(kbd_pop(&k), 0xfa);
+	CHECK_EQ(k.scancode_set, 3);
+
+	/*  Set 3: Left arrow (ESC [ D) -> single-byte 0x61 / F0 61 (no E0):  */
+	feed_str(&k, "\x1b[D");
+	CHECK_EQ(kbd_pop(&k), 0x61);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x61);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 3: Up arrow (ESC [ A) -> 0x63 / F0 63:  */
+	feed_str(&k, "\x1b[A");
+	CHECK_EQ(kbd_pop(&k), 0x63);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x63);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 3: F1 (ESC O P) -> 0x07 / F0 07:  */
+	feed_str(&k, "\x1bOP");
+	CHECK_EQ(kbd_pop(&k), 0x07);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x07);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 3: Ctrl+C -> LCtrl (0x11) + 'c' (0x21):  */
+	ncd88k_kbd_feed_key(&k, 0x03, 1000, 500);
+	CHECK_EQ(kbd_pop(&k), 0x11);
+	CHECK_EQ(kbd_pop(&k), 0x21);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x21);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x11);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 3: Alt+'a' (ESC [ 27 ; 3 ; 97 ~) -> LAlt (0x19) + 'a' (0x1c):  */
+	feed_str(&k, "\x1b[27;3;97~");
+	CHECK_EQ(kbd_pop(&k), 0x19);
+	CHECK_EQ(kbd_pop(&k), 0x1c);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x1c);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x19);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  Set 3: lone ESC flushes to 0x08 / F0 08:  */
+	ncd88k_kbd_feed_key(&k, 0x1b, 1000, 500);
+	ncd88k_kbd_flush_esc(&k);
+	CHECK_EQ(kbd_pop(&k), 0x08);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x08);
+	CHECK_EQ(k.rx_ready, false);
+
+	/*  CONSOLE_KEY_HOLD holds make until CONSOLE_KEY_UP sends break:  */
+	ncd88k_kbd_feed_key(&k, CONSOLE_KEY_HOLD, 1000, 500);
+	ncd88k_kbd_feed_key(&k, 'a', 1000, 500);
+	CHECK_EQ(kbd_pop(&k), 0x1c);
+	CHECK_EQ(k.rx_ready, false);
+	ncd88k_kbd_feed_key(&k, CONSOLE_KEY_UP, 1000, 500);
+	CHECK_EQ(kbd_pop(&k), 0xf0);
+	CHECK_EQ(kbd_pop(&k), 0x1c);
+	CHECK_EQ(k.rx_ready, false);
+}
+
+static void test_mouse_msc_encoding(void)
+{
+	uint8_t pkt[5];
+
+	/*  Idle: active-low buttons = 0x87, zero deltas:  */
+	ncd88k_mouse_encode_msc(pkt, 0, 0, 0);
+	CHECK_EQ(pkt[0], 0x87);
+	CHECK_EQ(pkt[1], 0x00);
+	CHECK_EQ(pkt[2], 0x00);
+	CHECK_EQ(pkt[3], 0x00);
+	CHECK_EQ(pkt[4], 0x00);
+
+	/*  Left button (bit 2 = 4), dx=+10, dy=+5 (down -> MSC -5):  */
+	ncd88k_mouse_encode_msc(pkt, 10, 5, 4);
+	CHECK_EQ(pkt[0], 0x83);
+	CHECK_EQ(pkt[1], 10);
+	CHECK_EQ((int8_t) pkt[2], -5);
+	CHECK_EQ(pkt[3], 0);
+	CHECK_EQ(pkt[4], 0);
+
+	/*  Middle+Right (3), large negative deltas clamped to -127/+127:  */
+	ncd88k_mouse_encode_msc(pkt, -200, -200, 3);
+	CHECK_EQ(pkt[0], 0x84);
+	CHECK_EQ((int8_t) pkt[1], -127);
+	CHECK_EQ((int8_t) pkt[2], 127);
+}
+
+static void test_ncd88k_presets(void)
+{
+	const struct machine_preset *list = NULL;
+	int n = machine_presets(&list);
+	int found_19c = 0, found_mcx = 0;
+	int i;
+
+	for (i = 0; i < n; i++) {
+		if (strcmp(list[i].type, "ncd88k") != 0)
+			continue;
+		char *err = NULL;
+		struct machine_config *c = machine_config_parse(list[i].json,
+		    NULL, &err);
+		CHECK(c != NULL);
+		CHECK(err == NULL);
+		if (c != NULL) {
+			CHECK_EQ(c->display, true);
+			CHECK_EQ(c->net_nat, true);
+			CHECK_EQ(c->prom_emulation, false);
+			if (strcmp(list[i].model, "ncd19c") == 0)
+				found_19c = 1;
+			else if (strcmp(list[i].model, "ncdmcx") == 0)
+				found_mcx = 1;
+			machine_config_free(c);
+		}
+		free(err);
+	}
+	CHECK_EQ(found_19c, 1);
+	CHECK_EQ(found_mcx, 1);
+}
+
 
 int main(void)
 {
@@ -321,5 +506,8 @@ int main(void)
 	test_eeprom93c66_sequential_wrap();
 	test_ram_slots_and_mapping();
 	test_kbd_protocol();
+	test_kbd_set2_and_set3_translation();
+	test_mouse_msc_encoding();
+	test_ncd88k_presets();
 	return unit_result();
 }

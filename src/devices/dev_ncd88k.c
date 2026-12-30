@@ -57,6 +57,7 @@
 #include "dev_ncd88k.h"
 #include "device.h"
 #include "devices.h"
+#include "display.h"
 #include "emul.h"
 #include "interrupt.h"
 #include "machine.h"
@@ -500,6 +501,10 @@ void ncd88k_kbd_host_write(struct ncd88k_kbd *k, uint8_t byte)
 		k->rx_ready = false;
 		k->scancode_set = 2;
 		k->scanning = true;
+		k->esc_len = 0;
+		k->esc_deadline = 0;
+		k->hold_next = false;
+		k->n_held = 0;
 		ncd88k_kbd_push_rx(k, 0xfa);	/*  ACK  */
 		ncd88k_kbd_push_rx(k, 0xaa);	/*  BAT OK  */
 		break;
@@ -584,6 +589,13 @@ struct ncd88k_data {
 	struct ncd88k_kbd	kbd;
 	int			kbd_console_handle;
 	struct ncd88k_ramdac	ramdac;
+
+	/*  Serial 3-button Mouse Systems (MSC) mouse on DUART channel A:  */
+	int			mouse_buttons;
+	uint8_t			mouse_q[32];
+	int			mouse_q_head;
+	int			mouse_q_len;
+	bool			mouse_synced;
 
 	/*  Interrupt controller & board registers:  */
 	uint8_t			int_stat;
@@ -1289,6 +1301,12 @@ DEVICE_ACCESS(ncd88k_duart)
 	if (writeflag == MEM_WRITE) {
 		uint8_t val = data[0];
 		dev_scn2681_write(d->duart, reg, val);
+		if (reg <= 2) {
+			/*  DUART ChA reconfigured: re-sync Mouse Systems mouse  */
+			d->mouse_synced = false;
+			d->mouse_q_head = 0;
+			d->mouse_q_len = 0;
+		}
 	} else {
 		uint8_t val = dev_scn2681_read(d->duart, reg);
 		memset(data, 0, len);
@@ -1887,20 +1905,68 @@ DEVICE_ACCESS(ncd88k_mcx_blkwr)
 	return 1;
 }
 
-static void ncd88k_push_ps2_key(struct ncd88k_kbd *k, uint8_t make, bool shift)
+static void ncd88k_kbd_emit_make(struct ncd88k_kbd *k,
+	struct ncd88k_key_code kc)
 {
-	if (shift)
-		ncd88k_kbd_push_rx(k, 0x12);		/*  LShift make  */
-	ncd88k_kbd_push_rx(k, make);
-	ncd88k_kbd_push_rx(k, 0xf0);			/*  break prefix  */
-	ncd88k_kbd_push_rx(k, make);
-	if (shift) {
-		ncd88k_kbd_push_rx(k, 0xf0);
-		ncd88k_kbd_push_rx(k, 0x12);		/*  LShift break  */
+	if (k->scancode_set == 3) {
+		ncd88k_kbd_push_rx(k, kc.set3);
+	} else {
+		if (kc.set2_e0)
+			ncd88k_kbd_push_rx(k, 0xe0);
+		ncd88k_kbd_push_rx(k, kc.set2);
 	}
 }
 
-static void ncd88k_send_ascii_key(struct ncd88k_data *d, int ch)
+static void ncd88k_kbd_emit_break(struct ncd88k_kbd *k,
+	struct ncd88k_key_code kc)
+{
+	if (k->scancode_set == 3) {
+		ncd88k_kbd_push_rx(k, 0xf0);
+		ncd88k_kbd_push_rx(k, kc.set3);
+	} else {
+		if (kc.set2_e0)
+			ncd88k_kbd_push_rx(k, 0xe0);
+		ncd88k_kbd_push_rx(k, 0xf0);
+		ncd88k_kbd_push_rx(k, kc.set2);
+	}
+}
+
+static void ncd88k_kbd_emit_key(struct ncd88k_kbd *k,
+	struct ncd88k_key_code kc, int mods)
+{
+	static const struct {
+		int			mod;
+		struct ncd88k_key_code	kc;
+	} mod_tbl[3] = {
+		{ DISPLAY_MOD_CTRL,  { 0x14, false, 0x11 } },
+		{ DISPLAY_MOD_ALT,   { 0x11, false, 0x19 } },
+		{ DISPLAY_MOD_SHIFT, { 0x12, false, 0x12 } }
+	};
+	int i;
+
+	for (i = 0; i < 3; i++)
+		if (mods & mod_tbl[i].mod)
+			ncd88k_kbd_emit_make(k, mod_tbl[i].kc);
+	ncd88k_kbd_emit_make(k, kc);
+
+	if (k->hold_next) {
+		k->hold_next = false;
+		for (i = 2; i >= 0; i--)
+			if ((mods & mod_tbl[i].mod) &&
+			    k->n_held < NCD88K_KBD_MAX_HELD)
+				k->held[k->n_held++] = mod_tbl[i].kc;
+		if (k->n_held < NCD88K_KBD_MAX_HELD)
+			k->held[k->n_held++] = kc;
+		return;
+	}
+
+	ncd88k_kbd_emit_break(k, kc);
+	for (i = 2; i >= 0; i--)
+		if (mods & mod_tbl[i].mod)
+			ncd88k_kbd_emit_break(k, mod_tbl[i].kc);
+}
+
+static void ncd88k_kbd_emit_char(struct ncd88k_kbd *k, int ch, int mods)
 {
 	static const struct {
 		char	lo;
@@ -1924,43 +1990,332 @@ static void ncd88k_send_ascii_key(struct ncd88k_data *d, int ch)
 		{ ';', ':', 0x4c }, { '\'', '"', 0x52 }, { ',', '<', 0x41 },
 		{ '.', '>', 0x49 }, { '/', '?', 0x4a }, { '`', '~', 0x0e },
 	};
+	struct ncd88k_key_code kc;
 	size_t i;
 
-	if (ch == '\r' || ch == '\n') {
-		ncd88k_push_ps2_key(&d->kbd, 0x5a, false);
-	} else if (ch == ' ') {
-		ncd88k_push_ps2_key(&d->kbd, 0x29, false);
-	} else if (ch == '\b' || ch == 0x7f) {
-		ncd88k_push_ps2_key(&d->kbd, 0x66, false);
-	} else if (ch == '\t') {
-		ncd88k_push_ps2_key(&d->kbd, 0x0d, false);
-	} else if (ch == 0x1b) {
-		ncd88k_push_ps2_key(&d->kbd, 0x76, false);
-	} else {
-		for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-			if (ch == map[i].lo) {
-				ncd88k_push_ps2_key(&d->kbd, map[i].code,
-				    false);
-				break;
-			}
-			if (ch == map[i].hi) {
-				ncd88k_push_ps2_key(&d->kbd, map[i].code, true);
-				break;
-			}
+	switch (ch) {
+	case '\r':
+	case '\n':
+		kc = (struct ncd88k_key_code){ 0x5a, false, 0x5a };
+		ncd88k_kbd_emit_key(k, kc, mods);
+		return;
+	case ' ':
+		kc = (struct ncd88k_key_code){ 0x29, false, 0x29 };
+		ncd88k_kbd_emit_key(k, kc, mods);
+		return;
+	case '\b':
+		kc = (struct ncd88k_key_code){ 0x66, false, 0x66 };
+		ncd88k_kbd_emit_key(k, kc, mods);
+		return;
+	case '\t':
+		kc = (struct ncd88k_key_code){ 0x0d, false, 0x0d };
+		ncd88k_kbd_emit_key(k, kc, mods);
+		return;
+	case 0x1b:
+		kc = (struct ncd88k_key_code){ 0x76, false, 0x08 };
+		ncd88k_kbd_emit_key(k, kc, mods);
+		return;
+	case 0x7f:
+		kc = (struct ncd88k_key_code){ 0x66, false, 0x66 };
+		ncd88k_kbd_emit_key(k, kc, mods);
+		return;
+	}
+
+	if (ch > 0 && ch < 32) {
+		ch = ch <= 26 ? 'a' + ch - 1 : ch + '@';
+		mods |= DISPLAY_MOD_CTRL;
+	}
+
+	for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+		if (ch == map[i].lo) {
+			kc = (struct ncd88k_key_code){ map[i].code, false,
+			    map[i].code };
+			ncd88k_kbd_emit_key(k, kc, mods);
+			return;
+		}
+		if (ch == map[i].hi) {
+			kc = (struct ncd88k_key_code){ map[i].code, false,
+			    map[i].code };
+			ncd88k_kbd_emit_key(k, kc, mods | DISPLAY_MOD_SHIFT);
+			return;
 		}
 	}
-	ncd88k_update_kbd_irq(d);
+}
+
+static bool ncd88k_kbd_escape_key(struct ncd88k_kbd *k)
+{
+	static const struct ncd88k_key_code fkeys[12] = {
+		{ 0x05, false, 0x07 },	/*  F1  */
+		{ 0x06, false, 0x0f },	/*  F2  */
+		{ 0x04, false, 0x17 },	/*  F3  */
+		{ 0x0c, false, 0x1f },	/*  F4  */
+		{ 0x03, false, 0x27 },	/*  F5  */
+		{ 0x0b, false, 0x2f },	/*  F6  */
+		{ 0x83, false, 0x37 },	/*  F7  */
+		{ 0x0a, false, 0x3f },	/*  F8  */
+		{ 0x01, false, 0x47 },	/*  F9  */
+		{ 0x09, false, 0x4f },	/*  F10  */
+		{ 0x78, false, 0x56 },	/*  F11  */
+		{ 0x07, false, 0x5e },	/*  F12  */
+	};
+	int final = k->esc[k->esc_len - 1];
+	int param[3] = { 0, 0, 0 };
+	int n = 0, i, mods;
+	struct ncd88k_key_code kc = { 0, false, 0 };
+
+	if (k->esc[0] == 'O') {
+		if (final < 'P' || final > 'S')
+			return false;
+		ncd88k_kbd_emit_key(k, fkeys[final - 'P'], 0);
+		return true;
+	}
+
+	for (i = 1; i < k->esc_len - 1; i++) {
+		if (k->esc[i] == ';') {
+			if (++n > 2)
+				return false;
+		} else if (k->esc[i] >= '0' && k->esc[i] <= '9') {
+			param[n] = param[n] * 10 + (k->esc[i] - '0');
+		} else {
+			return false;
+		}
+	}
+
+	mods = param[1] > 0 ? param[1] - 1 : 0;
+
+	switch (final) {
+	case 'A': kc = (struct ncd88k_key_code){ 0x75, true, 0x63 }; break;
+	case 'B': kc = (struct ncd88k_key_code){ 0x72, true, 0x60 }; break;
+	case 'C': kc = (struct ncd88k_key_code){ 0x74, true, 0x6a }; break;
+	case 'D': kc = (struct ncd88k_key_code){ 0x6b, true, 0x61 }; break;
+	case 'H': kc = (struct ncd88k_key_code){ 0x6c, true, 0x6e }; break;
+	case 'F': kc = (struct ncd88k_key_code){ 0x69, true, 0x65 }; break;
+	case 'P':
+	case 'Q':
+	case 'R':
+	case 'S': kc = fkeys[final - 'P']; break;
+	case '~':
+		if (param[0] == 27) {
+			ncd88k_kbd_emit_char(k, param[2], mods);
+			return true;
+		}
+		switch (param[0]) {
+		case 2:  kc = (struct ncd88k_key_code){ 0x70, true, 0x67 }; break;
+		case 3:  kc = (struct ncd88k_key_code){ 0x71, true, 0x64 }; break;
+		case 5:  kc = (struct ncd88k_key_code){ 0x7d, true, 0x6f }; break;
+		case 6:  kc = (struct ncd88k_key_code){ 0x7a, true, 0x6d }; break;
+		case 11: kc = fkeys[0]; break;
+		case 12: kc = fkeys[1]; break;
+		case 13: kc = fkeys[2]; break;
+		case 14: kc = fkeys[3]; break;
+		case 15: kc = fkeys[4]; break;
+		case 17: kc = fkeys[5]; break;
+		case 18: kc = fkeys[6]; break;
+		case 19: kc = fkeys[7]; break;
+		case 20: kc = fkeys[8]; break;
+		case 21: kc = fkeys[9]; break;
+		case 23: kc = fkeys[10]; break;
+		case 24: kc = fkeys[11]; break;
+		default: break;
+		}
+		break;
+	}
+
+	if (kc.set2 == 0 && kc.set3 == 0)
+		return false;
+
+	ncd88k_kbd_emit_key(k, kc, mods);
+	return true;
+}
+
+void ncd88k_kbd_flush_esc(struct ncd88k_kbd *k)
+{
+	int i, n = k->esc_len;
+	struct ncd88k_key_code esc_kc = { 0x76, false, 0x08 };
+
+	if (n == 0)
+		return;
+	k->esc_len = 0;
+	k->esc_deadline = 0;
+	ncd88k_kbd_emit_key(k, esc_kc, 0);
+	for (i = 0; i < n; i++)
+		ncd88k_kbd_emit_char(k, k->esc[i], 0);
+}
+
+void ncd88k_kbd_feed_key(struct ncd88k_kbd *k, int key, uint64_t now,
+	uint64_t esc_timeout)
+{
+	if (key == CONSOLE_KEY_HOLD) {
+		k->hold_next = true;
+		return;
+	}
+
+	if (key == CONSOLE_KEY_UP) {
+		while (k->n_held > 0)
+			ncd88k_kbd_emit_break(k, k->held[--k->n_held]);
+		return;
+	}
+
+	if (key < 0 || key > 255)
+		return;
+
+	if (k->esc_len < 0) {
+		if (key == '[' || key == 'O') {
+			k->esc[0] = (unsigned char) key;
+			k->esc_len = 1;
+			return;
+		}
+		k->esc_len = 0;
+		k->esc_deadline = 0;
+		ncd88k_kbd_emit_key(k,
+		    (struct ncd88k_key_code){ 0x76, false, 0x08 }, 0);
+	} else if (k->esc_len > 0) {
+		if (key < 32 || key >= 127 ||
+		    k->esc_len >= (int) sizeof(k->esc)) {
+			ncd88k_kbd_flush_esc(k);
+		} else {
+			k->esc[k->esc_len++] = (unsigned char) key;
+			if (k->esc[0] == '[' && (key < 0x40 || key > 0x7e))
+				return;
+			if (ncd88k_kbd_escape_key(k)) {
+				k->esc_len = 0;
+				k->esc_deadline = 0;
+			} else {
+				ncd88k_kbd_flush_esc(k);
+			}
+			return;
+		}
+	}
+
+	if (key == 0x1b) {
+		k->esc_len = -1;
+		k->esc_deadline = now + esc_timeout;
+		return;
+	}
+
+	ncd88k_kbd_emit_char(k, key, 0);
+}
+
+void ncd88k_mouse_encode_msc(uint8_t out[5], int dx, int dy, int buttons)
+{
+	/*  Mouse Systems (MSC) 5-byte serial protocol (9600 8N1):
+	    byte 0: 0x80 | (~buttons & 7)  (bit 2=L, bit 1=M, bit 0=R, active-low)
+	    byte 1: signed dx1 (right positive)
+	    byte 2: signed dy1 (up positive = -dy)
+	    byte 3..4: dx2, dy2 (0)  */
+	if (dx < -127)
+		dx = -127;
+	else if (dx > 127)
+		dx = 127;
+	if (dy < -127)
+		dy = -127;
+	else if (dy > 127)
+		dy = 127;
+
+	out[0] = (uint8_t) (0x80U | ((~buttons) & 7));
+	out[1] = (uint8_t) (int8_t) dx;
+	out[2] = (uint8_t) (int8_t) (-dy);
+	out[3] = 0;
+	out[4] = 0;
+}
+
+static void ncd88k_mouse_tx(void *extra, uint8_t ch)
+{
+	(void) extra;
+	(void) ch;
+}
+
+static void ncd88k_mouse_q_push(struct ncd88k_data *d, uint8_t b)
+{
+	int cap = (int) sizeof(d->mouse_q);
+
+	if (d->mouse_q_len < cap) {
+		int tail = (d->mouse_q_head + d->mouse_q_len) % cap;
+		d->mouse_q[tail] = b;
+		d->mouse_q_len++;
+	}
+}
+
+static void ncd88k_mouse_tick(struct ncd88k_data *d)
+{
+	int cap = (int) sizeof(d->mouse_q);
+	int r;
+
+	if (!d->machine->display_md.in_use)
+		return;
+
+	/*  Pre-sync Xncd19c's Mouse Systems parser (it discards the first 10
+	    bytes on open, then verifies two 5-byte 0x80..0x87 headers).  Wait
+	    until DUART channel A receiver is enabled, then send 4 idle
+	    packets so the very first user motion/click takes effect.  */
+	if (!d->mouse_synced) {
+		r = dev_scn2681_receive(d->duart, 0, 0x87);
+		if (r > 0) {
+			int i;
+			d->mouse_synced = true;
+			d->mouse_q_head = 0;
+			d->mouse_q_len = 0;
+			for (i = 0; i < 4; i++)
+				ncd88k_mouse_q_push(d, 0x00);
+			for (i = 0; i < 3; i++) {
+				ncd88k_mouse_q_push(d, 0x87);
+				ncd88k_mouse_q_push(d, 0x00);
+				ncd88k_mouse_q_push(d, 0x00);
+				ncd88k_mouse_q_push(d, 0x00);
+				ncd88k_mouse_q_push(d, 0x00);
+			}
+		}
+		return;
+	}
+
+	if (d->mouse_q_len == 0) {
+		int dx = 0, dy = 0, buttons = 0, fb_nr = 0;
+		int cx, cy;
+
+		console_getmouse(&dx, &dy, &buttons, &fb_nr);
+		buttons &= 7;
+		cx = dx < -127 ? -127 : (dx > 127 ? 127 : dx);
+		cy = dy < -127 ? -127 : (dy > 127 ? 127 : dy);
+		if (cx != dx || cy != dy)
+			console_mouse_coordinate_update(dx - cx, dy - cy,
+			    fb_nr);
+
+		if (cx != 0 || cy != 0 || buttons != d->mouse_buttons) {
+			uint8_t pkt[5];
+			int i;
+
+			d->mouse_buttons = buttons;
+			ncd88k_mouse_encode_msc(pkt, cx, cy, buttons);
+			for (i = 0; i < 5; i++)
+				ncd88k_mouse_q_push(d, pkt[i]);
+		}
+	}
+
+	if (d->mouse_q_len > 0) {
+		r = dev_scn2681_receive(d->duart, 0,
+		    d->mouse_q[d->mouse_q_head]);
+		if (r > 0) {
+			d->mouse_q_head = (d->mouse_q_head + 1) % cap;
+			d->mouse_q_len--;
+		} else if (r < 0) {
+			/*  Receiver disabled (e.g. reset): re-sync on next open  */
+			d->mouse_q_len = 0;
+			d->mouse_q_head = 0;
+			d->mouse_synced = false;
+		}
+	}
 }
 
 
 /*****************************************************************************
- *  Periodic tick (virtual-time 312.5 kHz timer, 70 Hz VSYNC, keyboard poll)
+ *  Periodic tick (virtual-time 312.5 kHz timer, 70 Hz VSYNC, keyboard/mouse)
  */
 
 DEVICE_TICK(ncd88k)
 {
 	struct ncd88k_data *d = (struct ncd88k_data *) extra;
 	uint64_t now = ncd88k_cur_instrs(d);
+	bool kbd_changed = false;
 
 	(void) cpu;
 
@@ -1990,14 +2345,33 @@ DEVICE_TICK(ncd88k)
 		ncd88k_set_irq(d, NCD88K_IRQ_VSYNC, 1);
 	}
 
-	/*  Poll SDL/console keyboard input into AT keyboard queue:  */
-	if (d->kbd_console_handle >= 0 && !d->kbd.rx_ready &&
-	    d->kbd.rx_count == 0 &&
-	    console_charavail(d->kbd_console_handle)) {
-		int ch = console_readchar(d->kbd_console_handle);
-		if (ch >= 0)
-			ncd88k_send_ascii_key(d, ch);
+	/*  Poll SDL2/VNC/console keyboard input into AT keyboard queue:  */
+	if (d->kbd_console_handle >= 0) {
+		uint64_t esc_timeout = d->cpu_hz / 20U;	/*  50 ms virtual  */
+
+		while (d->kbd.rx_count < NCD88K_KBD_QSIZE / 2 &&
+		    console_keyavail(d->kbd_console_handle)) {
+			int key = console_readkey(d->kbd_console_handle);
+			if (key >= 0) {
+				ncd88k_kbd_feed_key(&d->kbd, key, now,
+				    esc_timeout);
+				kbd_changed = true;
+			}
+		}
+
+		if (d->kbd.esc_len != 0 &&
+		    !console_keyavail(d->kbd_console_handle) &&
+		    now >= d->kbd.esc_deadline) {
+			ncd88k_kbd_flush_esc(&d->kbd);
+			kbd_changed = true;
+		}
+
+		if (kbd_changed)
+			ncd88k_update_kbd_irq(d);
 	}
+
+	/*  Serial Mouse Systems mouse on DUART channel A:  */
+	ncd88k_mouse_tick(d);
 }
 
 
@@ -2072,6 +2446,8 @@ struct ncd88k_data *dev_ncd88k_init(struct machine *machine)
 	ncd88k_kbd_init(&d->kbd);
 	d->kbd_console_handle = console_start_slave_inputonly(machine,
 	    "ncd88k_kbd", machine->display_md.in_use);
+	if (d->kbd_console_handle >= 0)
+		console_set_keys_with_modifiers(d->kbd_console_handle);
 	if (machine->display_md.in_use)
 		machine->main_console_handle = d->kbd_console_handle;
 
@@ -2088,6 +2464,8 @@ struct ncd88k_data *dev_ncd88k_init(struct machine *machine)
 	    "aux", !machine->display_md.in_use);
 	dev_scn2681_set_clock(d->duart, NCD88K_DUART_XTAL_HZ, d->cpu_hz);
 	dev_scn2681_set_outport_cb(d->duart, ncd88k_duart_outport, d);
+	if (machine->display_md.in_use)
+		dev_scn2681_connect(d->duart, 0, ncd88k_mouse_tx, d);
 	if (!machine->display_md.in_use)
 		machine->main_console_handle =
 		    dev_scn2681_console_handle(d->duart, 1);

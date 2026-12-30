@@ -57,7 +57,8 @@ struct ncd88k_data;
 #define	NCD88K_RAM_REGS		8
 
 #define	EEPROM93C66_WORDS	256		/*  256 x 16-bit = 512 bytes  */
-#define	NCD88K_KBD_QSIZE	64
+#define	NCD88K_KBD_QSIZE	256
+#define	NCD88K_KBD_MAX_HELD	8
 
 /*  Standalone 93C66 16-bit Microwire serial EEPROM (CAT35C104P):  */
 struct eeprom93c66 {
@@ -90,17 +91,31 @@ struct ncd88k_ram {
 	struct ncd88k_ram_bank	bank[NCD88K_RAM_BANKS];
 };
 
-/*  Standalone PS/2 AT keyboard byte-level state machine:  */
+struct ncd88k_key_code {
+	uint8_t		set2;
+	bool		set2_e0;
+	uint8_t		set3;
+};
+
+/*  Standalone PS/2 AT keyboard byte-level state machine (Set 2 & Set 3):  */
 struct ncd88k_kbd {
-	uint8_t		rx_q[NCD88K_KBD_QSIZE];
-	int		rx_head;
-	int		rx_count;
-	uint8_t		rx_latch;
-	bool		rx_ready;
-	bool		tx_done;
-	uint8_t		pending_cmd;
-	uint8_t		scancode_set;
-	bool		scanning;
+	uint8_t			rx_q[NCD88K_KBD_QSIZE];
+	int			rx_head;
+	int			rx_count;
+	uint8_t			rx_latch;
+	bool			rx_ready;
+	bool			tx_done;
+	uint8_t			pending_cmd;
+	uint8_t			scancode_set;
+	bool			scanning;
+
+	/*  Escape-sequence & hold/release state for SDL2/VNC input:  */
+	unsigned char		esc[24];
+	int			esc_len;	/*  -1 after lone ESC  */
+	uint64_t		esc_deadline;
+	bool			hold_next;
+	struct ncd88k_key_code	held[NCD88K_KBD_MAX_HELD];
+	int			n_held;
 };
 
 /*  Unit-testable component helpers:  */
@@ -123,6 +138,11 @@ uint8_t ncd88k_kbd_read_data(struct ncd88k_kbd *k);
 void ncd88k_kbd_ack_rx(struct ncd88k_kbd *k);
 void ncd88k_kbd_ack_tx(struct ncd88k_kbd *k);
 void ncd88k_kbd_push_rx(struct ncd88k_kbd *k, uint8_t byte);
+void ncd88k_kbd_feed_key(struct ncd88k_kbd *k, int key, uint64_t now,
+	uint64_t esc_timeout);
+void ncd88k_kbd_flush_esc(struct ncd88k_kbd *k);
+
+void ncd88k_mouse_encode_msc(uint8_t out[5], int dx, int dy, int buttons);
 
 /*  Board entry points:  */
 struct ncd88k_data *dev_ncd88k_init(struct machine *machine);
