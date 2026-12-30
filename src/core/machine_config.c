@@ -221,6 +221,8 @@ struct machine_config *machine_config_new(void)
 	c->net_nat = true;
 	c->net_nat_net = xstrdup(NET_DEFAULT_IPV4_MASK "/8");
 	c->net_nat_gateway = xstrdup("10.0.0.254");
+	c->net_nat_tftp = xstrdup("");
+	c->net_nat_bootfile = xstrdup("");
 	c->net_tapdev = xstrdup("");
 	c->net_l2tp_session = 1;
 	c->net_l2tp_cookie = xstrdup("");
@@ -274,6 +276,7 @@ void machine_config_free(struct machine_config *c)
 	for (i = 0; i < MC_MAX_SLOTS; i++)
 		free(c->slot_rom[i]);
 	free(c->net_nat_net); free(c->net_nat_gateway);
+	free(c->net_nat_tftp); free(c->net_nat_bootfile);
 	for (i = 0; i < c->n_net_forwards; i++)
 		free(c->net_forwards[i]);
 	free(c->net_forwards);
@@ -330,6 +333,8 @@ struct machine_config *machine_config_copy(const struct machine_config *src)
 
 	c->net_nat_net = xstrdup(src->net_nat_net);
 	c->net_nat_gateway = xstrdup(src->net_nat_gateway);
+	c->net_nat_tftp = xstrdup(src->net_nat_tftp);
+	c->net_nat_bootfile = xstrdup(src->net_nat_bootfile);
 	c->n_net_forwards = 0; c->net_forwards = NULL;
 	for (i = 0; i < src->n_net_forwards; i++)
 		machine_config_add_string(&c->n_net_forwards, &c->net_forwards,
@@ -913,6 +918,7 @@ static void rebase_paths(struct machine_config *c, const char *newdir)
 	for (i = 0; i < MC_MAX_SLOTS; i++)
 		rebase_one(c, newdir, &c->slot_rom[i], false, true);
 	rebase_one(c, newdir, &c->nvram, false, false);
+	rebase_one(c, newdir, &c->net_nat_tftp, false, false);
 
 	machine_config_set(&c->dir, newdir);
 }
@@ -1279,7 +1285,7 @@ static const struct key_alias network_aliases[] = {
 };
 
 static const char *nat_keys[] = {
-	"enabled", "forwards", "gateway", "net"
+	"bootfile", "enabled", "forwards", "gateway", "net", "tftp"
 };
 static const struct key_alias nat_aliases[] = {
 	{ "enable", "enabled" },
@@ -1504,6 +1510,9 @@ static void parse_network(cJSON *o, struct machine_config *c, char **errp)
 			machine_config_set(&c->net_nat_gateway, "");
 		get_str(v, "network.nat", "net", &c->net_nat_net, errp);
 		get_str(v, "network.nat", "gateway", &c->net_nat_gateway, errp);
+		get_str(v, "network.nat", "tftp", &c->net_nat_tftp, errp);
+		get_str(v, "network.nat", "bootfile", &c->net_nat_bootfile,
+		    errp);
 		get_list(v, "network.nat", "forwards", &c->n_net_forwards,
 		    &c->net_forwards, errp);
 	}
@@ -2021,6 +2030,11 @@ bool machine_config_save(struct machine_config *c, const char *path,
 		cJSON_AddBoolToObject(n, "enabled", true);
 		cJSON_AddStringToObject(n, "net", c->net_nat_net);
 		cJSON_AddStringToObject(n, "gateway", c->net_nat_gateway);
+		if (c->net_nat_tftp[0] != '\0')
+			cJSON_AddStringToObject(n, "tftp", c->net_nat_tftp);
+		if (c->net_nat_bootfile[0] != '\0')
+			cJSON_AddStringToObject(n, "bootfile",
+			    c->net_nat_bootfile);
 		if (c->n_net_forwards > 0)
 			add_list(n, "forwards", c->n_net_forwards,
 			    c->net_forwards);
@@ -3689,6 +3703,18 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		for (i = 0; i < c->n_net_forwards; i++)
 			if (!net_add_forward(emul->net, c->net_forwards[i]))
 				return false;
+		if (c->net_nat && c->net_nat_tftp[0] != '\0') {
+			char *tftp_path = machine_config_resolve(c,
+			    c->net_nat_tftp);
+			bool ok_tftp = net_tftp_set_root(emul->net, tftp_path,
+			    c->net_nat_bootfile);
+			free(tftp_path);
+			if (!ok_tftp) {
+				fprintf(stderr, "Could not set up TFTP root "
+				    "'%s'.\n", c->net_nat_tftp);
+				return false;
+			}
+		}
 	}
 
 	/*  Files to load: the system ROM, or the others (with PROM

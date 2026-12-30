@@ -202,6 +202,9 @@ void emul_destroy(struct emul *emul)
 	if (emul->machines != NULL)
 		free(emul->machines);
 
+	if (emul->net != NULL)
+		net_tftp_cleanup(emul->net);
+
 	/*  Remove any remaining level-1 settings:  */
 	settings_remove_all(emul->settings);
 	settings_destroy(emul->settings);

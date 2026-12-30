@@ -597,6 +597,25 @@ struct ncd88k_data {
 
 	uint32_t		vreg[3];
 
+	/*  NCD88K hardware PixBlt ASIC (0x01c00000..0x01c80000, 0x20000000..0x37ffffff):  */
+	uint32_t		blt_pmask;
+	uint32_t		blt_mode;
+	uint32_t		blt_ctrl;
+	int			blt_phase;	/*  0=idle, 1=src, 2=dst_rd, 3=dst_wr  */
+	uint32_t		blt_src_q[16];
+	int			blt_src_head;
+	int			blt_src_tail;
+	int			blt_expand_sub;
+	uint32_t		blt_dst_addr[16];
+	uint32_t		blt_dst_val[16];
+	uint32_t		blt_dst_mask[16];
+	int			blt_dst_head;
+	int			blt_dst_tail;
+
+	/*  MCX VRAM 16-pixel block-write registers (0x4e/0x8e/0xce000000):  */
+	uint8_t			mcx_wmask;
+	uint8_t			mcx_color;
+
 	/*  312.5 kHz virtual-time hardware timer & VSYNC:  */
 	uint16_t		tmr_ctrl;
 	uint16_t		tmr_period;
@@ -1216,17 +1235,46 @@ static void ncd88k_update_mid(struct ncd88k_data *d, uint32_t vreg2)
  *  MMIO device handlers
  */
 
-DEVICE_ACCESS(ncd88k_rom)
+DEVICE_ACCESS(ncd88k_rom_b0)
 {
 	struct ncd88k_data *d = (struct ncd88k_data *) extra;
 
 	(void) cpu;
 	(void) mem;
 
-	if (relative_addr + len > NCD88K_PROM_SIZE)
+	if (relative_addr + len > NCD88K_BANK0_SIZE)
 		return 0;
 	if (writeflag == MEM_READ)
 		memcpy(data, d->rom + relative_addr, len);
+	return 1;
+}
+
+DEVICE_ACCESS(ncd88k_rom_b1)
+{
+	struct ncd88k_data *d = (struct ncd88k_data *) extra;
+
+	(void) cpu;
+	(void) mem;
+
+	if (relative_addr + len > NCD88K_BANK1_SIZE)
+		return 0;
+	if (writeflag == MEM_READ)
+		memcpy(data, d->rom + NCD88K_BANK0_SIZE + relative_addr, len);
+	return 1;
+}
+
+DEVICE_ACCESS(ncd88k_rom_b2)
+{
+	struct ncd88k_data *d = (struct ncd88k_data *) extra;
+
+	(void) cpu;
+	(void) mem;
+
+	if (relative_addr + len > NCD88K_BANK2_SIZE)
+		return 0;
+	if (writeflag == MEM_READ)
+		memcpy(data, d->rom + NCD88K_BANK0_SIZE + NCD88K_BANK1_SIZE +
+		    relative_addr, len);
 	return 1;
 }
 
@@ -1249,6 +1297,114 @@ DEVICE_ACCESS(ncd88k_duart)
 	return 1;
 }
 
+static uint8_t ncd88k_io_read8(struct ncd88k_data *d, uint32_t addr)
+{
+	if (d->is_mcx) {
+		switch (addr) {
+		case 0x01440000U:
+			return (uint8_t) ((d->mid & 0x07U) << 4);
+		case 0x01440001U:
+			return ncd88k_kbd_read_data(&d->kbd);
+		case 0x01480000U:
+			return (d->kbd.rx_ready || d->kbd.tx_done) ?
+			    0x01U : 0x00U;
+		case 0x01480001U:
+			return (uint8_t) ((d->kbd.rx_ready ? 0x40U : 0U) |
+			    (d->kbd.tx_done ? 0x80U : 0U));
+		case 0x014c0000U:
+			return d->msk2;
+		}
+	}
+
+	switch (addr) {
+	case 0x01d80000U:
+		return d->int_stat;
+	case 0x01d80001U:
+		if (d->is_mcx)
+			return d->ack;
+		else {
+			/*  Bit 7 echoes ctl bit 7 on 19c color monitor:  */
+			uint8_t ks = (uint8_t) ((d->kbd.rx_ready ? 0x10U : 0U) |
+			    (d->kbd.tx_done ? 0x20U : 0U));
+			return (uint8_t) ((ks ^ 0x10U) | (d->ack & 0x80U));
+		}
+	case 0x01d80002U:
+		if (d->is_mcx)
+			return (uint8_t) (((d->mid >> 3) & 1U) << 6);
+		return 0;
+	case 0x01d80003U:
+		if (!d->is_mcx)
+			return ncd88k_kbd_read_data(&d->kbd);
+		return 0;
+	}
+	return 0;
+}
+
+static void ncd88k_io_write8(struct ncd88k_data *d, uint32_t addr, uint8_t val)
+{
+	if (d->is_mcx) {
+		switch (addr) {
+		case 0x01440000U:
+			d->vctrl = val;
+			return;
+		case 0x01440001U:
+			if (d->machine->display_md.in_use) {
+				ncd88k_kbd_host_write(&d->kbd, val);
+				ncd88k_update_kbd_irq(d);
+			}
+			return;
+		case 0x01480001U:
+			if (val & 0x40U)
+				ncd88k_kbd_ack_rx(&d->kbd);
+			if (val & 0x80U)
+				ncd88k_kbd_ack_tx(&d->kbd);
+			ncd88k_update_kbd_irq(d);
+			return;
+		case 0x014c0000U:
+			d->msk2 = val;
+			ncd88k_update_kbd_irq(d);
+			return;
+		}
+	}
+
+	switch (addr) {
+	case 0x01d80000U:
+		d->int_mask = val;
+		ncd88k_update_irq(d);
+		break;
+	case 0x01d80001U:
+		if (val & 1U)
+			d->int_stat |= NCD88K_IRQ_SOFT;
+		else
+			d->int_stat &= (uint8_t) ~NCD88K_IRQ_SOFT;
+		if (val & 2U)
+			d->int_stat &= (uint8_t) ~NCD88K_IRQ_TIMER;
+		if (val & 4U)
+			d->int_stat &= (uint8_t) ~NCD88K_IRQ_VSYNC;
+		d->ack = val;
+		ncd88k_update_irq(d);
+		break;
+	case 0x01d80002U:
+		if (!d->is_mcx && (val & 0x01U)) {
+			ncd88k_kbd_ack_tx(&d->kbd);
+			ncd88k_update_kbd_irq(d);
+		}
+		break;
+	case 0x01d80003U:
+		if (!d->is_mcx && d->machine->display_md.in_use) {
+			ncd88k_kbd_host_write(&d->kbd, (uint8_t) (val ^ 1U));
+			ncd88k_update_kbd_irq(d);
+		}
+		break;
+	case 0x01e00001U:
+		if (!d->is_mcx && (val & 0x01U)) {
+			ncd88k_kbd_ack_rx(&d->kbd);
+			ncd88k_update_kbd_irq(d);
+		}
+		break;
+	}
+}
+
 DEVICE_ACCESS(ncd88k_io)
 {
 	struct ncd88k_data *d = (struct ncd88k_data *) extra;
@@ -1256,9 +1412,6 @@ DEVICE_ACCESS(ncd88k_io)
 	uint64_t idata = 0, odata = 0;
 
 	(void) mem;
-
-	if (writeflag == MEM_WRITE)
-		idata = memory_readmax64(cpu, data, len);
 
 	/*  0x01400000..0x0140001f: RAMDAC (Bt458 MSB on 19c, Bt477 LSB on MCX)  */
 	if (addr >= 0x01400000U && addr < 0x01400020U) {
@@ -1281,56 +1434,24 @@ DEVICE_ACCESS(ncd88k_io)
 		return 1;
 	}
 
-	/*  MCX-only registers in 0x01440000..0x014c0003:  */
-	if (d->is_mcx) {
-		if (addr == 0x01440000U && len == 1) {
-			if (writeflag == MEM_WRITE)
-				d->vctrl = (uint8_t) idata;
-			else
-				odata = (uint64_t) ((d->mid & 0x07U) << 4);
-			goto done;
+	/*  Byte-addressed board/IRQ/keyboard registers (support 1/2/4-byte BE):  */
+	if ((addr >= 0x01440000U && addr < 0x014c0004U) ||
+	    (addr >= 0x01d80000U && addr < 0x01d80004U)) {
+		size_t i;
+		if (writeflag == MEM_WRITE) {
+			for (i = 0; i < len; i++)
+				ncd88k_io_write8(d, addr + (uint32_t) i,
+				    data[i]);
+		} else {
+			for (i = 0; i < len; i++)
+				data[i] = ncd88k_io_read8(d,
+				    addr + (uint32_t) i);
 		}
-		if (addr == 0x01440001U && len == 1) {
-			if (writeflag == MEM_WRITE) {
-				if (d->machine->display_md.in_use) {
-					ncd88k_kbd_host_write(&d->kbd,
-					    (uint8_t) idata);
-					ncd88k_update_kbd_irq(d);
-				}
-			} else {
-				odata = ncd88k_kbd_read_data(&d->kbd);
-			}
-			goto done;
-		}
-		if (addr == 0x01480000U && len == 1) {
-			if (writeflag == MEM_READ)
-				odata = (d->kbd.rx_ready || d->kbd.tx_done) ?
-				    0x01U : 0x00U;
-			goto done;
-		}
-		if (addr == 0x01480001U && len == 1) {
-			if (writeflag == MEM_WRITE) {
-				if (idata & 0x40)
-					ncd88k_kbd_ack_rx(&d->kbd);
-				if (idata & 0x80)
-					ncd88k_kbd_ack_tx(&d->kbd);
-				ncd88k_update_kbd_irq(d);
-			} else {
-				odata = (d->kbd.rx_ready ? 0x40U : 0U) |
-				    (d->kbd.tx_done ? 0x80U : 0U);
-			}
-			goto done;
-		}
-		if (addr == 0x014c0000U && len == 1) {
-			if (writeflag == MEM_WRITE) {
-				d->msk2 = (uint8_t) idata;
-				ncd88k_update_kbd_irq(d);
-			} else {
-				odata = d->msk2;
-			}
-			goto done;
-		}
+		return 1;
 	}
+
+	if (writeflag == MEM_WRITE)
+		idata = memory_readmax64(cpu, data, len);
 
 	/*  0x01580001: ICD2061A video clock generator  */
 	if (addr == 0x01580001U) {
@@ -1342,6 +1463,39 @@ DEVICE_ACCESS(ncd88k_io)
 	/*  0x01800000: keyboard enable  */
 	if (addr >= 0x01800000U && addr < 0x01800004U)
 		goto done;
+
+	/*  0x01c00000 / 0x01c40000 / 0x01c80000: PixBlt ASIC registers  */
+	if (addr == 0x01c00000U) {
+		if (writeflag == MEM_WRITE)
+			d->blt_pmask = (uint32_t) idata;
+		else
+			odata = d->blt_pmask;
+		goto done;
+	}
+	if (addr == 0x01c40000U) {
+		if (writeflag == MEM_WRITE) {
+			d->blt_mode = (uint32_t) idata;
+			d->blt_phase = 0;
+			d->blt_src_head = d->blt_src_tail = 0;
+			d->blt_expand_sub = 0;
+			d->blt_dst_head = d->blt_dst_tail = 0;
+		} else {
+			odata = d->blt_mode;
+		}
+		goto done;
+	}
+	if (addr == 0x01c80000U) {
+		if (writeflag == MEM_WRITE) {
+			d->blt_ctrl = (uint32_t) idata;
+			d->blt_phase = 0;
+			d->blt_src_head = d->blt_src_tail = 0;
+			d->blt_expand_sub = 0;
+			d->blt_dst_head = d->blt_dst_tail = 0;
+		} else {
+			odata = d->blt_ctrl;
+		}
+		goto done;
+	}
 
 	/*  0x01cc0000 / 0x01d00000 / 0x01d40000: video control registers  */
 	if (addr == 0x01cc0000U) {
@@ -1363,97 +1517,56 @@ DEVICE_ACCESS(ncd88k_io)
 		goto done;
 	}
 
-	/*  0x01d80000: interrupt status (R) / mask (W)  */
-	if (addr == 0x01d80000U && len == 1) {
+	/*  0x01dc0000..0x01dc0003: timer control (+0) & period (+2)  */
+	if (addr == 0x01dc0000U && len == 4) {
 		if (writeflag == MEM_WRITE) {
-			d->int_mask = (uint8_t) idata;
-			ncd88k_update_irq(d);
+			d->tmr_ctrl = (uint16_t) (idata >> 16);
+			d->tmr_period = (uint16_t) idata;
+			ncd88k_timer_arm(d);
 		} else {
-			odata = d->int_stat;
+			odata = ((uint64_t) d->tmr_ctrl << 16) | d->tmr_period;
 		}
 		goto done;
 	}
-
-	/*  0x01d80001: ctl_w (soft/timer/vsync IRQ) / 19c kbd_r or MCX ack_r  */
-	if (addr == 0x01d80001U && len == 1) {
-		if (writeflag == MEM_WRITE) {
-			if (idata & 1U)
-				d->int_stat |= NCD88K_IRQ_SOFT;
-			else
-				d->int_stat &= (uint8_t) ~NCD88K_IRQ_SOFT;
-			if (idata & 2U)
-				d->int_stat &= (uint8_t) ~NCD88K_IRQ_TIMER;
-			if (idata & 4U)
-				d->int_stat &= (uint8_t) ~NCD88K_IRQ_VSYNC;
-			d->ack = (uint8_t) idata;
-			ncd88k_update_irq(d);
-		} else {
-			if (d->is_mcx) {
-				odata = d->ack;
-			} else {
-				/*  Bit 7 echoes ctl bit 7 on 19c color monitor:  */
-				uint8_t ks = (d->kbd.rx_ready ? 0x10U : 0U) |
-				    (d->kbd.tx_done ? 0x20U : 0U);
-				odata = (ks ^ 0x10U) | (d->ack & 0x80U);
-			}
-		}
-		goto done;
-	}
-
-	/*  0x01d80002: 19c kbd TX ack (W) / MCX mid_3_r (R)  */
-	if (addr == 0x01d80002U && len == 1) {
-		if (d->is_mcx) {
-			if (writeflag == MEM_READ)
-				odata = (uint64_t) (((d->mid >> 3) & 1U) << 6);
-		} else if (writeflag == MEM_WRITE && idata == 0x01U) {
-			ncd88k_kbd_ack_tx(&d->kbd);
-			ncd88k_update_kbd_irq(d);
-		}
-		goto done;
-	}
-
-	/*  0x01d80003: 19c keyboard data R/W (write XOR 1 per hardware)  */
-	if (addr == 0x01d80003U && len == 1 && !d->is_mcx) {
-		if (writeflag == MEM_WRITE) {
-			if (d->machine->display_md.in_use) {
-				ncd88k_kbd_host_write(&d->kbd,
-				    (uint8_t) (idata ^ 1U));
-				ncd88k_update_kbd_irq(d);
-			}
-		} else {
-			odata = ncd88k_kbd_read_data(&d->kbd);
-		}
-		goto done;
-	}
-
-	/*  0x01dc0000: timer control (16-bit BE)  */
 	if (addr == 0x01dc0000U && len == 2) {
 		if (writeflag == MEM_WRITE) {
 			d->tmr_ctrl = (uint16_t) idata;
 			ncd88k_timer_arm(d);
+		} else {
+			odata = d->tmr_ctrl;
 		}
 		goto done;
 	}
-
-	/*  0x01dc0002: timer period (16-bit BE)  */
 	if (addr == 0x01dc0002U && len == 2) {
 		if (writeflag == MEM_WRITE) {
 			d->tmr_period = (uint16_t) idata;
 			ncd88k_timer_arm(d);
+		} else {
+			odata = d->tmr_period;
 		}
 		goto done;
 	}
 
-	/*  0x01e00000: 19c kbd RX ack (16-bit BE write 0x2001)  */
-	if (addr == 0x01e00000U && len == 2 && !d->is_mcx) {
-		if (writeflag == MEM_WRITE && idata == 0x2001U) {
+	/*  0x01e00000..0x01e00003: 19c kbd RX ack (+0/+1) & timer reload (+2)  */
+	if (addr == 0x01e00000U && len == 4) {
+		if (writeflag == MEM_WRITE) {
+			if (!d->is_mcx && ((idata >> 16) & 0x0001U)) {
+				ncd88k_kbd_ack_rx(&d->kbd);
+				ncd88k_update_kbd_irq(d);
+			}
+			ncd88k_timer_arm(d);
+		}
+		goto done;
+	}
+	if (!d->is_mcx &&
+	    ((addr == 0x01e00000U && len == 2) ||
+	     (addr == 0x01e00001U && len == 1))) {
+		if (writeflag == MEM_WRITE && (idata & 0x01U)) {
 			ncd88k_kbd_ack_rx(&d->kbd);
 			ncd88k_update_kbd_irq(d);
 		}
 		goto done;
 	}
-
-	/*  0x01e00002: timer start/reload (16-bit BE)  */
 	if (addr == 0x01e00002U && len == 2) {
 		if (writeflag == MEM_WRITE)
 			ncd88k_timer_arm(d);
@@ -1468,8 +1581,311 @@ done:
 
 
 /*****************************************************************************
- *  ASCII -> PS/2 Set 2 Scancode bridge (for headless / SDL keyboard input)
+ *  NCD88K PixBlt Graphics Accelerator (0x20000000..0x37ffffff)
  */
+
+static uint32_t ncd88k_blt_read32(struct ncd88k_data *d, uint32_t phys)
+{
+	uint8_t b[4];
+
+	phys &= ~3U;
+	if (phys >= NCD88K_VRAM_BASE && d->fb != NULL &&
+	    phys - NCD88K_VRAM_BASE + 4U <= (uint32_t) d->fb->framebuffer_size) {
+		memcpy(b, d->fb->framebuffer + (phys - NCD88K_VRAM_BASE), 4);
+	} else if (phys >= NCD88K_DATA_BASE && phys < NCD88K_VRAM_BASE) {
+		ncd88k_ram_rw(&d->ram, phys, b, 4, MEM_READ);
+	} else {
+		return 0;
+	}
+	return ((uint32_t) b[0] << 24) | ((uint32_t) b[1] << 16) |
+	    ((uint32_t) b[2] << 8) | (uint32_t) b[3];
+}
+
+static void ncd88k_blt_write32(struct ncd88k_data *d, uint32_t phys,
+	uint32_t val)
+{
+	uint8_t b[4];
+
+	phys &= ~3U;
+	b[0] = (uint8_t) (val >> 24);
+	b[1] = (uint8_t) (val >> 16);
+	b[2] = (uint8_t) (val >> 8);
+	b[3] = (uint8_t) val;
+
+	if (phys >= NCD88K_VRAM_BASE && d->fb != NULL &&
+	    phys - NCD88K_VRAM_BASE + 4U <= (uint32_t) d->fb->framebuffer_size) {
+		uint32_t off = phys - NCD88K_VRAM_BASE;
+		int y = (int) (off / (uint32_t) d->fb->xsize);
+		int x = (int) (off % (uint32_t) d->fb->xsize);
+		memcpy(d->fb->framebuffer + off, b, 4);
+		if (y < d->fb->visible_ysize && x < d->fb->visible_xsize) {
+			int x2 = x + 3;
+			if (x2 >= d->fb->visible_xsize)
+				x2 = d->fb->visible_xsize - 1;
+			if (x < d->fb->update_x1)
+				d->fb->update_x1 = x;
+			if (x2 > d->fb->update_x2)
+				d->fb->update_x2 = x2;
+			if (y < d->fb->update_y1)
+				d->fb->update_y1 = y;
+			if (y > d->fb->update_y2)
+				d->fb->update_y2 = y;
+		}
+	} else if (phys >= NCD88K_DATA_BASE && phys < NCD88K_VRAM_BASE) {
+		ncd88k_ram_rw(&d->ram, phys, b, 4, MEM_WRITE);
+	}
+}
+
+static uint32_t ncd88k_blt_rop(uint32_t rop, uint32_t s, uint32_t dst)
+{
+	switch (rop & 0x0fU) {
+	case 0:  return 0;
+	case 1:  return s & dst;
+	case 2:  return s & ~dst;
+	case 3:  return s;
+	case 4:  return ~s & dst;
+	case 5:  return dst;
+	case 6:  return s ^ dst;
+	case 7:  return s | dst;
+	case 8:  return ~(s | dst);
+	case 9:  return ~(s ^ dst);
+	case 10: return ~dst;
+	case 11: return s | ~dst;
+	case 12: return ~s;
+	case 13: return ~s | dst;
+	case 14: return ~(s & dst);
+	case 15: return 0xffffffffU;
+	}
+	return s;
+}
+
+static uint32_t ncd88k_blt_next_src(struct ncd88k_data *d, uint32_t *pixmask)
+{
+	unsigned int shift = (d->blt_ctrl >> 16) & 0x1fU;
+	uint32_t w0 = 0, w1 = 0, shifted;
+
+	*pixmask = 0xffffffffU;
+
+	if (d->blt_src_tail > 0 && d->blt_src_head >= d->blt_src_tail)
+		d->blt_src_head = 0;
+
+	if (d->blt_src_head < d->blt_src_tail)
+		w0 = d->blt_src_q[d->blt_src_head & 15];
+	if (d->blt_src_head + 1 < d->blt_src_tail)
+		w1 = d->blt_src_q[(d->blt_src_head + 1) & 15];
+	else if (d->blt_src_tail > 0)
+		w1 = d->blt_src_q[0];
+
+	if (shift == 0)
+		shifted = w0;
+	else
+		shifted = (w0 << shift) | (w1 >> (32U - shift));
+
+	if (d->blt_mode & 0x10U) {
+		/*  1bpp -> 8bpp color expansion (4 source bits -> 4 pixels):  */
+		uint32_t fg = (d->blt_mode >> 16) & 0xffU;
+		uint32_t bg = (d->blt_mode >> 8) & 0xffU;
+		bool transparent = (d->blt_mode & 0x20U) != 0;
+		unsigned int nib = (shifted >> (28U -
+		    (unsigned int) d->blt_expand_sub * 4U)) & 0x0fU;
+		uint32_t out = 0, pm = 0;
+		int p;
+
+		for (p = 0; p < 4; p++) {
+			int bit = (int) ((nib >> (3 - p)) & 1U);
+			uint32_t sh = (uint32_t) ((3 - p) * 8);
+			if (bit) {
+				out |= fg << sh;
+				pm |= 0xffU << sh;
+			} else {
+				out |= bg << sh;
+				if (!transparent)
+					pm |= 0xffU << sh;
+			}
+		}
+
+		d->blt_expand_sub++;
+		if (d->blt_expand_sub >= 8) {
+			d->blt_expand_sub = 0;
+			if (d->blt_src_head < d->blt_src_tail)
+				d->blt_src_head++;
+		}
+		*pixmask = pm;
+		return out;
+	}
+
+	if (d->blt_src_head < d->blt_src_tail)
+		d->blt_src_head++;
+	return shifted;
+}
+
+static void ncd88k_blt_exec_write(struct ncd88k_data *d, uint32_t phys)
+{
+	uint32_t dst_val = 0, edge_mask = 0xffffffffU;
+	uint32_t pix_mask, src_val, res, mask;
+	uint32_t aligned = phys & ~3U;
+	bool found = false;
+	int i;
+
+	for (i = d->blt_dst_head; i < d->blt_dst_tail; i++) {
+		int slot = i & 15;
+		if (d->blt_dst_addr[slot] == aligned) {
+			dst_val = d->blt_dst_val[slot];
+			edge_mask = d->blt_dst_mask[slot];
+			d->blt_dst_addr[slot] = 0;
+			if (i == d->blt_dst_head) {
+				while (d->blt_dst_head < d->blt_dst_tail &&
+				    d->blt_dst_addr[d->blt_dst_head & 15] == 0)
+					d->blt_dst_head++;
+			}
+			found = true;
+			break;
+		}
+	}
+	if (!found)
+		dst_val = ncd88k_blt_read32(d, aligned);
+
+	src_val = ncd88k_blt_next_src(d, &pix_mask);
+	res = ncd88k_blt_rop(d->blt_mode, src_val, dst_val);
+	mask = d->blt_pmask & edge_mask & pix_mask;
+	ncd88k_blt_write32(d, aligned, (dst_val & ~mask) | (res & mask));
+}
+
+DEVICE_ACCESS(ncd88k_blt)
+{
+	struct ncd88k_data *d = (struct ncd88k_data *) extra;
+	uint32_t addr = (uint32_t) (0x20000000ULL + relative_addr);
+	uint32_t op = (addr >> 27) & 3U;
+	uint32_t phys = 0x08000000U | (addr & 0x07ffffffU);
+
+	(void) cpu;
+	(void) mem;
+
+	if (writeflag == MEM_READ)
+		memset(data, 0, len);
+
+	if (op == 0) {
+		/*  0x20000000..0x27ffffff: load source word(s) into SRC FIFO  */
+		if (d->blt_phase == 3 || d->blt_phase == 0) {
+			d->blt_src_head = d->blt_src_tail = 0;
+			d->blt_expand_sub = 0;
+		}
+		d->blt_phase = 1;
+		for (size_t off = 0; off < len; off += 4) {
+			uint32_t w = ncd88k_blt_read32(d, phys + (uint32_t) off);
+			if (d->blt_src_tail - d->blt_src_head < 16)
+				d->blt_src_q[(d->blt_src_tail++) & 15] = w;
+		}
+	} else if (op == 2) {
+		/*  0x30000000..0x37ffffff: latch destination word + edge mask  */
+		unsigned int lbit = d->blt_ctrl & 0x1fU;
+		unsigned int rbit = (d->blt_ctrl >> 8) & 0x1fU;
+		uint32_t lmask = (uint32_t) ((2ULL << lbit) - 1ULL);
+		uint32_t rmask = ~((uint32_t) ((1ULL << (31U - rbit)) - 1ULL));
+		uint32_t emask = 0xffffffffU;
+
+		if (d->blt_phase != 2) {
+			d->blt_phase = 2;
+			d->blt_dst_head = d->blt_dst_tail = 0;
+		}
+
+		if (len == 2 && (addr & 3U) == 2U)
+			emask = lmask & rmask;
+		else if (len == 1 && (addr & 3U) == 3U)
+			emask = lmask;
+		else if (len == 1 && (addr & 3U) == 2U)
+			emask = rmask;
+
+		for (size_t off = 0; off < len; off += 4) {
+			uint32_t aligned = (phys + (uint32_t) off) & ~3U;
+			uint32_t w = ncd88k_blt_read32(d, aligned);
+			if (d->blt_dst_tail - d->blt_dst_head < 16) {
+				int slot = (d->blt_dst_tail++) & 15;
+				d->blt_dst_addr[slot] = aligned;
+				d->blt_dst_val[slot] = w;
+				d->blt_dst_mask[slot] = emask;
+			}
+		}
+	} else if (op == 1) {
+		/*  0x28000000..0x2fffffff: execute ROP + write destination  */
+		d->blt_phase = 3;
+		for (size_t off = 0; off < len; off += 4)
+			ncd88k_blt_exec_write(d, phys + (uint32_t) off);
+	}
+
+	return 1;
+}
+
+DEVICE_ACCESS(ncd88k_mcx_wmask)
+{
+	struct ncd88k_data *d = (struct ncd88k_data *) extra;
+	(void) cpu; (void) mem; (void) relative_addr;
+
+	if (writeflag == MEM_WRITE && len > 0)
+		d->mcx_wmask = data[0];
+	else if (writeflag == MEM_READ)
+		memset(data, d->mcx_wmask, len);
+	return 1;
+}
+
+DEVICE_ACCESS(ncd88k_mcx_color)
+{
+	struct ncd88k_data *d = (struct ncd88k_data *) extra;
+	(void) cpu; (void) mem; (void) relative_addr;
+
+	if (writeflag == MEM_WRITE && len > 0)
+		d->mcx_color = data[0];
+	else if (writeflag == MEM_READ)
+		memset(data, d->mcx_color, len);
+	return 1;
+}
+
+DEVICE_ACCESS(ncd88k_mcx_blkwr)
+{
+	struct ncd88k_data *d = (struct ncd88k_data *) extra;
+	uint32_t base = (uint32_t) (relative_addr & ~15ULL);
+	uint8_t wm = d->mcx_wmask;
+	uint8_t col = (uint8_t) (d->mcx_color & wm);
+	int p;
+
+	(void) cpu;
+	(void) mem;
+
+	if (writeflag != MEM_WRITE) {
+		memset(data, 0, len);
+		return 1;
+	}
+	if (d->fb == NULL || len < 4 ||
+	    base + 16U > (uint32_t) d->fb->framebuffer_size)
+		return 1;
+
+	for (p = 0; p < 16; p++) {
+		if (data[p & 3] & (1U << (p >> 2))) {
+			uint8_t old = d->fb->framebuffer[base + (uint32_t) p];
+			d->fb->framebuffer[base + (uint32_t) p] =
+			    (uint8_t) ((old & ~wm) | col);
+		}
+	}
+
+	{
+		int y = (int) (base / (uint32_t) d->fb->xsize);
+		int x = (int) (base % (uint32_t) d->fb->xsize);
+		if (y < d->fb->visible_ysize && x < d->fb->visible_xsize) {
+			int x2 = x + 15;
+			if (x2 >= d->fb->visible_xsize)
+				x2 = d->fb->visible_xsize - 1;
+			if (x < d->fb->update_x1)
+				d->fb->update_x1 = x;
+			if (x2 > d->fb->update_x2)
+				d->fb->update_x2 = x2;
+			if (y < d->fb->update_y1)
+				d->fb->update_y1 = y;
+			if (y > d->fb->update_y2)
+				d->fb->update_y2 = y;
+		}
+	}
+	return 1;
+}
 
 static void ncd88k_push_ps2_key(struct ncd88k_kbd *k, uint8_t make, bool shift)
 {
@@ -1592,15 +2008,12 @@ DEVICE_TICK(ncd88k)
 void dev_ncd88k_set_rom(struct ncd88k_data *d, const unsigned char *image,
 	size_t len)
 {
-	size_t i;
-
 	if (len == 0)
 		return;
 	if (len > NCD88K_PROM_SIZE)
 		len = NCD88K_PROM_SIZE;
-	for (i = 0; i < NCD88K_PROM_SIZE; i += len)
-		memcpy(d->rom + i, image,
-		    NCD88K_PROM_SIZE - i < len ? NCD88K_PROM_SIZE - i : len);
+	memset(d->rom, 0xff, NCD88K_PROM_SIZE);
+	memcpy(d->rom, image, len);
 }
 
 struct ncd88k_data *dev_ncd88k_init(struct machine *machine)
@@ -1690,13 +2103,31 @@ struct ncd88k_data *dev_ncd88k_init(struct machine *machine)
 
 	d->lance = dev_le_mem_init(machine, tmpstr, ncd88k_lance_mem, d);
 
-	/*  Register Boot PROM (0x00000000..0x0003ffff) and open-bus gap up to LANCE:  */
-	memory_device_register(mem, "ncd88k_rom", 0x00000000ULL,
-	    NCD88K_PROM_SIZE, dev_ncd88k_rom_access, d,
+	/*  Register Boot PROM Bank 0 (0x00000000, 256 KB), Server PROM Bank 1
+	    (0x00400000, 1 MB), Server PROM Bank 2 (0x00800000, 1 MB), and
+	    open-bus gaps up to LANCE (0x00c00000):  */
+	memory_device_register(mem, "ncd88k_rom0", 0x00000000ULL,
+	    NCD88K_BANK0_SIZE, dev_ncd88k_rom_b0_access, d,
 	    DM_DYNTRANS_OK | DM_READS_HAVE_NO_SIDE_EFFECTS, d->rom);
-	memory_device_register(mem, "ncd88k_gap0", NCD88K_PROM_SIZE,
-	    0x00c00000ULL - NCD88K_PROM_SIZE, dev_ncd88k_openbus_access, d,
-	    DM_DEFAULT, NULL);
+	memory_device_register(mem, "ncd88k_gap0", NCD88K_BANK0_SIZE,
+	    NCD88K_BANK1_BASE - NCD88K_BANK0_SIZE, dev_ncd88k_openbus_access,
+	    d, DM_DEFAULT, NULL);
+	memory_device_register(mem, "ncd88k_rom1", NCD88K_BANK1_BASE,
+	    NCD88K_BANK1_SIZE, dev_ncd88k_rom_b1_access, d,
+	    DM_DYNTRANS_OK | DM_READS_HAVE_NO_SIDE_EFFECTS,
+	    d->rom + NCD88K_BANK0_SIZE);
+	memory_device_register(mem, "ncd88k_gap1",
+	    NCD88K_BANK1_BASE + NCD88K_BANK1_SIZE,
+	    NCD88K_BANK2_BASE - (NCD88K_BANK1_BASE + NCD88K_BANK1_SIZE),
+	    dev_ncd88k_openbus_access, d, DM_DEFAULT, NULL);
+	memory_device_register(mem, "ncd88k_rom2", NCD88K_BANK2_BASE,
+	    NCD88K_BANK2_SIZE, dev_ncd88k_rom_b2_access, d,
+	    DM_DYNTRANS_OK | DM_READS_HAVE_NO_SIDE_EFFECTS,
+	    d->rom + NCD88K_BANK0_SIZE + NCD88K_BANK1_SIZE);
+	memory_device_register(mem, "ncd88k_gap2",
+	    NCD88K_BANK2_BASE + NCD88K_BANK2_SIZE,
+	    0x00c00000ULL - (NCD88K_BANK2_BASE + NCD88K_BANK2_SIZE),
+	    dev_ncd88k_openbus_access, d, DM_DEFAULT, NULL);
 
 	/*  LANCE (0x00c00000..0x00cfffff):  */
 	memory_device_register(mem, "ncd88k_lance", 0x00c00000ULL,
@@ -1713,6 +2144,24 @@ struct ncd88k_data *dev_ncd88k_init(struct machine *machine)
 	/*  NCD88K RAM controller (0x02000000..0x03ffffff):  */
 	memory_device_register(mem, "ncd88k_ram_ctrl", 0x02000000ULL,
 	    0x02000000ULL, dev_ncd88k_ram_ctrl_access, d, DM_DEFAULT, NULL);
+
+	/*  NCD88K PixBlt graphics accelerator apertures (0x20000000..0x37ffffff):  */
+	memory_device_register(mem, "ncd88k_blt", 0x20000000ULL,
+	    0x18000000ULL, dev_ncd88k_blt_access, d, DM_DEFAULT, NULL);
+
+	/*  MCX VRAM 16-pixel block-write apertures (0x4e/0x8e/0xce000000):  */
+	if (is_mcx) {
+		d->mcx_wmask = 0xff;
+		memory_device_register(mem, "ncd88k_mcx_wmask", 0x4e000000ULL,
+		    0x00400000ULL, dev_ncd88k_mcx_wmask_access, d, DM_DEFAULT,
+		    NULL);
+		memory_device_register(mem, "ncd88k_mcx_color", 0x8e000000ULL,
+		    0x00400000ULL, dev_ncd88k_mcx_color_access, d, DM_DEFAULT,
+		    NULL);
+		memory_device_register(mem, "ncd88k_mcx_blkwr", 0xce000000ULL,
+		    0x00400000ULL, dev_ncd88k_mcx_blkwr_access, d, DM_DEFAULT,
+		    NULL);
+	}
 
 	/*  Install initial open-bus Code/Data RAM windows (updated on ctrl_w):  */
 	ncd88k_ram_sync_memory(d);

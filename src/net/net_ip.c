@@ -1219,6 +1219,10 @@ static void net_ip_udp(struct net *net, struct nic_data *nic,
 		return;
 	}
 
+	/*  Built-in read-only TFTP server on the simulated gateway:  */
+	if (net_tftp_handle_udp(net, nic, packet, len))
+		return;
+
 	debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG, "[ net: UDP: ");
 	debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG, "srcport=%i dstport=%i len=%i ", srcport, dstport, udp_len);
 	for (i=42; i<len; i++) {
@@ -1591,7 +1595,8 @@ static void net_ip_broadcast_dhcp(struct net *net, struct nic_data *nic,
 		memcpy(lp->data + 58, client_ipv4, 4);
 
 	if (dhcp_type == 0) {
-		/*  Server's IPv4 address:  (giaddr)  */
+		/*  Server's IPv4 address:  (siaddr + giaddr)  */
+		memcpy(lp->data + 62, &net->gateway_ipv4_addr[0], 4);
 		memcpy(lp->data + 66, &net->gateway_ipv4_addr[0], 4);
 	} else if (dhcp_type != 6) {
 		/*  Server's IPv4 address:  (siaddr)  */
@@ -1601,7 +1606,15 @@ static void net_ip_broadcast_dhcp(struct net *net, struct nic_data *nic,
 	/*  This is a Reply:  */
 	lp->data[42] = 0x02;
 
-	snprintf((char *)lp->data + 70+16+64, 8, "gxemul");
+	/*  sname (offset 86, 64 bytes) and boot file (offset 150, 128 bytes):  */
+	snprintf((char *)lp->data + 70 + 16, 64, "gxemul");
+	if (net->tftp_bootfile != NULL && net->tftp_bootfile[0] != '\0') {
+		memset(lp->data + 70 + 16 + 64, 0, 128);
+		snprintf((char *)lp->data + 70 + 16 + 64, 128, "%s",
+		    net->tftp_bootfile);
+	} else {
+		snprintf((char *)lp->data + 70 + 16 + 64, 8, "gxemul");
+	}
 
 	/*  Options field at offset 278:  */
 	lp->data[278] = 99;
@@ -1746,10 +1759,11 @@ void net_ip_broadcast(struct net *net, struct nic_data *nic,
 
 	/*  Check for 10.0.0.255 first, maybe some guest OSes think that
 	    it's a /24 network, regardless of what it actually is.  */
-	y = (packet[30] << 24) + (packet[31] << 16) +
-	    (packet[32] << 8) + packet[33];
+	y = ((uint32_t)packet[30] << 24) + ((uint32_t)packet[31] << 16) +
+	    ((uint32_t)packet[32] << 8) + (uint32_t)packet[33];
 
-	x = (p[0] << 24) + (p[1] << 16) + (p[2] << 8) + p[3];
+	x = ((uint32_t)p[0] << 24) + ((uint32_t)p[1] << 16) +
+	    ((uint32_t)p[2] << 8) + (uint32_t)p[3];
 	/*  Example: x = 10.0.0.0  */
 	x |= 255;
 
@@ -1759,7 +1773,7 @@ void net_ip_broadcast(struct net *net, struct nic_data *nic,
 	}
 
 	xl = 32 - net->netmask_ipv4_len;
-	x |= (1 << xl) - 1;
+	x |= (1U << xl) - 1U;
 	/*  x = 10.255.255.255  */
 
 	if (x == y)

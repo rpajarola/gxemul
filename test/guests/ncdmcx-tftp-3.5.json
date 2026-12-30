@@ -1,0 +1,16 @@
+{
+	"gxemul": 1,
+	"name": "NCD MCX - NCDware 3.5 BOOTP+TFTP",
+	"machine": { "type": "ncd88k", "model": "ncdmcx" },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_ncd88k/ncd88k_2.7.3.bin"
+	},
+	"network": {
+		"enabled": true,
+		"nat": {
+			"enabled": true,
+			"tftp": "os/ncdware-3.5/Xncd19c"
+		}
+	}
+}

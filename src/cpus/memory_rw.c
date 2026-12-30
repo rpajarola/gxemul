@@ -340,6 +340,12 @@ not just the device in question.
 					    wf, orig_paddr & ~offset_mask);
 				}
 
+				if (writeflag == MEM_WRITE &&
+				    (mem->devices[i].flags & DM_DYNTRANS_OK) &&
+				    cpu->invalidate_code_translation != NULL)
+					cpu->invalidate_code_translation(cpu,
+					    orig_paddr, INVALIDATE_PADDR);
+
 				res = 0;
 				if (!no_exceptions || (mem->devices[i].flags &
 				    DM_READS_HAVE_NO_SIDE_EFFECTS)) {

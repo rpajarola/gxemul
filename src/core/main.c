@@ -51,6 +51,7 @@
 #include "machine.h"
 #include "machine_config.h"
 #include "misc.h"
+#include "net.h"
 #include "settings.h"
 #include "timer.h"
 
@@ -739,6 +740,8 @@ int main(int argc, char *argv[])
 
 	struct emul *emul;
 	char *tap_devname = NULL;
+	const char *tftp_root = NULL;
+	const char *tftp_bootfile = NULL;
 	char **diskimages = NULL;
 	int n_diskimages = 0;
 	int i;
@@ -845,6 +848,32 @@ int main(int argc, char *argv[])
 		fatal_error(SUBSYS_STARTUP, "main", "--no-start needs --edit machine.json.");
 			return 1;
 	}
+
+	/*  --tftp <dir-or-file> and --bootfile <name>:  */
+	for (i = 1; i < argc; i++)
+		if (strcmp(argv[i], "--tftp") == 0) {
+			if (i + 1 >= argc) {
+				fatal_error(SUBSYS_STARTUP, "main",
+				    "--tftp needs a directory or file path.");
+				return 1;
+			}
+			tftp_root = argv[i + 1];
+			memmove(&argv[i], &argv[i + 2],
+			    sizeof(char *) * (argc - i - 1));
+			argc -= 2;
+			i--;
+		} else if (strcmp(argv[i], "--bootfile") == 0) {
+			if (i + 1 >= argc) {
+				fatal_error(SUBSYS_STARTUP, "main",
+				    "--bootfile needs a filename.");
+				return 1;
+			}
+			tftp_bootfile = argv[i + 1];
+			memmove(&argv[i], &argv[i + 2],
+			    sizeof(char *) * (argc - i - 1));
+			argc -= 2;
+			i--;
+		}
 
 	/*  --control unix:path or tcp:port (anywhere among the options):  */
 	for (i = 1; i < argc; i++)
@@ -1087,6 +1116,14 @@ int main(int argc, char *argv[])
 		if (!emul_simple_init(emul, tap_devname)) {
 			fatal_error(SUBSYS_STARTUP, "main", "Could not initialize the emulation.");
 				return 1;
+		}
+	}
+
+	if (tftp_root != NULL && emul->net != NULL) {
+		if (!net_tftp_set_root(emul->net, tftp_root, tftp_bootfile)) {
+			fatal_error(SUBSYS_STARTUP, "main",
+			    "Could not set up TFTP root '%s'.", tftp_root);
+			return 1;
 		}
 	}
 
