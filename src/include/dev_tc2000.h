@@ -34,6 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct cpu;
 struct machine;
 struct tc2000_data;
 
@@ -60,7 +61,19 @@ struct tc2000_data;
 /*  Local node hardware register window:  */
 #define	TC2000_NODE_IO_BASE		0xe0700000U
 #define	TC2000_NODE_IO_SIZE		0x00100000U
-#define	TC2000_SEGTAB_OFFSET		0x00090000U	/*  0xe0790000  */
+#define	TC2000_SMRAM_OFFSET		0x00020000U	/*  0xe0720000 (8 KB)  */
+#define	TC2000_SEGTAB_OFFSET		0x00090000U	/*  0xe0790000 (4 KB)  */
+
+/*  VMEbus master & slave mapper constants:  */
+#define	TC2000_VME_MASTER_BASE		0x40000000U
+#define	TC2000_VME_MASTER_SIZE		0x00400000U	/*  512 x 8 KB slots  */
+#define	TC2000_VME_SLAVE_DMA_BASE	0x00400000U
+#define	TC2000_VME_SLAVE_DMA_SIZE	0x00400000U	/*  512 x 8 KB slots  */
+#define	TC2000_SMRAM_ENTRIES		2048U
+
+/*  Interphase V/SCSI 4210 (Jaguar / SHA) Short I/O window (VME A16):  */
+#define	TC2000_SHA_VME_BASE		0x0800U
+#define	TC2000_SHA_SRAM_SIZE		0x0800U		/*  2 KB SRAM  */
 
 /*  Node 0 local RAM reserved structures (virtual 0xfe000000 + offset):  */
 #define	TC2000_TCS_OFFSET		0x00001800U
@@ -110,5 +123,12 @@ size_t dev_tc2000_node_ram_size(const struct tc2000_data *d);
 void dev_tc2000_cmram_write(struct tc2000_data *d, uint32_t addr, uint32_t val);
 uint32_t dev_tc2000_cmram_read(struct tc2000_data *d, uint32_t addr);
 void dev_tc2000_tcs_poll(struct tc2000_data *d);
+int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
+	uint8_t *buf, size_t len, int writeflag);
+void dev_tc2000_smram_write(struct tc2000_data *d, uint32_t idx, uint32_t val);
+int dev_tc2000_sha_access(struct tc2000_data *d, struct cpu *cpu,
+	uint32_t off, uint8_t *data, size_t len, int writeflag);
+uint32_t dev_tc2000_vme_irq_pending(const struct tc2000_data *d);
+uint8_t dev_tc2000_vme_iack(struct tc2000_data *d, uint32_t level);
 
 #endif	/*  DEV_TC2000_H  */

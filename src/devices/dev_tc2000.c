@@ -74,6 +74,7 @@
 #include "dev_tc2000.h"
 #include "device.h"
 #include "devices.h"
+#include "diskimage.h"
 #include "emul.h"
 #include "guest_time.h"
 #include "interrupt.h"
@@ -118,6 +119,47 @@
 /*  TCS variable store (small table for _tcs_set_var / _tcs_get_var):  */
 #define	TCS_MAX_VARS		32U
 
+/*  Interphase V/SCSI 4210 (Jaguar / SHA) constants:  */
+#define	SHA_MSR_CNA		0x0001U
+#define	SHA_MSR_BOK		0x0002U
+#define	SHA_MCR_SQM		0x0001U
+#define	SHA_MCR_BD_RESET	0x1000U
+#define	SHA_MCE_OFF		0x0010U
+#define	SHA_CQE_BASE		0x001cU
+#define	SHA_CQE_COUNT		10U
+#define	SHA_CQE_SIZE		12U
+#define	SHA_DEFAULT_CRB		0x073cU
+#define	SHA_CRSW_CRBV		0x0001U
+#define	SHA_CRSW_CCRC		0x0002U
+#define	SHA_CRSW_ER		0x0004U
+#define	SHA_CRSW_QMS		0x0020U
+#define	SHA_CMD_SCSI		0x0020U
+#define	SHA_CMD_INIT_CTRL	0x0041U
+#define	SHA_CMD_INIT_WQ		0x0042U
+#define	SHA_ERR_SEL_TIMEOUT	0x30U
+#define	SHA_ERR_SHORT_XFER	0x34U
+#define	SHA_RESP_Q_SIZE		16U
+
+struct tc2000_sha_resp {
+	uint16_t	crsw;
+	uint32_t	tag;
+	uint8_t		iopb[64];
+	uint8_t		irq_level;
+	uint8_t		irq_vec;
+	int		ie;
+};
+
+struct tc2000_sha {
+	uint8_t		sram[TC2000_SHA_SRAM_SIZE];
+	uint16_t	crb_off;
+	uint8_t		irq_level;
+	uint8_t		irq_vec;
+	int		queue_mode;
+	struct tc2000_sha_resp resp_q[SHA_RESP_Q_SIZE];
+	uint32_t	resp_head;
+	uint32_t	resp_tail;
+};
+
 /*  Per-bank registration metadata:  */
 struct tc2000_bank_view {
 	uint8_t		*ptr;
@@ -131,6 +173,11 @@ struct tc2000_data {
 	int		irq_asserted;
 	uint32_t	hi_pending;		/*  Host/Soft IRQ pending (0x20)  */
 	uint32_t	clock_irq_en;		/*  0xe07e0000  */
+	uint32_t	clock_cmp;		/*  0xe07e0004  */
+	int		clock_armed;
+	int		clock_pending;		/*  Hardclock IRQ pending (0x40)  */
+	uint32_t	vme_irq_mask;		/*  Pending VME IRQ levels (1..7)  */
+	uint8_t		vme_irq_vec[8];		/*  Pending VME vector per level  */
 
 	uint32_t	ncpus;
 	size_t		node_ram_bytes;
@@ -155,6 +202,10 @@ struct tc2000_data {
 	uint32_t	cmram[TC2000_CMRAM_ENTRIES];
 	uint32_t	interleaver[TC2000_INTERLEAVER_ENTRIES];
 	uint32_t	vme_master_map[1024];
+	uint32_t	vme_slave_map[TC2000_SMRAM_ENTRIES];
+
+	/*  Interphase V/SCSI 4210 (Jaguar / SHA) host adapter:  */
+	struct tc2000_sha sha;
 
 	/*  TCS variables:  */
 	uint32_t	tcs_vars[TCS_MAX_VARS];
@@ -540,13 +591,32 @@ uint32_t dev_tc2000_cmram_read(struct tc2000_data *d, uint32_t addr)
 	return d->cmram[tc2000_cmram_index(addr)];
 }
 
+static uint32_t tc2000_highest_vme_irq(const struct tc2000_data *d)
+{
+	uint32_t enabled = d->vme_irq_mask & (d->b2vme_78[5] & 0xfeU);
+	uint32_t lvl;
+
+	for (lvl = 7U; lvl >= 1U; lvl--) {
+		if ((enabled & (1U << lvl)) != 0)
+			return lvl;
+	}
+	return 0;
+}
+
+uint32_t dev_tc2000_vme_irq_pending(const struct tc2000_data *d)
+{
+	return d != NULL ? d->vme_irq_mask : 0;
+}
+
 static void tc2000_update_irq(struct tc2000_data *d)
 {
 	int want;
 
 	if (d->machine == NULL)
 		return;
-	want = (d->hi_pending != 0 && (d->b2vme_78[5] & 0x01U) != 0);
+	want = (d->hi_pending != 0 && (d->b2vme_78[5] & 0x01U) != 0) ||
+	    (d->clock_pending != 0 && (d->clock_irq_en & 0x01U) != 0) ||
+	    (tc2000_highest_vme_irq(d) != 0);
 	if (want && !d->irq_asserted) {
 		d->irq_asserted = 1;
 		INTERRUPT_ASSERT(d->cpu_irq);
@@ -556,12 +626,480 @@ static void tc2000_update_irq(struct tc2000_data *d)
 	}
 }
 
+static void tc2000_vme_raise_irq(struct tc2000_data *d, uint8_t level,
+	uint8_t vec)
+{
+	if (level < 1U || level > 7U)
+		return;
+	d->vme_irq_mask |= (1U << level);
+	d->vme_irq_vec[level] = vec;
+	tc2000_update_irq(d);
+}
+
+uint8_t dev_tc2000_vme_iack(struct tc2000_data *d, uint32_t level)
+{
+	uint8_t vec = 0xffU;
+
+	if (d == NULL || level < 1U || level > 7U)
+		return vec;
+	if ((d->vme_irq_mask & (1U << level)) != 0) {
+		vec = d->vme_irq_vec[level];
+		d->vme_irq_mask &= ~(1U << level);
+		tc2000_update_irq(d);
+	}
+	return vec;
+}
+
+
+/*****************************************************************************
+ *  b2vme VMEbus Slave DMA translator (SMRAM at 0xe0720000..0xe0721fff)
+ */
+
+void dev_tc2000_smram_write(struct tc2000_data *d, uint32_t idx, uint32_t val)
+{
+	if (d != NULL && idx < TC2000_SMRAM_ENTRIES)
+		d->vme_slave_map[idx] = val;
+}
+
+int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
+	uint8_t *buf, size_t len, int writeflag)
+{
+	size_t done = 0;
+
+	if (d == NULL || buf == NULL)
+		return 0;
+
+	while (done < len) {
+		uint32_t cur = vme_addr + (uint32_t)done;
+		uint32_t pg_off = cur & 0x1fffU;
+		size_t chunk = TC2000_PAGE_SIZE - pg_off;
+		uint32_t sm_idx, entry, pnode;
+		size_t mem_off;
+
+		if (chunk > len - done)
+			chunk = len - done;
+
+		if (cur < TC2000_VME_SLAVE_DMA_BASE ||
+		    cur >= TC2000_VME_SLAVE_DMA_BASE +
+		    TC2000_VME_SLAVE_DMA_SIZE)
+			return 0;
+
+		sm_idx = 512U + ((cur - TC2000_VME_SLAVE_DMA_BASE) >> 13);
+		entry = d->vme_slave_map[sm_idx];
+		pnode = (entry >> 25) & TC2000_PNODE_MASK;
+		mem_off = (size_t)(entry & 0x01ffe000U) | pg_off;
+
+		if (pnode >= d->ncpus || d->node_ram[pnode] == NULL ||
+		    mem_off + chunk > d->node_ram_bytes)
+			return 0;
+
+		if (writeflag == MEM_WRITE)
+			memcpy(d->node_ram[pnode] + mem_off, buf + done, chunk);
+		else
+			memcpy(buf + done, d->node_ram[pnode] + mem_off, chunk);
+
+		done += chunk;
+	}
+	return 1;
+}
+
+
+/*****************************************************************************
+ *  Interphase V/SCSI 4210 (Jaguar / SHA) VMEbus SCSI Host Adapter
+ */
+
+static void tc2000_sha_reset(struct tc2000_data *d)
+{
+	struct tc2000_sha *sha = &d->sha;
+
+	memset(sha->sram, 0, sizeof(sha->sram));
+	sha->crb_off = SHA_DEFAULT_CRB;
+	sha->irq_level = 6U;
+	sha->irq_vec = 0xfeU;
+	sha->queue_mode = 0;
+	sha->resp_head = 0;
+	sha->resp_tail = 0;
+	wr_be16(sha->sram + 0x000U, SHA_MSR_BOK);
+
+	/*  Configuration Status Block (CSB at +0x788): V/SCSI 4210 rev >= 'I'
+	    so nX prints a clean banner and enables scatter/gather DMA.  */
+	sha->sram[0x788U + 0x03U] = '4';
+	sha->sram[0x788U + 0x04U] = '2';
+	sha->sram[0x788U + 0x05U] = '1';
+	sha->sram[0x788U + 0x09U] = '0';
+	sha->sram[0x788U + 0x0dU] = '1';
+	sha->sram[0x788U + 0x0eU] = '0';
+	sha->sram[0x788U + 0x0fU] = 'I';
+
+	d->vme_irq_mask &= ~(1U << 6);
+	tc2000_update_irq(d);
+}
+
+static void tc2000_sha_post_next(struct tc2000_data *d)
+{
+	struct tc2000_sha *sha = &d->sha;
+	uint16_t crb = sha->crb_off;
+	struct tc2000_sha_resp *r;
+
+	if (sha->resp_head == sha->resp_tail)
+		return;
+	if ((size_t)crb + 0x4cU > TC2000_SHA_SRAM_SIZE)
+		return;
+	if ((rd_be16(sha->sram + crb) & SHA_CRSW_CRBV) != 0)
+		return;
+
+	r = &sha->resp_q[sha->resp_head];
+	sha->resp_head = (sha->resp_head + 1U) % SHA_RESP_Q_SIZE;
+
+	wr_be32(sha->sram + crb + 4U, r->tag);
+	memcpy(sha->sram + crb + 12U, r->iopb, 64U);
+	wr_be16(sha->sram + crb + 0U, r->crsw);
+
+	if (r->ie)
+		tc2000_vme_raise_irq(d, r->irq_level, r->irq_vec);
+}
+
+static void tc2000_sha_enqueue_resp(struct tc2000_data *d, uint16_t crsw,
+	uint32_t tag, const uint8_t iopb[64], uint8_t irq_level,
+	uint8_t irq_vec, int ie)
+{
+	struct tc2000_sha *sha = &d->sha;
+	uint32_t next = (sha->resp_tail + 1U) % SHA_RESP_Q_SIZE;
+	struct tc2000_sha_resp *r;
+
+	if (next == sha->resp_head) {
+		debugmsg(SUBSYS_DEVICE, "tc2000_sha", VERBOSITY_WARNING,
+		    "completion queue full, dropping tag=0x%08x", tag);
+		return;
+	}
+	r = &sha->resp_q[sha->resp_tail];
+	r->crsw = crsw;
+	r->tag = tag;
+	memcpy(r->iopb, iopb, 64U);
+	r->irq_level = irq_level;
+	r->irq_vec = irq_vec;
+	r->ie = ie;
+	sha->resp_tail = next;
+
+	tc2000_sha_post_next(d);
+}
+
+static size_t tc2000_scsi_cdb_len(uint8_t opcode)
+{
+	switch (opcode >> 5) {
+	case 0: return 6U;
+	case 1:
+	case 2: return 10U;
+	case 5: return 12U;
+	default: return 6U;
+	}
+}
+
+static int tc2000_sha_sg_transfer(struct tc2000_data *d, uint32_t sg_vme_addr,
+	uint16_t n_sg, uint8_t *buf, size_t total_len, int writeflag)
+{
+	size_t off = 0;
+	uint16_t i;
+
+	for (i = 0; i < n_sg && off < total_len; i++) {
+		uint8_t ent[8];
+		uint16_t seg_len;
+		uint32_t seg_addr;
+		size_t chunk;
+
+		if (!dev_tc2000_vme_dma_rw(d, sg_vme_addr + (uint32_t)i * 8U,
+		    ent, sizeof(ent), MEM_READ))
+			return 0;
+
+		seg_len = rd_be16(ent + 0U);
+		seg_addr = rd_be32(ent + 2U);
+		chunk = seg_len;
+		if (chunk > total_len - off)
+			chunk = total_len - off;
+		if (chunk == 0)
+			continue;
+		if (!dev_tc2000_vme_dma_rw(d, seg_addr, buf + off, chunk,
+		    writeflag))
+			return 0;
+		off += chunk;
+	}
+	return 1;
+}
+
+static void tc2000_sha_exec_scsi(struct tc2000_data *d, struct cpu *cpu,
+	uint8_t iopb[64], uint32_t tag, uint8_t irq_level, uint8_t irq_vec,
+	int ie)
+{
+	uint16_t opt = rd_be16(iopb + 2U);
+	uint16_t unit = rd_be16(iopb + 0x1eU);
+	uint32_t target = unit & 7U;
+	uint32_t bus = (unit >> 6) & 1U;
+	int is_sg = (opt & 0x0002U) != 0;
+	int is_write = (opt & 0x0100U) != 0;
+	uint32_t buf_addr = rd_be32(iopb + 0x10U);
+	uint32_t req_len = is_sg ? rd_be32(iopb + 0x18U) : rd_be32(iopb + 0x14U);
+	uint16_t n_sg = is_sg ? rd_be16(iopb + 0x16U) : 0U;
+	uint16_t crsw = SHA_CRSW_CRBV | SHA_CRSW_CCRC;
+	struct scsi_transfer *st;
+	size_t cdb_len;
+	uint8_t scsi_status = 0;
+
+	if (d->machine == NULL || bus != 0 ||
+	    !diskimage_exist(d->machine, (int)target, DISKIMAGE_SCSI)) {
+		iopb[4] = 0;
+		iopb[5] = SHA_ERR_SEL_TIMEOUT;
+		crsw |= SHA_CRSW_ER;
+		tc2000_sha_enqueue_resp(d, crsw, tag, iopb, irq_level,
+		    irq_vec, ie);
+		return;
+	}
+
+	cdb_len = tc2000_scsi_cdb_len(iopb[0x20U]);
+	st = scsi_transfer_alloc();
+	scsi_transfer_allocbuf(&st->cmd_len, &st->cmd, cdb_len, 0);
+	memcpy(st->cmd, iopb + 0x20U, cdb_len);
+
+	if (is_write && req_len > 0) {
+		scsi_transfer_allocbuf(&st->data_out_len, &st->data_out,
+		    req_len, 1);
+		if (is_sg)
+			tc2000_sha_sg_transfer(d, buf_addr, n_sg,
+			    st->data_out, req_len, MEM_READ);
+		else
+			dev_tc2000_vme_dma_rw(d, buf_addr, st->data_out,
+			    req_len, MEM_READ);
+	}
+
+	diskimage_scsicommand(cpu, (int)target, DISKIMAGE_SCSI, st);
+
+	if (st->status != NULL && st->status_len > 0)
+		scsi_status = st->status[0];
+
+	iopb[4] = scsi_status;
+	iopb[5] = 0;
+
+	if (!is_write && req_len > 0) {
+		size_t actual = (st->data_in != NULL) ? st->data_in_len : 0;
+		if (actual > req_len)
+			actual = req_len;
+		if (actual > 0) {
+			if (is_sg)
+				tc2000_sha_sg_transfer(d, buf_addr, n_sg,
+				    st->data_in, actual, MEM_WRITE);
+			else
+				dev_tc2000_vme_dma_rw(d, buf_addr, st->data_in,
+				    actual, MEM_WRITE);
+		}
+		if (scsi_status == 0 && actual < req_len) {
+			iopb[5] = SHA_ERR_SHORT_XFER;
+			wr_be32(iopb + 0x14U, (uint32_t)actual);
+			crsw |= SHA_CRSW_ER;
+		}
+	}
+
+	if (scsi_status != 0)
+		crsw |= SHA_CRSW_ER;
+
+	scsi_transfer_free(st);
+	tc2000_sha_enqueue_resp(d, crsw, tag, iopb, irq_level, irq_vec, ie);
+}
+
+static void tc2000_sha_exec_qe(struct tc2000_data *d, struct cpu *cpu,
+	uint32_t qe_off)
+{
+	struct tc2000_sha *sha = &d->sha;
+	uint16_t iopb_off = rd_be16(sha->sram + qe_off + 2U);
+	uint32_t tag = rd_be32(sha->sram + qe_off + 4U);
+	uint8_t iopb[64];
+	uint16_t cmd, opt, ilevel;
+	uint8_t nvec, irq_level;
+	int ie;
+
+	/*  Clear QECR GO bit immediately (accepted by controller):  */
+	wr_be16(sha->sram + qe_off, rd_be16(sha->sram + qe_off) & ~1U);
+
+	if ((size_t)iopb_off + sizeof(iopb) > TC2000_SHA_SRAM_SIZE)
+		return;
+	memcpy(iopb, sha->sram + iopb_off, sizeof(iopb));
+
+	cmd = rd_be16(iopb + 0U);
+	opt = rd_be16(iopb + 2U);
+	nvec = iopb[8];
+	ilevel = rd_be16(iopb + 10U);
+	ie = (opt & 0x0001U) != 0;
+	irq_level = (ilevel >= 1U && ilevel <= 7U)
+	    ? (uint8_t)ilevel : sha->irq_level;
+	if (nvec == 0)
+		nvec = sha->irq_vec;
+
+	switch (cmd) {
+	case SHA_CMD_INIT_CTRL: {
+		uint16_t cib_off = rd_be16(iopb + 0x12U);
+		if ((size_t)cib_off + 0x10U <= TC2000_SHA_SRAM_SIZE) {
+			uint16_t nvec_w = rd_be16(sha->sram + cib_off + 4U);
+			uint16_t crbo = rd_be16(sha->sram + cib_off + 0x0cU);
+			if (((nvec_w >> 8) & 7U) != 0)
+				sha->irq_level = (uint8_t)((nvec_w >> 8) & 7U);
+			if ((nvec_w & 0xffU) != 0)
+				sha->irq_vec = (uint8_t)(nvec_w & 0xffU);
+			if (crbo != 0 &&
+			    (size_t)crbo + 0x4cU <= TC2000_SHA_SRAM_SIZE)
+				sha->crb_off = crbo;
+		}
+		iopb[4] = 0;
+		iopb[5] = 0;
+		tc2000_sha_enqueue_resp(d, SHA_CRSW_CRBV | SHA_CRSW_CCRC,
+		    tag, iopb, irq_level, nvec, ie);
+		break;
+	}
+
+	case SHA_CMD_INIT_WQ:
+		iopb[4] = 0;
+		iopb[5] = 0;
+		tc2000_sha_enqueue_resp(d, SHA_CRSW_CRBV | SHA_CRSW_CCRC,
+		    tag, iopb, irq_level, nvec, ie);
+		break;
+
+	case SHA_CMD_SCSI:
+		tc2000_sha_exec_scsi(d, cpu, iopb, tag, irq_level, nvec, ie);
+		break;
+
+	default:
+		debugmsg(SUBSYS_DEVICE, "tc2000_sha", VERBOSITY_DEBUG,
+		    "unhandled SHA IOPB cmd=0x%04x tag=0x%08x", cmd, tag);
+		iopb[4] = 0;
+		iopb[5] = 0;
+		tc2000_sha_enqueue_resp(d, SHA_CRSW_CRBV | SHA_CRSW_CCRC,
+		    tag, iopb, irq_level, nvec, ie);
+		break;
+	}
+}
+
+int dev_tc2000_sha_access(struct tc2000_data *d, struct cpu *cpu,
+	uint32_t off, uint8_t *data, size_t len, int writeflag)
+{
+	struct tc2000_sha *sha = &d->sha;
+
+	if (off + len > TC2000_SHA_SRAM_SIZE)
+		return 0;
+
+	if (writeflag == MEM_READ) {
+		memcpy(data, sha->sram + off, len);
+		return 1;
+	}
+
+	memcpy(sha->sram + off, data, len);
+
+	/*  MCR (+0x002) control writes:  */
+	if (off <= 0x002U && off + len >= 0x004U) {
+		uint16_t mcr = rd_be16(sha->sram + 0x002U);
+		if ((mcr & SHA_MCR_BD_RESET) != 0) {
+			tc2000_sha_reset(d);
+		} else if ((mcr & SHA_MCR_SQM) != 0) {
+			sha->queue_mode = 1;
+			if ((size_t)sha->crb_off + 2U <= TC2000_SHA_SRAM_SIZE)
+				wr_be16(sha->sram + sha->crb_off,
+				    SHA_CRSW_QMS);
+		}
+	}
+
+	/*  THAW (+0x008): clear bit 0 immediately to acknowledge workq thaw  */
+	if (off <= 0x008U && off + len >= 0x00aU) {
+		wr_be16(sha->sram + 0x008U,
+		    rd_be16(sha->sram + 0x008U) & ~1U);
+	}
+
+	/*  MCE (+0x010) QECR write with GO bit set:  */
+	if (off == SHA_MCE_OFF && (rd_be16(sha->sram + SHA_MCE_OFF) & 1U)) {
+		tc2000_sha_exec_qe(d, cpu, SHA_MCE_OFF);
+	}
+
+	/*  CQE[0..9] (+0x01c + i*12) QECR write with GO bit set:  */
+	if (off >= SHA_CQE_BASE &&
+	    off < SHA_CQE_BASE + SHA_CQE_COUNT * SHA_CQE_SIZE) {
+		uint32_t rel = off - SHA_CQE_BASE;
+		if ((rel % SHA_CQE_SIZE) == 0 &&
+		    (rd_be16(sha->sram + off) & 1U) != 0) {
+			tc2000_sha_exec_qe(d, cpu, off);
+		}
+	}
+
+	/*  CRB.CRSW cleared by host interrupt handler: post next queued resp  */
+	if (off == sha->crb_off &&
+	    (rd_be16(sha->sram + sha->crb_off) & SHA_CRSW_CRBV) == 0) {
+		tc2000_sha_post_next(d);
+	}
+
+	return 1;
+}
+
+
+/*****************************************************************************
+ *  b2vme VMEbus Master Mapper window (0x40000000..0x403fffff)
+ */
+
+DEVICE_ACCESS(tc2000_vme_master)
+{
+	struct tc2000_data *d = (struct tc2000_data *)extra;
+	uint32_t slot = (uint32_t)(relative_addr >> 13);
+	uint32_t pg_off = (uint32_t)(relative_addr & 0x1fffU);
+	uint32_t entry, am, vme_addr;
+	(void)mem;
+
+	if (slot >= 512U)
+		return 0;
+
+	entry = d->vme_master_map[slot];
+	am = (entry >> 19) & 0x3fU;
+
+	/*  Slot 0 with AM=0 is the VMEbus IACK cycle window (mapped at VA
+	    0xfcf80000 by BATC 5): read of (level * 2) returns 8-bit vector.  */
+	if (slot == 0 && am == 0) {
+		if (writeflag == MEM_READ) {
+			uint32_t lvl = (pg_off >> 1) & 7U;
+			uint8_t vec = dev_tc2000_vme_iack(d, lvl);
+			memory_writemax64(cpu, data, len, vec);
+		}
+		return 1;
+	}
+
+	vme_addr = ((entry & 0x7ffffU) << 13) | pg_off;
+
+	/*  VME A16 (Short I/O, AM 0x2d supervisor / 0x29 non-privileged):  */
+	if (am == 0x2dU || am == 0x29U) {
+		uint32_t a16 = vme_addr & 0xffffU;
+		if (a16 >= TC2000_SHA_VME_BASE &&
+		    a16 + len <= TC2000_SHA_VME_BASE + TC2000_SHA_SRAM_SIZE) {
+			return dev_tc2000_sha_access(d, cpu,
+			    a16 - TC2000_SHA_VME_BASE, data, len, writeflag);
+		}
+	}
+
+	/*  No VME device at this address -> bus error for _peek() probes:  */
+	return 0;
+}
+
+
 DEVICE_ACCESS(tc2000_node_io)
 {
 	struct tc2000_data *d = (struct tc2000_data *)extra;
 	uint32_t off = (uint32_t)relative_addr;
 	uint64_t idata = 0, odata = 0;
 	(void)mem;
+
+	/*  0xe0720000..0xe0721fff: VME Slave Mapper RAM (2048 x 32-bit BE)  */
+	if (off >= TC2000_SMRAM_OFFSET &&
+	    off + len <= TC2000_SMRAM_OFFSET + TC2000_SMRAM_ENTRIES * 4U) {
+		uint32_t idx = (off - TC2000_SMRAM_OFFSET) >> 2;
+		if (writeflag == MEM_WRITE) {
+			d->vme_slave_map[idx] =
+			    (uint32_t)memory_readmax64(cpu, data, len);
+		} else {
+			memory_writemax64(cpu, data, len,
+			    d->vme_slave_map[idx]);
+		}
+		return 1;
+	}
 
 	/*  0xe0790000..0xe0790fff: zeroed segment table for Code CMMU SAPR  */
 	if (off >= TC2000_SEGTAB_OFFSET &&
@@ -592,13 +1130,23 @@ DEVICE_ACCESS(tc2000_node_io)
 	} else if (off >= 0x80000U && off < 0x80040U) {
 		size_t idx = (off - 0x80000U) >> 2;
 		if (off == 0x80018U && writeflag == MEM_READ) {
-			/*  Interrupt status register: return pending bits
-			    and clear latched Host/Soft Interrupt (bit 5).  */
-			odata = d->b2vme_78[idx] | (d->hi_pending ? 0x20U : 0);
-			if (d->hi_pending) {
+			/*  Interrupt status register:
+			 *    bit 0 + bits 3:1 : highest enabled VME IRQ level
+			 *    bit 5 (0x20)     : Host/Soft Interrupt (HI)
+			 *    bit 6 (0x40)     : 100 Hz DUART/RTC hardclock  */
+			uint32_t vme_lvl = tc2000_highest_vme_irq(d);
+			odata = d->b2vme_78[idx];
+			if (vme_lvl != 0)
+				odata |= 0x01U | (vme_lvl << 1);
+			if (d->hi_pending && (d->b2vme_78[5] & 0x01U) != 0) {
+				odata |= 0x20U;
 				d->hi_pending = 0;
-				tc2000_update_irq(d);
 			}
+			if (d->clock_pending && (d->clock_irq_en & 0x01U) != 0) {
+				odata |= 0x40U;
+				d->clock_pending = 0;
+			}
+			tc2000_update_irq(d);
 		} else if (writeflag == MEM_WRITE) {
 			d->b2vme_78[idx] = (uint32_t)idata;
 			if (off == 0x80014U)
@@ -607,10 +1155,21 @@ DEVICE_ACCESS(tc2000_node_io)
 			odata = d->b2vme_78[idx];
 		}
 	} else if (off == 0xe0000U) {
-		if (writeflag == MEM_WRITE)
+		if (writeflag == MEM_WRITE) {
 			d->clock_irq_en = (uint32_t)idata;
-		else
+			tc2000_update_irq(d);
+		} else {
 			odata = d->clock_irq_en;
+		}
+	} else if (off == 0xe0004U) {
+		if (writeflag == MEM_WRITE) {
+			d->clock_cmp = (uint32_t)idata;
+			d->clock_armed = 1;
+			d->clock_pending = 0;
+			tc2000_update_irq(d);
+		} else {
+			odata = d->clock_cmp;
+		}
 	} else if (off >= 0xe8000U && off < 0xe8040U) {
 		size_t idx = (off - 0xe8000U) >> 2;
 		if (off == 0xe8018U && writeflag == MEM_READ) {
@@ -795,6 +1354,7 @@ void dev_tc2000_tcs_poll(struct tc2000_data *d)
 
 	/*  Feed console RX ring (head at 0x1806, tail at 0x1807):  */
 	if (d->console_handle >= 0) {
+		int rx_added = 0;
 		head = ram[TC2000_TCS_RX_HEAD] & (TC2000_TCS_RING_SIZE - 1U);
 		tail = ram[TC2000_TCS_RX_TAIL] & (TC2000_TCS_RING_SIZE - 1U);
 		while (console_charavail(d->console_handle)) {
@@ -805,8 +1365,13 @@ void dev_tc2000_tcs_poll(struct tc2000_data *d)
 			ram[TC2000_TCS_RX_BUF + tail] =
 			    (uint8_t)console_readchar(d->console_handle);
 			tail = next;
+			rx_added = 1;
 		}
 		ram[TC2000_TCS_RX_TAIL] = tail;
+		if (rx_added) {
+			d->hi_pending = 1;
+			tc2000_update_irq(d);
+		}
 	}
 
 	/*  Process pending TCS mailbox command:  */
@@ -824,8 +1389,18 @@ void dev_tc2000_tcs_poll(struct tc2000_data *d)
 DEVICE_TICK(tc2000)
 {
 	struct tc2000_data *d = (struct tc2000_data *)extra;
-	(void)cpu;
+
 	dev_tc2000_tcs_poll(d);
+
+	/*  Check 100 Hz virtual-time hardware clock comparator (0xe07e0004):  */
+	if (d->clock_armed && cpu != NULL) {
+		uint32_t now = (uint32_t)(cpu->ninstrs / 20ULL);
+		if ((int32_t)(now - d->clock_cmp) >= 0) {
+			d->clock_armed = 0;
+			d->clock_pending = 1;
+			tc2000_update_irq(d);
+		}
+	}
 }
 
 
@@ -1121,6 +1696,7 @@ struct tc2000_data *dev_tc2000_create_standalone(uint32_t ram_mb,
 	wr_be16(d->node_ram[0] + TC2000_TCS_MY_NODE, 0);
 	for (n = 0; n < d->ncpus; n++)
 		d->node_ram[0][TC2000_TCS_NODE_TABLE + n] = d->node_sig;
+	tc2000_sha_reset(d);
 	return d;
 }
 
@@ -1277,10 +1853,22 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	    TC2000_CMRAM_INTERCEPT_PA, TC2000_BANK_SIZE,
 	    dev_tc2000_cmram_intercept_access, d, DM_DEFAULT, NULL);
 
+	/*  b2vme VMEbus Master Mapper window at 0x40000000 (switch) and
+	    0xc0000000 (local bypass bit 31 set), 4 MB each:  */
+	memory_device_register(machine->memory, "tc2000_vme_master",
+	    TC2000_VME_MASTER_BASE, TC2000_VME_MASTER_SIZE,
+	    dev_tc2000_vme_master_access, d, DM_DEFAULT, NULL);
+	memory_device_register(machine->memory, "tc2000_vme_master_bypass",
+	    TC2000_VME_MASTER_BASE | TC2000_BYPASS_BIT, TC2000_VME_MASTER_SIZE,
+	    dev_tc2000_vme_master_access, d, DM_DEFAULT, NULL);
+
 	/*  Local node hardware registers (0xe0700000..0xe07fffff):  */
 	memory_device_register(machine->memory, "tc2000_node_io",
 	    TC2000_NODE_IO_BASE, TC2000_NODE_IO_SIZE,
 	    dev_tc2000_node_io_access, d, DM_DEFAULT, NULL);
+
+	/*  Initialize Interphase V/SCSI 4210 host adapter:  */
+	tc2000_sha_reset(d);
 
 	/*  Initialize default TCS node table so even raw/test boots see it:  */
 	memset(d->node_ram[0] + TC2000_TCS_NODE_TABLE, 0xff, 512U);

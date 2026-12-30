@@ -13,6 +13,7 @@
 
 #include "dev_tc2000.h"
 #include "guest_time.h"
+#include "memory.h"
 #include "unit.h"
 
 
@@ -308,11 +309,115 @@ static void test_aout_loader_and_tcs(void)
 }
 
 
+static void test_vme_slave_dma_and_sha(void)
+{
+	struct tc2000_data *d = dev_tc2000_create_standalone(16, 1);
+	uint8_t *ram = dev_tc2000_node_ram(d, 0);
+	uint8_t buf[16], rbuf[16];
+	uint8_t w2[2], w4[4];
+	int i;
+
+	/*  Map VME slave slots 0 and 1 (0x00400000..0x00403fff) to Node 0
+	    offsets 0x00100000 and 0x00104000 (non-contiguous 8 KB pages):  */
+	dev_tc2000_smram_write(d, 512U + 0U, 0x00100000U | 0x10cU);
+	dev_tc2000_smram_write(d, 512U + 1U, 0x00104000U | 0x10cU);
+
+	/*  Write 16 bytes straddling the 8 KB page boundary (0x00401ff8):  */
+	for (i = 0; i < 16; i++)
+		buf[i] = (uint8_t)(0xa0 + i);
+	CHECK_EQ(dev_tc2000_vme_dma_rw(d, 0x00401ff8U, buf, 16, MEM_WRITE), 1);
+
+	/*  Verify first 8 bytes landed at 0x00101ff8 and next 8 at 0x00104000: */
+	for (i = 0; i < 8; i++)
+		CHECK_EQ(ram[0x00101ff8U + (uint32_t)i], (uint8_t)(0xa0 + i));
+	for (i = 0; i < 8; i++)
+		CHECK_EQ(ram[0x00104000U + (uint32_t)i], (uint8_t)(0xa8 + i));
+
+	/*  Read back across the same boundary:  */
+	memset(rbuf, 0, sizeof(rbuf));
+	CHECK_EQ(dev_tc2000_vme_dma_rw(d, 0x00401ff8U, rbuf, 16, MEM_READ), 1);
+	CHECK_EQ(memcmp(buf, rbuf, 16), 0);
+
+	/*  Out-of-range VME address must fail cleanly:  */
+	CHECK_EQ(dev_tc2000_vme_dma_rw(d, 0x00001000U, rbuf, 4, MEM_READ), 0);
+
+	/*  Interphase V/SCSI 4210 (SHA) reset & CSB check:  */
+	wr16(w2, 0x1000U);		/*  BD_RESET  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0002U, w2, 2, MEM_WRITE), 1);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0000U, w2, 2, MEM_READ), 1);
+	CHECK_EQ(rd16(w2), 0x0002U);	/*  MSR_BOK  */
+
+	/*  Submit INITIALIZE_CONTROLLER (0x0041) via MCE (+0x010):  */
+	wr16(w2, 0x0041U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0094U + 0x00U, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x0001U);		/*  IE=1  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0094U + 0x02U, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x0006U);		/*  IRQ level 6  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0094U + 0x0aU, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0xfefeU);		/*  NVEC=0xfe, EVEC=0xfe  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0094U + 0x08U, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x00d4U);		/*  CIB offset  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0094U + 0x12U, w2, 2, MEM_WRITE), 1);
+	/*  CIB: NVEC=0x06fe, CRBO=0x073c:  */
+	wr16(w2, 0x06feU);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x00d4U + 0x04U, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x073cU);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x00d4U + 0x0cU, w2, 2, MEM_WRITE), 1);
+	/*  MCE: IOPB_OFF=0x0094, TAG=0x11223344, GO=1:  */
+	wr16(w2, 0x0094U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0010U + 0x02U, w2, 2, MEM_WRITE), 1);
+	wr32(w4, 0x11223344U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0010U + 0x04U, w4, 4, MEM_WRITE), 1);
+	wr16(w2, 0x0001U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0010U + 0x00U, w2, 2, MEM_WRITE), 1);
+
+	/*  Verify CRB completion (CRSW=0x0003, TAG=0x11223344) & VME IRQ:  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x073cU, w2, 2, MEM_READ), 1);
+	CHECK_EQ(rd16(w2), 0x0003U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x073cU + 4U, w4, 4, MEM_READ), 1);
+	CHECK_EQ(rd32(w4), 0x11223344U);
+	CHECK_EQ(dev_tc2000_vme_irq_pending(d), (1U << 6));
+	CHECK_EQ(dev_tc2000_vme_iack(d, 6), 0xfeU);
+	CHECK_EQ(dev_tc2000_vme_irq_pending(d), 0U);
+
+	/*  Acknowledge CRB, start queue mode (SQM -> CRSW_QMS=0x0020):  */
+	wr16(w2, 0x0000U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x073cU, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x0001U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0002U, w2, 2, MEM_WRITE), 1);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x073cU, w2, 2, MEM_READ), 1);
+	CHECK_EQ(rd16(w2), 0x0020U);
+
+	/*  Verify THAW (+0x008) auto-clears bit 0:  */
+	wr16(w2, 0x0201U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0008U, w2, 2, MEM_WRITE), 1);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0008U, w2, 2, MEM_READ), 1);
+	CHECK_EQ(rd16(w2) & 1U, 0U);
+
+	/*  Submit SCSI pass-through to absent target -> selection timeout 0x30: */
+	wr16(w2, 0x0000U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x073cU, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x0020U);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x0094U + 0x00U, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x0094U);		/*  CQE[0] IOPB_OFF = 0x0094  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x001cU + 0x02U, w2, 2, MEM_WRITE), 1);
+	wr16(w2, 0x0001U);		/*  CQE[0] GO = 1  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x001cU + 0x00U, w2, 2, MEM_WRITE), 1);
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x073cU + 0x00U, w2, 2, MEM_READ), 1);
+	CHECK_EQ(rd16(w2), 0x0007U);	/*  CRBV | CCRC | ER  */
+	CHECK_EQ(dev_tc2000_sha_access(d, NULL, 0x073cU + 12U + 4U, w2, 2, MEM_READ), 1);
+	CHECK_EQ(w2[1], 0x30U);		/*  SHA_ERR_SEL_TIMEOUT  */
+
+	dev_tc2000_free_standalone(d);
+}
+
+
 int main(void)
 {
 	test_numa_paddr_encoding();
 	test_cmram_and_interleaver();
 	test_ufs1_extract();
 	test_aout_loader_and_tcs();
+	test_vme_slave_dma_and_sha();
 	return unit_result();
 }
