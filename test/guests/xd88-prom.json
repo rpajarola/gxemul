@@ -1,0 +1,10 @@
+{
+	"gxemul": 1,
+	"name": "Tektronix XD88/01 - Boot EPROM v1.4",
+	"machine": { "type": "xd88", "model": "xd88_01", "memory_mb": 16 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_xd88/xd88_v1.4.bin"
+	},
+	"network": { "nat": true }
+}
