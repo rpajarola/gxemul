@@ -96,6 +96,7 @@ it.
 | `m88k_ncd88k/ncd88k_2.7.3.bin` | 256 KB | NCD88k / MCX Boot Monitor V2.7.3 EPROM | Even/odd byte interleave of `88KmCX_2.7.3_E.bin` + `88KmCX_2.7.3_O.bin` (both kept) |
 | `m88k_ncd88k/ncd88k_3.2.1_proms.bin` | 2.25 MB | NCD88k Boot Monitor V2.6.0 + NCDware 3.2.1 Server PROMs (Banks 0–2) | Even/odd byte interleave of Banks 0, 1, 2 from `NCD88K_V3.2.1.zip` |
 | `os/ncdware-3.5/Xncd19c` | 2.4 MB | NCDware V3.5.120 X11 server for NCD 19c / MCX (88K BCS) | Extracted from `NCDWare35.tgz` (`NCDWare3.5/tftpboot/Xncd19c`) |
+| `os/tc2000/nx_standalone.img` | 7.2 MB | BBN Butterfly TC2000 nX 4.3BSD standalone boot filesystem (`/vmunix` + `/bin/*`) | `tc2000_nx_install_tape_set_standalone_file000001.bin` from BBN TC2000 1989–1990 tape set |
 | `m88k_tp881v/tp881v_5.04.bin` | 256 KB | Tadpole TP881V Multiprocessor Monitor V5.04 EPROM | 16-bit byte-swapped interleave of `881V_5.04H_AM27C1024@DIP40.BIN` + `881V_5.04L_AM27C1024@DIP40.BIN` (both kept) |
 | `sgi_ip6/ip6prom.BE.bin` | 512 KB | SGI Personal IRIS 4D/20 (IP6) PROM 4D1-3.1 Rev C (`doc/machine_sgi_ip6.html`) | dump |
 | `axp_dec3000_400/m400_v3_3.rom` | 512 KB | DEC 3000/400 SRM V3.3. Docs use `media/rom/m400_v3_3.rom` | `experiments/dec3000_extract_rom.py` from the firmware update kit |
@@ -116,6 +117,7 @@ e3c0d73e7091b7c12e25e3b6a064b899d6a5ccf2622f54579598442277a79e72  roms/m88k_mvme
 f67a5411b375accd27e7306115bc55b63e6a8f93827785b691765eed69f34bfc  roms/m88k_ncd88k/ncd88k_2.7.3.bin
 aa8ca65b2a5f9bc91d86c3ee2538ef36d42899689ab7cb7905a10a5a07275a40  roms/m88k_ncd88k/ncd88k_3.2.1_proms.bin
 b6f63b86e73c8dd30baf77c36e7f401a684627596b9b74375bf795c92e8aabf9  os/ncdware-3.5/Xncd19c
+69dfb7b51607d6a163cdaffd88f6ea024996310a336b5473c93e4384c31a93d6  os/tc2000/nx_standalone.img
 8c18d05d115cb6f4c2e17e3ebb552a71cb746377c62eb99592e433c24d17ef26  roms/m88k_ncd88k/88KmCX_2.7.3_E.bin
 cca14b81b236f5137e2d3d06fc0d916f32051c0aef0d37e9875b82a6dc37a84f  roms/m88k_ncd88k/88KmCX_2.7.3_O.bin
 12e0a9f9c15236a10fbaf927516ced75fb558fb34ffef6a1bc698bb73b55d0da  roms/decstation_5000_200/pmag_ba_5.3a.bin

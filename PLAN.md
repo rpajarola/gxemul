@@ -1588,6 +1588,47 @@ Milestones (branch `ncd88k`, worktree `../gx-ncd88k`):
       `ncdmcx` verification, configuration window presets, guest tests, and
       `doc/machine_ncd88k.html`.
 
+### BBN Butterfly TC2000 (M88K NUMA Supercomputer)
+
+Target: emulate the **BBN Butterfly TC2000** MC88100/MC88200 NUMA
+multiprocessor supercomputer (using PROM emulation since no Boot PROM or
+switch firmware survives) to boot **BBN nX** (4.3BSD + Mach VM) from the
+recovered 1989 standalone UFS1 boot image (`os/tc2000/nx_standalone.img`)
+to an interactive `/bin/sh` shell and multi-node public cluster.
+
+Hardware summary (clean-room reverse-engineered from nX `/vmunix` symbols,
+stabs, and public TC2000 / Interphase 4210 / MC88100 documentation):
+- 1 to N Motorola MC88100 CPUs (20 MHz) with split I/D MC88200 CMMUs
+- NUMA physical address space (`[mode:31-30][node:29-23][offset:22-0]`):
+  node-local (`mode 3`), interleaved (`mode 2`), per-node RAM pools,
+  CMRAM/interleaver window
+- Synthetic PROM bootloader (reads `/vmunix` ZMAGIC a.out directly from the
+  4.3BSD UFS1 image, builds initial MC88200 segment/page tables + vectorized
+  per-node page + boot parameters, enters `_start` with translation enabled)
+- TCS (Test & Control System) shared-memory mailbox (console I/O, node
+  discovery/state, TOY clock, slave node boot)
+- Per-node timer/interrupt controller, `b2vme` VMEbus master/slave mapper,
+  and Interphase V/SCSI 4210 (SHA) VMEbus SCSI host adapter
+
+Milestones (branch `tc2000`, worktree `../gx-tc2000`):
+- [ ] **TC2000 M1 — Core board, NUMA memory map, synthetic loader & early boot:**
+      analyze `/vmunix` boot contract, implement `machine_tc2000` + `dev_tc2000`
+      (NUMA physical address decoding, CMMU layout, UFS1 `/vmunix` ZMAGIC
+      loader + initial page tables, TCS mailbox console & node table, timer /
+      interleaver stubs), boot nX through memory sizing, VME probe, and
+      cluster startup, with unit & guest tests.
+- [ ] **TC2000 M2 — `b2vme`, Interphase 4210 SCSI, clock/IRQs & interactive shell:**
+      implement `b2vme` VMEbus mapper, Interphase 4210 SCSI HBA (`sha`/`sd`/
+      `ssmt`) backed by GXemul SCSI disks/tapes, hardware clock/TOY timer, and
+      interactive console I/O so nX mounts the 4.3BSD FFS root filesystem and
+      runs `/bin/sh` and userland tools (`ls`, `df`, `cat`, `date`, `newfs`),
+      with unit & guest boot tests.
+- [ ] **TC2000 M3 — Multi-node NUMA cluster, preset & docs:**
+      support multi-node (`cpus > 1`) Butterfly shared memory, slave node
+      bootstrap (`_slave_start_asm`), and multi-node public cluster startup
+      (`runincluster` / `fork_and_bind`), configuration window preset,
+      ASan+UBSan verification, and `doc/machine_tc2000.html`.
+
 ---
 
 ## Ways of working

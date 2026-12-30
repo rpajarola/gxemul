@@ -1,0 +1,318 @@
+/*
+ *  Unit tests for BBN Butterfly TC2000 components (src/devices/dev_tc2000.c):
+ *   - NUMA physical address encoding / decoding (bypass, bank, pnode, offset)
+ *   - CMRAM and Interleaver RAM address indexing & read/write round-trips
+ *   - 4.3BSD big-endian UFS1 standalone file extraction (direct & indirect)
+ *   - BBN nX ZMAGIC a.out loader, synthetic MC88200 page tables, bootinfo
+ *   - TCS shared-memory mailbox commands and TX console ring draining
+ */
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dev_tc2000.h"
+#include "guest_time.h"
+#include "unit.h"
+
+
+static void wr32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)v;
+}
+
+static void wr16(uint8_t *p, uint16_t v)
+{
+	p[0] = (uint8_t)(v >> 8);
+	p[1] = (uint8_t)v;
+}
+
+static uint32_t rd32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+	    ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint16_t rd16(const uint8_t *p)
+{
+	return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+
+static void test_numa_paddr_encoding(void)
+{
+	uint32_t pnode = 0, offset = 0;
+	int bypass = 0;
+
+	/*  Node 0, bank 0, switch vs bypass:  */
+	CHECK_EQ(tc2000_memoffset_to_paddr(0, 0x00010000U, 0), 0x00010000U);
+	CHECK_EQ(tc2000_memoffset_to_paddr(0, 0x00010000U, 1), 0x80010000U);
+
+	/*  Node 0, bank 1 (8..16 MB):  */
+	CHECK_EQ(tc2000_memoffset_to_paddr(0, 0x00801234U, 0), 0x20001234U);
+	CHECK_EQ(tc2000_memoffset_to_paddr(0, 0x00801234U, 1), 0xa0001234U);
+
+	/*  Node 5, bank 2 (16..24 MB), offset 0x01123456:  */
+	uint32_t pa = tc2000_memoffset_to_paddr(5, 0x01123456U, 0);
+	CHECK_EQ(pa, (2U << 29) | (5U << 23) | 0x00123456U);
+	tc2000_paddr_decode(pa, &pnode, &offset, &bypass);
+	CHECK_EQ(pnode, 5U);
+	CHECK_EQ(offset, 0x01123456U);
+	CHECK_EQ(bypass, 0);
+
+	/*  Node 63, bank 3, bypass=1:  */
+	pa = tc2000_memoffset_to_paddr(63, 0x01ffffffU, 1);
+	CHECK_EQ(pa, 0xffffffffU);
+	tc2000_paddr_decode(pa, &pnode, &offset, &bypass);
+	CHECK_EQ(pnode, 63U);
+	CHECK_EQ(offset, 0x01ffffffU);
+	CHECK_EQ(bypass, 1);
+}
+
+
+static void test_cmram_and_interleaver(void)
+{
+	struct tc2000_data *d = dev_tc2000_create_standalone(16, 1);
+
+	/*  CMRAM intercept source addresses (0x82000001 vs 0x82004001) must
+	    map to distinct entries within TC2000_CMRAM_ENTRIES:  */
+	uint32_t idx0 = tc2000_cmram_index(0x82000001U);
+	uint32_t idx1 = tc2000_cmram_index(0x82004001U);
+	CHECK(idx0 < TC2000_CMRAM_ENTRIES);
+	CHECK(idx1 < TC2000_CMRAM_ENTRIES);
+	CHECK(idx0 != idx1);
+
+	dev_tc2000_cmram_write(d, 0x82000001U, 0x90000000U);
+	dev_tc2000_cmram_write(d, 0x82004001U, 0xdf010000U);
+	CHECK_EQ(dev_tc2000_cmram_read(d, 0x82000001U), 0x90000000U);
+	CHECK_EQ(dev_tc2000_cmram_read(d, 0x82004001U), 0xdf010000U);
+
+	/*  Interleaver index bounds & distinctness:  */
+	uint32_t ii0 = tc2000_interleaver_index(0x00000000U);
+	uint32_t ii1 = tc2000_interleaver_index(0x10008003U);
+	CHECK(ii0 < TC2000_INTERLEAVER_ENTRIES);
+	CHECK(ii1 < TC2000_INTERLEAVER_ENTRIES);
+	CHECK(ii0 != ii1);
+
+	dev_tc2000_free_standalone(d);
+}
+
+
+static void test_ufs1_extract(void)
+{
+	/*  Build a minimal 256 KB 4.3BSD UFS1 big-endian filesystem image
+	    with bsize=8192, fsize=1024, frag=8, iblkno=32, ipg=256, fpg=256.
+	    Root inode 2 has a directory pointing to inode 3 ("vmunix", 14
+	    blocks = 112 KB so both direct and single-indirect blocks are
+	    exercised!).  */
+	const size_t img_len = 256U * 1024U;
+	const uint32_t fsize = 1024U;
+	const uint32_t bsize = 8192U;
+	const uint32_t iblkno = 32U;
+	uint8_t *img = (uint8_t *)calloc(1, img_len);
+	CHECK(img != NULL);
+
+	/*  Reject non-UFS1 buffer before superblock is written:  */
+	CHECK_EQ(tc2000_is_ufs1_image(img, img_len), 0);
+	CHECK_EQ(tc2000_is_ufs1_image(img, 1024), 0);
+
+	/*  Superblock at byte offset 8192:  */
+	uint8_t *sb = img + 8192U;
+	wr32(sb + 16U, iblkno);
+	wr32(sb + 48U, bsize);
+	wr32(sb + 52U, fsize);
+	wr32(sb + 56U, 8U);
+	wr32(sb + 184U, 256U);
+	wr32(sb + 188U, 256U);
+	wr32(sb + 1372U, 0x00011954U);
+	CHECK_EQ(tc2000_is_ufs1_image(img, img_len), 1);
+
+	/*  Root inode (ino 2) at iblkno*fsize + 2*128:  */
+	uint8_t *root_ino = img + iblkno * fsize + 2U * 128U;
+	const uint32_t dir_frag = 64U;
+	wr32(root_ino + 12U, 512U);		/*  di_size  */
+	wr32(root_ino + 40U, dir_frag);		/*  di_db[0]  */
+
+	/*  Directory block at dir_frag * fsize: ".", "vmunix" (ino 3):  */
+	uint8_t *dir = img + dir_frag * fsize;
+	wr32(dir + 0U, 2U);
+	wr16(dir + 4U, 12U);
+	wr16(dir + 6U, 1U);
+	dir[8] = '.';
+
+	wr32(dir + 12U, 3U);
+	wr16(dir + 16U, 500U);
+	wr16(dir + 18U, 6U);
+	memcpy(dir + 20U, "vmunix", 6);
+
+	/*  Inode 3 ("vmunix"): 14 * 8192 = 114688 bytes (12 direct + 2
+	    single-indirect blocks):  */
+	uint8_t *file_ino = img + iblkno * fsize + 3U * 128U;
+	const size_t file_size = 14U * bsize;
+	wr32(file_ino + 12U, (uint32_t)file_size);
+
+	uint32_t next_frag = 72U;
+	for (uint32_t blk = 0; blk < 12U; blk++) {
+		wr32(file_ino + 40U + blk * 4U, next_frag);
+		memset(img + next_frag * fsize, (int)(0x30U + blk), bsize);
+		next_frag += 8U;
+	}
+	/*  Single-indirect block at next_frag:  */
+	uint32_t ind_frag = next_frag;
+	wr32(file_ino + 40U + 12U * 4U, ind_frag);
+	next_frag += 8U;
+	for (uint32_t j = 0; j < 2U; j++) {
+		wr32(img + ind_frag * fsize + j * 4U, next_frag);
+		memset(img + next_frag * fsize, (int)(0x50U + j), bsize);
+		next_frag += 8U;
+	}
+
+	uint8_t *out = NULL;
+	size_t out_len = 0;
+	CHECK_EQ(tc2000_ufs1_extract_file(img, img_len, "/vmunix",
+	    &out, &out_len), 1);
+	CHECK_EQ(out_len, file_size);
+	CHECK_EQ(out[0], 0x30U);
+	CHECK_EQ(out[11U * bsize], 0x3bU);
+	CHECK_EQ(out[12U * bsize], 0x50U);
+	CHECK_EQ(out[13U * bsize + bsize - 1U], 0x51U);
+	free(out);
+
+	/*  Missing file returns 0 cleanly:  */
+	out = NULL;
+	out_len = 0;
+	CHECK_EQ(tc2000_ufs1_extract_file(img, img_len, "nonexistent",
+	    &out, &out_len), 0);
+	CHECK(out == NULL);
+
+	free(img);
+}
+
+
+static void test_aout_loader_and_tcs(void)
+{
+	struct tc2000_data *d = dev_tc2000_create_standalone(16, 1);
+	uint8_t *ram = dev_tc2000_node_ram(d, 0);
+	CHECK(ram != NULL);
+	CHECK_EQ(dev_tc2000_node_ram_size(d), 16U * 1024U * 1024U);
+
+	/*  Build a synthetic TC2000 ZMAGIC a.out (text=0x4000, data=0x2000,
+	    bss=0x1000, entry=0xc0016c08):  */
+	const size_t a_text = 0x4000U;
+	const size_t a_data = 0x2000U;
+	const size_t a_bss = 0x1000U;
+	const size_t total = 0x2000U + a_text + a_data;
+	uint8_t *aout = (uint8_t *)calloc(1, total);
+	CHECK(aout != NULL);
+
+	wr32(aout + 0U, 0x0000010bU);
+	wr32(aout + 4U, (uint32_t)a_text);
+	wr32(aout + 8U, (uint32_t)a_data);
+	wr32(aout + 12U, (uint32_t)a_bss);
+	wr32(aout + 16U, 0U);
+	wr32(aout + 20U, 0xc0016c08U);
+	aout[0x2000U] = 0xde;
+	aout[0x2000U + a_text] = 0xad;
+
+	/*  Pre-dirty BSS region to verify loader clears it:  */
+	memset(ram + 0x00014000U + a_data, 0x55, a_bss);
+
+	uint64_t entry = 0;
+	CHECK_EQ(dev_tc2000_load_aout(d, aout, total, &entry), 1);
+	CHECK_EQ(entry, 0xc0016c08ULL);
+
+	/*  Verify text @ 0x10000, data @ 0x14000, zeroed BSS @ 0x16000:  */
+	CHECK_EQ(ram[0x00010000U], 0xde);
+	CHECK_EQ(ram[0x00014000U], 0xad);
+	CHECK_EQ(ram[0x00016000U], 0x00);
+	CHECK_EQ(ram[0x00016fffU], 0x00);
+
+	/*  Verify bootinfo block & TCS node table:  */
+	CHECK_EQ(ram[TC2000_BOOTINFO_OFFSET + 4U], 7U);
+	CHECK_EQ(rd16(ram + TC2000_TCS_MY_NODE), 0U);
+	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 0U], 'C');
+	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 1U], 0xffU);
+	CHECK_EQ(ram[TC2000_TCS_NODE_TABLE + 511U], 0xffU);
+
+	/*  Verify synthetic segment table entries at 0x003e0000:  */
+	CHECK_EQ(rd32(ram + TC2000_INIT_PT_PHYS + (0xc0000000U >> 22) * 4U),
+	    (TC2000_INIT_PT_PHYS + 0x1000U) | 1U);
+	CHECK_EQ(rd32(ram + TC2000_INIT_PT_PHYS + (0xc1000000U >> 22) * 4U),
+	    (TC2000_INIT_PT_PHYS + 0x2000U) | 1U);
+	CHECK_EQ(rd32(ram + TC2000_INIT_PT_PHYS + (0xfe000000U >> 22) * 4U),
+	    (TC2000_INIT_PT_PHYS + 0x3000U) | 1U);
+
+	/*  Verify bad magic is rejected:  */
+	wr32(aout + 0U, 0xdeadbeefU);
+	CHECK_EQ(dev_tc2000_load_aout(d, aout, total, &entry), 0);
+	free(aout);
+
+	/*  Test TCS console TX ring draining:  */
+	ram[TC2000_TCS_TX_HEAD] = 0;
+	ram[TC2000_TCS_TX_BUF + 0] = 'O';
+	ram[TC2000_TCS_TX_BUF + 1] = 'K';
+	ram[TC2000_TCS_TX_TAIL] = 2;
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram[TC2000_TCS_TX_HEAD], 2);
+
+	/*  Test TCS SET_VAR / GET_VAR mailbox round-trip:  */
+	const uint32_t to_off = 0x00030000U;
+	const uint32_t from_off = 0x00030100U;
+	wr32(ram + TC2000_TCS_ARGS_TO, to_off);
+	wr32(ram + TC2000_TCS_ARGS_FROM, from_off);
+	ram[to_off] = 3;
+	wr32(ram + to_off + 4U, 0x12345678U);
+	ram[TC2000_TCS_STATUS] = 0;
+	ram[TC2000_TCS_OFFSET] = 0x24U;		/*  SET_VAR  */
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram[TC2000_TCS_OFFSET], 0);
+	CHECK_EQ(ram[TC2000_TCS_STATUS], 1);
+
+	ram[to_off] = 3;
+	wr32(ram + from_off, 0);
+	ram[TC2000_TCS_STATUS] = 0;
+	ram[TC2000_TCS_OFFSET] = 0x25U;		/*  GET_VAR  */
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram[TC2000_TCS_OFFSET], 0);
+	CHECK_EQ(ram[TC2000_TCS_STATUS], 1);
+	CHECK_EQ(rd32(ram + from_off), 0x12345678U);
+
+	/*  Test TCS COMP_STATE (subcmd 0x05) for online node 0 vs absent 5:  */
+	ram[to_off] = 0x05U;
+	wr16(ram + to_off + 2U, 0);
+	ram[TC2000_TCS_STATUS] = 0;
+	ram[TC2000_TCS_OFFSET] = 0x11U;
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram[from_off + 4U], 1U);
+	CHECK_EQ(ram[from_off + 5U], 1U);
+
+	wr16(ram + to_off + 2U, 5);
+	ram[TC2000_TCS_STATUS] = 0;
+	ram[TC2000_TCS_OFFSET] = 0x11U;
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram[from_off + 4U], 0U);
+	CHECK_EQ(ram[from_off + 5U], 0U);
+
+	/*  Test TCS GET_TIME uses deterministic virtual guest_time():  */
+	guest_time_start_at(628281182);		/*  1989-11-28  */
+	ram[TC2000_TCS_STATUS] = 0;
+	ram[TC2000_TCS_OFFSET] = 0x27U;
+	dev_tc2000_tcs_poll(d);
+	CHECK_EQ(ram[TC2000_TCS_STATUS], 1U);
+	CHECK_EQ(rd32(ram + from_off), 628281182U);
+
+	dev_tc2000_free_standalone(d);
+}
+
+
+int main(void)
+{
+	test_numa_paddr_encoding();
+	test_cmram_and_interleaver();
+	test_ufs1_extract();
+	test_aout_loader_and_tcs();
+	return unit_result();
+}

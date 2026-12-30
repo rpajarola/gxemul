@@ -212,6 +212,14 @@ void file_load(struct machine *machine, struct memory *mem,
 	    aviion_load_rom(machine, filename, entrypointp))
 		goto ret;
 
+	/*  BBN Butterfly TC2000 kernel (ZMAGIC a.out or UFS1 boot image)?  */
+	if (machine->machine_type == MACHINE_TC2000 &&
+	    tc2000_load_file(machine, filename, entrypointp)) {
+		*byte_orderp = EMUL_BIG_ENDIAN;
+		n_executables_loaded ++;
+		goto ret;
+	}
+
 	/*  Is it an ELF?  */
 	if (buf[0] == 0x7f && buf[1]=='E' && buf[2]=='L' && buf[3]=='F') {
 		file_load_elf(machine, mem, filename,
