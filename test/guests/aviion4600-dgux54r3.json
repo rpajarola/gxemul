@@ -1,0 +1,13 @@
+{
+	"gxemul": 1,
+	"name": "Data General AViiON 4600 - DG/UX 5.4R3.00 (2-CPU)",
+	"machine": { "type": "aviion", "model": "av4600", "cpus": 2, "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_aviion/av4600_scm.bin"
+	},
+	"drives": [
+		{ "file": "media/m88k/m88k_dgux-5.4r3/DGUX 5.4R3.00.ISO", "kind": "cdrom", "id": 4, "readonly": true }
+	],
+	"network": { "mac": "08:00:1b:46:00:02", "nat": true }
+}

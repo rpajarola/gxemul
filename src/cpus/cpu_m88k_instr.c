@@ -402,8 +402,9 @@ X(jmp_n_trace)
 }
 X(jsr)
 {
+	uint32_t target = reg(ic->arg[2]) & ~3;
 	cpu->cd.m88k.r[M88K_RETURN_REG] = (cpu->pc & 0xfffff000) + ic->arg[1];
-	cpu->pc = reg(ic->arg[2]) & ~3;
+	cpu->pc = target;
 	quick_pc_to_pointers(cpu);
 }
 X(jsr_n)
@@ -423,8 +424,9 @@ X(jsr_n)
 }
 X(jsr_trace)
 {
+	uint32_t target = reg(ic->arg[2]) & ~3;
 	cpu->cd.m88k.r[M88K_RETURN_REG] = (cpu->pc & 0xfffff000) + ic->arg[1];
-	cpu->pc = reg(ic->arg[2]) & ~3;
+	cpu->pc = target;
 	cpu_functioncall_trace(cpu, cpu->pc);
 	quick_pc_to_pointers(cpu);
 }
@@ -3395,16 +3397,18 @@ X(to_be_translated)
 			case 0x00:
 				if (iword == 0xf400fc00)
 					ic->f = instr(rte);
-				else {
-					fatal_error(SUBSYS_CPU, "cpu", "unimplemented rte variant: 0x%08" PRIx32"", iword);
-					goto bad;
-				}
+				else
+					ic->f = instr(illegal);
 				break;
 			case (M88K_PROM_INSTR & 0xff):
 				ic->f = instr(prom_call);
 				break;
-			default:fatal_error(SUBSYS_CPU, "cpu", "Unimplemented 3d/fc instruction\n");
-				goto bad;
+			default:
+				/*  MC88100/88110 illop1/2/3 (0xf400fc01..03)
+				    and other unimplemented 3d/fc opcodes
+				    raise vector 5 (unimplemented opcode).  */
+				ic->f = instr(illegal);
+				break;
 			}
 			break;
 		default:goto bad;

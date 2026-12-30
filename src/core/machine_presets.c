@@ -308,6 +308,26 @@ static const struct machine_preset presets[] = {
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
+		"aviion", "av4600",
+		"Data General AViiON 4600 (1 or 2 MC88100 CPUs with 2 "
+		"MC88200 CMMUs each, SYSCON and extended interrupt "
+		"controllers, dual MC68681/SCC2692 DUARTs, MK48T02 RTC/NVRAM, "
+		"integrated little-endian NCR 53C710 SCSI, and integrated "
+		"Am79C900 ILACC Ethernet). Runs the genuine 512 KB SCM EPROM "
+		"(choose under Firmware; there is no PROM emulation) and "
+		"boots DG/UX 5.4R3.00 from SCSI CD-ROM or disk; see "
+		"doc/machine_aviion.html.",
+		"{ \"gxemul\": 1, \"name\": \"Data General AViiON 4600\","
+		"  \"machine\": { \"type\": \"aviion\", \"model\": \"av4600\","
+		"                 \"cpus\": 2, \"memory_mb\": 32 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"av4600_scm.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 0 },"
+		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
 		"testalpha", "",
 		"gxemul's simple Alpha machine, for running a program of your "
 		"own (add it under Firmware, Files to load).",

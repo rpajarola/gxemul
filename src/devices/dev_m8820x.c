@@ -159,9 +159,29 @@ DEVICE_ACCESS(m8820x)
 	int r = relative_addr / sizeof(uint32_t);
 	int set = (regs[CMMU_SAR] >> 4) & (N_SETS - 1);
 
-	/*  Only 32-bit accesses.  */
-	if (len != 4 || (relative_addr & 3))
-		return 0;
+	/*
+	 *  Sub-word accesses (e.g. DG/UX ld.bu of CMMU_SSR+2): read/write the
+	 *  enclosing 32-bit register on the big-endian M-bus and extract or
+	 *  insert the requested lane.
+	 */
+	if (len != 4 || (relative_addr & 3)) {
+		unsigned char word[4];
+		uint64_t aligned = relative_addr & ~3ULL;
+		size_t lane = (size_t) (relative_addr & 3ULL);
+
+		if (len == 0 || lane + len > 4)
+			return 0;
+		if (!dev_m8820x_access(cpu, mem, aligned, word, 4,
+		    MEM_READ, extra))
+			return 0;
+		if (writeflag == MEM_READ) {
+			memcpy(data, word + lane, len);
+			return 1;
+		}
+		memcpy(word + lane, data, len);
+		return dev_m8820x_access(cpu, mem, aligned, word, 4,
+		    MEM_WRITE, extra);
+	}
 
 	if (writeflag == MEM_WRITE)
 		idata = memory_readmax64(cpu, data, len);

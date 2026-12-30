@@ -2536,6 +2536,14 @@ xferp->data_in[4] = 0x2c - 4;	/*  Additional length  */
 		diskimage__tape_log_sense(d, xferp);
 		break;
 
+	case 0x16:	/*  RESERVE (6)  */
+	case 0x17:	/*  RELEASE (6)  */
+		debugmsg(scsi_subsys, "scsi", VERBOSITY_DEBUG,
+		    "id=%i: %s (6)\n", id,
+		    xferp->cmd[0] == 0x16 ? "RESERVE" : "RELEASE");
+		diskimage__return_default_status_and_message(xferp);
+		break;
+
 	case 0xbd:
 		if (debugmsg_is_active(scsi_subsys, VERBOSITY_WARNING)) {
 			char cbuf[256] = "";
