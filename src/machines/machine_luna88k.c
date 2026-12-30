@@ -129,7 +129,8 @@ int luna88k_load_rom(struct machine *machine, const char *filename,
 		return 0;
 	}
 	size = ftell(f);
-	if (fseek(f, 0, SEEK_SET) != 0 || size < 0x1000 || size > PROM_SPACE) {
+	if (fseek(f, 0, SEEK_SET) != 0 || size < 0x1000 ||
+	    size > (long) PROM_SPACE) {
 		fclose(f);
 		return 0;
 	}
