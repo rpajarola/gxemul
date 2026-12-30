@@ -255,6 +255,13 @@ int dev_m8820x_access_reg(struct cpu *cpu, struct memory *mem,
 	uint64_t relative_addr, unsigned char *data, size_t len,
 	int writeflag, struct m8820x_data *d);
 
+/*  dev_mvme181.c:  */
+struct mvme181_data;
+struct mvme181_data *dev_mvme181_init(struct machine *machine);
+void dev_mvme181_set_rom(struct mvme181_data *d, const unsigned char *image,
+	size_t len);
+int dev_mvme181_console_handle(struct mvme181_data *d);
+
 /*  dev_mvme188.c:  */
 struct mvme188_data;
 struct mvme188_data *dev_mvme188_init(struct machine *machine);

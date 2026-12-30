@@ -218,6 +218,22 @@ static const struct machine_preset presets[] = {
 		"  \"serial\": { \"telnet\": true, \"vt100\": true } }"
 	},
 	{
+		"mvme88k", "mvme181",
+		"Motorola MVME181 (\"AngelFire-2\"), an MC88100 VMEbus "
+		"single-board computer with Code and Data MC88200 CMMUs, "
+		"MC68681 DUART serial console, and VMEbus MVME327A SCSI and "
+		"MVME376 Ethernet controllers. Runs the real 512 KB 181Bug "
+		"EPROM (choose its image under Firmware); see "
+		"doc/machine_mvme181.html.",
+		"{ \"gxemul\": 1, \"name\": \"Motorola MVME181\","
+		"  \"machine\": { \"type\": \"mvme88k\", \"model\": \"mvme181\","
+		"                 \"memory_mb\": 8 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"181bug.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 0 } ],"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
 		"mvme88k", "mvme187",
 		"Motorola MVME187, an 88100 single-board computer, on its "
 		"serial console. Runs the real 187Bug firmware (choose its "

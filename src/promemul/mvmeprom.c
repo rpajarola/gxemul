@@ -60,6 +60,7 @@ void mvmeprom_init(struct machine *machine)
 	int model = 0x187;
 
 	switch (machine->machine_subtype) {
+	case MACHINE_MVME88K_181:  model = 0x181; break;
 	case MACHINE_MVME88K_187:  model = 0x187; break;
 	case MACHINE_MVME88K_188:  model = 0x188; break;
 	case MACHINE_MVME88K_197:  model = 0x197; break;

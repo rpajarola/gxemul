@@ -80,6 +80,13 @@ MACHINE_SETUP(mvme88k)
 
 	switch (machine->machine_subtype) {
 
+	case MACHINE_MVME88K_181:
+		machine->machine_name = strdup("MVME181");
+		machine->md.mvme181 = dev_mvme181_init(machine);
+		machine->main_console_handle =
+		    (size_t) dev_mvme181_console_handle(machine->md.mvme181);
+		break;
+
 	case MACHINE_MVME88K_187:
 		machine->machine_name = strdup("MVME187");
 
@@ -159,6 +166,7 @@ MACHINE_SETUP(mvme88k)
 	cpu->cd.m88k.r[4] = 6 * 1048576;
 
 	switch (machine->machine_subtype) {
+	case MACHINE_MVME88K_181:  cpu->cd.m88k.r[8] = 0x181; break;
 	case MACHINE_MVME88K_187:  cpu->cd.m88k.r[8] = 0x187; break;
 	case MACHINE_MVME88K_188:  cpu->cd.m88k.r[8] = 0x188; break;
 	case MACHINE_MVME88K_197:  cpu->cd.m88k.r[8] = 0x197; break;
@@ -166,6 +174,49 @@ MACHINE_SETUP(mvme88k)
 
 	/*  TODO: r3 and r7 must be set correctly to let
 	    OpenBSD/mvme88k detect correct boot device.  */
+}
+
+
+/*
+ *  mvme181_load_rom():
+ *
+ *  Loads a 181Bug EPROM image (512 KB at 0xff800000, aliased at 0 on reset).
+ */
+int mvme181_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp)
+{
+	unsigned char *buf;
+	FILE *f;
+	long size;
+
+	if (machine->machine_subtype != MACHINE_MVME88K_181 ||
+	    machine->md.mvme181 == NULL || machine->prom_emulation)
+		return 0;
+
+	f = fopen(filename, "rb");
+	if (f == NULL)
+		return 0;
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (size < 0x1000 || size > 0x80000) {
+		fclose(f);
+		return 0;
+	}
+
+	CHECK_ALLOCATION(buf = (unsigned char *) malloc(size));
+	if (fread(buf, 1, size, f) != (size_t) size) {
+		fclose(f);
+		free(buf);
+		return 0;
+	}
+	fclose(f);
+
+	dev_mvme181_set_rom(machine->md.mvme181, buf, size);
+	free(buf);
+
+	*entrypointp = 0;
+	return 1;
 }
 
 
@@ -260,6 +311,7 @@ MACHINE_DEFAULT_CPU(mvme88k)
 {
 	switch (machine->machine_subtype) {
 
+	case MACHINE_MVME88K_181:
 	case MACHINE_MVME88K_187:
 	case MACHINE_MVME88K_188:
 		machine->cpu_name = strdup("88100");
@@ -277,7 +329,10 @@ MACHINE_DEFAULT_CPU(mvme88k)
 
 MACHINE_DEFAULT_RAM(mvme88k)
 {
-	machine->physical_ram_in_mb = 64;
+	if (machine->machine_subtype == MACHINE_MVME88K_181)
+		machine->physical_ram_in_mb = 8;
+	else
+		machine->physical_ram_in_mb = 64;
 }
 
 
@@ -286,6 +341,9 @@ MACHINE_REGISTER(mvme88k)
 	MR_DEFAULT(mvme88k, "MVME88K", MACHINE_MVME88K);
 
 	machine_entry_add_alias(me, "mvme88k");
+
+	machine_entry_add_subtype(me, "MVME181", MACHINE_MVME88K_181,
+	    "mvme181", NULL);
 
 	machine_entry_add_subtype(me, "MVME187", MACHINE_MVME88K_187,
 	    "mvme187", NULL);

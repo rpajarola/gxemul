@@ -451,6 +451,64 @@ static void mvme327_exec_scsi_pkt(struct mvme327_data *d, struct cpu *cpu,
 	scsi_transfer_free(xfer);
 }
 
+static void mvme327_exec_rw(struct mvme327_data *d, struct cpu *cpu,
+	int target, int lun, bool is_write, uint32_t lba, uint32_t dataptr,
+	uint32_t nblocks, uint8_t *sts_error, uint32_t *actual_xfer)
+{
+	struct scsi_transfer *xfer;
+	uint32_t datalen;
+	int res;
+
+	*actual_xfer = 0;
+	if (!mvme327_target_exists(d, target) || lun != 0) {
+		*sts_error = MVME327_ERR_SELECT_TIMEOUT;
+		return;
+	}
+	if (nblocks == 0) {
+		*sts_error = MVME327_ERR_OK;
+		return;
+	}
+	if (nblocks > 0xffffU) {
+		*sts_error = MVME327_ERR_INVALID_CMD;
+		return;
+	}
+
+	datalen = nblocks * 512U;
+	xfer = scsi_transfer_alloc();
+	scsi_transfer_allocbuf(&xfer->cmd_len, &xfer->cmd, 10, 0);
+	xfer->cmd[0] = is_write ? SCSICMD_WRITE_10 : SCSICMD_READ_10;
+	xfer->cmd[2] = (uint8_t) (lba >> 24);
+	xfer->cmd[3] = (uint8_t) (lba >> 16);
+	xfer->cmd[4] = (uint8_t) (lba >> 8);
+	xfer->cmd[5] = (uint8_t) lba;
+	xfer->cmd[7] = (uint8_t) (nblocks >> 8);
+	xfer->cmd[8] = (uint8_t) nblocks;
+
+	res = mvme327_run_scsi(d, cpu, target, xfer);
+	if (is_write && res == 2 && xfer->data_out_len > 0) {
+		if (xfer->data_out == NULL)
+			scsi_transfer_allocbuf(&xfer->data_out_len,
+			    &xfer->data_out, xfer->data_out_len, 0);
+		*actual_xfer = mvme327_xfer_data(d, cpu, false, 0,
+		    dataptr, datalen, xfer->data_out,
+		    (uint32_t) xfer->data_out_len, MEM_READ);
+		xfer->data_out_offset = *actual_xfer;
+		res = mvme327_run_scsi(d, cpu, target, xfer);
+	} else if (!is_write && res == 1 && xfer->data_in_len > 0 &&
+	    xfer->data_in != NULL) {
+		*actual_xfer = mvme327_xfer_data(d, cpu, false, 0,
+		    dataptr, datalen, xfer->data_in,
+		    (uint32_t) xfer->data_in_len, MEM_WRITE);
+	}
+
+	if (xfer->status != NULL && xfer->status_len > 0 &&
+	    xfer->status[0] != 0)
+		*sts_error = MVME327_ERR_INVALID_CMD;
+	else
+		*sts_error = MVME327_ERR_OK;
+	scsi_transfer_free(xfer);
+}
+
 static void mvme327_exec_pkt(struct mvme327_data *d, struct cpu *cpu,
 	uint32_t pkt_pa)
 {
@@ -480,6 +538,49 @@ static void mvme327_exec_pkt(struct mvme327_data *d, struct cpu *cpu,
 	case MVME327_PKT_SET_SCSI_ADDR:
 	case MVME327_PKT_OPEN:
 		sts_error = MVME327_ERR_OK;
+		break;
+
+	case MVME327_PKT_GET_CONFIG:
+		if (device != MVME327_DEV_SCSI ||
+		    !mvme327_target_exists(d, target) || lun != 0) {
+			sts_error = MVME327_ERR_SELECT_TIMEOUT;
+		} else {
+			uint8_t cfg[36];
+			uint32_t dataptr = get_be32(pkt + 0x0c);
+			memset(cfg, 0, sizeof(cfg));
+			cfg[0x00] = 0x0f;	/*  SCSI direct-access  */
+			cfg[0x01] = 0x02;	/*  disk  */
+			cfg[0x02] = 1;		/*  heads  */
+			put_be32(cfg + 0x04, 1024);	/*  cylinders  */
+			put_be16(cfg + 0x08, 512);	/*  bytes/sector  */
+			cfg[0x0c] = 32;		/*  sectors/track  */
+			mvme327_dma_rw(d, cpu, dataptr, cfg, sizeof(cfg),
+			    MEM_WRITE);
+			actual_xfer = sizeof(cfg);
+			sts_error = MVME327_ERR_OK;
+		}
+		break;
+
+	case MVME327_PKT_CONFIG:
+		if (device != MVME327_DEV_SCSI ||
+		    !mvme327_target_exists(d, target) || lun != 0)
+			sts_error = MVME327_ERR_SELECT_TIMEOUT;
+		else
+			sts_error = MVME327_ERR_OK;
+		break;
+
+	case MVME327_PKT_READ:
+	case MVME327_PKT_WRITE:
+		if (device != MVME327_DEV_SCSI) {
+			sts_error = MVME327_ERR_SELECT_TIMEOUT;
+		} else {
+			uint32_t lba = get_be32(pkt + 0x08);
+			uint32_t dataptr = get_be32(pkt + 0x0c);
+			uint32_t nblocks = get_be32(pkt + 0x10);
+			mvme327_exec_rw(d, cpu, target, lun,
+			    cmd == MVME327_PKT_WRITE, lba, dataptr, nblocks,
+			    &sts_error, &actual_xfer);
+		}
 		break;
 
 	case MVME327_PKT_INQUIRY: {

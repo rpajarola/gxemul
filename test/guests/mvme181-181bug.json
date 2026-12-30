@@ -1,0 +1,9 @@
+{
+	"gxemul": 1,
+	"name": "Motorola MVME181 - 181Bug 3.01",
+	"machine": { "type": "mvme88k", "model": "mvme181", "memory_mb": 8 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_mvme181/181bug.bin"
+	}
+}

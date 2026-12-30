@@ -186,9 +186,10 @@ void file_load(struct machine *machine, struct memory *mem,
 	    avanti_load_rom(machine, filename, entrypointp))
 		goto ret;
 
-	/*  MVME187 / MVME188 firmware (187Bug / 188Bug EPROM image)?  */
+	/*  MVME181 / MVME187 / MVME188 firmware (181Bug / 187Bug / 188Bug):  */
 	if (machine->machine_type == MACHINE_MVME88K &&
-	    (mvme187_load_rom(machine, filename, entrypointp) ||
+	    (mvme181_load_rom(machine, filename, entrypointp) ||
+	    mvme187_load_rom(machine, filename, entrypointp) ||
 	    mvme188_load_rom(machine, filename, entrypointp)))
 		goto ret;
 

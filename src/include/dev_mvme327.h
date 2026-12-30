@@ -80,6 +80,10 @@ struct scsi_transfer;
 
 /*  BPP packet command opcodes:  */
 #define	MVME327_PKT_BPP_TEST		0x00
+#define	MVME327_PKT_READ		0x01
+#define	MVME327_PKT_WRITE		0x02
+#define	MVME327_PKT_GET_CONFIG		0x03
+#define	MVME327_PKT_CONFIG		0x04
 #define	MVME327_PKT_INQUIRY		0x09
 #define	MVME327_PKT_RESET		0x25
 #define	MVME327_PKT_SCSI		0x26

@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: Motorola MVME181 emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: Motorola MVME181 emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Rico Pajarola.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+-->
+
+
+<p>The Motorola <b>MVME181</b> ("AngelFire-2") is an early single-processor
+VMEbus single-board computer based on the
+<a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a> RISC
+architecture with two MC88200 CMMUs. GXemul emulates the MVME181 board logic
+and VMEbus peripherals closely enough to run the genuine <b>181Bug</b>
+firmware, pass its SIO, MMU, and memory diagnostic suites, and access VMEbus
+SCSI disks via the MVME327A controller.
+The machine type is <tt>mvme88k</tt>, and the model is <tt>mvme181</tt>.
+
+<p>Emulated hardware:
+<ul>
+	<li>Single Motorola MC88100 CPU (20 MHz) with Code (<tt>0xfff7e000</tt>)
+		and Data (<tt>0xfff7f000</tt>) MC88200 CMMUs supporting dynamic
+		<tt>IDR[31:24]</tt> address relocation across
+		<tt>0xfff00000</tt>&ndash;<tt>0xfff7ffff</tt>.
+	<li>8 MB onboard DRAM (default; configurable) and 512 KB EPROM at
+		<tt>0xff800000</tt> (aliased at <tt>0x00000000</tt> at reset
+		until <tt>M181_SCR</tt> bit 2 is set).
+	<li>MVME181 onboard control/status registers:
+		System Status Register (<tt>M181_SSR</tt>, <tt>0xffe10000</tt>),
+		System Control Register (<tt>M181_SCR</tt>, <tt>0xffe20000</tt>),
+		Clear Parity Error Interrupt (<tt>M181_CPEI</tt>, <tt>0xffe30000</tt>),
+		VME Interrupt Acknowledge (<tt>M181_VMEVEC</tt>, <tt>0xffe80000</tt>),
+		and Clear Abort Interrupt (<tt>M181_CLRABRT</tt>, <tt>0xffee0000</tt>).
+	<li>MC68681 DUART (<tt>0xffe40000</tt>, stride-4, serial console on
+		port A, counter/timer and TX/RX interrupts routed to
+		<tt>M181_SSR</tt> bit 6).
+	<li><b>MVME327A</b> VMEbus SCSI IPC controller at VME A16
+		<tt>0xffffa600</tt> (181Bug <tt>CLUN 2</tt>), supporting both
+		high-level BPP block I/O (<tt>READ</tt>/<tt>WRITE</tt>/<tt>GET_CONFIG</tt>/<tt>CONFIG</tt>)
+		used by 181Bug and raw <tt>CMD_SCSI</tt> pass-through.
+	<li><b>MVME376</b> VMEbus Ethernet controller at VME A16
+		<tt>0xffff1200</tt> with 256 KB dual-ported SRAM at
+		<tt>0xfd6c0000</tt> (AMD Am7990 LANCE).
+</ul>
+
+<p>The MVME181 EPROM is shipped across four 128 KB chips
+(<tt>a0</tt>&ndash;<tt>a3</tt>) interleaved byte-wise big-endian into a single
+512 KB binary image (<tt>181bug.bin</tt>).
+
+
+<p><br>
+<a name="181bug"></a>
+<h3>181Bug 3.01 and Diagnostics:</h3>
+
+<p>A configuration file for the MVME181 with a SCSI disk on MVME327A
+(also available as the <i>Motorola MVME181</i> preset in the configuration
+window):
+<pre>
+{
+  "gxemul": 1,
+  "name": "Motorola MVME181",
+  "machine": { "type": "mvme88k", "model": "mvme181", "memory_mb": 8 },
+  "boot": { "prom_emulation": false, "rom": "181bug.bin" },
+  "drives": [
+    { "file": "disk.img", "kind": "disk", "id": 0 }
+  ],
+  "network": { "nat": true }
+}
+</pre>
+
+<p>At power-on, 181Bug checks the EPROM checksum, sizes the 8 MB onboard DRAM,
+probes VMEbus I/O controllers, and enters <tt>181-Bug&gt;</tt>:
+<pre>
+Copyright Motorola Inc. 1988, 1989, All Rights Reserved
+
+MVME181 Debugger/Diagnostics Release Version 3.01 - 08/17/89
+COLD Start
+
+181-Bug&gt; <b>iot;a</b>          (display supported VMEbus disk controllers)
+181-Bug&gt; <b>bo 2 0</b>         (boot from MVME327A controller 2, SCSI ID 0)
+181-Bug&gt; <b>iop</b>            (physical disk I/O to/from MVME327A)
+181-Bug&gt; <b>sd</b>             (switch to 181-Diag&gt; diagnostics directory)
+181-Diag&gt; <b>sio</b>           (MC68681 baud, counter, IRQ, loopback tests)
+181-Diag&gt; <b>mmu</b>           (13 MC88200 MMU &amp; dynamic ID relocation tests)
+</pre>
+
+</body>
+</html>
