@@ -2127,6 +2127,7 @@ uint64_t machine_config_rom_address(const char *type)
 	case MACHINE_JENSEN:	return 0x180000000ULL;	/*  (Flash ROM window 0)  */
 	case MACHINE_AVANTI:	return 0x100000000ULL;	/*  (the ROM bus)  */
 	case MACHINE_MVME88K:	return 0xff800000ULL;	/*  (the EPROM)  */
+	case MACHINE_LUNA88K:	return 0x41000000ULL;	/*  (the EPROM)  */
 	}
 	return 0;
 }
@@ -3697,7 +3698,8 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		    machine_config_machine_type(c->type) == MACHINE_JENSEN ||
 		    machine_config_machine_type(c->type) == MACHINE_AVANTI ||
 		    machine_config_machine_type(c->type) == MACHINE_MVME88K ||
-		    machine_config_machine_type(c->type) == MACHINE_TP881V)
+		    machine_config_machine_type(c->type) == MACHINE_TP881V ||
+		    machine_config_machine_type(c->type) == MACHINE_LUNA88K)
 			/*  A firmware update file, or ROM images, which the
 			    machine's serial ROM emulation takes apart:  */
 			s = xstrdup(f);

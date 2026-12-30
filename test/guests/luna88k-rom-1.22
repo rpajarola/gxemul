@@ -1,0 +1,36 @@
+# Guest definition: Quad-CPU OMRON LUNA-88K with real ROM Monitor v1.22 EPROM
+#
+# Verifies LUNA-88K ROM v1.22 power-on self-test, 4-CPU bring-up, 16 MB DRAM
+# sizing, 3-port & main memory checks, Fuse ROM ENADDR checksum, NVRAM/RTC,
+# interactive monitor commands, and RESET cold reboot.
+NAME="OMRON LUNA-88K - ROM v1.22 (4-CPU)"
+MACHINE_JSON="luna88k-rom-1.22.json"
+
+expect "ROM Version 1.22, 16 Megabytes RAM, 4 CPUs" 30
+expect "passed." 30
+expect "Booting better ROM Monitor" 30
+expect "0>" 30
+
+send "version\r"
+expect "ROM version" 15
+expect "1.220" 15
+expect "ENADDR          : 00000A881220" 15
+expect "0>" 15
+
+send "status\r"
+expect "all  running  cpu: 0, 1, 2, 3" 15
+expect "current monitor cpu: 0" 15
+expect "0>" 15
+
+send "nvram\r"
+expect "boot_device           : sd" 15
+expect "0>" 15
+
+send "clock\r"
+expect "NVRAM clock:Running" 15
+expect "0>" 15
+
+send "RESET\r"
+expect "ROM Version 1.22, 16 Megabytes RAM, 4 CPUs" 30
+expect "passed." 30
+expect "0>" 30

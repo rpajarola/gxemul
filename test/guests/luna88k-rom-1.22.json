@@ -1,0 +1,10 @@
+{
+	"gxemul": 1,
+	"name": "OMRON LUNA-88K - ROM v1.22 (4-CPU)",
+	"machine": { "type": "luna88k", "model": "luna-88k", "cpus": 4, "memory_mb": 16 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_luna88k/luna88k_1.22.bin"
+	},
+	"network": { "mac": "00:00:0a:88:12:20", "nat": true }
+}

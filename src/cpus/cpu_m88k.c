@@ -922,6 +922,103 @@ static const char *m88k_exception_name(int vector)
 
 
 /*
+ *  Return true if MC88100 instruction word `iw` reads general register `reg`
+ *  (causing a scoreboard stall when `reg` is pending from a preceding load).
+ */
+static bool m88100_instr_reads_reg(uint32_t iw, int reg)
+{
+	uint32_t op26 = iw >> 26;
+	int s1 = (iw >> 16) & 31;
+	int s2 = iw & 31;
+	int d = (iw >> 21) & 31;
+
+	if (reg <= 0 || reg >= 32)
+		return false;
+
+	if (op26 < 0x20) {
+		/*  Immediate ALU, loads, stores, xmem.  */
+		if (s1 == reg)
+			return true;
+		/*  st.d/st/st.h/st.b (0x08..0x0b) and xmem (0x00..0x01) read d:  */
+		if (op26 == 0x00 || op26 == 0x01 ||
+		    (op26 >= 0x08 && op26 <= 0x0b)) {
+			if (d == reg)
+				return true;
+			if (op26 == 0x08 && ((d + 1) & 31) == reg)
+				return true;
+		}
+		return false;
+	}
+	if (op26 == 0x20) {
+		/*  stcr / xcr read s1 (bit 15 set).  */
+		return ((iw & 0x8000) != 0) && s1 == reg;
+	}
+	if (op26 == 0x21) {
+		/*  SFU1 floating-point instructions.  */
+		return s1 == reg || s2 == reg;
+	}
+	if (op26 >= 0x34 && op26 <= 0x3c) {
+		/*  bb0/bb1/bcnd/bit-field imm/tb0/tb1/tcnd read s1.  */
+		return s1 == reg;
+	}
+	if (op26 == 0x3d) {
+		/*  Triadic register ops, indexed load/store/xmem, jmp/jsr/rte.  */
+		uint32_t op10 = (iw >> 10) & 0x3f;
+		if (op10 == 0x3f)	/*  rte  */
+			return false;
+		if (op10 == 0x30 || op10 == 0x31 || op10 == 0x32 ||
+		    op10 == 0x33 || op10 == 0x3a || op10 == 0x3b)
+			return s2 == reg;	/*  jmp/jsr/ff1/ff0  */
+		if (s1 == reg || s2 == reg)
+			return true;
+		if ((op10 & 0x3c) == 0x08 || (op10 & 0x3c) == 0x00) {
+			/*  Indexed store / xmem reads d (and d+1 for st.d):  */
+			if ((op10 & 0x3c) == 0x08 || (op10 & 0x3e) == 0x00) {
+				if (d == reg)
+					return true;
+				if ((op10 & 0x3f) == 0x08 && ((d + 1) & 31) == reg)
+					return true;
+			}
+		}
+		return false;
+	}
+	return false;
+}
+
+static bool m88100_data_fault_stalls_nip(struct cpu *cpu, uint32_t nip)
+{
+	uint32_t dmt0 = cpu->cd.m88k.dmt[0];
+	unsigned char buf[4];
+	uint32_t iw;
+	int dreg;
+
+	if (!(dmt0 & DMT_VALID) || (dmt0 & DMT_WRITE))
+		return false;
+
+	dreg = DMT_DREGBITS(dmt0);
+	if (dreg == 0)
+		return false;
+
+	if (!cpu->memory_rw(cpu, cpu->mem, nip, buf, 4, MEM_READ,
+	    CACHE_INSTRUCTION | NO_EXCEPTIONS))
+		return false;
+
+	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+		iw = buf[0] | ((uint32_t)buf[1] << 8) |
+		    ((uint32_t)buf[2] << 16) | ((uint32_t)buf[3] << 24);
+	else
+		iw = ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) |
+		    ((uint32_t)buf[2] << 8) | buf[3];
+
+	if (m88100_instr_reads_reg(iw, dreg))
+		return true;
+	if ((dmt0 & DMT_DOUB1) && m88100_instr_reads_reg(iw, (dreg + 1) & 31))
+		return true;
+	return false;
+}
+
+
+/*
  *  MC88100: save the instruction pointers in SXIP, SNIP, and SFIP, when an
  *  exception is taken.
  */
@@ -941,6 +1038,7 @@ static void m88100_save_pointers(struct cpu *cpu, int vector, int is_trap)
 	 *  is the instruction which couldn't be fetched. (6.7.1.)
 	 */
 	uint32_t xip = cpu->pc, nip = cpu->pc + 4, fip;
+	uint32_t xip_v = M88K_XIP_V;
 
 	if (cpu->delay_slot)
 		nip = cpu->cd.m88k.delay_target;
@@ -959,9 +1057,26 @@ static void m88100_save_pointers(struct cpu *cpu, int vector, int is_trap)
 		    address of the last instruction isn't known here, and
 		    this is the one before the target.  */
 		xip -= 4;
+	} else if (vector == M88K_EXCEPTION_DATA_ACCESS && !is_trap &&
+	    (cpu->cd.m88k.dmt[0] & DMT_VALID)) {
+		/*
+		 *  Data access exceptions are imprecise (6.7.3, 6.8.2):
+		 *  the faulting memory instruction has already left the
+		 *  execute stage for the data unit. If the following
+		 *  instruction does not stall on the load's destination
+		 *  register, it enters XIP (SXIP = nip | V); if it stalls
+		 *  on the scoreboard, XIP holds the prior instruction's
+		 *  address with V = 0 (SXIP = pc). Both OMRON LUNA-88K
+		 *  (v1.x: SFIP = SXIP) and LUNA-88K2 (v1.37: SFIP =
+		 *  (SXIP + 4) | V) ROM exception stubs rely on this.
+		 */
+		if (m88100_data_fault_stalls_nip(cpu, nip))
+			xip_v = 0;
+		else
+			xip = nip;
 	}
 
-	cpu->cd.m88k.cr[M88K_CR_SXIP] = xip | M88K_XIP_V;
+	cpu->cd.m88k.cr[M88K_CR_SXIP] = xip | xip_v;
 	cpu->cd.m88k.cr[M88K_CR_SNIP] = nip | M88K_NIP_V;
 	cpu->cd.m88k.cr[M88K_CR_SFIP] = fip | M88K_FIP_V;
 
@@ -1115,8 +1230,14 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 
 		case M88K_EXCEPTION_RESET:
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ m88k_exception: reset ]\n");
-			for (int j = 0; j < cpu->machine->ncpus; ++j)
-				cpu->machine->cpus[j]->running = false;
+			/*  A supervisor trap instruction (tb0/tb1/tcnd) with
+			    vector 0 enters the vector 0 handler at VBR + 0
+			    (used by OMRON LUNA-88K ROMs to enter the monitor);
+			    it does not halt the machine.  */
+			if (!is_trap) {
+				for (int j = 0; j < cpu->machine->ncpus; ++j)
+					cpu->machine->cpus[j]->running = false;
+			}
 			break;
 
 		case M88K_EXCEPTION_DATA_ACCESS:
@@ -1164,6 +1285,9 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 			break;
 		}
 	}
+
+	cpu->cd.m88k.dmt[0] = 0;
+	cpu->cd.m88k.dmt[1] = 0;
 
 	m88k_pc_to_pointers(cpu);
 

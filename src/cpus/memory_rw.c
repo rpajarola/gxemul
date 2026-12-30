@@ -583,10 +583,21 @@ not just the device in question.
 	 *  then invalidate code translations for the (physical) page address:
 	 */
 
-	if ((writeflag == MEM_WRITE
-	    || (ok == 2 && cache == CACHE_DATA)
-	    ) && cpu->invalidate_code_translation != NULL)
-		cpu->invalidate_code_translation(cpu, paddr, INVALIDATE_PADDR);
+	if (writeflag == MEM_WRITE || (ok == 2 && cache == CACHE_DATA)) {
+		if (cpu->machine != NULL && cpu->machine->ncpus > 1) {
+			int i;
+			for (i = 0; i < cpu->machine->ncpus; i++) {
+				struct cpu *c = cpu->machine->cpus[i];
+				if (c != NULL &&
+				    c->invalidate_code_translation != NULL)
+					c->invalidate_code_translation(c,
+					    paddr, INVALIDATE_PADDR);
+			}
+		} else if (cpu->invalidate_code_translation != NULL) {
+			cpu->invalidate_code_translation(cpu, paddr,
+			    INVALIDATE_PADDR);
+		}
+	}
 
 	if ((paddr&((1<<BITS_PER_MEMBLOCK)-1)) + len > (1<<BITS_PER_MEMBLOCK)) {
 		fatal_error_cpu(cpu, SUBSYS_MEMORY, "memory", "Write over memblock boundary?");

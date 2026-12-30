@@ -248,6 +248,7 @@ struct machine {
 		struct mvme187_data	*mvme187;
 		struct mvme188_data	*mvme188;
 		struct tp881v_data	*tp881v;
+		struct luna88k_data	*luna88k;
 	} md;
 
 	/*  Bus-specific interrupt data:  */
@@ -504,6 +505,10 @@ int mvme188_load_rom(struct machine *machine, const char *filename,
 
 /*  machine_tp881v.c:  */
 int tp881v_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp);
+
+/*  machine_luna88k.c:  */
+int luna88k_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 
 void machine_entry_add_subtype(struct machine_entry *me, const char *name,

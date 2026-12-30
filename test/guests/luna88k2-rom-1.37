@@ -1,0 +1,36 @@
+# Guest definition: OMRON LUNA-88K2 with real ROM Monitor v1.37 EPROM
+#
+# Verifies LUNA-88K2 ROM v1.37 power-on self-test, 16 MB DRAM sizing, 3-port
+# & main memory checks, Fuse ROM MNAME=LUNA88K+ / BDVER=A checksum, DS1397 RTC,
+# 2 KB banked NVRAM, dual MB89352 SCSI scan (SPC0 & SPC1), and RESET reboot.
+NAME="OMRON LUNA-88K2 - ROM v1.37"
+MACHINE_JSON="luna88k2-rom-1.37.json"
+
+expect "ROM Version 1.37, 16 Megabytes RAM, 1 CPU" 30
+expect "passed." 30
+expect "ROM Monitor" 30
+expect "0>" 30
+
+send "version\r"
+expect "1.370" 15
+expect "MNAME           : LUNA88K" 15
+expect "BDVER           : A" 15
+expect "0>" 15
+
+send "nvram\r"
+expect "boot_device" 15
+expect "0>" 15
+
+send "clock\r"
+expect "NVRAM clock: running" 15
+expect "0>" 15
+
+send "scsi\r"
+expect "Vendor" 15
+expect "Not Exists" 15
+expect "0>" 15
+
+send "RESET\r"
+expect "ROM Version 1.37, 16 Megabytes RAM, 1 CPU" 30
+expect "passed." 30
+expect "0>" 30

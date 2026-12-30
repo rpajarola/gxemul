@@ -197,6 +197,11 @@ void file_load(struct machine *machine, struct memory *mem,
 	    tp881v_load_rom(machine, filename, entrypointp))
 		goto ret;
 
+	/*  OMRON LUNA-88K / LUNA-88K2 firmware (ROM Monitor EPROM image)?  */
+	if (machine->machine_type == MACHINE_LUNA88K &&
+	    luna88k_load_rom(machine, filename, entrypointp))
+		goto ret;
+
 	/*  Is it an ELF?  */
 	if (buf[0] == 0x7f && buf[1]=='E' && buf[2]=='L' && buf[3]=='F') {
 		file_load_elf(machine, mem, filename,

@@ -262,6 +262,13 @@ void dev_mvme188_set_rom(struct mvme188_data *d, const unsigned char *image,
 	size_t len);
 int dev_mvme188_console_handle(struct mvme188_data *d);
 
+/*  dev_luna88k.c:  */
+struct luna88k_data;
+struct luna88k_data *dev_luna88k_init(struct machine *machine);
+void dev_luna88k_set_rom(struct luna88k_data *d, const unsigned char *image,
+	size_t len);
+int dev_luna88k_console_handle(struct luna88k_data *d);
+
 /*  dev_mvme393.c:  */
 void dev_mvme393_init(struct machine *machine, struct mvme187_data *mvme187);
 
