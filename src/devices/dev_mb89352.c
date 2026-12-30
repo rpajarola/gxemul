@@ -76,7 +76,9 @@ struct mb89352_data {
 	bool			irq_asserted;
 
 	uint8_t			reg[MB89352_NREGS];
+	uint8_t			sdgc;		// SPC Diagnostic Control (write to PSNS)
 	
+	int			target_offset;	// bus SCSI ID offset (addr2)
 	int			target;		// target SCSI ID, e.g. 6
 	int			phase;
 
@@ -122,10 +124,20 @@ static void reassert_interrupts(struct mb89352_data *d)
 
 static void reset_controller(struct mb89352_data *d)
 {
+	if (d->xferp != NULL) {
+		scsi_transfer_free(d->xferp);
+		d->xferp = NULL;
+	}
+
 	memset(d->reg, 0, sizeof(d->reg));
+	d->sdgc = 0;
 
 	d->reg[BDID] = 7;
 	d->reg[SCTL] = SCTL_DISABLE;
+	d->target = -1;
+	d->phase = PH_BUS_FREE;
+	d->transfer_count = 0;
+	d->transfer_bufpos = 0;
 }
 
 
@@ -133,6 +145,33 @@ DEVICE_TICK(mb89352)
 {
 	struct mb89352_data *d = (struct mb89352_data *) extra;
 	reassert_interrupts(d);
+}
+
+
+static size_t mb89352_in_avail(struct mb89352_data *d)
+{
+	size_t len = 0;
+
+	if (d->xferp == NULL)
+		return 0;
+
+	switch (d->phase) {
+	case PH_DATAIN:
+		len = d->xferp->data_in_len;
+		break;
+	case PH_STAT:
+		len = d->xferp->status_len;
+		break;
+	case PH_MSGIN:
+		len = d->xferp->msg_in_len;
+		break;
+	default:
+		return 0;
+	}
+
+	if (d->transfer_bufpos >= len)
+		return 0;
+	return len - d->transfer_bufpos;
 }
 
 
@@ -194,12 +233,14 @@ int mb89352_dreg_read(struct cpu* cpu, struct mb89352_data *d, int writeflag)
 	else if (d->phase == PH_MSGIN)
 		d->phase = PH_BUS_FREE;
 
-	d->reg[PSNS] |= PSNS_REQ;
-
-	if (d->phase == PH_BUS_FREE)
+	if (d->phase == PH_BUS_FREE) {
+		d->reg[PSNS] &= ~(PSNS_BSY | PSNS_REQ | PSNS_ACK | PH_MASK);
+		d->reg[SSTS] &= ~(SSTS_INITIATOR | SSTS_TARGET | SSTS_BUSY);
 		d->reg[INTS] |= INTS_DISCON;
-	else
+	} else {
+		d->reg[PSNS] |= PSNS_REQ;
 		d->reg[INTS] |= INTS_CMD_DONE;
+	}
 
 	return odata;
 }
@@ -226,6 +267,10 @@ void mb89352_dreg_write(struct cpu* cpu, struct mb89352_data *d, int writeflag, 
 		p = d->xferp->cmd;
 		len = d->xferp->cmd_len;
 		break;
+	case PH_MSGOUT:
+		p = d->xferp->msg_out;
+		len = d->xferp->msg_out_len;
+		break;
 	default:
 		fatal_error_cpu(cpu, d->subsys, "",
 	    	    "DREG: write in unimplemented phase %i", d->phase);
@@ -251,9 +296,14 @@ void mb89352_dreg_write(struct cpu* cpu, struct mb89352_data *d, int writeflag, 
 
 	switch (d->phase) {
 
+	case PH_MSGOUT:
+		d->reg[PSNS] &= ~PSNS_ATN;
+		d->phase = PH_CMD;
+		break;
+
 	case PH_DATAOUT:
 		res = diskimage_scsicommand(cpu,
-	    	    d->target, DISKIMAGE_SCSI, d->xferp);
+	    	    d->target + d->target_offset, DISKIMAGE_SCSI, d->xferp);
 
 		// TODO: How about failure results?
 		d->phase = PH_STAT;
@@ -261,7 +311,7 @@ void mb89352_dreg_write(struct cpu* cpu, struct mb89352_data *d, int writeflag, 
 
 	case PH_CMD:
 		res = diskimage_scsicommand(cpu,
-	    	    d->target, DISKIMAGE_SCSI, d->xferp);
+	    	    d->target + d->target_offset, DISKIMAGE_SCSI, d->xferp);
 
 		if (res == 2)
 			d->phase = PH_DATAOUT;
@@ -342,44 +392,69 @@ DEVICE_ACCESS(mb89352)
 	case SCMD:
 		if (writeflag == MEM_WRITE) {
 			d->reg[SCMD] = idata;
-			
-			// RST = Reset ?
-			if (idata & SCMD_RST)
-				idata = SCMD_BUS_REL;
-			
-			switch (idata) {
+
+			if (idata & SCMD_RST) {
+				d->reg[SSTS] |= SSTS_RST;
+				d->reg[SSTS] &= ~(SSTS_TARGET | SSTS_INITIATOR | SSTS_BUSY | SSTS_XFR);
+				d->reg[PSNS] = 0;
+				d->phase = PH_BUS_FREE;
+				d->target = -1;
+				if (d->xferp != NULL) {
+					scsi_transfer_free(d->xferp);
+					d->xferp = NULL;
+				}
+				break;
+			} else {
+				d->reg[SSTS] &= ~SSTS_RST;
+			}
+
+			switch (idata & 0xe0) {
 
 			case SCMD_BUS_REL:	// 0x00
-				d->reg[SSTS] &= ~(SSTS_TARGET | SSTS_INITIATOR | SSTS_XFR);
+				d->reg[SSTS] &= ~(SSTS_TARGET | SSTS_INITIATOR | SSTS_BUSY | SSTS_XFR);
+				d->reg[PSNS] &= ~(PSNS_BSY | PSNS_REQ | PSNS_ACK | PSNS_SEL | PH_MASK);
 				d->phase = PH_BUS_FREE;
-				// TODO: BUS FREE interrupt enable: PCTL_BFINT_ENAB?
 				break;
 
-			case SCMD_SELECT:
+			case SCMD_SELECT:	// 0x20
 				// Select target in the temp register.
 				{
+					int bdid = d->reg[BDID] & 7;
 					int target = 0;
 					while (target < 8) {
 						int m = 1 << target;
-						if (d->reg[TEMP] & ~(1 << 7) & m)
+						if (d->reg[TEMP] & ~(1 << bdid) & m)
 							break;
 						target ++;
 					}
 
-					if (target < 8)
+					if (target >= 8 ||
+					    !diskimage_exist(cpu->machine,
+					    target + d->target_offset,
+					    DISKIMAGE_SCSI)) {
 						debugmsg_cpu(cpu, d->subsys, "",
 						    VERBOSITY_DEBUG,
-					    	    "selecting target %i", target);
-					else
-						debugmsg_cpu(cpu, d->subsys, "",
-						    VERBOSITY_WARNING,
-					    	    "SCMD_SELECT with no target?");
+						    "selection timeout for target %i",
+						    target);
+						d->target = -1;
+						d->phase = PH_BUS_FREE;
+						d->reg[PSNS] &= ~(PSNS_BSY | PSNS_REQ | PSNS_ACK | PSNS_SEL | PH_MASK);
+						d->reg[SSTS] &= ~(SSTS_INITIATOR | SSTS_TARGET | SSTS_BUSY | SSTS_XFR);
+						d->reg[INTS] |= INTS_TIMEOUT;
+						break;
+					}
+
+					debugmsg_cpu(cpu, d->subsys, "",
+					    VERBOSITY_DEBUG,
+					    "selecting target %i (disk id %i)",
+					    target, target + d->target_offset);
 
 					d->target = target;
 					d->reg[INTS] |= INTS_CMD_DONE;
-					d->reg[PSNS] &= ~7;
-					d->phase = PH_CMD;
-					d->reg[PSNS] |= PSNS_REQ;
+					d->phase = (d->reg[PSNS] & PSNS_ATN) ?
+					    PH_MSGOUT : PH_CMD;
+					d->reg[PSNS] = (d->reg[PSNS] & PSNS_ATN) |
+					    PSNS_BSY | PSNS_REQ | (d->phase & PH_MASK);
 
 					if (d->xferp != NULL)
 						scsi_transfer_free(d->xferp);
@@ -388,12 +463,23 @@ DEVICE_ACCESS(mb89352)
 					d->transfer_bufpos = 0;
 
 					d->reg[SSTS] &= ~SSTS_TARGET;
-					d->reg[SSTS] |= SSTS_BUSY;
+					d->reg[SSTS] |= SSTS_INITIATOR | SSTS_BUSY;
 				}
 				break;
 
-			case SCMD_XFR | SCMD_PROG_XFR:
-			case SCMD_XFR | SCMD_PROG_XFR | SCMD_ICPT_XFR:
+			case SCMD_RST_ATN:	// 0x40
+				d->reg[PSNS] &= ~PSNS_ATN;
+				if (d->phase == PH_MSGOUT) {
+					d->phase = PH_CMD;
+					d->reg[PSNS] |= PSNS_REQ;
+				}
+				break;
+
+			case SCMD_SET_ATN:	// 0x60
+				d->reg[PSNS] |= PSNS_ATN;
+				break;
+
+			case SCMD_XFR:		// 0x80
 				{
 					d->reg[SSTS] |= SSTS_XFR;
 					d->phase = d->reg[PCTL] & 7;
@@ -404,6 +490,10 @@ DEVICE_ACCESS(mb89352)
 					    VERBOSITY_DEBUG,
 				    	    "Transfer command: phase %i, len %zu",
 				    	    d->phase, d->transfer_count);
+
+					if (d->xferp == NULL) {
+						d->xferp = scsi_transfer_alloc();
+					}
 
 					switch (d->phase) {
 					case PH_DATAOUT:
@@ -417,6 +507,10 @@ DEVICE_ACCESS(mb89352)
 						scsi_transfer_allocbuf(&d->xferp->cmd_len,
 						    &d->xferp->cmd, d->transfer_count, 0);
 						break;
+					case PH_MSGOUT:
+						scsi_transfer_allocbuf(&d->xferp->msg_out_len,
+						    &d->xferp->msg_out, d->transfer_count, 0);
+						break;
 					case PH_STAT:
 						break;
 					case PH_MSGIN:
@@ -428,25 +522,32 @@ DEVICE_ACCESS(mb89352)
 					    	    d->phase);
 					}
 
-					if (!(d->phase & 1))
+					if (d->transfer_count == 0) {
+						d->reg[SSTS] &= ~SSTS_XFR;
 						d->reg[INTS] |= INTS_CMD_DONE;
+					} else if ((d->sdgc & 0x20) || !(d->phase & 1)) {
+						d->reg[INTS] |= INTS_CMD_DONE;
+					}
 				}
 				break;
 
-			case SCMD_RST_ACK:
-				d->reg[SSTS] &= ~(SSTS_INITIATOR | SSTS_TARGET);
+			case SCMD_XFR_PAUSE:	// 0xa0
+				d->reg[SSTS] &= ~SSTS_XFR;
+				d->reg[INTS] |= INTS_CMD_DONE;
+				break;
+
+			case SCMD_RST_ACK:	// 0xc0
+				d->reg[PSNS] &= ~PSNS_ACK;
+				if (d->phase == PH_BUS_FREE) {
+					d->reg[SSTS] &= ~(SSTS_INITIATOR | SSTS_TARGET | SSTS_BUSY);
+					d->reg[PSNS] &= ~(PSNS_BSY | PSNS_REQ);
+				}
+				break;
+
+			case SCMD_SET_ACK:	// 0xe0
+				d->reg[PSNS] |= PSNS_ACK;
 				d->reg[PSNS] &= ~PSNS_REQ;
 				break;
-
-			default:
-				debugmsg_cpu(cpu, d->subsys, "",
-				    mb89352_abort_on_unimplemented_stuff ? VERBOSITY_ERROR : VERBOSITY_WARNING,
-			    	    "unimplemented SCMD: 0x%x", (int) idata);
-
-				if (mb89352_abort_on_unimplemented_stuff) {
-					fatal_error_cpu_halt(cpu);
-					return 0;
-				}
 			}
 		}
 		break;
@@ -475,15 +576,16 @@ DEVICE_ACCESS(mb89352)
 
 	case PSNS:
 		if (writeflag == MEM_WRITE) {
-			d->reg[regnr] = idata;
+			/*  Write to offset 5 is SDGC (SPC Diagnostic Control).  */
+			d->sdgc = idata;
 			debugmsg_cpu(cpu, d->subsys, "",
-			    VERBOSITY_WARNING,
-		    	    "unimplemented write to PSNS/SDGC: 0x%x",
-			    (int) idata);
+			    VERBOSITY_DEBUG,
+		    	    "write to SDGC: 0x%x", (int) idata);
+			break;
 		}
 
 		odata &= ~7;
-		odata |= d->phase;
+		odata |= d->phase & 7;
 		break;
 
 	case SSTS:
@@ -502,10 +604,16 @@ DEVICE_ACCESS(mb89352)
 
 		odata &= ~(SSTS_DREG_FULL | SSTS_DREG_EMPTY | SSTS_BUSY);
 
-		// Inbound phase, but no more data? Then the dreg is empty.
+		// Inbound phase: 8-byte FIFO is full only when at least 8 bytes
+		// remain both in the transfer counter and in the target's phase buffer.
 		if (d->phase & 1) {
-			if (d->transfer_count == 0)
+			size_t avail = mb89352_in_avail(d);
+			if (avail > d->transfer_count)
+				avail = d->transfer_count;
+			if (avail == 0)
 				odata |= SSTS_DREG_EMPTY;
+			else if (avail >= 8)
+				odata |= SSTS_DREG_FULL;
 		}
 
 		// Outbound phase, then the dreg is always empty.
@@ -513,7 +621,7 @@ DEVICE_ACCESS(mb89352)
 			odata |= SSTS_DREG_EMPTY;
 		}
 
-		if (d->phase & 1 && d->transfer_count > 0)
+		if ((d->reg[SSTS] & SSTS_XFR) && d->transfer_count > 0)
 			odata |= SSTS_BUSY;
 		break;
 
@@ -627,6 +735,7 @@ DEVINIT(mb89352)
 	    DM_DEFAULT, NULL);
 
 	d->subsys = debugmsg_register_subsystem("mb89352");
+	d->target_offset = (int) devinit->addr2;
 
 	INTERRUPT_CONNECT(devinit->interrupt_path, d->irq);
 
