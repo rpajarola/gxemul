@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: Data General AViiON 4600 emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: Data General AViiON 4600 emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Rico Pajarola.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-->
+
+
+<p>The Data General <b>AViiON 4600</b> (AV530 family) is a multiprocessor
+server/workstation based on the
+<a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a>
+RISC architecture with 1 or 2 MC88100 CPUs (33 MHz) and two MC88200 CMMUs
+per processor. GXemul emulates the AViiON 4600 system board closely enough to
+run the genuine <b>SCM Rev 01.22</b> EPROM firmware and boot
+<b>DG/UX 5.4R3.00</b> (single- and dual-processor) from SCSI CD-ROM or disk.
+The machine type is <tt>aviion</tt>, and the model is <tt>av4600</tt>.
+
+<p>Emulated hardware:
+<ul>
+	<li>1 or 2 Motorola MC88100 CPUs (33 MHz) with 2 MC88200 CMMUs per
+		processor (dynamic <tt>IDR[31:24]</tt> address relocation
+		across <tt>0xfff00000</tt>&ndash;<tt>0xfff7ffff</tt>;
+		power-on straps at <tt>0xfff78000</tt>/<tt>0xfff79000</tt>+).
+	<li>16 MB to 128 MB of local DRAM (default 32 MB) with memory sizing
+		mode via <tt>0xfff8ff00</tt>, and 512 KB SCM EPROM at
+		<tt>0xffc00000</tt> (aliased at <tt>0x00000000</tt> at reset).
+	<li>SYSCON (<tt>0xfff84000</tt>) and AV4600 extended
+		(<tt>0xfff8e000</tt>) interrupt controllers, per-CPU timers
+		(<tt>0xfff8f004</tt>&ndash;<tt>0xfff8f060</tt>), and free-running
+		system timer (<tt>0xfff8f084</tt>/<tt>0xfff8f088</tt>).
+	<li>Dual MC68681/SCC2692 DUARTs (<tt>0xfff82000</tt> console on
+		<tt>tty0</tt>/<tt>tty1</tt>, <tt>0xfff82040</tt>
+		<tt>tty2</tt>/<tt>tty3</tt>).
+	<li>SGS-Thomson MK48T02 real-time clock and 2 KB battery-backed NVRAM
+		(<tt>0xfff80000</tt>, stride-4 layout, persisted in
+		<tt>nvram.bin</tt>).
+	<li>Integrated little-endian <b>NCR 53C710</b> SCSI controller
+		(<tt>ncsc(0)</tt> at <tt>0xfffb0000</tt>, fuse/type register at
+		<tt>0xfffb0040</tt>).
+	<li>Integrated <b>AMD Am79C900 ILACC</b> 32-bit Ethernet controller
+		(<tt>dgen(0)</tt> at <tt>0xfffb0100</tt>, 28-byte 32-bit init
+		block and 16-byte RX/TX descriptors) with 6-byte Ethernet
+		address PROM (<tt>0xfffb0110</tt>&ndash;<tt>0xfffb0127</tt>,
+		Data General OUI <tt>08:00:1b</tt>).
+</ul>
+
+<p>There is no PROM emulation for the AViiON 4600: it requires a genuine
+512 KB interleaved SCM EPROM image (for example, the 4-way byte interleave of
+the four 128 KB <tt>28F010</tt> flash chips).
+
+
+<p><br>
+<a name="scm"></a>
+<h3>SCM Firmware and Configuration:</h3>
+
+<p>A configuration file for a dual-CPU AViiON 4600 with a SCSI disk, CD-ROM,
+and NAT networking (also available as the <i>Data General AViiON 4600</i>
+preset in the configuration window):
+<pre>
+{
+  "gxemul": 1,
+  "name": "Data General AViiON 4600",
+  "machine": { "type": "aviion", "model": "av4600",
+               "cpus": 2, "memory_mb": 32 },
+  "boot": { "prom_emulation": false, "rom": "av4600_scm.bin",
+            "nvram": "nvram.bin" },
+  "drives": [
+    { "file": "disk.img", "kind": "disk", "id": 0 },
+    { "file": "DGUX 5.4R3.00.ISO", "kind": "cdrom", "id": 4, "readonly": true }
+  ],
+  "network": { "nat": true }
+}
+</pre>
+
+<p>At power-on, the SCM ROM sizes memory, initializes caches, displays the
+detected processor count and integrated Ethernet address, and enters
+<tt>SCM&gt;</tt> (or <tt>Jp#0/SCM&gt;</tt> on a dual-processor machine):
+<pre>
+Jp#0/SCM&gt; <b>h</b>                     (list SCM commands)
+Jp#0/SCM&gt; <b>f</b>                     (SCM function menu; 6 = view system configuration &amp; probe SCSI bus)
+Jp#0/SCM&gt; <b>b sd(ncsc(),4)</b>        (boot from SCSI CD-ROM at ID 4)
+Jp#0/SCM&gt; <b>b sd(ncsc(),0)</b>        (boot from SCSI disk at ID 0)
+</pre>
+
+
+<p><br>
+<a name="dgux"></a>
+<h3>DG/UX 5.4R3.00:</h3>
+
+<p><b>Installing from CD-ROM:</b> Boot the <b>DG/UX 5.4R3.00</b> installation
+CD-ROM with <tt>b sd(ncsc(),4)</tt> (with a blank SCSI disk image attached at
+ID 0, e.g. 1 GB sparse, and 64 MB of RAM). The bootstrap loads the Standalone
+<tt>sysadm</tt> kernel, brings up all configured processors
+(<tt>Found 2 processors</tt>), registers the attached SCSI devices
+(<tt>sd(ncsc@7(FFFB0000,7),0,0)</tt> and <tt>sd(ncsc@7(FFFB0000,7),4,0)</tt>),
+mounts the memory-resident root filesystem, and enters the interactive
+<b>Standalone Sysadm Main Menu</b> (press <tt>!</tt> at any menu prompt to
+open a root shell).
+
+<p>To install onto the SCSI disk at ID 0, choose
+<b>4 Install Software</b> and run through the installation steps:
+<ol>
+	<li><b>Prepare physical disks</b>: initializes the VDM table, label,
+		and bootstrap on <tt>sd(ncsc(0,7),0,0)</tt>.
+	<li><b>Prepare virtual disks</b>: creates and mounts <tt>swap</tt>,
+		<tt>root</tt> (expand to ~80,000 blocks), and <tt>usr</tt>
+		(expand to ~540,000 blocks).
+	<li><b>Load software</b>: select at least <tt>dgux,tcpip,gcc</tt>
+		(<tt>gcc</tt> is required to link the custom kernel with TCP/IP
+		support).
+	<li><b>Set up software</b>: during <tt>tcpip</tt> setup, configure
+		the primary interface (<tt>dgen0</tt> is detected automatically)
+		for GXemul's NAT network &mdash; for example IP
+		<tt>10.0.0.1</tt>, unsubnetted (<tt>255.0.0.0</tt>), gateway
+		<tt>10.0.0.254</tt>.
+	<li><b>Build kernel</b>: builds and links <tt>/dgux</tt> with
+		<tt>dgen0</tt> and TCP/IP enabled (can also be run later after
+		booting via <tt>sysadm</tt> &rarr; <b>System</b> &rarr;
+		<b>Kernel</b> &rarr; <b>Auto Configure</b>).
+</ol>
+
+<p><b>Booting from SCSI disk:</b> At the SCM prompt, run
+<tt>b sd(ncsc(),0)</tt>. With both CPUs configured (<tt>-n 2</tt>), DG/UX
+5.4R3.00 boots SMP to multi-user <tt>Console Login:</tt> (user <tt>root</tt>),
+attaches <tt>dgen0</tt> over the emulated Am79C900 ILACC controller, and
+reaches GXemul's NAT gateway (<tt>ping 10.0.0.254</tt>). Use <tt>init 0</tt>
+to halt cleanly back to <tt>SCM&gt;</tt>.
+
+</body>
+</html>

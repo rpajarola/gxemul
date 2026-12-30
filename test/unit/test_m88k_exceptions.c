@@ -95,6 +95,7 @@ static const struct test tests[] = {
 
 	/*  6.5.3:  */
 	{ "(unimplemented)", 0xfc000000, USER, 5 },
+	{ "illop1",   0xf400fc01, USER, 5 },
 
 	/*  6.5.4:  */
 	{ "ld.usr",   REG(RD, RA, 0x1500, 0), USER, 6 },
@@ -1186,6 +1187,42 @@ static void test_data_access_sxip(void)
 }
 
 
+/*
+ *  jsr (r1) and jsr.n (r1) must read the jump target from r1 before writing
+ *  the return address into r1 (MC88100 User's Manual, Section 3.3).
+ */
+static void test_jsr_r1(void)
+{
+	uint32_t pc = CODE + 0x200;
+	uint32_t target = CODE + 0x300;
+
+	/*  jsr (r1) at pc, jumping to target where br . waits:  */
+	put(pc, 0xf400c801);		/*  jsr (r1)  */
+	put(pc + 4, BR_SELF);
+	put(target, BR_SELF);
+
+	set_registers(USER, 0);
+	cpu->cd.m88k.r[1] = target;
+	run(pc);
+	CHECK_EQ((uint32_t) cpu->pc, target);
+	CHECK_EQ(cpu->cd.m88k.r[1], pc + 4);
+
+	/*  jsr.n (r1) with delay slot updating r2:  */
+	put(pc, 0xf400cc01);		/*  jsr.n (r1)  */
+	put(pc + 4, IMM(0x16, 2, 0, 0x42));	/*  or r2,r0,0x42  */
+	put(pc + 8, BR_SELF);
+	put(target, BR_SELF);
+
+	set_registers(USER, 0);
+	cpu->cd.m88k.r[1] = target;
+	cpu->cd.m88k.r[2] = 0;
+	run(pc);
+	CHECK_EQ((uint32_t) cpu->pc, target);
+	CHECK_EQ(cpu->cd.m88k.r[1], pc + 8);
+	CHECK_EQ(cpu->cd.m88k.r[2], 0x42U);
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -1244,6 +1281,7 @@ int main(void)
 	test_branch_to_next(CODE + 0xffc);
 	test_invalid_sfip(CODE + 0x100);
 	test_invalid_sfip(CODE + 0xffc);
+	test_jsr_r1();
 
 	return unit_result();
 }

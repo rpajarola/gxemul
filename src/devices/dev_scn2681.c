@@ -114,6 +114,7 @@ struct scn2681_data {
 	int		ct_irq_asserted;
 	void		(*outport_cb)(void *extra, uint8_t pins);
 	void		*outport_extra;
+	bool		rx_paced;	/*  pull console chars on tick only  */
 };
 
 static uint64_t scn_current_instrs(const struct scn2681_data *d)
@@ -231,7 +232,8 @@ static uint8_t scn_isr(struct scn2681_data *d)
 		struct scn_channel *c = &d->ch[i];
 		int shift = i * 4;
 
-		scn_receive(d, c);
+		if (!d->rx_paced)
+			scn_receive(d, c);
 		if (c->tx_enabled)
 			isr |= ISR_TXRDY << shift;
 		/*  MR1 bit 6 selects FFULL instead of RxRDY:  */
@@ -269,7 +271,12 @@ static void scn_update_irq(struct scn2681_data *d)
 
 DEVICE_TICK(scn2681)
 {
-	scn_update_irq((struct scn2681_data *) extra);
+	struct scn2681_data *d = (struct scn2681_data *) extra;
+	if (d->rx_paced) {
+		scn_receive(d, &d->ch[0]);
+		scn_receive(d, &d->ch[1]);
+	}
+	scn_update_irq(d);
 }
 
 
@@ -333,7 +340,8 @@ uint8_t dev_scn2681_read(struct scn2681_data *d, int reg)
 		break;
 
 	case 1:		/*  SRA, SRB  */
-	case 9:	scn_receive(d, c);
+	case 9:	if (!d->rx_paced)
+			scn_receive(d, c);
 		if (c->fifo_len > 0)
 			odata |= SR_RXRDY;
 		if (c->fifo_len >= SCN_FIFO)
@@ -346,7 +354,8 @@ uint8_t dev_scn2681_read(struct scn2681_data *d, int reg)
 
 	case 3:		/*  RHRA, RHRB  */
 	case 11:
-		scn_receive(d, c);
+		if (!d->rx_paced)
+			scn_receive(d, c);
 		if (c->fifo_len > 0) {
 			odata = c->fifo[0];
 			c->fifo_len --;
@@ -587,6 +596,12 @@ void dev_scn2681_set_outport_cb(struct scn2681_data *d,
 	d->outport_extra = extra;
 	if (d->outport_cb != NULL)
 		d->outport_cb(d->outport_extra, (uint8_t) (d->opr ^ 0xff));
+}
+
+
+void dev_scn2681_set_rx_pacing(struct scn2681_data *d, bool paced)
+{
+	d->rx_paced = paced;
 }
 
 

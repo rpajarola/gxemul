@@ -120,6 +120,7 @@ struct le_data {
 	uint16_t	reg[N_REGISTERS];
 
 	int		is_bigendian;
+	int		is_ilacc;	/*  Am79C900 ILACC 32-bit mode  */
 
 	unsigned char	*sram;
 
@@ -307,58 +308,141 @@ static void le_write_16bit(struct le_data *d, int addr, uint16_t x)
 
 }
 
+static uint32_t le_read_32bit(struct le_data *d, uint32_t addr)
+{
+	unsigned char w[4];
+
+	le_read_buf(d, addr, w, 4);
+	if (d->is_bigendian)
+		return ((uint32_t) w[0] << 24) | ((uint32_t) w[1] << 16) |
+		    ((uint32_t) w[2] << 8) | w[3];
+	return ((uint32_t) w[3] << 24) | ((uint32_t) w[2] << 16) |
+	    ((uint32_t) w[1] << 8) | w[0];
+}
+
+static void le_write_32bit(struct le_data *d, uint32_t addr, uint32_t x)
+{
+	unsigned char w[4];
+
+	if (d->is_bigendian) {
+		w[0] = (unsigned char) (x >> 24);
+		w[1] = (unsigned char) (x >> 16);
+		w[2] = (unsigned char) (x >> 8);
+		w[3] = (unsigned char) x;
+	} else {
+		w[0] = (unsigned char) x;
+		w[1] = (unsigned char) (x >> 8);
+		w[2] = (unsigned char) (x >> 16);
+		w[3] = (unsigned char) (x >> 24);
+	}
+	le_write_buf(d, addr, w, 4);
+}
+
 
 /*
  *  le_chip_init():
  *
  *  Initialize data structures by reading an 'initialization block' from the
- *  SRAM.
+ *  SRAM (or main memory for 32-bit Am79C900 ILACC).
  */
 static void le_chip_init(struct le_data *d)
 {
 	uint16_t tmp;
 	uint8_t macaddr[6];
 
-	d->init_block_addr = (d->reg[1] & 0xfffe) + ((d->reg[2] & 0xff) << 16);
-	if (d->init_block_addr & 1)
-		debugmsg(d->subsys, "initialization block", VERBOSITY_WARNING,
-		    "WARNING! address not word aligned?");
+	if (d->is_ilacc) {
+		uint32_t w0, w1, w2, w3, w4;
+		unsigned int rpow, tpow;
 
-	debugmsg(d->subsys, "initialization block", VERBOSITY_DEBUG,
-	    "init_block_addr = 0x%06x", d->init_block_addr);
+		d->init_block_addr = ((uint32_t) d->reg[1] & 0xfffcU) |
+		    ((uint32_t) d->reg[2] << 16);
+		debugmsg(d->subsys, "initialization block", VERBOSITY_DEBUG,
+		    "ilacc init_block_addr = 0x%08x", d->init_block_addr);
 
-	d->mode = le_read_16bit(d, d->init_block_addr + 0);
+		/*
+		 *  AMD Am79C900 ILACC 32-bit initialization block (28 bytes):
+		 *    +0x00: [31:28]=TLEN, [23:20]=RLEN, [15:0]=MODE
+		 *    +0x04: PADR[31:0]  (MAC bytes 0..3, little-endian in word)
+		 *    +0x08: PADR[47:32] (MAC bytes 4..5 in low 16 bits)
+		 *    +0x0c: LADRF[31:0]
+		 *    +0x10: LADRF[63:32]
+		 *    +0x14: RDRA[31:0]
+		 *    +0x18: TDRA[31:0]
+		 */
+		w0 = le_read_32bit(d, d->init_block_addr + 0x00);
+		w1 = le_read_32bit(d, d->init_block_addr + 0x04);
+		w2 = le_read_32bit(d, d->init_block_addr + 0x08);
+		w3 = le_read_32bit(d, d->init_block_addr + 0x0c);
+		w4 = le_read_32bit(d, d->init_block_addr + 0x10);
+		d->rdra = le_read_32bit(d, d->init_block_addr + 0x14);
+		d->tdra = le_read_32bit(d, d->init_block_addr + 0x18);
 
-	/*
-	 * The MAC address is packed into the PADR field as 3 little-endian
-	 * 16-bit words.
-	 */
-	tmp = le_read_16bit(d, d->init_block_addr + 2);
-	macaddr[0] = (uint8_t)(tmp);
-	macaddr[1] = (uint8_t)(tmp >> 8);
-	tmp = le_read_16bit(d, d->init_block_addr + 4);
-	macaddr[2] = (uint8_t)(tmp);
-	macaddr[3] = (uint8_t)(tmp >> 8);
-	tmp = le_read_16bit(d, d->init_block_addr + 6);
-	macaddr[4] = (uint8_t)(tmp);
-	macaddr[5] = (uint8_t)(tmp >> 8);
-	memcpy(d->nic.mac_address, macaddr, sizeof(d->nic.mac_address));
+		d->mode = (uint16_t) (w0 & 0xffffU);
+		rpow = (w0 >> 20) & 0xfU;
+		tpow = (w0 >> 28) & 0xfU;
+		if (rpow > 9)
+			rpow = 9;
+		if (tpow > 9)
+			tpow = 9;
+		d->rlen = 1 << rpow;
+		d->tlen = 1 << tpow;
 
-	/*
-	 * The muticast address filter is packed into the LADRF field
-	 * as 4 little-endian 16-bit words.
-	 */
-	d->ladrf[0] = le_read_16bit(d, d->init_block_addr + 8);
-	d->ladrf[1] = le_read_16bit(d, d->init_block_addr + 10);
-	d->ladrf[2] = le_read_16bit(d, d->init_block_addr + 12);
-	d->ladrf[3] = le_read_16bit(d, d->init_block_addr + 14);
+		macaddr[0] = (uint8_t) (w1);
+		macaddr[1] = (uint8_t) (w1 >> 8);
+		macaddr[2] = (uint8_t) (w1 >> 16);
+		macaddr[3] = (uint8_t) (w1 >> 24);
+		macaddr[4] = (uint8_t) (w2);
+		macaddr[5] = (uint8_t) (w2 >> 8);
+		memcpy(d->nic.mac_address, macaddr, sizeof(d->nic.mac_address));
 
-	d->rdra = le_read_16bit(d, d->init_block_addr + 16);
-	d->rdra += ((le_read_16bit(d, d->init_block_addr + 18) & 0xff) << 16);
-	d->rlen = 1 << ((le_read_16bit(d, d->init_block_addr + 18) >> 13) & 7);
-	d->tdra = le_read_16bit(d, d->init_block_addr + 20);
-	d->tdra += ((le_read_16bit(d, d->init_block_addr + 22) & 0xff) << 16);
-	d->tlen = 1 << ((le_read_16bit(d, d->init_block_addr + 22) >> 13) & 7);
+		d->ladrf[0] = (uint16_t) (w3 & 0xffffU);
+		d->ladrf[1] = (uint16_t) (w3 >> 16);
+		d->ladrf[2] = (uint16_t) (w4 & 0xffffU);
+		d->ladrf[3] = (uint16_t) (w4 >> 16);
+	} else {
+		d->init_block_addr = (d->reg[1] & 0xfffe) +
+		    ((d->reg[2] & 0xff) << 16);
+		if (d->init_block_addr & 1)
+			debugmsg(d->subsys, "initialization block",
+			    VERBOSITY_WARNING,
+			    "WARNING! address not word aligned?");
+
+		debugmsg(d->subsys, "initialization block", VERBOSITY_DEBUG,
+		    "init_block_addr = 0x%06x", d->init_block_addr);
+
+		d->mode = le_read_16bit(d, d->init_block_addr + 0);
+
+		/*
+		 * The MAC address is packed into the PADR field as 3 little-endian
+		 * 16-bit words.
+		 */
+		tmp = le_read_16bit(d, d->init_block_addr + 2);
+		macaddr[0] = (uint8_t)(tmp);
+		macaddr[1] = (uint8_t)(tmp >> 8);
+		tmp = le_read_16bit(d, d->init_block_addr + 4);
+		macaddr[2] = (uint8_t)(tmp);
+		macaddr[3] = (uint8_t)(tmp >> 8);
+		tmp = le_read_16bit(d, d->init_block_addr + 6);
+		macaddr[4] = (uint8_t)(tmp);
+		macaddr[5] = (uint8_t)(tmp >> 8);
+		memcpy(d->nic.mac_address, macaddr, sizeof(d->nic.mac_address));
+
+		/*
+		 * The muticast address filter is packed into the LADRF field
+		 * as 4 little-endian 16-bit words.
+		 */
+		d->ladrf[0] = le_read_16bit(d, d->init_block_addr + 8);
+		d->ladrf[1] = le_read_16bit(d, d->init_block_addr + 10);
+		d->ladrf[2] = le_read_16bit(d, d->init_block_addr + 12);
+		d->ladrf[3] = le_read_16bit(d, d->init_block_addr + 14);
+
+		d->rdra = le_read_16bit(d, d->init_block_addr + 16);
+		d->rdra += ((le_read_16bit(d, d->init_block_addr + 18) & 0xff) << 16);
+		d->rlen = 1 << ((le_read_16bit(d, d->init_block_addr + 18) >> 13) & 7);
+		d->tdra = le_read_16bit(d, d->init_block_addr + 20);
+		d->tdra += ((le_read_16bit(d, d->init_block_addr + 22) & 0xff) << 16);
+		d->tlen = 1 << ((le_read_16bit(d, d->init_block_addr + 22) >> 13) & 7);
+	}
 
 	debugmsg(d->subsys, "le", VERBOSITY_DEBUG,
 	    "init: mode %04x, padr %02x:%02x:%02x:%02x:%02x:%02x, ladrf %04x:%04x:%04x:%04x, rdra 0x%06llx, rlen %3i, tdra 0x%06llx, tlen %3i\n",
@@ -514,13 +598,27 @@ static void le_tx(struct net *net, struct le_data *d)
 	d->reg[0] &= ~LE_TDMD;
 
 	do {
-		/*  Load the 8 descriptor bytes:  */
-		tx_descr[0] = le_read_16bit(d, d->tdra + d->txp*8 + 0);
-		tx_descr[1] = le_read_16bit(d, d->tdra + d->txp*8 + 2);
-		tx_descr[2] = le_read_16bit(d, d->tdra + d->txp*8 + 4);
-		tx_descr[3] = le_read_16bit(d, d->tdra + d->txp*8 + 6);
+		uint32_t tmd0 = 0, tmd1 = 0, tmd2 = 0;
 
-		bufaddr = tx_descr[0] + ((tx_descr[1] & 0xff) << 16);
+		if (d->is_ilacc) {
+			uint32_t desc = d->tdra + (uint32_t) d->txp * 16U;
+			tmd0 = le_read_32bit(d, desc + 0x00);
+			tmd1 = le_read_32bit(d, desc + 0x04);
+			tmd2 = le_read_32bit(d, desc + 0x08);
+			bufaddr = tmd0;
+			tx_descr[0] = (uint16_t) (tmd0 & 0xffffU);
+			tx_descr[1] = (uint16_t) (tmd1 >> 16);
+			tx_descr[2] = (uint16_t) (tmd1 & 0xffffU);
+			tx_descr[3] = (uint16_t) (tmd2 >> 16);
+		} else {
+			/*  Load the 8 descriptor bytes:  */
+			tx_descr[0] = le_read_16bit(d, d->tdra + d->txp*8 + 0);
+			tx_descr[1] = le_read_16bit(d, d->tdra + d->txp*8 + 2);
+			tx_descr[2] = le_read_16bit(d, d->tdra + d->txp*8 + 4);
+			tx_descr[3] = le_read_16bit(d, d->tdra + d->txp*8 + 6);
+			bufaddr = tx_descr[0] + ((tx_descr[1] & 0xff) << 16);
+		}
+
 		stp = tx_descr[1] & LE_STP? 1 : 0;
 		enp = tx_descr[1] & LE_ENP? 1 : 0;
 		buflen = 4096 - (tx_descr[2] & 0xfff);
@@ -541,7 +639,7 @@ static void le_tx(struct net *net, struct le_data *d)
 		 *  in a buffer of their own.)
 		 */
 		if (buflen < (stp && !(d->mode & LE_MODE_LOOP)? 12 : 1) ||
-		    buflen > 1900) {
+		    buflen > (d->is_ilacc ? 4096U : 1900U)) {
 			debugmsg(d->subsys, "tx", VERBOSITY_WARNING, "buflen = %i", buflen);
 			return;
 		}
@@ -613,10 +711,18 @@ static void le_tx(struct net *net, struct le_data *d)
 		/*  Clear the OWN bit:  */
 		tx_descr[1] &= ~LE_OWN;
 
-		/*  Write back the descriptor to SRAM:  */
-		le_write_16bit(d, d->tdra + d->txp*8 + 2, tx_descr[1]);
-		le_write_16bit(d, d->tdra + d->txp*8 + 4, tx_descr[2]);
-		le_write_16bit(d, d->tdra + d->txp*8 + 6, tx_descr[3]);
+		/*  Write back the descriptor to SRAM / memory:  */
+		if (d->is_ilacc) {
+			uint32_t desc = d->tdra + (uint32_t) d->txp * 16U;
+			tmd1 = ((uint32_t) tx_descr[1] << 16) | tx_descr[2];
+			tmd2 = ((uint32_t) tx_descr[3] << 16) | (tmd2 & 0xffffU);
+			le_write_32bit(d, desc + 0x04, tmd1);
+			le_write_32bit(d, desc + 0x08, tmd2);
+		} else {
+			le_write_16bit(d, d->tdra + d->txp*8 + 2, tx_descr[1]);
+			le_write_16bit(d, d->tdra + d->txp*8 + 4, tx_descr[2]);
+			le_write_16bit(d, d->tdra + d->txp*8 + 6, tx_descr[3]);
+		}
 
 		/*  Go to the next descriptor:  */
 		d->txp ++;
@@ -642,16 +748,30 @@ static void le_rx(struct net *net, struct le_data *d)
 	uint32_t bufaddr, buflen;
 
 	do {
+		uint32_t rmd0 = 0, rmd1 = 0, rmd2 = 0;
+
 		if (d->rx_packet == NULL)
 			return;
 
-		/*  Load the 8 descriptor bytes:  */
-		rx_descr[0] = le_read_16bit(d, d->rdra + d->rxp*8 + 0);
-		rx_descr[1] = le_read_16bit(d, d->rdra + d->rxp*8 + 2);
-		rx_descr[2] = le_read_16bit(d, d->rdra + d->rxp*8 + 4);
-		rx_descr[3] = le_read_16bit(d, d->rdra + d->rxp*8 + 6);
+		if (d->is_ilacc) {
+			uint32_t desc = d->rdra + (uint32_t) d->rxp * 16U;
+			rmd0 = le_read_32bit(d, desc + 0x00);
+			rmd1 = le_read_32bit(d, desc + 0x04);
+			rmd2 = le_read_32bit(d, desc + 0x08);
+			bufaddr = rmd0;
+			rx_descr[0] = (uint16_t) (rmd0 & 0xffffU);
+			rx_descr[1] = (uint16_t) (rmd1 >> 16);
+			rx_descr[2] = (uint16_t) (rmd1 & 0xffffU);
+			rx_descr[3] = (uint16_t) (rmd2 & 0xffffU);
+		} else {
+			/*  Load the 8 descriptor bytes:  */
+			rx_descr[0] = le_read_16bit(d, d->rdra + d->rxp*8 + 0);
+			rx_descr[1] = le_read_16bit(d, d->rdra + d->rxp*8 + 2);
+			rx_descr[2] = le_read_16bit(d, d->rdra + d->rxp*8 + 4);
+			rx_descr[3] = le_read_16bit(d, d->rdra + d->rxp*8 + 6);
+			bufaddr = rx_descr[0] + ((rx_descr[1] & 0xff) << 16);
+		}
 
-		bufaddr = rx_descr[0] + ((rx_descr[1] & 0xff) << 16);
 		buflen = 4096 - (rx_descr[2] & 0xfff);
 
 		/*
@@ -665,7 +785,7 @@ static void le_rx(struct net *net, struct le_data *d)
 			return;
 		/*  (The DEC 3000 console's loopback test uses 8 bytes.)  */
 		if (buflen < (d->mode & LE_MODE_LOOP? 1 : 12) ||
-		    buflen > 1900) {
+		    buflen > (d->is_ilacc ? 4096U : 1900U)) {
 			debugmsg(d->subsys, "rx", VERBOSITY_WARNING, "buflen = %i", buflen);
 			return;
 		}
@@ -725,10 +845,18 @@ static void le_rx(struct net *net, struct le_data *d)
 		/*  Clear the OWN bit:  */
 		rx_descr[1] &= ~LE_OWN;
 
-		/*  Write back the descriptor to SRAM:  */
-		le_write_16bit(d, d->rdra + d->rxp*8 + 2, rx_descr[1]);
-		le_write_16bit(d, d->rdra + d->rxp*8 + 4, rx_descr[2]);
-		le_write_16bit(d, d->rdra + d->rxp*8 + 6, rx_descr[3]);
+		/*  Write back the descriptor to SRAM / memory:  */
+		if (d->is_ilacc) {
+			uint32_t desc = d->rdra + (uint32_t) d->rxp * 16U;
+			rmd1 = ((uint32_t) rx_descr[1] << 16) | rx_descr[2];
+			rmd2 = (rmd2 & 0xffff0000U) | rx_descr[3];
+			le_write_32bit(d, desc + 0x04, rmd1);
+			le_write_32bit(d, desc + 0x08, rmd2);
+		} else {
+			le_write_16bit(d, d->rdra + d->rxp*8 + 2, rx_descr[1]);
+			le_write_16bit(d, d->rdra + d->rxp*8 + 4, rx_descr[2]);
+			le_write_16bit(d, d->rdra + d->rxp*8 + 6, rx_descr[3]);
+		}
 
 		/*  Go to the next descriptor:  */
 		d->rxp ++;
@@ -934,9 +1062,10 @@ void le_register_write(struct le_data *d, int r, uint32_t x)
 		    word aligned  */
 		d->reg[r] = x & 0xffff;
 		break;
-	case 2:	/*  CSR2: real Am7990 LANCE stores all 16 bits (checked by
-		    NCD88K and MIPS diagnostics), though only the low 8 bits
-		    are used as the high byte of init_block_addr  */
+	case 2:	/*  CSR2: real Am7990 LANCE and 32-bit Am79C900 ILACC store
+		    all 16 bits (checked by NCD88K/MIPS diagnostics and used as
+		    the full upper 16 bits of init_block_addr on ILACC; 24-bit
+		    LANCE masks to 8 bits in le_chip_init())  */
 		d->reg[r] = x & 0xffff;
 		break;
 	default:
@@ -1313,6 +1442,23 @@ struct le_data *dev_le_mem_init(struct machine *machine,
 
 	machine_add_tickfunction(machine, dev_le_tick, d, LE_TICK_SHIFT);
 
+	return d;
+}
+
+/*
+ *  dev_le_ilacc_init():
+ *
+ *  AMD Am79C900 ILACC (32-bit LANCE) backed by main memory via mem_access,
+ *  using the 28-byte 32-bit initialization block and 16-byte 32-bit RX/TX
+ *  ring descriptors.
+ */
+struct le_data *dev_le_ilacc_init(struct machine *machine,
+	const char *irq_path, le_mem_access_t mem_access, void *mem_extra)
+{
+	struct le_data *d = dev_le_mem_init(machine, irq_path,
+	    mem_access, mem_extra);
+
+	d->is_ilacc = 1;
 	return d;
 }
 

@@ -89,6 +89,7 @@
   <a href="machine_mvme188.html">MVME188 Guide</a>
   <a href="machine_tp881v.html">TP881V Guide</a>
   <a href="machine_ncd88k.html">NCD 19c / MCX Guide</a>
+  <a href="machine_aviion.html">AViiON 4600 Guide</a>
   <a href="configfiles.html">Configuration Files</a>
   <a href="networking.html">Networking</a>
   <a href="https://github.com/rpajarola/gxemul">GitHub Repository</a>
@@ -222,6 +223,17 @@ as if they were running on real physical hardware. It executes original firmware
       <li><span class="tested-ok">Works</span> <a href="machine_ncd88k.html#tftp">NCDware V3.5 (<code>Xncd19c</code>)</a> (BOOTP/TFTP netboot via <code>bt</code> to 1280&times;1024 and 1024&times;768 X11 desktops with keyboard &amp; mouse)</li>
     </ul>
     <p>&rarr; <b><a href="machine_ncd88k.html">Open NCD 19c / MCX Guide</a></b></p>
+  </div>
+
+  <!-- Data General AViiON 4600 (M88K) -->
+  <div class="card">
+    <h3><span class="tested-ok">Works</span><a href="machine_aviion.html">Data General AViiON 4600 (M88K)</a></h3>
+    <p><b>Architecture:</b> Dual-CPU Motorola MC88100 (1/2 CPUs, 2/4 MC88200 CMMUs), SYSCON &amp; extended INTC, dual MC68681/SCC2692 DUARTs, MK48T02 RTC/NVRAM, integrated NCR 53C710 SCSI, and Am79C900 ILACC Ethernet.</p>
+    <ul>
+      <li><span class="tested-ok">Works</span> <a href="machine_aviion.html#scm">Genuine SCM Rev 01.22 Firmware</a> (1/2-CPU boot, memory sizing, SCSI bus scan, and integrated LAN MAC PROM)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_aviion.html#dgux">DG/UX 5.4R3.00</a> (2-CPU SMP CD-ROM install, native kernel build, multi-user SCSI disk boot, and TCP/IP networking on <code>dgen0</code>)</li>
+    </ul>
+    <p>&rarr; <b><a href="machine_aviion.html">Open AViiON 4600 Guide</a></b></p>
   </div>
 </div>
 

@@ -487,8 +487,14 @@ typedef void (*le_mem_access_t)(void *extra, uint32_t addr,
 	unsigned char *buf, size_t len, int writeflag);
 struct le_data *dev_le_mem_init(struct machine *machine,
 	const char *irq_path, le_mem_access_t mem_access, void *mem_extra);
+struct le_data *dev_le_ilacc_init(struct machine *machine,
+	const char *irq_path, le_mem_access_t mem_access, void *mem_extra);
 const uint8_t *dev_le_mac(const struct le_data *d);
 void dev_le_reset(struct le_data *d);
+
+/*  dev_osiop.c:  */
+void dev_osiop_init_le(struct machine *machine, const char *name,
+	uint64_t addr, const char *irq_path);
 
 /*  dev_de422.c:  */
 void dev_de422_init(struct machine *machine, struct memory *mem,
@@ -646,6 +652,7 @@ void dev_scn2681_set_ct_irq(struct scn2681_data *d,
 	void (*cb)(void *extra, int asserted), void *extra);
 void dev_scn2681_set_outport_cb(struct scn2681_data *d,
 	void (*cb)(void *extra, uint8_t pins), void *extra);
+void dev_scn2681_set_rx_pacing(struct scn2681_data *d, bool paced);
 int dev_scn2681_console_handle(struct scn2681_data *d, int channel);
 void dev_scn2681_connect(struct scn2681_data *d, int channel,
 	void (*tx)(void *extra, uint8_t ch), void *extra);

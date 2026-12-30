@@ -169,6 +169,8 @@ struct osiop_data {
 	int			subsys;		/*  for debugmsg  */
 	struct machine		*machine;
 	uint32_t		base;		/*  of the registers  */
+	uint32_t		reg_window;	/*  mmio window size  */
+	bool			little_endian;	/*  LE regs & SCRIPTS (AViiON)  */
 	struct interrupt	irq;
 	int			irq_asserted;
 
@@ -238,7 +240,7 @@ static void reg_write(struct osiop_data *d, int r, uint8_t v);
 /*  The chip's own registers (SCRIPTS move to and from them):  */
 static bool is_self(struct osiop_data *d, uint32_t addr, size_t len)
 {
-	return addr >= d->base && addr + len <= d->base + 0x1000;
+	return addr >= d->base && addr + len <= d->base + d->reg_window;
 }
 
 static bool mem_read(struct osiop_data *d, uint32_t addr, uint8_t *buf,
@@ -248,8 +250,12 @@ static bool mem_read(struct osiop_data *d, uint32_t addr, uint8_t *buf,
 	size_t i;
 
 	if (is_self(d, addr, len)) {
-		for (i = 0; i < len; i++)
-			buf[i] = reg_read(d, (addr + i) & (OSIOP_LEN - 1));
+		for (i = 0; i < len; i++) {
+			uint32_t off = addr + (uint32_t) i;
+			int r = (int) ((d->little_endian ? (off ^ 3) : off) &
+			    (OSIOP_LEN - 1));
+			buf[i] = reg_read(d, r);
+		}
 		return true;
 	}
 	/*  (In pieces that do not cross pages.)  */
@@ -272,8 +278,12 @@ static bool mem_write(struct osiop_data *d, uint32_t addr, uint8_t *buf,
 	size_t i;
 
 	if (is_self(d, addr, len)) {
-		for (i = 0; i < len; i++)
-			reg_write(d, (addr + i) & (OSIOP_LEN - 1), buf[i]);
+		for (i = 0; i < len; i++) {
+			uint32_t off = addr + (uint32_t) i;
+			int r = (int) ((d->little_endian ? (off ^ 3) : off) &
+			    (OSIOP_LEN - 1));
+			reg_write(d, r, buf[i]);
+		}
 		return true;
 	}
 	while (len > 0) {
@@ -293,7 +303,12 @@ static bool mem_read32(struct osiop_data *d, uint32_t addr, uint32_t *v)
 	uint8_t b[4];
 	if (!mem_read(d, addr, b, 4))
 		return false;
-	*v = ((uint32_t)b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
+	if (d->little_endian)
+		*v = ((uint32_t)b[3] << 24) | ((uint32_t)b[2] << 16) |
+		    ((uint32_t)b[1] << 8) | b[0];
+	else
+		*v = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
+		    ((uint32_t)b[2] << 8) | b[3];
 	return true;
 }
 
@@ -1164,7 +1179,8 @@ static uint8_t reg_read(struct osiop_data *d, int r)
 			return d->reg[R_SOCL];
 		return v;
 	case R_SSTAT1:
-		return 0;
+		/*  Bit 1 reflects the live SCSI RST# signal (NCR 53C710).  */
+		return (d->reg[R_SCNTL1] & SCNTL1_RST) ? 0x02 : 0;
 	case R_SSTAT2:
 		/*  Bytes in the SCSI FIFO, and the phase:  */
 		return (d->sfifo_n << 4) | (d->reg[R_SSTAT2] & 0x0f);
@@ -1219,6 +1235,21 @@ static uint8_t reg_read(struct osiop_data *d, int r)
 static void reg_write(struct osiop_data *d, int r, uint8_t v)
 {
 	switch (r) {
+	case R_SCNTL1:
+	case R_SIEN:
+	case R_ISTAT:
+	case R_DSP:
+	case R_DSP + 3:
+	case R_DCNTL:
+	case R_DIEN:
+	case R_DMODE:
+		debugmsg(d->subsys, "reg", VERBOSITY_DEBUG,
+		    "write reg 0x%02x = 0x%02x (dsp=0x%08x istat=0x%02x)",
+		    r, v, get32(d, R_DSP), d->reg[R_ISTAT]);
+		break;
+	}
+
+	switch (r) {
 	case R_DSTAT:
 	case R_SSTAT0:
 	case R_SSTAT1:
@@ -1226,7 +1257,6 @@ static void reg_write(struct osiop_data *d, int r, uint8_t v)
 	case R_SFBR:
 	case R_SIDL:
 	case R_SBDL:
-	case R_CTEST0:
 	case R_CTEST1:
 	case R_CTEST2:
 	case R_CTEST3:
@@ -1303,10 +1333,16 @@ static void reg_write(struct osiop_data *d, int r, uint8_t v)
 		d->reg[r] = (v & ~SCNTL1_CON) | (d->reg[r] & SCNTL1_CON);
 		return;
 
-	case R_DSP + 3:
-		/*  Writing the low byte of DSP starts SCRIPTS.  */
+	case R_DSP:
 		d->reg[r] = v;
-		if (!(d->reg[R_DMODE] & DMODE_MAN))
+		if (d->little_endian && !(d->reg[R_DMODE] & DMODE_MAN))
+			scripts_start(d);
+		return;
+
+	case R_DSP + 3:
+		/*  Writing the last byte of DSP starts SCRIPTS.  */
+		d->reg[r] = v;
+		if (!d->little_endian && !(d->reg[R_DMODE] & DMODE_MAN))
 			scripts_start(d);
 		return;
 
@@ -1327,7 +1363,9 @@ DEVICE_ACCESS(osiop)
 	size_t i;
 
 	for (i = 0; i < len; i++) {
-		int r = (relative_addr + i) & (OSIOP_LEN - 1);
+		uint64_t off = relative_addr + i;
+		int r = (int) ((d->little_endian ? (off ^ 3) : off) &
+		    (OSIOP_LEN - 1));
 		if (writeflag == MEM_READ)
 			data[i] = reg_read(d, r);
 		else
@@ -1340,30 +1378,48 @@ DEVICE_ACCESS(osiop)
 }
 
 
-DEVINIT(osiop)
+static void osiop_create(struct machine *machine, const char *name,
+	uint64_t addr, const char *irq_path, bool little_endian,
+	uint32_t reg_window)
 {
 	struct osiop_data *d;
 
 	CHECK_ALLOCATION(d = (struct osiop_data *) malloc(sizeof(struct osiop_data)));
 	memset(d, 0, sizeof(struct osiop_data));
-	d->machine = devinit->machine;
-	d->base = devinit->addr;
+	d->machine = machine;
+	d->base = (uint32_t) addr;
+	d->reg_window = reg_window;
+	d->little_endian = little_endian;
 	d->subsys = debugmsg_register_subsystem("osiop");
 	d->phase = PH_BUS_FREE;
 	d->reg[R_SCID] = 0x80;		/*  ID 7  */
 
-	INTERRUPT_CONNECT(devinit->interrupt_path, d->irq);
+	INTERRUPT_CONNECT(irq_path, d->irq);
 
 	chip_reset(d);
 
-	memory_device_register(devinit->machine->memory, devinit->name,
-	    devinit->addr, 0x1000, dev_osiop_access, (void *)d,
+	memory_device_register(machine->memory, name,
+	    addr, reg_window, dev_osiop_access, (void *)d,
 	    DM_DEFAULT, NULL);
 
-	machine_add_tickfunction(devinit->machine,
+	machine_add_tickfunction(machine,
 	    dev_osiop_tick, d, OSIOP_TICK_SHIFT);
 
 	(void) phase_names;
+}
+
+
+void dev_osiop_init_le(struct machine *machine, const char *name,
+	uint64_t addr, const char *irq_path)
+{
+	osiop_create(machine, name, addr, irq_path, true, OSIOP_LEN);
+}
+
+
+DEVINIT(osiop)
+{
+	osiop_create(devinit->machine, devinit->name, devinit->addr,
+	    devinit->interrupt_path, false, 0x1000);
 	return 1;
 }
 

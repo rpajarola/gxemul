@@ -1,0 +1,31 @@
+# Guest definition: Dual-CPU Data General AViiON 4600 with real SCM Rev 01.22
+#
+# Verifies AV4600 SCM ROM cold boot, 2-CPU rendezvous, 32 MB DRAM sizing,
+# CMMU IDR relocation, integrated LAN MAC PROM detection, and interactive
+# SCM commands (help and system configuration).
+NAME="Data General AViiON 4600 - SCM Rev 01.22 (2-CPU)"
+MACHINE_JSON="aviion4600-scm.json"
+
+expect "DATA GENERAL CORPORATION" 30
+expect "Dual Processor" 30
+expect "Firmware Revision 01.22" 30
+expect "Integrated LAN: Ethernet Address is 08:00:1B:46:00:01" 30
+expect "Initializing 32 Megabytes" 30
+expect "SCM>" 30
+
+send "h\r"
+expect "Boot device" 15
+expect "SCM>" 15
+
+send "f\r"
+expect "View system configuration" 15
+send "6\r"
+expect "Memory module 0 contains 16 Mbytes" 15
+expect "Memory module 1 contains 16 Mbytes" 15
+expect "Size SCSI bus" 15
+send "n\r"
+expect "Press any key to continue" 15
+send "\r"
+expect "Enter choice" 15
+send "8\r"
+expect "SCM>" 15

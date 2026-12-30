@@ -1,0 +1,31 @@
+# Guest definition: Dual-CPU Data General AViiON 4600 booting DG/UX 5.4R3.00
+# Standalone Sysadm from SCSI CD-ROM via real SCM Rev 01.22 EPROM.
+NAME="Data General AViiON 4600 - DG/UX 5.4R3.00 (2-CPU)"
+MACHINE_JSON="aviion4600-dgux54r3.json"
+
+expect "Dual Processor" 30
+expect "Firmware Revision 01.22" 30
+expect "SCM>" 30
+
+send "b sd(ncsc(),4)\r"
+expect "DG/UX System Release 5.4R3.00 Bootstrap" 30
+expect "DG/UX System Release 5.4R3.00, Version Standalone sysadm" 60
+expect "Using 32 Megabytes of physical memory" 30
+expect "Found 2 processors" 30
+expect "Registering disks" 60
+expect "Using memory-resident root file system" 60
+expect "Creating /dev" 60
+expect "INIT: SINGLE USER MODE" 60
+expect "Standalone Sysadm Main Menu" 60
+expect "Enter a number" 30
+
+# Drop to the root shell and verify SCSI physical/virtual disk visibility
+send "!\r"
+expect "# " 30
+send "ls /dev/pdsk\r"
+expect "FFFB0000,7" 30
+expect "# " 30
+send "ls /dev/dsk\r"
+expect "cdpad" 30
+expect "release" 30
+expect "# " 30

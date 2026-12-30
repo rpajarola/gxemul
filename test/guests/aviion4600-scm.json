@@ -1,0 +1,10 @@
+{
+	"gxemul": 1,
+	"name": "Data General AViiON 4600 - SCM Rev 01.22 (2-CPU)",
+	"machine": { "type": "aviion", "model": "av4600", "cpus": 2, "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_aviion/av4600_scm.bin"
+	},
+	"network": { "mac": "08:00:1b:46:00:01", "nat": true }
+}
