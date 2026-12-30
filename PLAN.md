@@ -1496,17 +1496,17 @@ Hardware summary (from Boot Monitor V2.7.3 EPROM and MAME's BSD-3 `ncd88k.cpp`
   `0x01440000`–`0x014c0000` on `ncdmcx`)
 
 Milestones (branch `ncd88k`, worktree `../gx-ncd88k`):
-- [ ] **NCD88k M1 — Core board, RAM controller, NVRAM & Boot Monitor V2.7.3:**
+- [x] **NCD88k M1 — Core board, RAM controller, NVRAM & Boot Monitor V2.7.3:**
       NCD88K dynamic RAM controller, 93C66 serial EEPROM + SCN2681 OP callback,
       interrupt controller & 312.5 kHz timer, Bt458/Bt477 RAMDAC + 8-bit
       framebuffer, AT keyboard interface, boots `roms/m88k_ncd88k/ncd88k_2.7.3.bin`
       to interactive Boot Monitor prompt on `ncd19c` and `ncdmcx`, with unit
       and guest boot tests.
-- [ ] **NCD88k M2 — LANCE Ethernet, Server PROMs & NCDware X11 boot:**
+- [x] **NCD88k M2 — LANCE Ethernet, Server PROMs & NCDware X11 boot:**
       wire Am7990 LANCE (`0x00c00000`, DMA at `0x08000000`) and Server PROM
       banks (`NCD88K_V3.2.1` `bp`), boot real NCDware X11 server (Server PROMs
       and/or TFTP `Xncd19c`) to graphical X11 desktop / Setup menu.
-- [ ] **NCD88k M3 — Input polish, MCX model, presets & docs:**
+- [x] **NCD88k M3 — Input polish, MCX model, presets & docs:**
       full SDL2/VNC keyboard and serial mouse (DUART A) support in X11,
       `ncdmcx` verification, configuration window presets, guest tests, and
       `doc/machine_ncd88k.html`.
