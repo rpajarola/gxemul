@@ -1,0 +1,27 @@
+# Guest definition: Motorola MVME181 with genuine 181Bug 3.01 EPROM
+#
+# Verifies cold boot into 181-Bug>, VMEbus controller table (IOT;A),
+# switching to 181-Diag>, passing the SIO and MMU diagnostic suites,
+# and returning to 181-Bug>.
+NAME="Motorola MVME181 - 181Bug 3.01"
+MACHINE_JSON="mvme181-181bug.json"
+
+expect "Copyright Motorola Inc. 1988, 1989" 30
+expect "MVME181 Debugger/Diagnostics Release Version 3.01" 30
+expect "COLD Start" 30
+expect "181-Bug>" 30
+
+send "IOT;A\r"
+expect "VME327.*FFFFA600" 15
+
+send "SD\r"
+expect "181-Diag>" 15
+
+send "SIO\r"
+expect "sio txrx: Transmit/Rec.*PASSED" 20
+
+send "MMU\r"
+expect "mmu ws: MMU Write Protect Seg.*PASSED" 20
+
+send "SD\r"
+expect "181-Bug>" 15

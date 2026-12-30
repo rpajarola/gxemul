@@ -109,13 +109,14 @@ static int mock_scsi_cmd(void *extra, int target, struct scsi_transfer *xfer)
 		return 1;
 	}
 
-	if (op == SCSICMD_READ) {
-		size_t n = 16;
+	if (op == SCSICMD_READ || op == SCSICMD_READ_10) {
+		size_t n = (op == SCSICMD_READ_10) ?
+		    (size_t) get_be16(xfer->cmd + 7) * 512U : 16;
 		size_t i;
 		scsi_transfer_allocbuf(&xfer->data_in_len, &xfer->data_in,
 		    n, 0);
 		for (i = 0; i < n; i++)
-			xfer->data_in[i] = (uint8_t) (0xa0 + i);
+			xfer->data_in[i] = (uint8_t) (0xa0 + (i & 0x3f));
 		scsi_transfer_allocbuf(&xfer->status_len, &xfer->status, 1, 0);
 		xfer->status[0] = e->next_status;
 		if (e->next_msg_in != 0) {
@@ -126,11 +127,12 @@ static int mock_scsi_cmd(void *extra, int target, struct scsi_transfer *xfer)
 		return 1;
 	}
 
-	if (op == SCSICMD_WRITE) {
+	if (op == SCSICMD_WRITE || op == SCSICMD_WRITE_10) {
+		size_t n = (op == SCSICMD_WRITE_10) ?
+		    (size_t) get_be16(xfer->cmd + 7) * 512U : 16;
 		if (xfer->data_out == NULL) {
-			/*  Request 16-byte DATA OUT phase:  */
 			scsi_transfer_allocbuf(&xfer->data_out_len,
-			    &xfer->data_out, 16, 0);
+			    &xfer->data_out, n, 0);
 			return 2;
 		}
 		e->written_len = xfer->data_out_offset;
@@ -555,6 +557,86 @@ static void test_channel_priority_and_reset_clears_irqs(void)
 	dev_mvme327_destroy(d);
 }
 
+static void test_bpp_high_level_config_and_rw(void)
+{
+	struct mock_mvme327_env env;
+	struct mvme327_data *d = make_dev(&env);
+	uint32_t ch_pa = 0x1000;
+	uint32_t sts_e = 0x1100;
+	uint32_t e0 = 0x1110, e1 = 0x1120, e2 = 0x1130, e3 = 0x1140, e4 = 0x1150;
+	uint32_t pkt_pa = 0x1200, buf_pa = 0x2000;
+
+	CHECK_EQ(create_channel(d, &env, ch_pa, e0, sts_e, 0, 0, 0),
+	    MVME327_STATUS_OK);
+
+	/*  1. MVME327_PKT_GET_CONFIG (0x03) fills 36-byte disk geometry:  */
+	memset(env.ram + pkt_pa, 0, 48);
+	env.ram[pkt_pa + 0x00] = MVME327_PKT_GET_CONFIG;
+	env.ram[pkt_pa + 0x02] = MVME327_DEV_SCSI;
+	env.ram[pkt_pa + 0x03] = 0x00;
+	put_be32(env.ram + pkt_pa + 0x0c, buf_pa);
+	put_be32(env.ram + e0 + 0x00, e1);
+	put_be32(env.ram + e0 + 0x04, pkt_pa);
+	env.ram[e0 + 0x08] = 1;
+	memset(env.ram + e1, 0, 12);
+	csr_w16(d, MVME327_CSR_CONTROL, MVME327_CSR_ATTENTION);
+	CHECK_EQ(env.ram[pkt_pa + 0x1c], MVME327_ERR_OK);
+	CHECK_EQ(get_be16(env.ram + buf_pa + 0x08), 512U);
+
+	/*  2. MVME327_PKT_CONFIG (0x04) succeeds on existing target:  */
+	memset(env.ram + pkt_pa, 0, 48);
+	env.ram[pkt_pa + 0x00] = MVME327_PKT_CONFIG;
+	env.ram[pkt_pa + 0x02] = MVME327_DEV_SCSI;
+	env.ram[pkt_pa + 0x03] = 0x00;
+	put_be32(env.ram + e1 + 0x00, e2);
+	put_be32(env.ram + e1 + 0x04, pkt_pa);
+	env.ram[e1 + 0x08] = 1;
+	memset(env.ram + e2, 0, 12);
+	csr_w16(d, MVME327_CSR_CONTROL, MVME327_CSR_ATTENTION);
+	CHECK_EQ(env.ram[pkt_pa + 0x1c], MVME327_ERR_OK);
+
+	/*  3. MVME327_PKT_READ (0x01) reads 1 sector (512 bytes):  */
+	memset(env.ram + pkt_pa, 0, 48);
+	memset(env.ram + buf_pa, 0, 512);
+	env.ram[pkt_pa + 0x00] = MVME327_PKT_READ;
+	env.ram[pkt_pa + 0x02] = MVME327_DEV_SCSI;
+	env.ram[pkt_pa + 0x03] = 0x00;
+	put_be32(env.ram + pkt_pa + 0x08, 0);
+	put_be32(env.ram + pkt_pa + 0x0c, buf_pa);
+	put_be32(env.ram + pkt_pa + 0x10, 1);
+	put_be32(env.ram + e2 + 0x00, e3);
+	put_be32(env.ram + e2 + 0x04, pkt_pa);
+	env.ram[e2 + 0x08] = 1;
+	memset(env.ram + e3, 0, 12);
+	csr_w16(d, MVME327_CSR_CONTROL, MVME327_CSR_ATTENTION);
+	CHECK_EQ(env.ram[pkt_pa + 0x1c], MVME327_ERR_OK);
+	CHECK_EQ(get_be16(env.ram + pkt_pa + 0x28), 512U);
+	CHECK_EQ(env.ram[buf_pa + 0], 0xa0);
+	CHECK_EQ(env.ram[buf_pa + 511], (uint8_t) (0xa0 + (511 & 0x3f)));
+
+	/*  4. MVME327_PKT_WRITE (0x02) writes 1 sector (512 bytes):  */
+	memset(env.ram + pkt_pa, 0, 48);
+	env.ram[buf_pa + 0] = 0x5a;
+	env.ram[buf_pa + 1] = 0xc3;
+	env.ram[pkt_pa + 0x00] = MVME327_PKT_WRITE;
+	env.ram[pkt_pa + 0x02] = MVME327_DEV_SCSI;
+	env.ram[pkt_pa + 0x03] = 0x00;
+	put_be32(env.ram + pkt_pa + 0x08, 2);
+	put_be32(env.ram + pkt_pa + 0x0c, buf_pa);
+	put_be32(env.ram + pkt_pa + 0x10, 1);
+	put_be32(env.ram + e3 + 0x00, e4);
+	put_be32(env.ram + e3 + 0x04, pkt_pa);
+	env.ram[e3 + 0x08] = 1;
+	memset(env.ram + e4, 0, 12);
+	csr_w16(d, MVME327_CSR_CONTROL, MVME327_CSR_ATTENTION);
+	CHECK_EQ(env.ram[pkt_pa + 0x1c], MVME327_ERR_OK);
+	CHECK_EQ(get_be16(env.ram + pkt_pa + 0x28), 512U);
+	CHECK_EQ(env.written_data[0], 0x5a);
+	CHECK_EQ(env.written_data[1], 0xc3);
+
+	dev_mvme327_destroy(d);
+}
+
 int main(void)
 {
 	test_csr_reset_and_id();
@@ -562,5 +644,6 @@ int main(void)
 	test_envelope_pipe_and_inquiry();
 	test_scsi_flat_and_sg_dma();
 	test_channel_priority_and_reset_clears_irqs();
+	test_bpp_high_level_config_and_rw();
 	return unit_result();
 }

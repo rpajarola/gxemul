@@ -245,6 +245,7 @@ struct machine {
 		struct dec3000_data	*dec3000;
 		struct jensen_data	*jensen;
 		struct avanti_data	*avanti;
+		struct mvme181_data	*mvme181;
 		struct mvme187_data	*mvme187;
 		struct mvme188_data	*mvme188;
 		struct tp881v_data	*tp881v;
@@ -417,6 +418,7 @@ struct machine {
 #define	MACHINE_MVME88K_187		1
 #define	MACHINE_MVME88K_188		2
 #define	MACHINE_MVME88K_197		3
+#define	MACHINE_MVME88K_181		4
 
 /*  LUNA88K  */
 #define MACHINE_LUNA_88K		1
@@ -514,6 +516,8 @@ int jensen_load_rom(struct machine *machine, const char *filename,
 int avanti_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 /*  machine_mvme88k.c:  */
+int mvme181_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp);
 int mvme187_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 int mvme188_load_rom(struct machine *machine, const char *filename,
