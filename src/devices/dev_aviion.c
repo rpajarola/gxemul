@@ -1344,7 +1344,7 @@ struct aviion_data *dev_aviion_init(struct machine *machine)
 	templ.interrupt_deassert = aviion_lan0_irq_deassert;
 	interrupt_handler_register(&templ);
 
-	d->lan0 = dev_le_mem_init(machine, tmpstr, aviion_lan0_mem_access, d);
+	d->lan0 = dev_le_ilacc_init(machine, tmpstr, aviion_lan0_mem_access, d);
 	if (dev_le_mac(d->lan0) != NULL)
 		memcpy(d->mac, dev_le_mac(d->lan0), sizeof(d->mac));
 	else

@@ -487,6 +487,8 @@ typedef void (*le_mem_access_t)(void *extra, uint32_t addr,
 	unsigned char *buf, size_t len, int writeflag);
 struct le_data *dev_le_mem_init(struct machine *machine,
 	const char *irq_path, le_mem_access_t mem_access, void *mem_extra);
+struct le_data *dev_le_ilacc_init(struct machine *machine,
+	const char *irq_path, le_mem_access_t mem_access, void *mem_extra);
 const uint8_t *dev_le_mac(const struct le_data *d);
 void dev_le_reset(struct le_data *d);
 

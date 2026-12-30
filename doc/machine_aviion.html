@@ -74,8 +74,9 @@ The machine type is <tt>aviion</tt>, and the model is <tt>av4600</tt>.
 	<li>Integrated little-endian <b>NCR 53C710</b> SCSI controller
 		(<tt>ncsc(0)</tt> at <tt>0xfffb0000</tt>, fuse/type register at
 		<tt>0xfffb0040</tt>).
-	<li>Integrated <b>AMD Am79C900 ILACC</b> Ethernet controller
-		(<tt>dgen(0)</tt> at <tt>0xfffb0100</tt>) with 6-byte Ethernet
+	<li>Integrated <b>AMD Am79C900 ILACC</b> 32-bit Ethernet controller
+		(<tt>dgen(0)</tt> at <tt>0xfffb0100</tt>, 28-byte 32-bit init
+		block and 16-byte RX/TX descriptors) with 6-byte Ethernet
 		address PROM (<tt>0xfffb0110</tt>&ndash;<tt>0xfffb0127</tt>,
 		Data General OUI <tt>08:00:1b</tt>).
 </ul>
@@ -123,13 +124,44 @@ Jp#0/SCM&gt; <b>b sd(ncsc(),0)</b>        (boot from SCSI disk at ID 0)
 <a name="dgux"></a>
 <h3>DG/UX 5.4R3.00:</h3>
 
-<p>Booting the <b>DG/UX 5.4R3.00</b> installation CD-ROM with
-<tt>b sd(ncsc(),4)</tt> loads the bootstrap and Standalone <tt>sysadm</tt>
-kernel, brings up both processors (<tt>Found 2 processors</tt>), registers the
-attached SCSI disks (<tt>sd(ncsc@7(FFFB0000,7),0,0)</tt> and
-<tt>sd(ncsc@7(FFFB0000,7),4,0)</tt>), mounts the memory-resident root
-filesystem, and enters the interactive <b>Standalone Sysadm Main Menu</b>
-(press <tt>!</tt> at the menu prompt to open a root shell).
+<p><b>Installing from CD-ROM:</b> Boot the <b>DG/UX 5.4R3.00</b> installation
+CD-ROM with <tt>b sd(ncsc(),4)</tt> (with a blank SCSI disk image attached at
+ID 0, e.g. 1 GB sparse, and 64 MB of RAM). The bootstrap loads the Standalone
+<tt>sysadm</tt> kernel, brings up all configured processors
+(<tt>Found 2 processors</tt>), registers the attached SCSI devices
+(<tt>sd(ncsc@7(FFFB0000,7),0,0)</tt> and <tt>sd(ncsc@7(FFFB0000,7),4,0)</tt>),
+mounts the memory-resident root filesystem, and enters the interactive
+<b>Standalone Sysadm Main Menu</b> (press <tt>!</tt> at any menu prompt to
+open a root shell).
+
+<p>To install onto the SCSI disk at ID 0, choose
+<b>4 Install Software</b> and run through the installation steps:
+<ol>
+	<li><b>Prepare physical disks</b>: initializes the VDM table, label,
+		and bootstrap on <tt>sd(ncsc(0,7),0,0)</tt>.
+	<li><b>Prepare virtual disks</b>: creates and mounts <tt>swap</tt>,
+		<tt>root</tt> (expand to ~80,000 blocks), and <tt>usr</tt>
+		(expand to ~540,000 blocks).
+	<li><b>Load software</b>: select at least <tt>dgux,tcpip,gcc</tt>
+		(<tt>gcc</tt> is required to link the custom kernel with TCP/IP
+		support).
+	<li><b>Set up software</b>: during <tt>tcpip</tt> setup, configure
+		the primary interface (<tt>dgen0</tt> is detected automatically)
+		for GXemul's NAT network &mdash; for example IP
+		<tt>10.0.0.1</tt>, unsubnetted (<tt>255.0.0.0</tt>), gateway
+		<tt>10.0.0.254</tt>.
+	<li><b>Build kernel</b>: builds and links <tt>/dgux</tt> with
+		<tt>dgen0</tt> and TCP/IP enabled (can also be run later after
+		booting via <tt>sysadm</tt> &rarr; <b>System</b> &rarr;
+		<b>Kernel</b> &rarr; <b>Auto Configure</b>).
+</ol>
+
+<p><b>Booting from SCSI disk:</b> At the SCM prompt, run
+<tt>b sd(ncsc(),0)</tt>. With both CPUs configured (<tt>-n 2</tt>), DG/UX
+5.4R3.00 boots SMP to multi-user <tt>Console Login:</tt> (user <tt>root</tt>),
+attaches <tt>dgen0</tt> over the emulated Am79C900 ILACC controller, and
+reaches GXemul's NAT gateway (<tt>ping 10.0.0.254</tt>). Use <tt>init 0</tt>
+to halt cleanly back to <tt>SCM&gt;</tt>.
 
 </body>
 </html>

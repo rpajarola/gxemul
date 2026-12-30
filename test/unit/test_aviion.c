@@ -215,6 +215,84 @@ static void test_aviion_timers_and_scsi_le(void)
 }
 
 
+static void ilacc_wr(struct cpu *c0, uint32_t csr, uint16_t val)
+{
+	wr32(c0, 0xfffb0104U, csr);
+	wr32(c0, 0xfffb0100U, val);
+}
+
+static uint16_t ilacc_rd(struct cpu *c0, uint32_t csr)
+{
+	wr32(c0, 0xfffb0104U, csr);
+	return (uint16_t) (rd32(c0, 0xfffb0100U) & 0xffffU);
+}
+
+static void test_aviion_ilacc_32bit(void)
+{
+	struct machine *m = make_aviion(1, 32);
+	struct cpu *c0 = m->cpus[0];
+	/*  Place init block & rings above 16 MB to exercise full 32-bit CSR2.  */
+	uint32_t init_addr = 0x01010000U;
+	uint32_t rx_ring   = 0x01011000U;
+	uint32_t tx_ring   = 0x01012000U;
+	uint32_t rx_buf    = 0x01013002U;
+	uint32_t tx_buf    = 0x01014002U;
+	static const uint8_t frame[60] = {
+		0x08, 0x00, 0x1b, 0x46, 0x00, 0x99,	/*  dst MAC  */
+		0x08, 0x00, 0x1b, 0x46, 0x00, 0x99,	/*  src MAC  */
+		0x08, 0x00,				/*  EtherType  */
+		'A', 'V', 'i', 'i', 'O', 'N', '4', '6', '0', '0'
+	};
+	size_t i;
+
+	/*  Write 28-byte 32-bit ILACC initialization block:
+	    MODE = 0x0044 (INTL | LOOP), RLEN = 2 (4 descs), TLEN = 2 (4 descs),
+	    PADR = 08:00:1b:46:00:99.  */
+	wr32(c0, init_addr + 0x00, (2U << 28) | (2U << 20) | 0x0044U);
+	wr32(c0, init_addr + 0x04, 0x461b0008U);
+	wr32(c0, init_addr + 0x08, 0x00009900U);
+	wr32(c0, init_addr + 0x0c, 0x00000000U);
+	wr32(c0, init_addr + 0x10, 0x00000000U);
+	wr32(c0, init_addr + 0x14, rx_ring);
+	wr32(c0, init_addr + 0x18, tx_ring);
+
+	/*  16-byte 32-bit RX descriptor 0 (OWN, buflen = 2045 -> 0xf803).  */
+	wr32(c0, rx_ring + 0x00, rx_buf);
+	wr32(c0, rx_ring + 0x04, 0x8000f803U);
+	wr32(c0, rx_ring + 0x08, 0x00000000U);
+	wr32(c0, rx_ring + 0x0c, 0x00000000U);
+
+	/*  16-byte 32-bit TX descriptor 0 (OWN|STP|ENP, buflen = 60).  */
+	for (i = 0; i < sizeof(frame); i++)
+		wr8(c0, tx_buf + (uint32_t) i, frame[i]);
+	wr32(c0, tx_ring + 0x00, tx_buf);
+	wr32(c0, tx_ring + 0x04, 0x8300f000U | ((4096U - sizeof(frame)) & 0xfffU));
+	wr32(c0, tx_ring + 0x08, 0x00000000U);
+	wr32(c0, tx_ring + 0x0c, 0x00000000U);
+
+	/*  Stop, program CSR1/CSR2/CSR3, INIT, then STRT|TDMD|INEA.  */
+	ilacc_wr(c0, 0, 0x0004);		/*  STOP  */
+	ilacc_wr(c0, 1, (uint16_t) (init_addr & 0xffffU));
+	ilacc_wr(c0, 2, (uint16_t) (init_addr >> 16));
+	CHECK_EQ(ilacc_rd(c0, 2), (uint16_t) (init_addr >> 16));
+	ilacc_wr(c0, 3, 0x0004);		/*  BSWP  */
+	ilacc_wr(c0, 0, 0x0001);		/*  INIT  */
+	CHECK((ilacc_rd(c0, 0) & 0x0100U) != 0);	/*  IDON  */
+
+	ilacc_wr(c0, 0, 0x014a);		/*  IDON clear | INEA | TDMD | STRT  */
+
+	/*  Verify loopback TX and RX completion + EXT_IRQ_LAN0 (bit 19).  */
+	CHECK_EQ(rd32(c0, tx_ring + 0x04) & 0x80000000U, 0U);	/*  TX !OWN  */
+	CHECK_EQ(rd32(c0, rx_ring + 0x04) & 0x80000000U, 0U);	/*  RX !OWN  */
+	CHECK_EQ((rd32(c0, rx_ring + 0x04) >> 16) & 0x0300U, 0x0300U);	/*  STP|ENP  */
+	CHECK_EQ(rd32(c0, rx_ring + 0x08) & 0xfffU, (uint32_t) (sizeof(frame) + 4));
+	for (i = 0; i < sizeof(frame); i++)
+		CHECK_EQ(rd8(c0, rx_buf + (uint32_t) i), frame[i]);
+	CHECK((ilacc_rd(c0, 0) & 0x0600U) == 0x0600U);	/*  RINT | TINT  */
+	CHECK((rd32(c0, 0xfff8e040U) & (1U << 19)) != 0);	/*  EXT_IRQ_LAN0  */
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -231,6 +309,7 @@ int main(void)
 	test_aviion_cmmu_and_whoami();
 	test_aviion_board_regs();
 	test_aviion_timers_and_scsi_le();
+	test_aviion_ilacc_32bit();
 
 	return unit_result();
 }
