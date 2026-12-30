@@ -1,0 +1,30 @@
+# Guest definition: OMRON LUNA-88K2 with real ROM v1.37 booting
+# OpenBSD/luna88k 7.3 GENERIC from SCSI disk ID 6 to login:.
+NAME="OMRON LUNA-88K2 - OpenBSD 7.3"
+MACHINE_JSON="luna88k2-openbsd-7.3.json"
+
+expect "ROM Version 1.37, 32 Megabytes RAM, 1 CPU" 45
+expect "passed." 45
+expect "0>" 30
+
+send "b sd(0,0,0)boot\r"
+expect "OpenBSD/luna88k LUNA-88K2 BOOT" 30
+expect "boot>" 30
+
+send "bsd\r"
+expect "OpenBSD 7.3" 60
+expect "mainbus0 at root: OMRON LUNA-88K2, 33MHz" 60
+expect "clock0 at mainbus0: DS1397" 60
+expect "le0 at mainbus0: address 00:00:0a:88:13:71" 60
+expect "sd0 at scsibus0 targ 6 lun 0" 60
+expect "spc1 at mainbus0" 60
+expect "pcex0 at cbus0" 60
+expect "root on sd0a" 60
+expect "file system is clean" 60
+expect "login:" 300
+
+send "root\r"
+expect "luna88k#" 60
+send "uname -a\r"
+expect "OpenBSD luna88k.my.domain 7.3 GENERIC" 30
+expect "luna88k#" 30

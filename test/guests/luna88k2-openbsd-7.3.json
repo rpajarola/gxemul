@@ -1,0 +1,14 @@
+{
+	"gxemul": 1,
+	"name": "OMRON LUNA-88K2 - OpenBSD 7.3",
+	"machine": { "type": "luna88k", "model": "luna-88k2", "cpus": 1, "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_luna88k2/luna88k2_1.37.bin"
+	},
+	"drives": [
+		{ "file": "disks/m88k_luna88k_openbsd-7.3/liveimage.img",
+		  "kind": "disk", "id": 6, "overlay": true }
+	],
+	"network": { "mac": "00:00:0a:88:13:71", "nat": true }
+}

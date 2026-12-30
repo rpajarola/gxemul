@@ -68,25 +68,33 @@ were based on <a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola
 <p>In modern times, the only still maintained and freely available operating
 system for these machines is <a href="https://www.openbsd.org/luna88k.html">OpenBSD/luna88k</a>.
 
-<p>GXemul emulates the following devices:
+<p>GXemul emulates both the <b>OMRON LUNA-88K</b> (<tt>-e luna-88k</tt>) and
+<b>OMRON LUNA-88K2</b> (<tt>-e luna-88k2</tt>) workstations, with the following
+devices:
 <ul>
-	<li>88100 CPU  (Only a single CPU works well, up to 4 can be experimented with.)
-	<li>Interrupt controller and parts of the system board
-	<li>Serial console
-	<li>Keyboard and mouse
-	<li>Graphical monochrome framebuffer, 1280 x 1024
-	<li>Lance Ethernet
-	<li>SCSI
+	<li>1 to 4 MC88100 CPUs with 2 MC88200 CMMUs each (single-processor and
+		4-CPU multiprocessor kernels)
+	<li>Real OMRON ROM Monitor EPROM support (LUNA-88K v1.03/v1.10/v1.22
+		and LUNA-88K2 v1.37) as well as built-in PROM emulation
+	<li>System board: per-CPU interrupt controller, 100 Hz system clocks,
+		software interrupts, TAS register, CPU/board reset, Fuse ROM
+	<li>RTC and persistent NVRAM: MK48T02 (LUNA-88K) and DS1397 + 2 KB
+		page-banked NVRAM (LUNA-88K2)
+	<li>NEC uPD7201A / i8274 SIO serial console, keyboard, and mouse
+	<li>Intel 8255 PPIs (DIP switches and front-panel LCD / power control)
+	<li>Graphical monochrome framebuffer, 1280 x 1024 (<tt>-X</tt>)
+	<li>Am7990 LANCE Ethernet with 128 KB Tri-Port RAM and LUNA-88K2
+		MAC address PROM
+	<li>Fujitsu MB89352 SCSI Protocol Controller (SPC0 on LUNA-88K;
+		dual SPC0 + SPC1 on LUNA-88K2)
+	<li>PC-9801 C-bus expansion address space on LUNA-88K2 (unpopulated)
 </ul>
-
-<p>well enough to run OpenBSD. It is highly likely that running
-other operating systems (or the original OMRON firmware) will trigger
-bugs of various kinds in the device implementations.
 
 <p><b>NOT</b> emulated yet:
 <ul>
-	<li>Front panel LCD display
-	<li>Parallel port
+	<li>HD647180X (Z180) XP I/O processor MCU (the ROM prints a benign
+		<tt>Warning: xp module download failed.</tt> and proceeds)
+	<li>Parallel port and PC-9801 C-bus expansion cards
 	<li><i>Color</i> framebuffers
 </ul>
 
@@ -105,17 +113,55 @@ a FreeBSD/amd64 host.</small>
 
 <p>
 <ul>
-	<li><a href="#openbsdluna88klive">From a "live" harddisk image</a>
+	<li><a href="#realrom">Booting with the real OMRON ROM Monitor</a>
+	<li><a href="#openbsdluna88klive">From a "live" harddisk image (PROM emulation)</a>
 	<li><a href="#openbsdluna88k">Via network installation</a>
 	<li><a href="#openbsdluna88knfs">With root-on-nfs</a>
-	<li><a href="#openbsdluna88kmp">Experimenting with the MultiProcessor kernel</a>
+	<li><a href="#openbsdluna88kmp">MultiProcessor (<tt>bsd.mp</tt>)</a>
 </ul>
 
 
 
 <p><br>
+<a name="realrom"></a>
+<h3>Booting with the real OMRON ROM Monitor:</h3>
+
+<p>GXemul supports the genuine 256 KB OMRON ROM Monitor EPROMs for both
+LUNA-88K (v1.03, v1.10, v1.22) and LUNA-88K2 (v1.37). Split 128 KB high/low
+EPROM dumps (such as <tt>l122hi.ic92</tt> + <tt>l122lo.ic102</tt> or
+<tt>7187__high__1.37.bin</tt> + <tt>7187__low__1.37.bin</tt>) must be
+interleaved into a 256 KB big-endian image by pairing each byte-swapped
+16-bit halfword (<tt>hi[i+1], hi[i], lo[i+1], lo[i]</tt>).
+
+<p>Disable PROM emulation (<tt>-Q</tt> or <tt>"prom_emulation": false</tt>) and
+attach an OpenBSD/luna88k disk image at SCSI ID 6 (internal drive 0):
+
+<p><pre>
+	<b>gxemul -e luna-88k -n 4 -M 64 -Q -d 6:liveimage.img luna88k_1.22.bin</b>
+
+	<b>gxemul -e luna-88k2 -M 64 -Q -d 6:liveimage.img luna88k2_1.37.bin</b>
+</pre>
+
+<p>At the ROM Monitor <tt>0&gt;</tt> prompt, boot OpenBSD's bootloader from SCSI
+disk 0, partition 0, and then enter <tt>bsd</tt> or <tt>bsd.mp</tt> at
+<tt>boot&gt;</tt>:
+
+<p><pre>
+	0&gt; <b>b sd(0,0,0)boot</b>
+	boot&gt; <b>bsd.mp</b>
+</pre>
+
+<p>The <tt>version</tt>, <tt>status</tt>, <tt>nvram</tt>, <tt>clock</tt>,
+<tt>scsi</tt> (on v1.37), <tt>RESET</tt>, and <tt>poweroff</tt> monitor
+commands all work. To persist NVRAM settings across runs, pass
+<tt>--nvram nvram.bin</tt> (or set <tt>"nvram": "nvram.bin"</tt> in JSON).
+
+
+
+
+<p><br>
 <a name="openbsdluna88klive"></a>
-<h3>OpenBSD/luna88k from a "live" harddisk image:</h3>
+<h3>OpenBSD/luna88k from a "live" harddisk image (PROM emulation):</h3>
 
 <p>Kenji Aoyama has made available full harddisk images from a real
 OpenBSD installation. Download the latest such harddisk image and
@@ -359,13 +405,12 @@ then start X by running <tt>startx</tt>.
 
 <p><br>
 <a name="openbsdluna88kmp"></a>
-<h3>OpenBSD/luna88k MultiProcessor experiments:</h3>
+<h3>OpenBSD/luna88k MultiProcessor (<tt>bsd.mp</tt>):</h3>
 
-<p>You can experiment with the multiprocessor kernel (bsd.mp), with up to
-4 emulated CPUs. It is not as stable as running single-processor, though.
-Also, the emulator itself is not multithreaded, so all CPUs are emulated
-using a single host processor, so a higher number of emulated CPUs means
-a slower total emulation speed.
+<p>The multiprocessor kernel (<tt>bsd.mp</tt>) runs with up to 4 emulated CPUs
+(<tt>-n 4</tt> or <tt>"cpus": 4</tt>), both under the real LUNA-88K ROM
+Monitor and under PROM emulation. Note that the emulator itself is single-threaded,
+so more emulated CPUs divide the available host CPU time.
 
 <p><a href="20210222-openbsd-luna88k-mp-1.png"><img src="20210222-openbsd-luna88k-mp-1-small.png"></a>
 <a href="20210222-openbsd-luna88k-mp-2.png"><img src="20210222-openbsd-luna88k-mp-2-small.png"></a>

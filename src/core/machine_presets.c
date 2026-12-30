@@ -273,6 +273,41 @@ static const struct machine_preset presets[] = {
 		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 2 } ] }"
 	},
 	{
+		"luna88k", "luna-88k",
+		"OMRON LUNA-88K workstation (1 to 4 MC88100 CPUs with 2 "
+		"MC88200 CMMUs each, MK48T02 RTC/NVRAM, NEC uPD7201A SIO, "
+		"Am7990 LANCE Ethernet, Fujitsu MB89352 SCSI, monochrome "
+		"framebuffer). Runs the real OMRON ROM Monitor EPROM "
+		"(v1.03/v1.10/v1.22; choose under Firmware) or built-in PROM "
+		"emulation, and OpenBSD/luna88k (single- and multi-processor); "
+		"see doc/machine_luna88k.html.",
+		"{ \"gxemul\": 1, \"name\": \"OMRON LUNA-88K\","
+		"  \"machine\": { \"type\": \"luna88k\", \"model\": \"luna-88k\","
+		"                 \"cpus\": 1, \"memory_mb\": 64 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"luna88k_1.22.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 6 } ],"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
+		"luna88k", "luna-88k2",
+		"OMRON LUNA-88K2 workstation (1 to 4 MC88100 CPUs with 2 "
+		"MC88200 CMMUs each, DS1397 RTC, 2 KB banked NVRAM, dual "
+		"Fujitsu MB89352 SCSI controllers, NEC uPD7201A SIO, Am7990 "
+		"LANCE Ethernet, PC-9801 C-bus). Runs the real OMRON ROM "
+		"Monitor EPROM (v1.37; choose under Firmware) or built-in PROM "
+		"emulation, and OpenBSD/luna88k; see doc/machine_luna88k.html.",
+		"{ \"gxemul\": 1, \"name\": \"OMRON LUNA-88K2\","
+		"  \"machine\": { \"type\": \"luna88k\", \"model\": \"luna-88k2\","
+		"                 \"cpus\": 1, \"memory_mb\": 64 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"luna88k2_1.37.bin\","
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 6 } ],"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
 		"testalpha", "",
 		"gxemul's simple Alpha machine, for running a program of your "
 		"own (add it under Firmware, Files to load).",

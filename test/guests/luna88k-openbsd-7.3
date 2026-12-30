@@ -1,0 +1,29 @@
+# Guest definition: Quad-CPU OMRON LUNA-88K with real ROM v1.22 booting
+# OpenBSD/luna88k 7.3 GENERIC.MP from SCSI disk ID 6 to login:.
+NAME="OMRON LUNA-88K - OpenBSD 7.3 (4-CPU MP)"
+MACHINE_JSON="luna88k-openbsd-7.3.json"
+
+expect "ROM Version 1.22, 32 Megabytes RAM, 4 CPUs" 45
+expect "passed." 45
+expect "0>" 30
+
+send "b sd(0,0,0)boot\r"
+expect "OpenBSD/luna88k LUNA-88K BOOT" 30
+expect "boot>" 30
+
+send "bsd.mp\r"
+expect "GENERIC.MP" 60
+expect "mainbus0 at root: OMRON LUNA-88K, 25MHz" 60
+expect "cpu3: M88100" 60
+expect "clock0 at mainbus0: MK48T02" 60
+expect "le0 at mainbus0: address 00:00:0a:88:12:21" 60
+expect "sd0 at scsibus0 targ 6 lun 0" 60
+expect "root on sd0a" 60
+expect "file system is clean" 60
+expect "login:" 300
+
+send "root\r"
+expect "luna88k#" 60
+send "sysctl hw.ncpuonline\r"
+expect "hw.ncpuonline=4" 30
+expect "luna88k#" 30
