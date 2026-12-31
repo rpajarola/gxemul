@@ -1785,25 +1785,28 @@ static void rw_fb_redraw(struct xd88_10_data *d)
 {
 	struct fb_window *win = d->fb_win;
 
-	if (win == NULL || !d->fb_dirty)
+	if (win == NULL)
 		return;
 
-	int x1 = d->dirty_x1, y1 = d->dirty_y1;
-	int x2 = d->dirty_x2, y2 = d->dirty_y2;
-	uint8_t rmask = d->ramdac.read_mask ? d->ramdac.read_mask : 0xffU;
+	if (d->fb_dirty) {
+		int x1 = d->dirty_x1, y1 = d->dirty_y1;
+		int x2 = d->dirty_x2, y2 = d->dirty_y2;
+		uint8_t rmask = d->ramdac.read_mask ? d->ramdac.read_mask : 0xffU;
 
-	for (int y = y1; y <= y2; y++) {
-		const uint8_t *src = d->vram + (size_t) y * RW_FB_STRIDE;
-		uint32_t *dst = win->pixels + (size_t) y * RW_FB_WIDTH;
-		for (int x = x1; x <= x2; x++) {
-			uint8_t idx = (uint8_t) (src[x] & rmask);
-			const uint8_t *rgb = d->ramdac.palette[idx];
-			dst[x] = ((uint32_t) rgb[0] << 16) |
-			    ((uint32_t) rgb[1] << 8) | rgb[2];
+		for (int y = y1; y <= y2; y++) {
+			const uint8_t *src = d->vram + (size_t) y * RW_FB_STRIDE;
+			uint32_t *dst = win->pixels + (size_t) y * RW_FB_WIDTH;
+			for (int x = x1; x <= x2; x++) {
+				uint8_t idx = (uint8_t) (src[x] & rmask);
+				const uint8_t *rgb = d->ramdac.palette[idx];
+				dst[x] = ((uint32_t) rgb[0] << 16) |
+				    ((uint32_t) rgb[1] << 8) | rgb[2];
+			}
 		}
+		d->fb_dirty = false;
+		display_update(win, x1, y1, x2, y2);
 	}
-	d->fb_dirty = false;
-	display_update(win, x1, y1, x2, y2);
+	display_flush(win);
 }
 
 static void rw_cursor_update(struct xd88_10_data *d)
@@ -1821,7 +1824,8 @@ static void rw_cursor_update(struct xd88_10_data *d)
 	int y = (int) (d->cursor[0].regs[3] |
 	    ((unsigned int) (d->cursor[0].regs[4] & 0x0fU) << 8)) + 5;
 
-	win->cursor_on = on ? 1 : 0;
+	/*  Toggle non-zero cursor_on value so bitmap-only updates also redraw:  */
+	win->cursor_on = on ? (win->shown_cursor_on == 1 ? 2 : 1) : 0;
 	win->cursor_x = x;
 	win->cursor_y = y;
 	win->cursor_xsize = 64;
@@ -1842,6 +1846,7 @@ static void rw_cursor_update(struct xd88_10_data *d)
 		}
 	}
 	display_update_cursor(win);
+	display_flush(win);
 }
 
 static uint8_t rw_bt458_read(struct xd88_10_data *d, unsigned int reg)
