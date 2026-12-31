@@ -1629,6 +1629,59 @@ Milestones (branch `tc2000`, worktree `../gx-tc2000`):
       (`runincluster` / `fork_and_bind`), configuration window preset,
       ASan+UBSan verification, and `doc/machine_tc2000.html`.
 
+### IBM RS/6000 Model 860 / 850 (ThinkPad Power Series, PReP)
+
+Target: emulate the **IBM RS/6000 Model 860** (`-E prep -e ibm860`, ThinkPad
+Power Series 860 / Type 7249) and **Model 850** (`-E prep -e ibm850`) running
+the genuine 512 KB **Personal Power Firmware** (`P91G1671.IMG`), Personal Power
+DOS, and PReP operating systems (Windows NT 4.0 PPC, AIX 4.1.5, NetBSD/prep,
+OS/2 PPC), porting BSD-3-Clause hardware support from
+`prozacchiwawa/gxemul-rs6000-860` to C11 while using GXemul's own BSD-3-Clause
+SCSI (`dev_sym53c810.c`) and floppy (`dev_fdc.c` / `dev_isadma.c`) devices
+(no QEMU-derived code).
+
+Hardware summary:
+- PowerPC 604 CPU (`PPC604`) with 512 KB firmware ROM mirrored across
+  `0xfff00000`–`0xffffffff` (reset vector `0xfff00100`)
+- Motorola MPC105 "Eagle" PCI host bridge (`0:0:0`), contiguous & discontiguous
+  PReP 8 MB ISA I/O window (`0x80000000`–`0x807fffff`), direct PCI config space
+  (`0x80800800`–`0x80ffffff`), PCI I/O (`0x81000000+`) and PCI memory
+  (`0xc0000000+`) passthrough, and PCI interrupt acknowledge (`0xbffffff0`)
+- PReP motherboard registers: port `0x92` (LE mode latch), `0x800`–`0x81f`
+  (equipment presence, password protect, L2 cache), `0x850`–`0x853`
+  (discontiguous I/O mode & system ID), `0x880`–`0x88f` (SIMM bank presence),
+  `0x8a0`, `0xd00` (model ID), CS4231 audio stub (`0x830`), IBM Carrera
+  (`0x4100`), Intel 82378ZB SIO (`0:13:0`), IBM ISA bridge (`0:11:0`)
+- 8 KB battery-backed PReP NVRAM at ISA ports `0x74`–`0x77` (backed by
+  `--nvram`) + MC146818 RTC/watchdog (`0x70`–`0x7f`)
+- S3 Aurora64V+ (86CM65) PCI graphics (`0:14:0`, Model 860) and WD90C24A
+  (`0:14:0`, Model 850)
+- Symbios/NCR 53C810 PCI SCSI (`0:12:0`) and PC floppy/ISA DMA
+
+Milestones (branch `rs6000-860`, worktree `../gx-rs6000-860`):
+- [x] **RS/6000 860 M1 — Core board, S3 Aurora64V+, NVRAM & Personal Power Firmware:**
+      add `ibm860` subtype to `machine_prep.c`, implement `dev_rs6000_860.c`
+      (MPC105 Eagle contiguous/discontiguous I/O window, direct PCI config &
+      passthrough, PReP system registers, IBM Carrera, 82378ZB, 8 KB NVRAM,
+      ROM loading) and C11 port of BSD-3-Clause S3 Aurora64V+ (`dev_s3_aurora.c`);
+      boot `roms/ppc_rs6000_860/P91G1671.IMG` + `860.nvram` into Personal Power
+      Firmware Easy Setup and Personal Power DOS (`eatabug`), with unit and
+      guest boot tests.
+- [x] **RS/6000 860 M2 — SCSI, Floppy, LE mode & OS boot (AIX 4.1.5 / NT 4.0):**
+      wire GXemul's BSD-3-Clause `dev_sym53c810.c` and `dev_fdc.c`/`dev_isadma.c`,
+      implement PowerPC PReP little-endian / bytelane-swap support, LE PTE
+      walks, 32-bit `SPRG2`, 53c810 `DMODE_SIOM`/`DMODE_DIOM` + `TEMP`
+      preservation, and S3 `0x3da`/`0x3db` mirror; verify booting AIX 4.1.5
+      (X11 CDE) and Windows NT 4.0 Workstation PPC (Build 1381) with unit and
+      headless boot tests.
+- [x] **RS/6000 860 M3a — Config UI preset & documentation:**
+      `prep`/`ibm860` preset in `machine_presets.c`, `doc/machine_rs6000_860.html`,
+      `doc/index.html`, and `docs/assets.md` (with credits to Art Yerkes and
+      Anders Gavare).
+- [ ] **RS/6000 860 M3b (optional follow-up) — Model 850 WD90C24A + OS/2 PPC & PCMCIA Ethernet:**
+      port BSD-3-Clause `dev_wd90c00` (`ibm850`) once Model 850 ROM/OS/2 media
+      are available, and PCMCIA / Ethernet.
+
 ---
 
 ## Ways of working

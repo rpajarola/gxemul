@@ -155,19 +155,34 @@ static uint32_t *get_pte_low(struct cpu *cpu, uint64_t pteg_select,
 	uint32_t *lowp, uint32_t cmp)
 {
 	unsigned char *d = memory_paddr_to_hostaddr(cpu->mem, pteg_select, 1);
+	int swapped = cpu->cd.ppc.bytelane_swap != 0;
 	int i;
 
-	for (i=0; i<8; i++) {
-		uint32_t *ep = (uint32_t *) (d + (i << 3)), upper;
-		upper = *ep;
-		upper = BE32_TO_HOST(upper);
+	if (d == NULL)
+		return NULL;
 
-		/*  Valid PTE, and correct api and vsid?  */
-		if (upper == cmp) {
-			uint32_t lo = ep[1];
-			lo = BE32_TO_HOST(lo);
-			*lowp = lo;
-			return &ep[1];
+	/*
+	 *  Hardware page-table walks are always big-endian on the CPU bus.
+	 *  When the PReP MPC105 byte-lane swapper is active (bytelane_swap=1),
+	 *  RAM holds each 8-byte doubleword reversed (true little-endian), so
+	 *  PTE word 0 (PTEH) lives at bytes 4..7 in LE and word 1 (PTEL) at
+	 *  bytes 0..3 in LE.
+	 */
+	for (i = 0; i < 8; i++) {
+		uint32_t *ep = (uint32_t *) (d + (i << 3)), upper;
+
+		if (swapped) {
+			upper = LE32_TO_HOST(ep[1]);
+			if (upper == cmp) {
+				*lowp = LE32_TO_HOST(ep[0]);
+				return &ep[0];
+			}
+		} else {
+			upper = BE32_TO_HOST(ep[0]);
+			if (upper == cmp) {
+				*lowp = BE32_TO_HOST(ep[1]);
+				return &ep[1];
+			}
 		}
 	}
 
@@ -374,8 +389,11 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 			uint32_t old = lower_pte;
 
 			lower_pte |= PTE_REF | (writeflag? PTE_CHG : 0);
-			if (lower_pte != old)
-				*pte = BE32_TO_HOST(lower_pte);
+			if (lower_pte != old) {
+				*pte = cpu->cd.ppc.bytelane_swap ?
+				    LE32_TO_HOST(lower_pte) :
+				    BE32_TO_HOST(lower_pte);
+			}
 		}
 		if (!writeflag && !(lower_pte & PTE_CHG))
 			*resp = 1;
@@ -834,7 +852,8 @@ static int ppc601_alignment(struct cpu *cpu, uint32_t addr, int len, int access)
 int ppc_alignment(struct cpu *cpu, uint64_t addr, int len, int access)
 {
 	const int flags = cpu->cd.ppc.cpu_type.flags;
-	const int little_endian = cpu->byte_order != EMUL_BIG_ENDIAN;
+	const int little_endian = (cpu->byte_order != EMUL_BIG_ENDIAN) ||
+	    ((cpu->cd.ppc.msr & PPC_MSR_LE) != 0);
 	const int many = access == PPC_ACCESS_MULTIPLE ||
 	    access == PPC_ACCESS_STRING || access == PPC_ACCESS_LSCBX;
 	uint64_t last = addr + len - 1;

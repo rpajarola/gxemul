@@ -110,6 +110,10 @@ it.
 | `axp_avanti/as200/DEC_54-23254-03_E*.BIN` | same | an older AlphaStation 200 chip set (each `.txt` is the dump log). E18 has a log but no `.BIN` | chip dumps (TL866II) |
 | *(generated)* `avanti.rom` | 1088 KB | `cat E13 E19 E33 E46 E47` from `axp_avanti/avanti/` | (`doc/machine_avanti.html`) |
 | `sh_dreamcast/dc_boot.bin` (+ symlink `dc_bios.bin`), `sh_dreamcast/dc_flash.bin` | 2 MB, 128 KB | Dreamcast BIOS and flash. Docs call the BIOS `dc_bios.bin`. `dc_bios.zip` is the archive both came from | dump |
+| `ppc_rs6000_860/P91G1671.IMG` | 512 KB | IBM RS/6000 Model 860 / ThinkPad Power Series 850/860 firmware ROM (Dakota BIOS) | `prozacchiwawa/gxemul-rs6000-860-test` (orig. IBM `pccbbs`) |
+| `ppc_rs6000_860/860.nvram` | 8 KB | Seed NVRAM image for RS/6000 Model 860 Personal Power Firmware | `prozacchiwawa/gxemul-rs6000-860-test` |
+| `ppc_rs6000_860/860.nvram.aix415` | 8 KB | Seed NVRAM image configured to boot AIX 4.1.5 from SCSI ID 3 | `prozacchiwawa/gxemul-rs6000-860-test` |
+| `ppc_rs6000_860/860.nvram.windows` | 8 KB | Seed NVRAM image configured to boot Windows NT 4.0 PPC from SCSI ID 6 | `prozacchiwawa/gxemul-rs6000-860-test` |
 
 ```
 47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7  roms/decstation_5000_200/kn02_aa_5.3s.bin
@@ -171,6 +175,10 @@ c8ae6dbf055484742a95c46bddb0d5e962fcff051fd9b963217ce903b0aa7003  roms/axp_avant
 88d6a666495ad14ab5988d8cb730533cfc94ec2cfd53a7eeda14642ab0d4abf9  roms/sh_dreamcast/dc_boot.bin
 dd8b365521a9c08bb4c170da3592212580f7251f35a45d6083774d1c030bc3e3  roms/sh_dreamcast/dc_flash.bin
 30f7b8a7e5a0fd03b7e75b0872a9b406c0fd4444aa88640e3679b0e67ae0326d  roms/sh_dreamcast/dc_bios.zip
+c53e491215016b9fa5dd529d74f3d4f43d7614bbeea9aa1d53c7240161d8c1f8  roms/ppc_rs6000_860/P91G1671.IMG
+2f3e0978699a9b48fdb0be71cce12e02a6c4227cbc273e49718b9fd14c812c1d  roms/ppc_rs6000_860/860.nvram
+136b9dca2d15fe6619a36974281d535adf86753d7cc80e2561ac4840922860a9  roms/ppc_rs6000_860/860.nvram.aix415
+dcb4463158aa6d95d659c4d152c7fb420cc5dd09ffe078316503163c6fb84eda  roms/ppc_rs6000_860/860.nvram.windows
 # generated, not stored:
 0a114fa9dbee3e3b95f47c042e141af9a89190b2cfaca3df6ccd68a686c9d27f  avanti.rom  (cat AVANTI_E13 E19 E33 E46 E47)
 ```
@@ -793,6 +801,27 @@ graphics board. Boot suite guest: `test/guests/sgi-ip6-irix-4.0.5`.
   disk, it takes the time from the file system, with a warning.
 - Its `machine.json`, `run.sh` and `run.cmd` write to the disk and the NVRAM, and
   open ports on the host. `bin/` has an older gxemul.
+
+### `ppc_rs6000_860`
+
+AIX 4.1.5 and Windows NT 4.0 Workstation (PowerPC, Build 1381) on an IBM
+RS/6000 Model 860 (ThinkPad Power Series 860, PReP). Boot suite guests:
+`test/guests/rs6000-860-aix415` and `test/guests/rs6000-860-nt40`.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `disks/ppc_rs6000_860/aix415.img` (SCSI ID 3, unpacked from `hd2.img.gz`) | 1073741824 | `8f6906d998ad35d1a5c5b883a7c24c222e709c4d12f764b34ae22294146d66f9` |
+| `disks/ppc_rs6000_860/nt40.img` (SCSI ID 6, unpacked from `hd.img.gz`) | 268435456 | `526366f9ac127242f4807f371c813ad4a502423e7be5395e5bf89594052fa733` |
+| `roms/ppc_rs6000_860/860.nvram.aix415` | 8192 | `136b9dca2d15fe6619a36974281d535adf86753d7cc80e2561ac4840922860a9` |
+| `roms/ppc_rs6000_860/860.nvram.windows` | 8192 | `dcb4463158aa6d95d659c4d152c7fb420cc5dd09ffe078316503163c6fb84eda` |
+
+- **Source:** `prozacchiwawa/gxemul-rs6000-860-test` (Art Yerkes).
+- **AIX 4.1.5:** 128 MB RAM, SCSI ID 3. Boots multi-user into X11 CDE
+  Installation Assistant on the S3 Aurora64V+ 1024×768 framebuffer.
+- **Windows NT 4.0 PPC:** 32 MB RAM, SCSI ID 6. Boots in PReP Little-Endian
+  mode through PowerPC Portable Boot Loader Ver. 1.51 into Windows NT 4.0
+  Workstation (Build 1381) Begin Logon / Explorer desktop (Administrator
+  password `test`).
 
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install

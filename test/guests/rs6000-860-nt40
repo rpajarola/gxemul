@@ -1,0 +1,47 @@
+# Guest definition: IBM RS/6000 Model 860 (ThinkPad Power Series 850/860)
+# Personal Power System Firmware (P91G1671.IMG) booting Windows NT 4.0
+# Workstation (PowerPC, Build 1381) in PReP Little-Endian mode from
+# Symbios 53c810 SCSI ID 6.
+#
+# Windows NT 4.0 PPC renders to the S3 Aurora64V+ graphics console (no serial
+# output), so this headless boot test uses the control socket to verify:
+#   1. Firmware POST + SCSI boot + PReP port 0x92 / MSR[LE] big-to-little-endian
+#      transition + PowerPC Portable Boot Loader Ver. 1.51 menu (0x80711340).
+#   2. PS/2 keyboard Return selects Windows NT Workstation 4.00, OSLOADER.EXE
+#      loads ntoskrnl.exe/hal.dll/symc810.sys/Disk.sys/Fastfat.sys and enters
+#      the NT kernel trap/scheduler path (0x800c8b40).
+#   3. NT 4.0 initializes its HAL, SCSI/FAT filesystem, Win32k/S3 graphics, and
+#      reaches the idle loop (0x8065e988) at the Begin Logon screen.
+
+NAME="IBM RS/6000 Model 860 - Windows NT 4.0 PPC"
+MACHINE_JSON="rs6000-860-nt40.json"
+NVRAM="roms/ppc_rs6000_860/860.nvram.windows"
+
+wait_pc() {
+	pc="$1"
+	timeout="${2:-60}"
+	rc=0
+	ctl --wait --timeout "$timeout" run_until "{\"pc\": \"$pc\"}" || rc=$?
+	if [ "$rc" -eq 3 ]; then
+		on_step_fail "timed out waiting for PC $pc after ${timeout}s"
+	elif grep -q '^{"event":"exited"' ctl.out || [ "$rc" -eq 2 ]; then
+		on_step_fail "emulator ended while waiting for PC $pc"
+	elif [ "$rc" -ne 0 ]; then
+		on_step_fail "control client failed (exit code $rc) waiting for PC $pc"
+	elif ! grep -q '^{"event":"stopped","reason":"run_until",.*"condition":"pc"' ctl.out; then
+		on_step_fail "machine stopped unexpectedly while waiting for PC $pc"
+	fi
+}
+
+if command -v ctl >/dev/null 2>&1; then
+	# Firmware -> BE-to-LE transition -> PowerPC Portable Boot Loader menu:
+	wait_pc "0x80711340" 90
+
+	# Press Return to boot "Windows NT Workstation Version 4.00":
+	ctl keyboard '{"keys":["Return"]}' ||
+		on_step_fail "failed to inject Return key at NT boot menu"
+
+	# OSLOADER -> ntoskrnl.exe -> HAL/drivers -> Begin Logon idle loop:
+	wait_pc "0x800c8b40" 90
+	wait_pc "0x8065e988" 150
+fi

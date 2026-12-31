@@ -266,19 +266,106 @@ void ppc_cpu_dumpinfo(struct cpu *cpu, bool verbose)
 
 
 /*
+ *  ppc_le_data_params() / ppc_le_instr_params():
+ *
+ *  Compute byte-swapping and PowerPC address munging for an access of 'size'
+ *  bytes (1, 2, 4, or 8) or an instruction fetch (4 bytes).
+ *
+ *  PowerPC Programming Environments Manual (3.1.2): with MSR[LE]=1 and no
+ *  external bridge swapper, addresses are XORed by (7 ^ (size - 1)) with no
+ *  byte-swapping. When the PReP MPC105 byte-lane swapper (port 0x92 bit 1) is
+ *  also active (bytelane_swap=1), the bridge's 64-bit lane reversal cancels
+ *  the address munge and yields true little-endian in RAM/PCI space.
+ *  Static cpu->byte_order != EMUL_BIG_ENDIAN (used by unit tests) gives
+ *  true little-endian for data accesses while keeping instructions big-endian.
+ */
+static inline void ppc_le_data_params(const struct cpu *cpu, int size,
+	int *byte_swap, int *addr_xor)
+{
+	int le, bridge;
+
+	if (cpu->byte_order != EMUL_BIG_ENDIAN) {
+		*byte_swap = 1;
+		*addr_xor = 0;
+		return;
+	}
+	le = (cpu->cd.ppc.msr & PPC_MSR_LE) != 0;
+	bridge = cpu->cd.ppc.bytelane_swap != 0;
+	*addr_xor = (le != bridge) ? (7 ^ (size - 1)) : 0;
+	*byte_swap = bridge;
+}
+
+static inline void ppc_le_instr_params(const struct cpu *cpu,
+	int *byte_swap, int *addr_xor)
+{
+	int le, bridge;
+
+	if (cpu->byte_order != EMUL_BIG_ENDIAN) {
+		*byte_swap = 0;
+		*addr_xor = 0;
+		return;
+	}
+	le = (cpu->cd.ppc.msr & PPC_MSR_LE) != 0;
+	bridge = cpu->cd.ppc.bytelane_swap != 0;
+	*addr_xor = (le != bridge) ? 4 : 0;
+	*byte_swap = bridge;
+}
+
+
+/*
+ *  ppc_prep_swap_ram_doublewords():
+ *
+ *  Reverse every 8-byte doubleword in all allocated physical RAM pages when
+ *  switching the PReP MPC105 byte-lane swapper between big-endian and
+ *  little-endian views of DRAM (preserving exact hardware equivalence with
+ *  PowerPC munged LE while keeping post-switch PCI DMA in true little-endian).
+ */
+void ppc_prep_swap_ram_doublewords(struct cpu *cpu)
+{
+	struct memory *mem = cpu->mem;
+	uint64_t ram_bytes = (uint64_t) cpu->machine->physical_ram_in_mb *
+	    1048576ULL;
+	uint64_t paddr;
+
+	for (paddr = 0; paddr < ram_bytes; paddr += 4096) {
+		unsigned char *page = memory_paddr_to_hostaddr(mem, paddr,
+		    MEM_READ);
+		size_t off;
+
+		if (page == NULL)
+			continue;
+		for (off = 0; off < 4096; off += 8) {
+			unsigned char *p = page + off;
+			unsigned char t;
+
+			t = p[0]; p[0] = p[7]; p[7] = t;
+			t = p[1]; p[1] = p[6]; p[6] = t;
+			t = p[2]; p[2] = p[5]; p[5] = t;
+			t = p[3]; p[3] = p[4]; p[4] = t;
+		}
+	}
+}
+
+
+/*
  *  invalidate_if_relocation_changed():
  *
  *  The translation caches don't know whether an entry was made with address
  *  translation turned on or off, so they can't be used after a change of MSR[IR]
  *  or MSR[DR]. With translation, the access rights also depend on MSR[PR].
+ *  A change of MSR[LE] also changes instruction decoding and data endianness.
  */
 static void invalidate_if_relocation_changed(struct cpu *cpu, uint64_t old_msr)
 {
 	uint64_t changed = old_msr ^ cpu->cd.ppc.msr;
 
-	if (changed & (PPC_MSR_IR | PPC_MSR_DR) || (changed & PPC_MSR_PR &&
-	    old_msr & (PPC_MSR_IR | PPC_MSR_DR)))
+	if (changed & PPC_MSR_LE) {
 		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
+	} else if (changed & (PPC_MSR_IR | PPC_MSR_DR) ||
+	    (changed & PPC_MSR_PR && old_msr & (PPC_MSR_IR | PPC_MSR_DR))) {
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+	}
 }
 
 
@@ -684,10 +771,16 @@ static void ppc_trace_exception(struct cpu *cpu, uint32_t iword,
 static uint32_t ppc_iword_at_pc(struct cpu *cpu)
 {
 	unsigned char buf[4];
+	int byte_swap, addr_xor;
 
-	if (cpu->memory_rw(cpu, cpu->mem, cpu->pc, buf, sizeof(buf), MEM_READ,
+	ppc_le_instr_params(cpu, &byte_swap, &addr_xor);
+	if (cpu->memory_rw(cpu, cpu->mem, cpu->pc ^ (uint64_t) addr_xor,
+	    buf, sizeof(buf), MEM_READ,
 	    CACHE_INSTRUCTION | NO_EXCEPTIONS) != MEMORY_ACCESS_OK)
 		return 0;
+	if (byte_swap)
+		return (uint32_t) buf[0] | ((uint32_t) buf[1] << 8) |
+		    ((uint32_t) buf[2] << 16) | ((uint32_t) buf[3] << 24);
 	return ((uint32_t)buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) |
 	    buf[3];
 }
@@ -712,18 +805,18 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 
 		switch_tgpr(cpu, old);
 
-		if (cpu->cd.ppc.msr & PPC_MSR_IP) {
+		if ((cpu->cd.ppc.msr & PPC_MSR_IP) &&
+		    cpu->machine->prom_emulation) {
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "\n[ Reboot hack for NetBSD/prep. TODO: "
 			    "fix this. ]\n");
 			cpu->running = 0;
 		}
 	}
 
-	/*  TODO: Is the little-endian bit writable?  */
-
-	cpu->cd.ppc.msr &= ~PPC_MSR_LE;
 	if (cpu->byte_order != EMUL_BIG_ENDIAN)
 		cpu->cd.ppc.msr |= PPC_MSR_LE;
+	else if (cpu->cd.ppc.cpu_type.flags & (PPC_NOFP | PPC_601))
+		cpu->cd.ppc.msr &= ~PPC_MSR_LE;
 
 	if (!writeflag)
 		*valuep = cpu->cd.ppc.msr;
@@ -770,8 +863,8 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
  *  XXX guess: no 64-bit CPU has the optional MSR[ISF] bit, which selects the
  *  mode for exceptions.
  *
- *  TODO: LE should be set to ILE, but the emulated CPU can't change its byte
- *  order.
+ *  MSR[LE] is copied from MSR[ILE] on CPUs that implement it (PowerPC PEM,
+ *  table 6-6; not PPC601 or PPC405).
  */
 void ppc_exception(struct cpu *cpu, int exception_nr)
 {
@@ -809,6 +902,14 @@ void ppc_exception(struct cpu *cpu, int exception_nr)
 
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ PPC Exception 0x%x; pc=0x%" PRIx64" ]",
 		    exception_nr, cpu->pc);
+
+	if (cpu->byte_order == EMUL_BIG_ENDIAN &&
+	    !(cpu->cd.ppc.cpu_type.flags & (PPC_NOFP | PPC_601))) {
+		if (old_msr & PPC_MSR_ILE)
+			msr_set |= PPC_MSR_LE;
+		else
+			msr_clear |= PPC_MSR_LE;
+	}
 
 	cpu->cd.ppc.msr &= ~msr_clear;
 	cpu->cd.ppc.msr |= msr_set;
@@ -1355,9 +1456,12 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 	else
 		printf("%016" PRIx64, (uint64_t) dumpaddr);
 
-	/*  NOTE: Fixed to big-endian.  */
-	iword = ((uint32_t)instr[0] << 24) + (instr[1] << 16) + (instr[2] << 8)
-	    + instr[3];
+	if (cpu->cd.ppc.bytelane_swap)
+		iword = (uint32_t) instr[0] | ((uint32_t) instr[1] << 8) |
+		    ((uint32_t) instr[2] << 16) | ((uint32_t) instr[3] << 24);
+	else
+		iword = ((uint32_t)instr[0] << 24) + (instr[1] << 16) +
+		    (instr[2] << 8) + instr[3];
 
 	printf(": %08" PRIx32, iword);
 
@@ -2289,10 +2393,14 @@ int ppc_cpu_disassemble_instr(struct cpu *cpu, unsigned char *instr,
 		if (wlen > 0 && load && wlen > 0) {
 			unsigned char tw[8];
 			uint64_t tdata = 0;
-			int i, res = cpu->memory_rw(cpu, cpu->mem, addr, tw,
+			int byte_swap, addr_xor;
+			int i, res;
+			ppc_le_data_params(cpu, wlen, &byte_swap, &addr_xor);
+			res = cpu->memory_rw(cpu, cpu->mem,
+			    addr ^ (uint64_t) addr_xor, tw,
 			    wlen, MEM_READ, NO_EXCEPTIONS);
 			if (res) {
-				if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+				if (byte_swap)
 					for (i=0; i<wlen; i++) {
 						tdata <<= 8;
 						tdata |= tw[wlen-1-i];

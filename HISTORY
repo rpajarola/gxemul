@@ -6284,3 +6284,27 @@ Changelog for GXemul:
 
 
 ==============  RELEASE 1.1  ==============
+
+20261231	IBM RS/6000 Model 860 / 850 (ThinkPad Power Series, PReP):
+		  added `ibm860` (`rs6000-860`) and `ibm850` subtypes to `-E
+		  prep` with MPC105 Eagle contiguous/discontiguous ISA I/O
+		  window, direct PReP PCI Type 0 and Type 1 config spaces,
+		  8 KB battery-backed PReP NVRAM, Intel 82077AA floppy +
+		  82378ZB DMA, Symbios 53c810 SCSI, IBM Carrera, and S3
+		  Aurora64V+ (86CM65) graphics with 2D acceleration and
+		  hardware cursor. Boots genuine Personal Power System
+		  Firmware (P91G1671.IMG) into Easy Setup and Personal Power
+		  DOS (`eatabug`), AIX 4.1.5 (multi-user X11 CDE on S3
+		  Aurora64V+), and Windows NT 4.0 Workstation (PowerPC,
+		  Build 1381) to the graphical logon screen and desktop.
+		  Also added PowerPC `MSR[LE]` / `MSR[ILE]` dynamic
+		  little-endian mode with PReP port `0x92` byte-lane swap
+		  (`0x38010138` transition), LE hardware page-table walks,
+		  32-bit `SPRG2` write support, Symbios 53c810 `DMODE_SIOM`/
+		  `DMODE_DIOM` I/O-BAR memory moves and `TEMP` preservation
+		  across `MOVE MEMORY`, and S3 Aurora64V+ `0x3da`/`0x3db`
+		  16-bit VRETRACE status mirroring. Added Configuration UI
+		  preset and `doc/machine_rs6000_860.html`.
+		  Inspired by and building on the prior RS/6000 Model 860
+		  emulation work by Art Yerkes (`prozacchiwawa/gxemul-rs6000-860`)
+		  and Anders Gavare's GXemul PowerPC/PReP foundation.

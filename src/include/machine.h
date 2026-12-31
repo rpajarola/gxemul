@@ -258,6 +258,7 @@ struct machine {
 		struct xd88_data	*xd88;
 		struct xd88_10_data	*xd88_10;
 		struct tc2000_data	*tc2000;
+		struct rs6000_860_data	*rs6000_860;
 	} md;
 
 	/*  Bus-specific interrupt data:  */
@@ -409,6 +410,8 @@ struct machine {
 /*  PReP:  */
 #define	MACHINE_PREP_IBM6050		1
 #define	MACHINE_PREP_MVME2400		2
+#define	MACHINE_PREP_IBM850		3
+#define	MACHINE_PREP_IBM860		4
 
 /*  MacPPC:  TODO: Real model names  */
 #define	MACHINE_MACPPC_G3		1
@@ -524,6 +527,9 @@ int dec3000_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 /*  machine_jensen.c:  */
 int jensen_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp);
+/*  machine_prep.c:  */
+int prep_load_rom(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 /*  machine_avanti.c:  */
 int avanti_load_rom(struct machine *machine, const char *filename,

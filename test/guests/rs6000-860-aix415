@@ -1,0 +1,37 @@
+# Guest definition: IBM RS/6000 Model 860 (ThinkPad Power Series 850/860)
+# Personal Power System Firmware (P91G1671.IMG) booting AIX 4.1.5 from
+# Symbios 53c810 SCSI ID 3 into multi-user mode and X11 on S3 Aurora64V+.
+#
+# AIX 4.1.5 renders to the S3 Aurora64V+ graphics console (no serial output),
+# so this headless boot test uses the control socket to verify:
+#   1. Firmware POST + SCSI boot + AIX 4.1.5 kernel reaches its idle loop
+#      (0x00087f00).
+#   2. Multi-user init (cfgmgr, LVM, swapon, srcmstr, tcpip) completes and the
+#      AIX X11 server starts its S3 Aurora64V+ driver (0xd025b384).
+
+NAME="IBM RS/6000 Model 860 - AIX 4.1.5"
+MACHINE_JSON="rs6000-860-aix415.json"
+NVRAM="roms/ppc_rs6000_860/860.nvram.aix415"
+
+wait_pc() {
+	pc="$1"
+	timeout="${2:-60}"
+	rc=0
+	ctl --wait --timeout "$timeout" run_until "{\"pc\": \"$pc\"}" || rc=$?
+	if [ "$rc" -eq 3 ]; then
+		on_step_fail "timed out waiting for PC $pc after ${timeout}s"
+	elif grep -q '^{"event":"exited"' ctl.out || [ "$rc" -eq 2 ]; then
+		on_step_fail "emulator ended while waiting for PC $pc"
+	elif [ "$rc" -ne 0 ]; then
+		on_step_fail "control client failed (exit code $rc) waiting for PC $pc"
+	elif ! grep -q '^{"event":"stopped","reason":"run_until",.*"condition":"pc"' ctl.out; then
+		on_step_fail "machine stopped unexpectedly while waiting for PC $pc"
+	fi
+}
+
+if command -v ctl >/dev/null 2>&1; then
+	# Firmware -> SCSI boot -> AIX 4.1.5 kernel idle loop:
+	wait_pc "0x00087f00" 90
+	# Multi-user init -> X11 server S3 Aurora64V+ VRETRACE poll:
+	wait_pc "0xd025b384" 150
+fi

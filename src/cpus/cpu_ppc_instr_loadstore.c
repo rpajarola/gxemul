@@ -79,16 +79,21 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 #endif
 
 #ifdef LS_LOAD
-	if (!ppc_data_access(cpu, addr, data, sizeof(data), MEM_READ)) {
-		/*  Exception.  */
-		if (!cpu->running)
-			cpu->cd.ppc.next_ic = &nothing_call;
-		return;
-	}
+	{
+		int byte_swap, addr_xor;
+		ppc_le_data_params(cpu, LS_SIZE, &byte_swap, &addr_xor);
+		if (!ppc_data_access(cpu, addr ^ (uint64_t) addr_xor, data,
+		    sizeof(data), MEM_READ)) {
+			/*  Exception.  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
+		}
 #ifndef LS_B
-	if (cpu->byte_order != EMUL_BIG_ENDIAN)
-		instr(reverse_bytes)(data, sizeof(data));
+		if (byte_swap)
+			instr(reverse_bytes)(data, sizeof(data));
 #endif
+	}
 #ifdef LS_B
 	reg(ic->arg[0]) =
 #ifndef LS_ZERO
@@ -168,15 +173,20 @@ void LS_GENERIC_N(struct cpu *cpu, struct ppc_instr_call *ic)
 	data[6] = x >> 8;
 	data[7] = x; }
 #endif
+	{
+		int byte_swap, addr_xor;
+		ppc_le_data_params(cpu, LS_SIZE, &byte_swap, &addr_xor);
 #ifndef LS_B
-	if (cpu->byte_order != EMUL_BIG_ENDIAN)
-		instr(reverse_bytes)(data, sizeof(data));
+		if (byte_swap)
+			instr(reverse_bytes)(data, sizeof(data));
 #endif
-	if (!ppc_data_access(cpu, addr, data, sizeof(data), MEM_WRITE)) {
-		/*  Exception.  */
-		if (!cpu->running)
-			cpu->cd.ppc.next_ic = &nothing_call;
-		return;
+		if (!ppc_data_access(cpu, addr ^ (uint64_t) addr_xor, data,
+		    sizeof(data), MEM_WRITE)) {
+			/*  Exception.  */
+			if (!cpu->running)
+				cpu->cd.ppc.next_ic = &nothing_call;
+			return;
+		}
 	}
 #endif
 
@@ -228,12 +238,15 @@ void LS_N(struct cpu *cpu, struct ppc_instr_call *ic)
 	uint32_t new_addr = addr;
 #endif
 
+	if (cpu->byte_order != EMUL_BIG_ENDIAN ||
+	    (cpu->cd.ppc.msr & PPC_MSR_LE) || cpu->cd.ppc.bytelane_swap
 #ifndef LS_B
-	if (addr & (LS_SIZE-1) || cpu->byte_order != EMUL_BIG_ENDIAN) {
+	    || (addr & (LS_SIZE - 1))
+#endif
+	    ) {
 		LS_GENERIC_N(cpu, ic);
 		return;
 	}
-#endif
 
 	if (page == NULL) {
 		LS_GENERIC_N(cpu, ic);
