@@ -118,11 +118,25 @@ static void test_xd88_cmmu_and_ce_io(void)
 	CHECK_EQ(rd8(c0, 0xfff10001U), 0x87U);	/*  Master CE + LCA ready  */
 	CHECK_EQ(rd8(c0, 0xfff10002U), 0x11U);	/*  1D + 1I CMMU  */
 	CHECK_EQ(rd8(c0, 0xfff10003U), 0x9bU);	/*  Default DIP switches  */
+	/*  32-bit BE word access to 0xfff10000..0xfff10003 & armed reset:  */
+	wr32(c0, 0xfff10000U, 0x08000000U);	/*  CE IRQ enable (bit 27)  */
+	CHECK_EQ(rd8(c0, 0xfff10000U), 0x08U);
+	CHECK_EQ(rd32(c0, 0xfff10000U), 0x0887119bU);
 
-	/*  WO_BITBUCKET (0xfff18000): writes succeed, reads raise bus error.  */
+	/*  WO_BITBUCKET (0xfff18000): writes succeed; reads DACC when bit 6
+	    of ce_ctl is 0, and trigger hardware halt/reset when bit 6 is 1.  */
 	wr32(c0, 0xfff18000U, 0xdeadbeefU);
 	CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfff18000U, tmp, 4, MEM_READ,
 	    CACHE_DATA | PHYSICAL), MEMORY_ACCESS_FAILED);
+	c0->running = true;
+	wr32(c0, 0xfff10000U, 0x4887119bU);	/*  arm bit 30 (ce_ctl 0x40)  */
+	CHECK_EQ(rd8(c0, 0xfff10000U), 0x48U);
+	CHECK_EQ(c0->running, true);
+	CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfff18000U, tmp, 4, MEM_READ,
+	    CACHE_DATA | PHYSICAL), MEMORY_ACCESS_FAILED);
+	CHECK_EQ(c0->running, false);
+	wr8(c0, 0xfff10000U, 0x00U);		/*  disarm  */
+	c0->running = true;
 
 	/*  RW_BITBUCKET (0xfff1a000): read/write succeeds.  */
 	wr32(c0, 0xfff1a000U, 0x12345678U);

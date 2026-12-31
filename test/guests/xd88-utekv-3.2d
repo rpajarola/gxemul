@@ -49,3 +49,4 @@ expect "# " 20
 
 send "/etc/shutdown -y -i0 -g0\r"
 expect "INIT: New run level: 0" 30
+expect "NOTICE: Shutting down." 30

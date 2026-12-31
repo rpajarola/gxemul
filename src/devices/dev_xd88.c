@@ -2729,12 +2729,25 @@ DEVICE_ACCESS(xd88_ce_io)
 		idata = memory_readmax64(cpu, data, len);
 
 	switch (off) {
-	case 0x0000:	/*  CE board control register  */
+	case 0x0000:	/*  CE board control register (+0 byte or +0..+3 BE word)  */
 		if (writeflag == MEM_WRITE) {
-			d->ce_ctl = (uint8_t) (idata & 0xfcU);
+			uint8_t ctl = (len == 4) ? (uint8_t) (idata >> 24) :
+			    (len == 2) ? (uint8_t) (idata >> 8) :
+			    (uint8_t) idata;
+			d->ce_ctl = (uint8_t) (ctl & 0xfcU);
 			xd88_update_irq(d);
 		} else {
-			odata = d->ce_ctl;
+			if (len == 4) {
+				odata = ((uint32_t) d->ce_ctl << 24) |
+				    ((uint32_t) d->ce_status << 16) |
+				    ((uint32_t) d->ce_cmmu_mask << 8) |
+				    (uint32_t) d->ce_switches;
+			} else if (len == 2) {
+				odata = ((uint32_t) d->ce_ctl << 8) |
+				    (uint32_t) d->ce_status;
+			} else {
+				odata = d->ce_ctl;
+			}
 		}
 		break;
 
@@ -2798,9 +2811,25 @@ DEVICE_ACCESS(xd88_ce_io)
 			odata = d->ce_irq_reg;
 		break;
 
-	case 0x8000:	/*  WO_BITBUCKET (write-only scope trigger; reads DACC)  */
-		if (writeflag == MEM_READ)
+	case 0x8000:	/*  WO_BITBUCKET / hardware reset trigger  */
+		if (writeflag == MEM_READ) {
+			if ((d->ce_ctl & 0x40U) != 0) {
+				/*  CE hardware system reset / power-off:
+				    UTekV arms bit 6 (0x40) of ce_ctl
+				    (0xfff10000 bit 30) and then reads
+				    0xfff18000 via _ser_load().  */
+				int j;
+				debugmsg_cpu(cpu, d->subsys, "ce",
+				    VERBOSITY_INFO,
+				    "CE system reset/power-off (iob_ctl=0x%02x)",
+				    d->iob_ctl);
+				for (j = 0; j < cpu->machine->ncpus; j++)
+					cpu->machine->cpus[j]->running = false;
+				odata = 0;
+				break;
+			}
 			return 0;
+		}
 		debugmsg_cpu(cpu, d->subsys, "ce", VERBOSITY_DEBUG,
 		    "scope trigger write 0x%08x", (uint32_t) idata);
 		break;
