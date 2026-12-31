@@ -218,6 +218,14 @@ void file_load(struct machine *machine, struct memory *mem,
 	    xd88_load_rom(machine, filename, entrypointp))
 		goto ret;
 
+	/*  IBM RS/6000 Model 860 / 850 (PReP) firmware ROM image?  */
+	if (machine->machine_type == MACHINE_PREP &&
+	    prep_load_rom(machine, filename, entrypointp)) {
+		*byte_orderp = EMUL_BIG_ENDIAN;
+		n_executables_loaded ++;
+		goto ret;
+	}
+
 	/*  BBN Butterfly TC2000 kernel (ZMAGIC a.out or UFS1 boot image)?  */
 	if (machine->machine_type == MACHINE_TC2000 &&
 	    tc2000_load_file(machine, filename, entrypointp)) {

@@ -1,0 +1,371 @@
+/*
+ *  Unit test for the IBM RS/6000 Model 860 / 850 (ThinkPad Power Series, PReP)
+ *  board chipset (src/devices/dev_rs6000_860.c) and S3 Aurora64V+ graphics
+ *  controller (src/devices/dev_s3_aurora.c).
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "dev_rs6000_860.h"
+#include "test_ppc.h"
+#include "vga.h"
+
+#define	ISA_WINDOW	0x80000000ULL
+#define	PCI_DIRECT_CFG	0x80800800ULL
+#define	PCI_INTACK	0xbffffff0ULL
+#define	PCI_MEM_BASE	0xc0000000ULL
+#define	ROM_BASE	0xfff00000ULL
+
+
+static int rw(struct cpu *c, uint64_t addr, void *data, size_t len,
+	int writeflag)
+{
+	return c->memory_rw(c, c->mem, addr, (unsigned char *) data, len,
+	    writeflag, CACHE_NONE | PHYSICAL);
+}
+
+
+static uint8_t io_read8(struct cpu *c, uint64_t offset)
+{
+	uint8_t v = 0;
+
+	CHECK(rw(c, ISA_WINDOW + offset, &v, 1, MEM_READ));
+	return v;
+}
+
+
+static void io_write8(struct cpu *c, uint64_t offset, uint8_t v)
+{
+	CHECK(rw(c, ISA_WINDOW + offset, &v, 1, MEM_WRITE));
+}
+
+
+static void io_write16_le(struct cpu *c, uint64_t offset, uint16_t v)
+{
+	unsigned char b[2];
+
+	b[0] = (unsigned char) (v & 0xffU);
+	b[1] = (unsigned char) ((v >> 8) & 0xffU);
+	CHECK(rw(c, ISA_WINDOW + offset, b, 2, MEM_WRITE));
+}
+
+
+static uint32_t io_read32_le(struct cpu *c, uint64_t offset)
+{
+	unsigned char b[4] = { 0, 0, 0, 0 };
+
+	CHECK(rw(c, ISA_WINDOW + offset, b, 4, MEM_READ));
+	return (uint32_t) b[0] | ((uint32_t) b[1] << 8) |
+	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
+}
+
+
+static void io_write32_le(struct cpu *c, uint64_t offset, uint32_t v)
+{
+	unsigned char b[4];
+
+	b[0] = (unsigned char) (v & 0xffU);
+	b[1] = (unsigned char) ((v >> 8) & 0xffU);
+	b[2] = (unsigned char) ((v >> 16) & 0xffU);
+	b[3] = (unsigned char) ((v >> 24) & 0xffU);
+	CHECK(rw(c, ISA_WINDOW + offset, b, 4, MEM_WRITE));
+}
+
+
+static uint32_t pci_type1_read32(struct cpu *c, int bus, int dev, int func,
+	int reg)
+{
+	uint32_t addr = 0x80000000U | ((uint32_t) bus << 16) |
+	    ((uint32_t) dev << 11) | ((uint32_t) func << 8) |
+	    ((uint32_t) reg & 0xfcU);
+
+	io_write32_le(c, 0xcf8, addr);
+	return io_read32_le(c, 0xcfc);
+}
+
+
+static void pci_type1_write32(struct cpu *c, int bus, int dev, int func,
+	int reg, uint32_t val)
+{
+	uint32_t addr = 0x80000000U | ((uint32_t) bus << 16) |
+	    ((uint32_t) dev << 11) | ((uint32_t) func << 8) |
+	    ((uint32_t) reg & 0xfcU);
+
+	io_write32_le(c, 0xcf8, addr);
+	io_write32_le(c, 0xcfc, val);
+}
+
+
+/*  Convert an ISA port to its PReP discontiguous window offset.  */
+static uint64_t discontig_offset(uint16_t port)
+{
+	return (((uint64_t) port >> 5) << 12) | ((uint64_t) port & 0x1fU);
+}
+
+
+static struct machine *setup_machine(const char *subtype)
+{
+	static char program[] = "0x1000:0:0x1000:test/FileLoader_NonsenseFile";
+	char *files[1] = { program };
+	char type_buf[16];
+	char sub_buf[32];
+	struct machine *m = emul_add_machine(emul, NULL);
+
+	snprintf(type_buf, sizeof(type_buf), "prep");
+	snprintf(sub_buf, sizeof(sub_buf), "%s", subtype);
+	CHECK(machine_name_to_type(type_buf, sub_buf,
+	    &m->machine_type, &m->machine_subtype));
+	m->prom_emulation = 0;
+	CHECK(emul_machine_setup(m, 1, files, 0, NULL));
+	return m;
+}
+
+
+static void test_rom_mirroring(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	unsigned char *rom;
+	unsigned char buf[4];
+	unsigned char wdata[4] = { 0x11, 0x22, 0x33, 0x44 };
+
+	rom = (unsigned char *) malloc(512 * 1024);
+	CHECK(rom != NULL);
+	if (rom == NULL)
+		return;
+	memset(rom, 0xa5, 512 * 1024);
+	rom[0x100] = 0x48;
+	rom[0x101] = 0x00;
+	rom[0x102] = 0x00;
+	rom[0x103] = 0x04;
+	rom[0x7fffc] = 0xde;
+	rom[0x7fffd] = 0xad;
+	rom[0x7fffe] = 0xbe;
+	rom[0x7ffff] = 0xef;
+
+	dev_rs6000_860_set_rom(m->md.rs6000_860, rom, 512 * 1024);
+	free(rom);
+
+	/*  First 512 KB copy at 0xfff00000:  */
+	CHECK(rw(c, ROM_BASE + 0x100, buf, 4, MEM_READ));
+	CHECK_EQ(buf[0], 0x48);
+	CHECK_EQ(buf[3], 0x04);
+
+	/*  Second 512 KB mirror at 0xfff80000:  */
+	CHECK(rw(c, ROM_BASE + 0x80100, buf, 4, MEM_READ));
+	CHECK_EQ(buf[0], 0x48);
+	CHECK_EQ(buf[3], 0x04);
+
+	CHECK(rw(c, ROM_BASE + 0xffffc, buf, 4, MEM_READ));
+	CHECK_EQ(buf[0], 0xde);
+	CHECK_EQ(buf[1], 0xad);
+	CHECK_EQ(buf[2], 0xbe);
+	CHECK_EQ(buf[3], 0xef);
+
+	/*  ROM is read-only:  */
+	CHECK(rw(c, ROM_BASE + 0x100, wdata, 4, MEM_WRITE));
+	CHECK(rw(c, ROM_BASE + 0x100, buf, 4, MEM_READ));
+	CHECK_EQ(buf[0], 0x48);
+}
+
+
+static void test_isa_and_board_regs(struct machine *m, int is_860)
+{
+	struct cpu *c = m->cpus[0];
+	int i;
+
+	/*  Start in contiguous I/O mode (port 0x850 bit 0 == 1):  */
+	CHECK_EQ(io_read8(c, 0x850), 1);
+	CHECK_EQ(io_read8(c, 0x852), 0xda);
+	CHECK_EQ(io_read8(c, 0x800), 6);
+	CHECK_EQ(io_read8(c, 0x80c), 0x7f);
+	CHECK_EQ(io_read8(c, 0x880), 0xc2);
+	CHECK_EQ(io_read8(c, 0x884), 0xc2);
+	CHECK_EQ(io_read8(c, 0x888), 0xff);
+	CHECK_EQ(io_read8(c, 0x88c), 0xff);
+	CHECK_EQ(io_read8(c, 0x8a0), 0xff);
+	CHECK_EQ(io_read8(c, 0xd01), is_860 ? 1 : 0);
+
+	/*  IBM Carrera handshake (ports 0x4100/0x4101):  */
+	CHECK_EQ(io_read8(c, 0x4101), 2);
+	for (i = 0; i <= 20; i++)
+		io_write8(c, 0x4100, 0);
+	CHECK_EQ(io_read8(c, 0x4101), 0);
+
+	/*  Switch to discontiguous PReP ISA I/O mode (0x850 bit 0 == 0):  */
+	io_write8(c, 0x850, 0);
+	CHECK_EQ(io_read8(c, discontig_offset(0x850)), 0);
+	CHECK_EQ(io_read8(c, discontig_offset(0x852)), 0xda);
+	CHECK_EQ(io_read8(c, discontig_offset(0x80c)), 0x7f);
+	CHECK_EQ(io_read8(c, discontig_offset(0x880)), 0xc2);
+	CHECK_EQ(io_read8(c, discontig_offset(0xd01)), is_860 ? 1 : 0);
+
+	/*  Switch back to contiguous I/O mode:  */
+	io_write8(c, discontig_offset(0x850), 1);
+	CHECK_EQ(io_read8(c, 0x850), 1);
+}
+
+
+static void test_nvram(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+
+	/*  Byte-wise address selection (0x74 low, 0x75 high) & data (0x76):  */
+	io_write8(c, 0x74, 0x34);
+	io_write8(c, 0x75, 0x12);
+	CHECK_EQ(io_read8(c, 0x74), 0x34);
+	CHECK_EQ(io_read8(c, 0x75), 0x12);
+	io_write8(c, 0x76, 0x5a);
+	CHECK_EQ(io_read8(c, 0x76), 0x5a);
+
+	/*  Wrap-around modulo 8 KB (0x3234 % 0x2000 == 0x1234):  */
+	io_write8(c, 0x74, 0x34);
+	io_write8(c, 0x75, 0x32);
+	CHECK_EQ(io_read8(c, 0x76), 0x5a);
+
+	/*  16-bit write at 0x74 (big-endian guest write swapped to LE):  */
+	{
+		unsigned char be16[2] = { 0x12, 0x34 };
+		CHECK(rw(c, ISA_WINDOW + 0x74, be16, 2, MEM_WRITE));
+		CHECK_EQ(io_read8(c, 0x74), 0x12);
+		CHECK_EQ(io_read8(c, 0x75), 0x34);
+	}
+}
+
+
+static void test_pci_and_intack(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	unsigned char b[4];
+	uint32_t id;
+
+	/*  Type 1 PCI config reads (0xcf8/0xcfc):  */
+	CHECK_EQ(pci_type1_read32(c, 0, 0, 0, 0), 0x00011057U);	/*  MPC105  */
+	CHECK_EQ(pci_type1_read32(c, 0, 11, 0, 0), 0x000a1014U); /* IBM ISA */
+	CHECK_EQ(pci_type1_read32(c, 0, 12, 0, 0), 0x00011000U); /* 53c810  */
+	CHECK_EQ(pci_type1_read32(c, 0, 13, 0, 0), 0x04848086U); /* 82378ZB */
+	CHECK_EQ(pci_type1_read32(c, 0, 14, 0, 0), 0x88125333U); /* S3 86CM65 */
+
+	/*  Direct PReP PCI Type 0 config reads:  */
+	/*  0x80800800 -> dev 11 (IBM ISA)  */
+	CHECK(rw(c, PCI_DIRECT_CFG + 0x0000, b, 4, MEM_READ));
+	id = (uint32_t) b[0] | ((uint32_t) b[1] << 8) |
+	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
+	CHECK_EQ(id, 0x000a1014U);
+
+	/*  0x80804000 (rel 0x3800) -> IDSEL bit 14 -> dev 14 (S3 Aurora64V+) */
+	CHECK(rw(c, 0x80804000ULL, b, 4, MEM_READ));
+	id = (uint32_t) b[0] | ((uint32_t) b[1] << 8) |
+	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
+	CHECK_EQ(id, 0x88125333U);
+
+	/*  PCI INTA read at 0xbffffff0 with no pending IRQ returns spurious 7 */
+	CHECK(rw(c, PCI_INTACK, b, 1, MEM_READ));
+	CHECK_EQ(b[0], 7);
+}
+
+
+static void test_s3_aurora(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	unsigned char px[4];
+	uint32_t bar0;
+
+	/*  CRTC chip ID registers (S3 Aurora64V+ 86CM65):  */
+	io_write8(c, 0x3d4, 0x2d);
+	CHECK_EQ(io_read8(c, 0x3d5), 0x88);
+	io_write8(c, 0x3d4, 0x2e);
+	CHECK_EQ(io_read8(c, 0x3d5), 0x12);
+	io_write8(c, 0x3d4, 0x30);
+	CHECK_EQ(io_read8(c, 0x3d5), 0xe1);
+
+	/*  Relocate BAR0 to 0x10000000 via PCI config write and verify:  */
+	pci_type1_write32(c, 0, 14, 0, 0x10, 0x10000000U);
+	bar0 = pci_type1_read32(c, 0, 14, 0, 0x10);
+	CHECK_EQ(bar0, 0x10000000U);
+
+	/*  Direct VRAM write & readback at PCI_MEM_BASE + 0x10000000:  */
+	px[0] = 0x42; px[1] = 0x99; px[2] = 0x00; px[3] = 0x00;
+	CHECK(rw(c, PCI_MEM_BASE + 0x10000000ULL + 16, px, 2, MEM_WRITE));
+	px[0] = px[1] = 0;
+	CHECK(rw(c, PCI_MEM_BASE + 0x10000000ULL + 16, px, 2, MEM_READ));
+	CHECK_EQ(px[0], 0x42);
+	CHECK_EQ(px[1], 0x99);
+
+	/*  2D FillRect via S3 enhanced ISA I/O ports (CR58 = 0, LE I/O):  */
+	/*  Set stride to 1024 (CR13 = 0x80):  */
+	io_write8(c, 0x3d4, 0x13);
+	io_write8(c, 0x3d5, 0x80);
+	io_write8(c, 0x3d4, 0x58);
+	io_write8(c, 0x3d5, 0x00);
+
+	/*  Fill 4x2 rectangle at (10, 5) with FG color 0x37:  */
+	io_write16_le(c, 0x86e8, 10);		/*  CUR_X = 10  */
+	io_write16_le(c, 0x82e8, 5);		/*  CUR_Y = 5   */
+	io_write16_le(c, 0x96e8, 3);		/*  width - 1 = 3  */
+	io_write16_le(c, 0xbee8, 0x0001);	/*  height - 1 = 1  */
+	io_write16_le(c, 0xbee8, 0xa000);	/*  pixel ctrl: FG mix  */
+	io_write16_le(c, 0xa6e8, 0x0037);	/*  FG color = 0x37  */
+	io_write16_le(c, 0xbae8, 0x0027);	/*  FG mix: src=FG, ROP=SRC  */
+	/*  CMD: FillRect (2<<13) | INC_Y(0x80) | INC_X(0x20) | DRAW(0x10)  */
+	io_write16_le(c, 0x9ae8, 0x40b0);
+
+	/*  Verify pixels at (10..13, 5..6) in VRAM (stride 1024):  */
+	CHECK(rw(c, PCI_MEM_BASE + 0x10000000ULL + 5 * 1024 + 10,
+	    px, 4, MEM_READ));
+	CHECK_EQ(px[0], 0x37);
+	CHECK_EQ(px[1], 0x37);
+	CHECK_EQ(px[2], 0x37);
+	CHECK_EQ(px[3], 0x37);
+	CHECK(rw(c, PCI_MEM_BASE + 0x10000000ULL + 6 * 1024 + 10,
+	    px, 4, MEM_READ));
+	CHECK_EQ(px[0], 0x37);
+	CHECK_EQ(px[3], 0x37);
+
+	/*  BitBLT the 4x2 block from (10, 5) to (20, 8):  */
+	io_write16_le(c, 0x86e8, 10);		/*  CUR_X = 10  */
+	io_write16_le(c, 0x82e8, 5);		/*  CUR_Y = 5   */
+	io_write16_le(c, 0x8ee8, 20);		/*  DEST_X = 20  */
+	io_write16_le(c, 0x8ae8, 8);		/*  DEST_Y = 8   */
+	io_write16_le(c, 0x96e8, 3);		/*  width - 1 = 3  */
+	io_write16_le(c, 0xbee8, 0x0001);	/*  height - 1 = 1  */
+	io_write16_le(c, 0xbae8, 0x0067);	/*  FG mix: src=VRAM, ROP=SRC */
+	/*  CMD: BitBLT (6<<13) | INC_Y(0x80) | INC_X(0x20) | DRAW(0x10)  */
+	io_write16_le(c, 0x9ae8, 0xc0b0);
+
+	CHECK(rw(c, PCI_MEM_BASE + 0x10000000ULL + 8 * 1024 + 20,
+	    px, 4, MEM_READ));
+	CHECK_EQ(px[0], 0x37);
+	CHECK_EQ(px[3], 0x37);
+	CHECK(rw(c, PCI_MEM_BASE + 0x10000000ULL + 9 * 1024 + 20,
+	    px, 4, MEM_READ));
+	CHECK_EQ(px[0], 0x37);
+	CHECK_EQ(px[3], 0x37);
+}
+
+
+int main(void)
+{
+	struct machine *m860, *m850;
+
+	ppc_init();
+
+	m860 = setup_machine("ibm860");
+	CHECK_EQ(m860->machine_subtype, MACHINE_PREP_IBM860);
+	CHECK_EQ(m860->physical_ram_in_mb, 32);
+	CHECK(m860->md.rs6000_860 != NULL);
+	test_rom_mirroring(m860);
+	test_isa_and_board_regs(m860, 1);
+	test_nvram(m860);
+	test_pci_and_intack(m860);
+	test_s3_aurora(m860);
+
+	m850 = setup_machine("ibm850");
+	CHECK_EQ(m850->machine_subtype, MACHINE_PREP_IBM850);
+	CHECK_EQ(m850->physical_ram_in_mb, 32);
+	CHECK(m850->md.rs6000_860 != NULL);
+	test_isa_and_board_regs(m850, 0);
+
+	return unit_result();
+}

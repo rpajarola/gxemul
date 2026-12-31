@@ -48,6 +48,7 @@
 #include "bus_isa.h"
 #include "bus_pci.h"
 #include "cpu.h"
+#include "dev_rs6000_860.h"
 #include "device.h"
 #include "devices.h"
 #include "diskimage.h"
@@ -1131,16 +1132,21 @@ static int sym53c810_cfg_reg_write(struct pci_device *pd, int reg,
 	uint32_t value)
 {
 	uint32_t cmd, io, mem;
+	uint64_t io_base;
 
 	if (!pci_common_reg(reg))
 		PCI_SET_DATA(reg, value);
 
 	cmd = pci_cfg32(pd, PCI_COMMAND_STATUS_REG);
-	io = pci_cfg32(pd, PCI_MAPREG_START) & ~0xff;
-	mem = pci_cfg32(pd, PCI_MAPREG_START + 4) & ~0xff;
+	io = pci_cfg32(pd, PCI_MAPREG_START) & ~0xffU;
+	mem = pci_cfg32(pd, PCI_MAPREG_START + 4) & ~0xffU;
+	io_base = pd->pcibus->pci_actual_io_offset + io;
+	if (pd->pcibus->isa_portbase == RS6000_860_ISA_PORTBASE &&
+	    io < 0x10000U)
+		io_base = RS6000_860_ISA_PORTBASE + io;
 	if (pd->extra != NULL)
 		dev_sym53c810_set_bars((struct sym53c810_data *) pd->extra,
-		    pd->pcibus->pci_actual_io_offset + io,
+		    io_base,
 		    (cmd & PCI_COMMAND_IO_ENABLE) && io != 0,
 		    pd->pcibus->pci_actual_mem_offset + mem,
 		    (cmd & PCI_COMMAND_MEM_ENABLE) && mem != 0, mem);
@@ -1172,6 +1178,10 @@ PCIINIT(sym53c810)
 		/*  Through the SIO's PIRQ3 (see dev_avanti.c).  */
 		snprintf(irqstr, sizeof(irqstr), "%s.pirq.3",
 		    pd->pcibus->irq_path_pci);
+		break;
+	case MACHINE_PREP:
+		snprintf(irqstr, sizeof(irqstr), "%s.isa.13",
+		    pd->pcibus->irq_path_isa);
 		break;
 	default:fatal_error(SUBSYS_DEVICE, "bus_pci", "sym53c810 for this machine has not been "
 		    "implemented yet\n");
@@ -1282,6 +1292,14 @@ PCIINIT(piix4_ide)
 #define	PCI_VENDOR_IBM			0x1014
 #define	PCI_PRODUCT_IBM_ISABRIDGE	0x000a
 
+static int ibm_isa_cfg_reg_write(struct pci_device *pd, int reg,
+	uint32_t value)
+{
+	if (!pci_common_reg(reg))
+		PCI_SET_DATA(reg, value);
+	return 1;
+}
+
 PCIINIT(ibm_isa)
 {
 	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_IBM,
@@ -1292,6 +1310,10 @@ PCIINIT(ibm_isa)
 
 	PCI_SET_DATA(PCI_BHLC_REG,
 	    PCI_BHLC_CODE(0,0, 1 /* multi-function */, 0x40,0));
+
+	if (machine->machine_subtype == MACHINE_PREP_IBM860 ||
+	    machine->machine_subtype == MACHINE_PREP_IBM850)
+		pd->cfg_reg_write = ibm_isa_cfg_reg_write;
 }
 
 
@@ -1837,5 +1859,155 @@ PCIINIT(ati_radeon_9200_2)
 
 	/*  TODO  */
 	allocate_device_space(pd, 0x1000, 0x400000, &port, &memaddr);
+}
+
+
+/*
+ *  RS/6000 Model 860 PCI devices:
+ *    - eagle_860:    MPC105 Eagle host bridge with memory bank registers
+ *    - i82378zb_860: Intel 82378ZB SIO with PReP BARs & PIRQ routing
+ *    - s3_aurora:    S3 Aurora64V+ (86CM65) VGA / 2D accelerator
+ */
+
+static int eagle_860_cfg_reg_write(struct pci_device *pd, int reg,
+	uint32_t value)
+{
+	switch (reg) {
+	case 0x04: {
+		uint32_t cur = pci_cfg32(pd, 0x04);
+		uint16_t status = (uint16_t) ((cur >> 16) & ~(value >> 16));
+		uint16_t cmd = (uint16_t) (value & 0xffffU);
+		PCI_SET_DATA(0x04, ((uint32_t) status << 16) | cmd);
+		return 1;
+	}
+	case 0xc0: {
+		uint32_t cur = pci_cfg32(pd, 0xc0);
+		uint8_t err_en = (uint8_t) (value & 0xffU);
+		uint8_t err_det = (uint8_t) (((cur >> 8) & 0xffU) &
+		    ~((value >> 8) & 0xffU));
+		uint8_t bus_st = (uint8_t) ((value >> 24) & 0xffU);
+		PCI_SET_DATA(0xc0, ((uint32_t) bus_st << 24) |
+		    ((uint32_t) err_det << 8) | err_en);
+		return 1;
+	}
+	default:
+		if (!pci_common_reg(reg))
+			PCI_SET_DATA(reg, value);
+		return 1;
+	}
+}
+
+PCIINIT(eagle_860)
+{
+	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_MOT,
+	    PCI_PRODUCT_MOT_MPC105));
+	PCI_SET_DATA(PCI_CLASS_REG, PCI_CLASS_CODE(PCI_CLASS_BRIDGE,
+	    PCI_SUBCLASS_BRIDGE_HOST, 0) + 0x24);
+	PCI_SET_DATA(PCI_BHLC_REG,
+	    PCI_BHLC_CODE(0, 0, 1 /* multi-function */, 0x40, 0));
+
+	PCI_SET_DATA(0x0c, 8);		/*  Cache line size  */
+	PCI_SET_DATA(0x80, 0x2000);	/*  Memory starting address 1  */
+	PCI_SET_DATA(0x84, 0);		/*  Memory starting address 2  */
+	PCI_SET_DATA(0x90, 0x4000);	/*  Memory ending address 1  */
+	PCI_SET_DATA(0x94, 0);		/*  Memory ending address 2  */
+	PCI_SET_DATA(0xa0, 3);		/*  Memory bank enable  */
+	PCI_SET_DATA(0xc0, 1);		/*  Error reporting / enabling  */
+
+	pd->cfg_reg_write = eagle_860_cfg_reg_write;
+}
+
+static int i82378zb_860_cfg_reg_write(struct pci_device *pd, int reg,
+	uint32_t value)
+{
+	switch (reg) {
+	case 0x04: {
+		uint32_t cur = pci_cfg32(pd, 0x04);
+		uint16_t status = (uint16_t) ((cur >> 16) & ~(value >> 16));
+		uint16_t cmd = (uint16_t) (value & 0xffffU);
+		PCI_SET_DATA(0x04, ((uint32_t) status << 16) | cmd);
+		return 1;
+	}
+	case 0x10:
+		PCI_SET_DATA(0x10, value & ~0xffffU);
+		return 1;
+	case 0x14:
+		PCI_SET_DATA(0x14, value & ~0xffffffU);
+		return 1;
+	case 0xc0: {
+		uint32_t cur = pci_cfg32(pd, 0xc0);
+		uint8_t err_en = (uint8_t) (value & 0xffU);
+		uint8_t err_det = (uint8_t) (((cur >> 8) & 0xffU) &
+		    ~((value >> 8) & 0xffU));
+		uint8_t bus_st = (uint8_t) ((value >> 24) & 0xffU);
+		PCI_SET_DATA(0xc0, ((uint32_t) bus_st << 24) |
+		    ((uint32_t) err_det << 8) | err_en);
+		return 1;
+	}
+	default:
+		if (!pci_common_reg(reg))
+			PCI_SET_DATA(reg, value);
+		return 1;
+	}
+}
+
+PCIINIT(i82378zb_860)
+{
+	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_INTEL,
+	    PCI_PRODUCT_INTEL_SIO));
+	PCI_SET_DATA(PCI_CLASS_REG, PCI_CLASS_CODE(PCI_CLASS_BRIDGE,
+	    PCI_SUBCLASS_BRIDGE_ISA, 0) + 0x43);
+	PCI_SET_DATA(PCI_BHLC_REG,
+	    PCI_BHLC_CODE(0, 0, 1 /* multi-function */, 0x40, 0));
+
+	PCI_SET_DATA(0x10, 0x80000000);
+	PCI_SET_DATA(0x14, 0xc0000000);
+	PCI_SET_DATA(0x40, 0x20);
+	PCI_SET_DATA(0x60, 0x0f0e0b0a);	/*  PIRQ[0..3] = 10, 11, 14, 15  */
+
+	pd->cfg_reg_write = i82378zb_860_cfg_reg_write;
+}
+
+#define	PCI_PRODUCT_S3_AURORA		0x8812
+
+static int s3_aurora_cfg_reg_write(struct pci_device *pd, int reg,
+	uint32_t value)
+{
+	switch (reg) {
+	case 0x04:
+		PCI_SET_DATA(reg, value);
+		return 1;
+	case 0x10:
+		PCI_SET_DATA(reg, value & 0xfc000000U);
+		if (pd->extra != NULL)
+			dev_s3_aurora_set_bar0(
+			    (struct s3_aurora_data *) pd->extra, value);
+		return 1;
+	case 0x30:
+		PCI_SET_DATA(reg, 0);
+		return 1;
+	case 0x3c:
+		PCI_SET_DATA(reg, 0x100U | (value & 0xffU));
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+PCIINIT(s3_aurora)
+{
+	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_S3,
+	    PCI_PRODUCT_S3_AURORA));
+	PCI_SET_DATA(PCI_CLASS_REG,
+	    PCI_CLASS_CODE(PCI_CLASS_DISPLAY, PCI_SUBCLASS_DISPLAY_VGA, 0) +
+	    0x01);
+	PCI_SET_DATA(PCI_MAPREG_START, 0x04000000);
+	PCI_SET_DATA_SIZE(PCI_MAPREG_START, 0xfc000000);
+	PCI_SET_DATA(PCI_INTERRUPT_REG, 0x00000100);
+
+	pd->extra = dev_s3_aurora_init(machine, mem,
+	    pd->pcibus->isa_portbase, pd->pcibus->pci_actual_mem_offset,
+	    0x04000000U, pd->cfg_mem, machine->machine_name);
+	pd->cfg_reg_write = s3_aurora_cfg_reg_write;
 }
 

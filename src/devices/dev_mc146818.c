@@ -1078,9 +1078,11 @@ void dev_mc146818_init(struct machine *machine, struct memory *mem,
 	 */
 	d->fixed_32khz = machine->machine_type == MACHINE_JENSEN;
 
-	if (machine->machine_type != MACHINE_PREP) {
-		/*  NetBSD/prep has a really ugly clock detection code;
-		    no other machines/OSes don't need this.  */
+	if (machine->machine_type != MACHINE_PREP ||
+	    machine->machine_subtype == MACHINE_PREP_IBM860 ||
+	    machine->machine_subtype == MACHINE_PREP_IBM850) {
+		/*  NetBSD/prep (ibm6050) has a really ugly clock detection
+		    code; no other machines/OSes need this.  */
 		d->ugly_netbsd_prep_hack_done = NETBSD_HACK_DONE;
 	}
 

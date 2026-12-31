@@ -6284,3 +6284,14 @@ Changelog for GXemul:
 
 
 ==============  RELEASE 1.1  ==============
+
+20261231	IBM RS/6000 Model 860 / 850 (ThinkPad Power Series, PReP):
+		  added `ibm860` (`rs6000-860`) and `ibm850` subtypes to `-E
+		  prep` with MPC105 Eagle contiguous/discontiguous ISA I/O
+		  window, direct PReP PCI Type 0 and Type 1 config spaces,
+		  8 KB battery-backed PReP NVRAM, Intel 82077AA floppy +
+		  82378ZB DMA, Symbios 53c810 SCSI, IBM Carrera, and S3
+		  Aurora64V+ (86CM65) graphics with 2D acceleration and
+		  hardware cursor. Boots genuine Personal Power System
+		  Firmware (P91G1671.IMG) into Easy Setup and Personal Power
+		  DOS (`eatabug`).

@@ -2144,6 +2144,7 @@ uint64_t machine_config_rom_address(const char *type)
 	case MACHINE_LUNA88K:	return 0x41000000ULL;	/*  (the EPROM)  */
 	case MACHINE_AVIION:	return 0xffc00000ULL;	/*  (the SCM EPROM)  */
 	case MACHINE_XD88:	return 0xfe000000ULL;	/*  (the Boot EPROM)  */
+	case MACHINE_PREP:	return 0xfff00000ULL;	/*  (RS/6000 860 ROM)  */
 	}
 	return 0;
 }
@@ -2284,7 +2285,9 @@ bool machine_config_has_prom_emulation(const struct machine_config *c)
 	}
 	return !(t == MACHINE_AVANTI || (t == MACHINE_SGI && st == 6) ||
 	    (t == MACHINE_MVME88K && (st == MACHINE_MVME88K_181 ||
-	    st == MACHINE_MVME88K_188)));
+	    st == MACHINE_MVME88K_188)) ||
+	    (t == MACHINE_PREP && (st == MACHINE_PREP_IBM860 ||
+	    st == MACHINE_PREP_IBM850)));
 }
 
 
@@ -3803,7 +3806,8 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		    machine_config_machine_type(c->type) == MACHINE_LUNA88K ||
 		    machine_config_machine_type(c->type) == MACHINE_NCD88K ||
 		    machine_config_machine_type(c->type) == MACHINE_AVIION ||
-		    machine_config_machine_type(c->type) == MACHINE_XD88)
+		    machine_config_machine_type(c->type) == MACHINE_XD88 ||
+		    machine_config_machine_type(c->type) == MACHINE_PREP)
 			/*  A firmware update file, or ROM images, which the
 			    machine's serial ROM emulation takes apart:  */
 			s = xstrdup(f);

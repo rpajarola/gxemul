@@ -1,0 +1,42 @@
+# Guest definition: IBM RS/6000 Model 860 (ThinkPad Power Series 850/860)
+# Personal Power System Firmware v1.01 (P91G1671.IMG) + seed NVRAM (860.nvram).
+#
+# The laptop firmware renders exclusively to the S3 Aurora64V+ graphics
+# framebuffer (no serial console output), so this headless boot test uses the
+# control socket to verify:
+#   1. POST, ROM decompression, MMU setup, FDC/S3/SCSI/keyboard init, and
+#      transition from the splash screen to the Easy Setup event loop (0x0024a574).
+#   2. PS/2 keyboard IRQ1 delivery through the 8259 PIC and PCI INTA (0xbffffff0):
+#      typing the secret "eatabug" sequence in Easy Setup enters the Personal
+#      Power DOS Resident Monitor command loop (0x0020eba4).
+
+NAME="IBM RS/6000 Model 860 - Personal Power Firmware"
+MACHINE_JSON="rs6000-860-firmware.json"
+NVRAM="roms/ppc_rs6000_860/860.nvram"
+
+wait_pc() {
+	pc="$1"
+	timeout="${2:-60}"
+	rc=0
+	ctl --wait --timeout "$timeout" run_until "{\"pc\": \"$pc\"}" || rc=$?
+	if [ "$rc" -eq 3 ]; then
+		on_step_fail "timed out waiting for PC $pc after ${timeout}s"
+	elif grep -q '^{"event":"exited"' ctl.out || [ "$rc" -eq 2 ]; then
+		on_step_fail "emulator ended while waiting for PC $pc"
+	elif [ "$rc" -ne 0 ]; then
+		on_step_fail "control client failed (exit code $rc) waiting for PC $pc"
+	elif ! grep -q '^{"event":"stopped","reason":"run_until",.*"condition":"pc"' ctl.out; then
+		on_step_fail "machine stopped unexpectedly while waiting for PC $pc"
+	fi
+}
+
+# Phase 1 of test/boot.sh sources this file to parse variables before ctl exists.
+if command -v ctl >/dev/null 2>&1; then
+	# Boot through POST, splash screen, and into Easy Setup keyboard poll loop:
+	wait_pc "0x0024a574" 60
+
+	# Type "eatabug" via PS/2 keyboard to enter Personal Power DOS Resident Monitor:
+	ctl keyboard '{"text":"eatabug"}' ||
+		on_step_fail "failed to inject eatabug keyboard sequence"
+	wait_pc "0x0020eba4" 30
+fi

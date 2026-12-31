@@ -1,0 +1,10 @@
+{
+	"gxemul": 1,
+	"name": "IBM RS/6000 Model 860 - Personal Power Firmware",
+	"machine": { "type": "prep", "model": "ibm860", "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/ppc_rs6000_860/P91G1671.IMG",
+		"nvram": "860.nvram"
+	}
+}

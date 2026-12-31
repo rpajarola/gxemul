@@ -35,6 +35,7 @@
 #include "bus_isa.h"
 #include "bus_pci.h"
 #include "cpu.h"
+#include "dev_rs6000_860.h"
 #include "device.h"
 #include "devices.h"
 #include "machine.h"
@@ -153,6 +154,23 @@ MACHINE_SETUP(prep)
 
 	switch (machine->machine_subtype) {
 
+	case MACHINE_PREP_IBM850:
+	case MACHINE_PREP_IBM860:
+		machine->machine_name = strdup(
+		    machine->machine_subtype == MACHINE_PREP_IBM860 ?
+		    "IBM RS/6000 Model 860" : "IBM RS/6000 Model 850");
+		model_name = "IBM PPS Model 7249 (E)";
+
+		if (machine->emulated_hz == 0)
+			machine->emulated_hz = 20000000;
+
+		machine->prom_emulation = false;
+
+		snprintf(tmpstr, sizeof(tmpstr), "%s.cpu[%i]",
+		    machine->path, machine->bootstrap_cpu);
+		machine->md.rs6000_860 = dev_rs6000_860_init(machine, tmpstr);
+		break;
+
 	case MACHINE_PREP_IBM6050:
 		machine->machine_name =
 		    strdup("PowerPC Reference Platform, IBM 6050/6070");
@@ -252,6 +270,11 @@ MACHINE_DEFAULT_CPU(prep)
 {
 	switch (machine->machine_subtype) {
 
+	case MACHINE_PREP_IBM850:
+	case MACHINE_PREP_IBM860:
+		machine->cpu_name = strdup("PPC604");
+		break;
+
 	case MACHINE_PREP_IBM6050:
 		machine->cpu_name = strdup("PPC604");
 		break;
@@ -268,7 +291,69 @@ MACHINE_DEFAULT_CPU(prep)
 
 MACHINE_DEFAULT_RAM(prep)
 {
-	machine->physical_ram_in_mb = 64;
+	if (machine->machine_subtype == MACHINE_PREP_IBM860 ||
+	    machine->machine_subtype == MACHINE_PREP_IBM850)
+		machine->physical_ram_in_mb = 32;
+	else
+		machine->physical_ram_in_mb = 64;
+}
+
+
+/*
+ *  prep_load_rom():
+ *
+ *  Loads a 512 KB (up to 1 MB) RS/6000 Model 860/850 firmware ROM image
+ *  (e.g. P91G1671.IMG) into 0xfff00000..0xffffffff and sets the reset
+ *  entrypoint to 0xfff00100.
+ */
+int prep_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp)
+{
+	unsigned char *buf;
+	FILE *f;
+	long size;
+
+	if (machine->machine_type != MACHINE_PREP ||
+	    (machine->machine_subtype != MACHINE_PREP_IBM860 &&
+	    machine->machine_subtype != MACHINE_PREP_IBM850))
+		return 0;
+
+	if (machine->md.rs6000_860 == NULL)
+		return 0;
+
+	f = fopen(filename, "rb");
+	if (f == NULL)
+		return 0;
+	if (fseek(f, 0, SEEK_END) != 0) {
+		fclose(f);
+		return 0;
+	}
+	size = ftell(f);
+	if (fseek(f, 0, SEEK_SET) != 0 || size < 0x1000 ||
+	    size > (long) RS6000_860_ROM_SIZE) {
+		fclose(f);
+		return 0;
+	}
+
+	CHECK_ALLOCATION(buf = (unsigned char *) malloc((size_t) size));
+	if (fread(buf, 1, (size_t) size, f) != (size_t) size) {
+		fclose(f);
+		free(buf);
+		return 0;
+	}
+	fclose(f);
+
+	/*  Do not treat ELF executables as raw firmware ROM images.  */
+	if (buf[0] == 0x7f && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') {
+		free(buf);
+		return 0;
+	}
+
+	dev_rs6000_860_set_rom(machine->md.rs6000_860, buf, (size_t) size);
+	free(buf);
+
+	*entrypointp = 0xfff00100ULL;
+	return 1;
 }
 
 
@@ -278,6 +363,12 @@ MACHINE_REGISTER(prep)
 
 	machine_entry_add_alias(me, "prep");
 	me->set_default_ram = machine_default_ram_prep;
+
+	machine_entry_add_subtype(me, "IBM 850", MACHINE_PREP_IBM850,
+	    "ibm850", NULL);
+
+	machine_entry_add_subtype(me, "IBM 860", MACHINE_PREP_IBM860,
+	    "ibm860", "rs6000-860", NULL);
 
 	machine_entry_add_subtype(me, "IBM 6050/6070", MACHINE_PREP_IBM6050,
 	    "ibm6050", "ibm6070", NULL);

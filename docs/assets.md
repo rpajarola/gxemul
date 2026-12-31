@@ -110,6 +110,8 @@ it.
 | `axp_avanti/as200/DEC_54-23254-03_E*.BIN` | same | an older AlphaStation 200 chip set (each `.txt` is the dump log). E18 has a log but no `.BIN` | chip dumps (TL866II) |
 | *(generated)* `avanti.rom` | 1088 KB | `cat E13 E19 E33 E46 E47` from `axp_avanti/avanti/` | (`doc/machine_avanti.html`) |
 | `sh_dreamcast/dc_boot.bin` (+ symlink `dc_bios.bin`), `sh_dreamcast/dc_flash.bin` | 2 MB, 128 KB | Dreamcast BIOS and flash. Docs call the BIOS `dc_bios.bin`. `dc_bios.zip` is the archive both came from | dump |
+| `ppc_rs6000_860/P91G1671.IMG` | 512 KB | IBM RS/6000 Model 860 / ThinkPad Power Series 850/860 firmware ROM (Dakota BIOS) | `prozacchiwawa/gxemul-rs6000-860-test` (orig. IBM `pccbbs`) |
+| `ppc_rs6000_860/860.nvram` | 8 KB | Seed NVRAM image for RS/6000 Model 860 Personal Power Firmware | `prozacchiwawa/gxemul-rs6000-860-test` |
 
 ```
 47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7  roms/decstation_5000_200/kn02_aa_5.3s.bin
@@ -171,6 +173,8 @@ c8ae6dbf055484742a95c46bddb0d5e962fcff051fd9b963217ce903b0aa7003  roms/axp_avant
 88d6a666495ad14ab5988d8cb730533cfc94ec2cfd53a7eeda14642ab0d4abf9  roms/sh_dreamcast/dc_boot.bin
 dd8b365521a9c08bb4c170da3592212580f7251f35a45d6083774d1c030bc3e3  roms/sh_dreamcast/dc_flash.bin
 30f7b8a7e5a0fd03b7e75b0872a9b406c0fd4444aa88640e3679b0e67ae0326d  roms/sh_dreamcast/dc_bios.zip
+c53e491215016b9fa5dd529d74f3d4f43d7614bbeea9aa1d53c7240161d8c1f8  roms/ppc_rs6000_860/P91G1671.IMG
+2f3e0978699a9b48fdb0be71cce12e02a6c4227cbc273e49718b9fd14c812c1d  roms/ppc_rs6000_860/860.nvram
 # generated, not stored:
 0a114fa9dbee3e3b95f47c042e141af9a89190b2cfaca3df6ccd68a686c9d27f  avanti.rom  (cat AVANTI_E13 E19 E33 E46 E47)
 ```

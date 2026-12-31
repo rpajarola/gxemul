@@ -712,7 +712,8 @@ void reg_access_msr(struct cpu *cpu, uint64_t *valuep, int writeflag,
 
 		switch_tgpr(cpu, old);
 
-		if (cpu->cd.ppc.msr & PPC_MSR_IP) {
+		if ((cpu->cd.ppc.msr & PPC_MSR_IP) &&
+		    cpu->machine->prom_emulation) {
 			debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "\n[ Reboot hack for NetBSD/prep. TODO: "
 			    "fix this. ]\n");
 			cpu->running = 0;
