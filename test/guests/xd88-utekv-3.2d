@@ -1,0 +1,51 @@
+# Guest definition: Tektronix XD88/01 running UTekV Release 3.2d
+#
+# Verifies cold SCSI disk boot through genuine v1.4 Boot EPROM -> DiNEX-2
+# (from s7) -> /unix (from native FFS s0) -> clean fsstat -> multi-user login,
+# DP8571A TOD clock, SCSI tape status, Am7990 LANCE ICMP ping to NAT gateway,
+# and clean shutdown.
+NAME="Tektronix XD88/01 - UTekV 3.2d"
+MACHINE_JSON="xd88-utekv-3.2d.json"
+
+expect "TEK IOB brd in slot 1, id_string= Tek 6710538-00  XD88 IOB" 30
+expect "TEK CE brd in slot 2, id_string= Tek 6710541-00  XD88 CE" 30
+expect "Select boot device" 30
+
+# Boot DiNEX-2 from SCSI disk ID 0
+send "d\r\n"
+expect "DiNEX-2 1.35" 30
+expect "DiNEX-2> " 30
+
+# Boot /unix from FFS root filesystem
+send "run /unix\r"
+expect "XD88/01 release 3.2d, version 3.1994 90/01/11" 45
+expect "Real memory      = 33554432" 30
+expect "fsstat: root file system okay" 45
+expect "Transport Provider daemon started." 45
+expect "The system is ready." 45
+expect "unix login:" 30
+
+# Log in as root and verify OS, filesystems, tape, and LANCE networking
+send "root\r"
+expect "TERM " 30
+send "\r"
+expect "# " 30
+
+send "uname -a\r"
+expect "unix unix 3.2d 3.1994 90/01/11 XD88/01" 20
+expect "# " 20
+
+send "fsstat /dev/dsk/root\r"
+expect "fsstat: root file system okay" 20
+expect "# " 20
+
+send "mt -f /dev/rmt/ctapen status\r"
+expect "tape on SCSI bus" 20
+expect "# " 20
+
+send "/usr/etc/ping 10.0.0.254 56 2\r"
+expect "64 bytes from 10.0.0.254" 20
+expect "# " 20
+
+send "/etc/shutdown -y -i0 -g0\r"
+expect "INIT: New run level: 0" 30

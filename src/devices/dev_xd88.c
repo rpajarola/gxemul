@@ -472,12 +472,11 @@ static void xd88_scc_poll_console(struct xd88_scc *scc)
 			continue;
 		if (c->wr[14] & 0x10)	/*  local loopback  */
 			continue;
-		while (c->rx_count < XD88_SCC_FIFO_SIZE &&
+		if (c->rx_count == 0 &&
 		    console_charavail(c->console_handle)) {
 			int x = console_readchar(c->console_handle);
-			if (x < 0)
-				break;
-			xd88_scc_push_rx(c, (uint8_t) x);
+			if (x >= 0)
+				xd88_scc_push_rx(c, (uint8_t) x);
 		}
 	}
 	xd88_scc_update_irq(scc);
@@ -516,8 +515,6 @@ static uint8_t xd88_scc_read(struct xd88_scc *scc, int ch_idx, int is_data)
 {
 	struct xd88_scc_ch *c = &scc->ch[ch_idx & 1];
 	uint8_t val = 0;
-
-	xd88_scc_poll_console(scc);
 
 	if (is_data) {
 		if (c->rx_count > 0) {
