@@ -157,6 +157,7 @@ struct xd88_x2444 {
 	enum xd88_nv_state state;
 	uint16_t	ram[16];
 	uint16_t	eeprom[16];
+	char		*nvram_file;	/*  optional persistence file  */
 };
 
 /*  Am7990 LANCE Ethernet controller on IOB (+0x2002 RDP, +0x2006 RAP).  */
@@ -1074,38 +1075,67 @@ static void xd88_dmac_init(struct xd88_dmac *dm)
 		dm->ch[i].statctl = 0x0001U;
 }
 
-static void xd88_x2444_init(struct xd88_x2444 *nv)
+static void xd88_x2444_save(const struct xd88_x2444 *nv)
+{
+	uint8_t bytes[32];
+	FILE *f;
+	int i;
+
+	if (nv->nvram_file == NULL)
+		return;
+	for (i = 0; i < 16; i++) {
+		bytes[2 * i] = (uint8_t) (nv->eeprom[i] >> 8);
+		bytes[2 * i + 1] = (uint8_t) (nv->eeprom[i] & 0xffU);
+	}
+	f = fopen(nv->nvram_file, "wb");
+	if (f == NULL)
+		return;
+	(void) fwrite(bytes, 1, sizeof(bytes), f);
+	fclose(f);
+}
+
+static void xd88_x2444_init(struct xd88_x2444 *nv, const uint8_t mac[6],
+	const char *nvram_filename)
 {
 	uint8_t bytes[32];
 	uint32_t sum = 0;
+	bool loaded = false;
 	int i;
 
 	memset(nv, 0, sizeof(*nv));
 	memset(bytes, 0, sizeof(bytes));
-	bytes[1] = 0x01;		/*  NVRAM format version 1  */
-	bytes[2] = 0x08;		/*  Tektronix Ethernet OUI 08:00:11  */
-	bytes[3] = 0x00;
-	bytes[4] = 0x11;
-	bytes[5] = 0x00;
-	bytes[6] = 0x00;
-	bytes[7] = 0x01;
-	bytes[8] = 10;			/*  Default IP 10.0.0.2  */
-	bytes[9] = 0;
-	bytes[10] = 0;
-	bytes[11] = 2;
-	bytes[12] = 0x88;		/*  Product serial#  */
-	bytes[13] = 0x01;
-	bytes[14] = 0x00;
-	bytes[15] = 0x01;
-
-	/*  8-bit rotate-left + carry + add checksum over bytes 1..31:  */
-	for (i = 1; i < 32; i++) {
-		sum <<= 1;
-		if (sum & 0x100U)
-			sum++;
-		sum += bytes[i];
+	if (nvram_filename != NULL && nvram_filename[0] != '\0') {
+		FILE *f;
+		CHECK_ALLOCATION(nv->nvram_file = strdup(nvram_filename));
+		f = fopen(nv->nvram_file, "rb");
+		if (f != NULL) {
+			if (fread(bytes, 1, sizeof(bytes), f) == sizeof(bytes))
+				loaded = true;
+			fclose(f);
+		}
 	}
-	bytes[0] = (uint8_t) (sum & 0xffU);
+
+	if (!loaded) {
+		bytes[1] = 0x01;		/*  NVRAM format version 1  */
+		memcpy(bytes + 2, mac, 6);	/*  Tektronix Ethernet MAC  */
+		bytes[8] = 10;			/*  Default IP 10.0.0.2  */
+		bytes[9] = 0;
+		bytes[10] = 0;
+		bytes[11] = 2;
+		bytes[12] = 0x88;		/*  Product serial#  */
+		bytes[13] = 0x01;
+		bytes[14] = 0x00;
+		bytes[15] = 0x01;
+
+		/*  8-bit rotate-left + carry + add checksum over bytes 1..31:  */
+		for (i = 1; i < 32; i++) {
+			sum <<= 1;
+			if (sum & 0x100U)
+				sum++;
+			sum += bytes[i];
+		}
+		bytes[0] = (uint8_t) (sum & 0xffU);
+	}
 
 	for (i = 0; i < 16; i++) {
 		nv->eeprom[i] = (uint16_t) (((uint16_t) bytes[2 * i] << 8) |
@@ -1152,9 +1182,11 @@ static void xd88_x2444_write(struct xd88_x2444 *nv, uint8_t val)
 				nv->wren = 0;
 				nv->state = XD88_NV_IDLE;
 			} else if (c == 0x81U) {	/*  STO  */
-				if (nv->wren)
+				if (nv->wren) {
 					memcpy(nv->eeprom, nv->ram,
 					    sizeof(nv->eeprom));
+					xd88_x2444_save(nv);
+				}
 				nv->state = XD88_NV_IDLE;
 			} else if (c == 0x85U) {	/*  RCL  */
 				memcpy(nv->ram, nv->eeprom, sizeof(nv->ram));
@@ -2776,10 +2808,11 @@ struct xd88_data *dev_xd88_init(struct machine *machine)
 	xd88_scc_init(&d->iob_scc, machine, "iob_scc", 0, xd88_iob_scc_irq, d);
 	xd88_dmac_init(&d->dmac_a);
 	xd88_dmac_init(&d->dmac_b);
-	xd88_x2444_init(&d->iob_nvram);
 	xd88_esp_reset(d);
 	d->iob_lance.csr[0] = LANCE_CSR0_STOP;
 	net_generate_unique_mac(machine, d->iob_lance.nic.mac_address);
+	xd88_x2444_init(&d->iob_nvram, d->iob_lance.nic.mac_address,
+	    machine->nvram_filename);
 	if (machine->emul != NULL && machine->emul->net != NULL)
 		net_add_nic(machine->emul->net, &d->iob_lance.nic);
 	machine->main_console_handle = d->ce_scc.ch[1].console_handle;
