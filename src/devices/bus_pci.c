@@ -2011,3 +2011,47 @@ PCIINIT(s3_aurora)
 	pd->cfg_reg_write = s3_aurora_cfg_reg_write;
 }
 
+#define	PCI_VENDOR_WD_850		0x101c
+#define	PCI_PRODUCT_WD90C24A		0xc24a
+
+static int wd90c00_cfg_reg_write(struct pci_device *pd, int reg,
+	uint32_t value)
+{
+	switch (reg) {
+	case 0x04:
+		PCI_SET_DATA(reg, value);
+		return 1;
+	case 0x10:
+		PCI_SET_DATA(reg, value & 0xff000000U);
+		if (pd->extra != NULL)
+			dev_wd90c00_set_bar0(
+			    (struct wd90c00_data *) pd->extra, value);
+		return 1;
+	case 0x30:
+		PCI_SET_DATA(reg, 0);
+		return 1;
+	case 0x3c:
+		PCI_SET_DATA(reg, 0x100U | (value & 0xffU));
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+PCIINIT(wd90c00)
+{
+	PCI_SET_DATA(PCI_ID_REG, PCI_ID_CODE(PCI_VENDOR_WD_850,
+	    PCI_PRODUCT_WD90C24A));
+	PCI_SET_DATA(PCI_CLASS_REG,
+	    PCI_CLASS_CODE(PCI_CLASS_DISPLAY, PCI_SUBCLASS_DISPLAY_VGA, 0) +
+	    0x01);
+	PCI_SET_DATA(PCI_MAPREG_START, 0x00f00000);
+	PCI_SET_DATA_SIZE(PCI_MAPREG_START, 0xff000000);
+	PCI_SET_DATA(PCI_INTERRUPT_REG, 0x00000100);
+
+	pd->extra = dev_wd90c00_init(machine, mem,
+	    pd->pcibus->isa_portbase, pd->pcibus->pci_actual_mem_offset,
+	    0x00f00000U, pd->cfg_mem, machine->machine_name);
+	pd->cfg_reg_write = wd90c00_cfg_reg_write;
+}
+

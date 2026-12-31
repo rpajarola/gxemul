@@ -89,6 +89,10 @@ struct rs6000_860_data {
 	/*  ISA DMA controller (Intel 82357 / 82378ZB):  */
 	struct isadma_data *dma;
 
+	/*  Dual Intel 82365SL PCMCIA controller + IBM Ethernet II card:  */
+	struct rs6000_pcic_data *pcic;
+	struct dp8390_data *eth;
+
 	/*  Port 0x92 endian / system control latch:  */
 	uint8_t		port_92;
 };
@@ -174,6 +178,10 @@ DEVICE_ACCESS(rs6000_isa_window)
 	} else {
 		port = relative_addr;
 	}
+
+	if (d->pcic != NULL && dev_rs6000_pcic_io_access(d->pcic, cpu,
+	    port, data, len, writeflag))
+		return 1;
 
 	return memory_device_dispatch(cpu, mem,
 	    RS6000_860_ISA_PORTBASE + port, data, len, writeflag);
@@ -694,7 +702,7 @@ struct rs6000_860_data *dev_rs6000_860_init(struct machine *machine,
 	struct rs6000_860_data *d;
 	struct memory *mem = machine->memory;
 	uint64_t isa = RS6000_860_ISA_PORTBASE;
-	char irq_buf[300], fdc_irq_path[320];
+	char irq_buf[300], fdc_irq_path[320], isa_irq_path[320], eth_irq_path[340];
 
 	CHECK_ALLOCATION(d = (struct rs6000_860_data *) malloc(sizeof(*d)));
 	memset(d, 0, sizeof(*d));
@@ -756,6 +764,15 @@ struct rs6000_860_data *dev_rs6000_860_init(struct machine *machine,
 	snprintf(fdc_irq_path, sizeof(fdc_irq_path), "%s.isa.6", irq_buf);
 	dev_fdc_init(machine, mem, isa + 0x3f0ULL, fdc_irq_path, d->dma, 2);
 
+	/*  Dual Intel 82365SL PCMCIA controller (0x3e0..0x3e7) + IBM Ethernet II:  */
+	snprintf(isa_irq_path, sizeof(isa_irq_path), "%s.isa", irq_buf);
+	d->pcic = dev_rs6000_pcic_init(machine, mem, isa, 0xc0000000ULL,
+	    isa_irq_path);
+	snprintf(eth_irq_path, sizeof(eth_irq_path), "%s.pcic[0].0",
+	    isa_irq_path);
+	d->eth = dev_dp8390_init(machine, eth_irq_path);
+	dev_rs6000_pcic_attach_card(d->pcic, 0, 0, d->eth);
+
 	/*  IBM PReP 8 KB NVRAM (0x74..0x77) + upper CMOS/watchdog (0x78..0x7f):  */
 	memory_device_register(mem, "rs6000_nvram",
 	    isa + 0x74, 12, dev_rs6000_nvram_access, d, DM_DEFAULT, NULL);
@@ -798,12 +815,14 @@ struct rs6000_860_data *dev_rs6000_860_init(struct machine *machine,
 	    isa, 0xc0000000ULL, irq_buf);
 	bus_pci_set_dma_translate(d->pci_data, rs6000_dma_translate, d);
 
-	/*  PCI devices on RS/6000 Model 860:  */
+	/*  PCI devices on RS/6000 Model 860 / 850:  */
 	bus_pci_add(machine, d->pci_data, mem, 0, 0, 0, "eagle_860");
 	bus_pci_add(machine, d->pci_data, mem, 0, 11, 0, "ibm_isa");
 	bus_pci_add(machine, d->pci_data, mem, 0, 12, 0, "sym53c810");
 	bus_pci_add(machine, d->pci_data, mem, 0, 13, 0, "i82378zb_860");
-	bus_pci_add(machine, d->pci_data, mem, 0, 14, 0, "s3_aurora");
+	bus_pci_add(machine, d->pci_data, mem, 0, 14, 0,
+	    machine->machine_subtype == MACHINE_PREP_IBM860 ?
+	    "s3_aurora" : "wd90c00");
 
 	return d;
 }

@@ -6308,3 +6308,19 @@ Changelog for GXemul:
 		  Inspired by and building on the prior RS/6000 Model 860
 		  emulation work by Art Yerkes (`prozacchiwawa/gxemul-rs6000-860`)
 		  and Anders Gavare's GXemul PowerPC/PReP foundation.
+		IBM RS/6000 Model 850 (OS/2 Warp PowerPC Edition) & PCMCIA
+		  Ethernet: added BSD-3-Clause Western Digital Paradise
+		  WD90C24A PCI VGA + 2D BitBLT graphics (`dev_wd90c00.c`) for
+		  `ibm850`, implemented PowerPC `icbi` code-cache invalidation
+		  and dyntrans read-ahead barriers on `icbi`/`addi_symmetric`,
+		  and added post-SCSI-bus-reset `DSTAT_DFE` handling in
+		  `dev_sym53c810.c` so OS/2 Warp PowerPC Edition boots cleanly
+		  to its 800x600 Presentation Manager / Workplace Shell desktop.
+		  Also added dual Intel 82365SL PCIC PCMCIA controllers
+		  (`dev_rs6000_pcic.c`, ISA `0x3e0`–`0x3e7`) with dynamic PCI
+		  memory & ISA I/O window mapping and a clean BSD-3-Clause
+		  National Semiconductor DP8390D / NE2000 IBM Credit Card
+		  Adapter for Ethernet II (`dev_dp8390.c`) wired to GXemul's
+		  network layer, plus `prep`/`ibm850` Configuration UI preset
+		  and headless boot test. Crediting Art Yerkes
+		  (`prozacchiwawa/gxemul-rs6000-860`) and Anders Gavare.

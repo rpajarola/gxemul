@@ -473,18 +473,23 @@ static void test_dip_switches_json_config(void)
 
 static void test_rs6000_860_capabilities(void)
 {
-	struct machine_config *c = make_cfg("prep", "ibm860");
-	char *err;
+	static const char *const models[2] = { "ibm860", "ibm850" };
+	int i;
 
-	CHECK(!machine_config_has_prom_emulation(c));
-	CHECK(machine_config_has_nvram(c));
-	CHECK(machine_config_uses_rom(c));
-	CHECK(!machine_config_has_failing_tests(c));
-	machine_config_set(&c->rom, "test/FileLoader_A.OUT_M88K");
-	err = machine_config_check_ex(c, true);
-	CHECK(err == NULL);
-	free(err);
-	machine_config_free(c);
+	for (i = 0; i < 2; i++) {
+		struct machine_config *c = make_cfg("prep", models[i]);
+		char *err;
+
+		CHECK(!machine_config_has_prom_emulation(c));
+		CHECK(machine_config_has_nvram(c));
+		CHECK(machine_config_uses_rom(c));
+		CHECK(!machine_config_has_failing_tests(c));
+		machine_config_set(&c->rom, "test/FileLoader_A.OUT_M88K");
+		err = machine_config_check_ex(c, true);
+		CHECK(err == NULL);
+		free(err);
+		machine_config_free(c);
+	}
 }
 
 

@@ -758,6 +758,14 @@ static void sym_scsi_reset(struct sym53c810_data *d)
 {
 	tgt_disconnect(d);
 	d->reg[SIST0] |= SIST0_RST;
+	/*
+	 *  XXX guess: OS/2 Warp PPC's dd_scsi0 polls ISTAT/SIST0/SIST1/DSTAT
+	 *  in a 100,000-iteration delay loop after SCNTL1_RST until one of
+	 *  them is non-idle (DSTAT != DSTAT_DFE).  Clearing DFE for one DSTAT
+	 *  read after SCSI bus reset lets dd_scsi0 exit the post-reset poll
+	 *  promptly without affecting DMA interrupt bits (DSTAT[6:0]).
+	 */
+	d->reg[DSTAT] &= ~DSTAT_DFE;
 	if (d->running)
 		sym_halt(d, 0, 0, 0);
 	sym_update_irq(d);
@@ -1337,7 +1345,6 @@ static void sym_reg_access(struct sym53c810_data *d, struct cpu *cpu,
 
 		switch (r) {
 		case DSTAT:
-			v |= DSTAT_DFE;
 			d->reg[DSTAT] = DSTAT_DFE;
 			sym_update_irq(d);
 			break;

@@ -36,12 +36,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct cpu;
+struct dp8390_data;
 struct machine;
 struct memory;
 struct pci_data;
 struct pci_device;
 struct rs6000_860_data;
+struct rs6000_pcic_data;
 struct s3_aurora_data;
+struct wd90c00_data;
 
 /*
  *  Private internal base address for ISA ports on RS/6000 Model 860/850,
@@ -63,5 +67,29 @@ struct s3_aurora_data *dev_s3_aurora_init(struct machine *machine,
 	struct memory *mem, uint64_t isa_portbase, uint64_t pci_mem_offset,
 	uint32_t bar0_initial, unsigned char *pci_cfg_mem, const char *name);
 void dev_s3_aurora_set_bar0(struct s3_aurora_data *d, uint32_t bar0);
+
+struct wd90c00_data *dev_wd90c00_init(struct machine *machine,
+	struct memory *mem, uint64_t isa_portbase, uint64_t pci_mem_offset,
+	uint32_t initial_bar0, uint8_t *pci_cfg_mem, const char *name);
+void dev_wd90c00_set_bar0(struct wd90c00_data *d, uint32_t pci_bar0);
+
+struct dp8390_data *dev_dp8390_init(struct machine *machine,
+	const char *irq_path);
+void dev_dp8390_reset(struct dp8390_data *d);
+int dev_dp8390_io_access(struct dp8390_data *d, struct cpu *cpu,
+	uint32_t offset, unsigned char *data, size_t len, int writeflag);
+int dev_dp8390_mem_access(struct dp8390_data *d, struct cpu *cpu,
+	uint32_t offset, unsigned char *data, size_t len, int writeflag,
+	int attr_space);
+int dev_dp8390_rx_frame(struct dp8390_data *d, const uint8_t *frame,
+	size_t len);
+
+struct rs6000_pcic_data *dev_rs6000_pcic_init(struct machine *machine,
+	struct memory *mem, uint64_t isa_portbase, uint64_t pci_mem_offset,
+	const char *isa_irq_path);
+void dev_rs6000_pcic_attach_card(struct rs6000_pcic_data *d, int ctrl,
+	int sock, struct dp8390_data *card);
+int dev_rs6000_pcic_io_access(struct rs6000_pcic_data *d, struct cpu *cpu,
+	uint64_t port, unsigned char *data, size_t len, int writeflag);
 
 #endif	/*  DEV_RS6000_860_H  */

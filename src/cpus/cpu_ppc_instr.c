@@ -1128,6 +1128,35 @@ X(dcbz)
 
 
 /*
+ *  icbi:  Instruction Cache Block Invalidate
+ *
+ *  Treated as a load for address translation (PowerPC Programming Environments
+ *  Manual, 32-bit edition, 8.2); invalidates cached dyntrans code translations
+ *  for the target physical page so self-modifying and DMA-loaded code are
+ *  re-decoded cleanly.
+ *
+ *  arg[0] = ptr to ra (or zero)
+ *  arg[1] = ptr to rb
+ */
+X(icbi)
+{
+	MODE_uint_t addr = EA(reg(ic->arg[0]) + reg(ic->arg[1]));
+	uint64_t paddr;
+
+	if (ppc_direct_store(cpu, addr))
+		return;
+	if (cpu->cd.ppc.msr & PPC_MSR_DR ||
+	    cpu->cd.ppc.cpu_type.flags & PPC_NOFP) {
+		if (!cpu->translate_v2p(cpu, addr, &paddr, FLAG_NOEXCEPTIONS))
+			return;
+	} else {
+		paddr = addr;
+	}
+	cpu->invalidate_code_translation(cpu, paddr, INVALIDATE_PADDR);
+}
+
+
+/*
  *  dcbi:  Data Cache Block Invalidate
  *
  *  There is no cache, but this is a store for the address translation, except in
@@ -4522,9 +4551,11 @@ X(to_be_translated)
 	case PPC_HI6_ADDI:
 	case PPC_HI6_ADDIS:
 		rt = (iword >> 21) & 31; ra = (iword >> 16) & 31;
-		if (iword == 0x38010138U)
+		if (iword == 0x38010138U) {
 			ic->f = instr(addi_symmetric);
-		else
+			if (cpu->translation_readahead > 1)
+				cpu->translation_readahead = 1;
+		} else
 			ic->f = instr(addi);
 		if (ra == 0)
 			ic->f = instr(li);
@@ -5272,8 +5303,20 @@ mfspr:
 		case PPC_31_DCBTST:
 		case PPC_31_DCBF:
 		case PPC_31_DCBT:
-		case PPC_31_ICBI:
 			ic->f = instr(nop);
+			break;
+
+		case PPC_31_ICBI:
+			ra = (iword >> 16) & 31;
+			rb = (iword >> 11) & 31;
+			if (ra == 0)
+				ic->arg[0] = (size_t)(&cpu->cd.ppc.zero);
+			else
+				ic->arg[0] = (size_t)(&cpu->cd.ppc.gpr[ra]);
+			ic->arg[1] = (size_t)(&cpu->cd.ppc.gpr[rb]);
+			ic->f = instr(icbi);
+			if (cpu->translation_readahead > 1)
+				cpu->translation_readahead = 1;
 			break;
 
 		case PPC_31_DCBZ:

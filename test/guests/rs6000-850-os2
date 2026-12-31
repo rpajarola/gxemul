@@ -1,0 +1,46 @@
+# Guest definition: IBM RS/6000 Model 850 (ThinkPad Power Series 850)
+# Personal Power System Firmware (P91G1671.IMG) booting OS/2 Warp PowerPC
+# Edition in PReP Little-Endian mode from Symbios 53c810 SCSI ID 6 with
+# Western Digital Paradise WD90C24A 800x600 graphics.
+#
+# Because BUS_ISA_PCKBC_FORCE_USE makes the PS/2 keyboard (console 4) the
+# default console handle, OS/2 Warp PPC's serial boot log arrives on tty0
+# (console 1). This headless boot test uses the control socket on console 1 to
+# verify:
+#   1. Firmware POST + PReP LE transition + Symbios 53c810 SCSI driver (dd_scsi0).
+#   2. VPMISRV sets WD90C24A 800x600 graphics mode (PMIREQUEST_SETMODE mode id: 2).
+#   3. OS/2 Server initializes and Presentation Manager creates the Workplace
+#      Shell desktop (PMWIN>>> hwndDesktop=) and runs C:\startup.cmd.
+
+NAME="IBM RS/6000 Model 850 - OS/2 Warp PPC"
+MACHINE_JSON="rs6000-850-os2.json"
+NVRAM="roms/ppc_rs6000_860/850.nvram.os2"
+
+tty0_off=0
+
+wait_tty0() {
+	pat="$1"
+	timeout="${2:-90}"
+	rc=0
+	ctl --wait --timeout "$timeout" run_until \
+	    "{\"console\": {\"console\": 1, \"pattern\": \"$pat\", \"since\": $tty0_off}}" || rc=$?
+	if [ "$rc" -eq 3 ]; then
+		on_step_fail "timed out waiting for tty0 '$pat' after ${timeout}s"
+	elif grep -q '^{"event":"exited"' ctl.out || [ "$rc" -eq 2 ]; then
+		on_step_fail "emulator ended while waiting for tty0 '$pat'"
+	elif [ "$rc" -ne 0 ]; then
+		on_step_fail "control client failed (exit code $rc) waiting for tty0 '$pat'"
+	elif ! grep -q '^{"event":"stopped","reason":"run_until",.*"condition":"console"' ctl.out; then
+		on_step_fail "machine stopped unexpectedly while waiting for tty0 '$pat'"
+	fi
+	new_off=$(sed -n 's/^{"event":"stopped".*"console_offset":\([0-9]*\).*/\1/p' ctl.out)
+	[ -n "$new_off" ] && tty0_off="$new_off"
+}
+
+if command -v ctl >/dev/null 2>&1; then
+	wait_tty0 "dd_scsi0" 60
+	wait_tty0 "PMIREQUEST_SETMODE mode id: 2" 60
+	wait_tty0 "OS/2 Server Initialization Complete" 90
+	wait_tty0 "PMWIN>>> hwndDesktop=" 90
+	wait_tty0 "startup.cmd" 90
+fi

@@ -436,18 +436,38 @@ static const struct machine_preset presets[] = {
 		"prep", "ibm860",
 		"IBM RS/6000 Model 860 / ThinkPad Power Series 860 (PowerPC 604, "
 		"MPC105 Eagle PCI/ISA bridge, 8 KB battery-backed PReP NVRAM, "
-		"Symbios 53c810 SCSI, Intel 82077AA floppy, and S3 Aurora64V+ "
-		"1024x768 2D-accelerated graphics). Runs the genuine 512 KB "
-		"Personal Power System Firmware (P91G1671.IMG; choose under "
-		"Firmware) and boots Personal Power DOS, AIX 4.1.5 (128 MB RAM, "
-		"SCSI ID 3), and Windows NT 4.0 Workstation PPC (32 MB RAM, "
-		"SCSI ID 6); see doc/machine_rs6000_860.html.",
+		"Symbios 53c810 SCSI, Intel 82077AA floppy, dual Intel 82365SL "
+		"PCMCIA with IBM Credit Card Adapter for Ethernet II, and S3 "
+		"Aurora64V+ 1024x768 2D-accelerated graphics). Runs the genuine "
+		"512 KB Personal Power System Firmware (P91G1671.IMG; choose "
+		"under Firmware) and boots Personal Power DOS, AIX 4.1.5 "
+		"(128 MB RAM, SCSI ID 3), and Windows NT 4.0 Workstation PPC "
+		"(32 MB RAM, SCSI ID 6); see doc/machine_rs6000_860.html.",
 		"{ \"gxemul\": 1, \"name\": \"IBM RS/6000 Model 860\","
 		"  \"machine\": { \"type\": \"prep\", \"model\": \"ibm860\","
 		"                 \"memory_mb\": 32 },"
 		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"P91G1671.IMG\","
 		"             \"nvram\": \"860.nvram\" },"
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"bus\": \"scsi\", \"id\": 6 } ],"
+		"  \"display\": { \"enabled\": true } }"
+	},
+	{
+		"prep", "ibm850",
+		"IBM RS/6000 Model 850 / ThinkPad Power Series 850 (PowerPC 604, "
+		"MPC105 Eagle PCI/ISA bridge, 8 KB battery-backed PReP NVRAM, "
+		"Symbios 53c810 SCSI, Intel 82077AA floppy, dual Intel 82365SL "
+		"PCMCIA with IBM Credit Card Adapter for Ethernet II, and "
+		"Western Digital Paradise WD90C24A 800x600 2D-accelerated "
+		"graphics). Runs the genuine 512 KB Personal Power System "
+		"Firmware (P91G1671.IMG) and boots OS/2 Warp PowerPC Edition "
+		"(128 MB RAM, SCSI ID 6); see doc/machine_rs6000_860.html.",
+		"{ \"gxemul\": 1, \"name\": \"IBM RS/6000 Model 850\","
+		"  \"machine\": { \"type\": \"prep\", \"model\": \"ibm850\","
+		"                 \"memory_mb\": 128 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"P91G1671.IMG\","
+		"             \"nvram\": \"850.nvram.os2\" },"
+		"  \"drives\": [ { \"file\": \"os2.img\", \"kind\": \"disk\","
 		"                  \"bus\": \"scsi\", \"id\": 6 } ],"
 		"  \"display\": { \"enabled\": true } }"
 	},
