@@ -144,6 +144,11 @@ archives or directories). The version is `VERSION`, or the date.
 
 ## Releasing
 
+Before tagging, make sure `HISTORY` is up to date with all user-visible changes
+since the last release and ends with a `==============  RELEASE <version>  ==============`
+marker committed on `master` (`HISTORY` is bundled into the Windows release zip
+as `HISTORY.txt`).
+
 Tag, then publish a GitHub release for the tag:
 
 ```

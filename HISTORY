@@ -6182,6 +6182,16 @@ Changelog for GXemul:
 		  line with a block write of 4 lines: window frames had thick
 		  black lines and cut titles (IRIX 4.0.5: the 4Dgifts
 		  account's desktop, xpsview).
+20261226	Testing & CI: added `make check` unit test suite (`test/unit/`),
+		  automated guest boot harness (`test/boot.sh` with safe
+		  `machine.json` enforcement and 12 guest boot definitions), and
+		  GitHub Actions CI (GCC 13/14, Clang 18, ASan/UBSan, boot
+		  harness, and Windows builds). Fixed ASan/UBSan issues, string
+		  overflows, i960 disassembly bugs, and `strlcpy` edge cases.
+		Fixed guest date: added `--date` (and JSON `date`) so guests can
+		  boot with a reproducible clock.
+		CPU fixes: MIPS signed overflow handling; M88K delay-slot
+		  execution.
 20261227	53C94 SCSI (DECstation, without live_phase): a target that sends
 		  less than the DMA transfer count leaves the rest in the
 		  counter, without Terminal Count, as on the real chip; it was
@@ -6192,3 +6202,85 @@ Changelog for GXemul:
 		  nothing: DEC OSF/1 2.0's restore of a dump in 10240-byte
 		  records ("resync restore") and setld's reads of subset files
 		  from tape (it read into the next file) work.
+		CPU fixes: PowerPC instruction, result, and remaining 32-bit
+		  fixes; MIPS II/RI and reserved instruction handling; M88K
+		  multiply/divide, FP `rD=r0` SFU1 precise exception, and
+		  exception fixes; Alpha DECpc AXP 150 (Jensen) NI and INTA
+		  fixes.
+		Docs: featured SGI Personal IRIS 4D/20 (IP6) and Motorola
+		  MVME187 (187Bug, SysV/88 R40V4.1/R40V4.4/R32V3, OpenBSD) on
+		  the index page.
+20261228	DEC 3000 & DECstation: SRM power-up tests pass on DEC 3000;
+		  ASC, DC7085, NAT DNS, and Sprite DZ clear fixes (PR #66, #70).
+		DEC 21143 Ethernet: prevented spurious TPS interrupts when
+		  transmission is already disabled (PR #18).
+		Networking: Linux TAP networking fixes and unit tests (PR #75).
+		CPU & device fixes: PowerPC 32-bit PEM, 601/405, POWER/64-bit,
+		  and exception fixes; MIPS privilege, reserved-instruction, and
+		  remaining fixes; M88K MC88110 and general exception fixes; ARM
+		  big-endian mode and Thumb abort handling; 8259 PIC and ISA/PCI
+		  fixes.
+		Tadpole TP881V (M88K): new machine (`-E tp881v`) with MC88100,
+		  split I/D MC88200 CMMUs, Z8036 CIOs, NMC9306 EEPROM, dual
+		  Z8030 Z-SCCs, dual NCR 53C90A SCSI, Intel 82596 Ethernet, and
+		  MK48T02 RTC/NVRAM. Boots genuine TPROM V5.04 and TP-IX/88K
+		  Release 1.07 Beta 2 with networking. See
+		  `doc/machine_tp881v.html`.
+20261229	CPU & device fixes: M88K fixes; ARM Thumb flags; PCI machine
+		  fixes; virtual clock/timer fixes (including MIPS count
+		  register and PowerPC timers).
+		Motorola MVME188 (M88K): new machine (`-E mvme88k -e mvme188`),
+		  quad-CPU MC88100 HYPERmodule (1/2/4 CPUs, 2/4/8 MC88200
+		  CMMUs), SYSCON, MC68681 DUART, Z8536 CIO, MK48T02 RTC/NVRAM,
+		  MVME327A SCSI IPC, and MVME376/MVME374 Ethernet. Boots genuine
+		  188Bug 5.2 and OpenBSD/mvme88k (5.5, and 4.5 SMP
+		  `GENERIC.MP`). See `doc/machine_mvme188.html`.
+		OMRON LUNA-88K / LUNA-88K2 (M88K): overhauled with real ROM
+		  loading, per-device registrations, Fuse ROM, MK48T02 / DS1397
+		  RTC and NVRAM, 8255 PIO, uPD7201A SIO, 128 KB Tri-Port RAM +
+		  Am7990 LANCE, and dual MB89352 SCSI (with SCSI selection
+		  timeout and SCMD/FIFO fixes). Fixed M88K trap vector 0,
+		  imprecise data-access SXIP, and SMP I-cache coherency. See
+		  `doc/machine_luna88k.html`.
+20261230	NCD 19c / MCX X Terminals (M88K): new machines (`-E ncd88k -e
+		  ncd19c` and `ncdmcx`) with MC88100 (no CMMU), Bt458/Bt477
+		  8-bit color framebuffer with PixBlt and MCX block-write
+		  acceleration, Am7990 LANCE Ethernet, SCN2681 DUART, PS/2 AT
+		  keyboard, and serial mouse. Boots genuine Boot Monitor V2.7.3,
+		  NCDware V3.2.1 (Server PROMs), and NCDware V3.5 (BOOTP/TFTP)
+		  to X11 desktops. See `doc/machine_ncd88k.html`.
+		Data General AViiON 4600 (M88K): new machine (`-E aviion -e
+		  av4600`) with 1/2 MC88100 CPUs, 2/4 MC88200 CMMUs, SYSCON and
+		  extended INTC, dual MC68681/SCC2692 DUARTs, MK48T02 RTC/NVRAM,
+		  integrated NCR 53C710 SCSI, and Am79C900 ILACC Ethernet
+		  (32-bit mode). Boots genuine SCM Rev 01.22 and 2-CPU SMP
+		  DG/UX 5.4R3.00 (CD-ROM install, kernel build, multi-user SCSI
+		  disk boot, and TCP/IP). Fixed M88K `jsr (r1)` and
+		  unimplemented opcode trapping. See `doc/machine_aviion.html`.
+		Tektronix XD88/01 (M88K): new machine (`-E xd88`) with MC88100,
+		  Code and Data MC88200 CMMUs, Futurebus IOB and CE boards,
+		  DP8571A RTC/timer, dual Z85C30 SCCs, X2444 NOVRAM, Am7990
+		  LANCE Ethernet, NCR 53C90/ESP SCSI with dual 4-channel DMACs,
+		  and FTV VMEbus bridge. Boots genuine Boot EPROM v1.4 and
+		  Tektronix UTekV Release 3.2d (SCSI disk, tape, and
+		  TCP/IP + NFS). See `doc/machine_xd88.html`.
+		Motorola MVME181 (M88K): new machine (`-E mvme88k -e mvme181`)
+		  with MC88100, Code and Data MC88200 CMMUs, MC68681 DUART, and
+		  VMEbus MVME327A SCSI / MVME376 Ethernet. Boots genuine 181Bug
+		  3.01. See `doc/machine_mvme181.html`.
+		BBN Butterfly TC2000 (M88K): new multi-node NUMA supercomputer
+		  machine (`-E tc2000`, 1-63 MC88100 nodes with split I/D
+		  MC88200 CMMUs, banked NUMA RAM, Butterfly switch routing, TCS
+		  console/mailbox, `b2vme` VMEbus mappers, and Interphase
+		  V/SCSI 4210). Boots BBN nX (4.3BSD + Mach VM, 1989) single-
+		  and 4-node NUMA clusters with slave CPU bootstrap. See
+		  `doc/machine_tc2000.html`.
+		Configuration UI: added presets, validation, MACs, NVRAM, and
+		  TFTP export support for the new M88K machines.
+		Windows build: fixed LLP64 `-Werror=sign-compare` in
+		  `machine_luna88k.c` and replaced POSIX-only `gmtime_r()` with
+		  `gmtime()` in `dev_aviion.c`.
+
+
+
+==============  RELEASE 1.1  ==============
