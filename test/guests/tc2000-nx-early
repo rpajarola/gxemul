@@ -1,0 +1,19 @@
+# Guest definition: BBN Butterfly TC2000 early boot with BBN nX (1989)
+#
+# Verifies TC2000 PROM emulation (UFS1 /vmunix extraction, ZMAGIC loader,
+# initial MC88200 page tables, NUMA bank/bypass RAM, CMRAM intercept,
+# VME master mapper RAM, 1 MHz hardware clock, Host/Soft IRQ controller,
+# and TCS shared-memory console/mailbox) through memory sizing, VMEbus
+# probe, and single-node cluster startup.
+NAME="BBN Butterfly TC2000 - BBN nX early boot"
+MACHINE_JSON="tc2000-nx-early.json"
+
+expect "Configuring the processors" 30
+expect "System boot: 1 nX cpus 0 bare tcfpv cards" 30
+expect "nX Operating System" 30
+expect "Physical memory = 16.00 megabytes." 30
+expect "Available memory = 10.44 megabytes." 30
+expect "BBN TC2000" 30
+expect "mb0 is iobus 0 on processor node 0.0.1" 30
+expect "Cluster startup: 1 node system" 30
+expect "Configuring SCSI devices" 30

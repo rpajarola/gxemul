@@ -1,0 +1,10 @@
+{
+	"gxemul": 1,
+	"name": "BBN Butterfly TC2000 - BBN nX early boot",
+	"machine": { "type": "tc2000", "model": "tc2000", "cpus": 1, "memory_mb": 16 },
+	"boot": {
+		"prom_emulation": true,
+		"load": [ "os/tc2000/nx_standalone.img" ]
+	},
+	"network": { "enabled": false }
+}

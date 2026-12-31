@@ -737,6 +737,7 @@ int diskimage_default_type(int machine_type)
 	    machine_type == MACHINE_TP881V ||
 	    machine_type == MACHINE_AVIION ||
 	    machine_type == MACHINE_XD88 ||
+	    machine_type == MACHINE_TC2000 ||
 	    machine_type == MACHINE_DEC3000 ||
 	    machine_type == MACHINE_JENSEN ||
 	    machine_type == MACHINE_AVANTI)

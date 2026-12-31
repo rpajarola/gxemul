@@ -1,0 +1,14 @@
+{
+	"gxemul": 1,
+	"name": "BBN Butterfly TC2000 - 4-node BBN nX NUMA cluster",
+	"machine": { "type": "tc2000", "model": "tc2000", "cpus": 4, "memory_mb": 16 },
+	"boot": {
+		"prom_emulation": true,
+		"load": [ "os/tc2000/nx_standalone.img" ]
+	},
+	"drives": [
+		{ "file": "os/tc2000/nx_standalone.img",
+		  "kind": "disk", "bus": "scsi", "id": 0, "overlay": true }
+	],
+	"network": { "enabled": false }
+}

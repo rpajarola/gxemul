@@ -1,0 +1,33 @@
+# Guest definition: 4-node BBN Butterfly TC2000 NUMA cluster running BBN nX
+#
+# Verifies 4-CPU multi-node boot (64 MB distributed NUMA RAM), slave CPU
+# bootstrap via uboot mailbox, per-node CMMU & local-self routing, synchronized
+# 1 MHz RTCs across all nodes, distributed buffer cache with remote VME DMA,
+# slave-node execution via /bin/runincluster, and clean /etc/halt.
+NAME="BBN Butterfly TC2000 - 4-node BBN nX NUMA cluster"
+MACHINE_JSON="tc2000-nx-cluster.json"
+
+expect "System boot: 4 nX cpus" 30
+expect "nX Operating System" 30
+expect "Physical memory = 64.00 megabytes." 30
+expect "Cluster startup: 4 node system ... 1 node public cluster" 30
+expect "Interphase firmware 10I, Product Code 421, Product Var 0:" 30
+expect "Root fstype 4.3" 30
+expect "Done synching rtc's" 30
+expect "# " 30
+
+send "/bin/runincluster 2 /bin/expr 6 '*' 7\r"
+expect "42" 15
+expect "# " 15
+
+send "/bin/runincluster 3 /bin/expr 100 + 23\r"
+expect "123" 15
+expect "# " 15
+
+send "/bin/runincluster 2 /bin/dd if=/vmunix of=/dev/null bs=8192 count=8\r"
+expect "records in" 15
+expect "records out" 15
+expect "# " 15
+
+send "/etc/halt\r"
+expect "syncing disks... done" 15

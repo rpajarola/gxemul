@@ -1,0 +1,40 @@
+# Guest definition: BBN Butterfly TC2000 running BBN nX to interactive /bin/sh
+#
+# Verifies VMEbus master/slave mapper, Interphase V/SCSI 4210 (Jaguar / SHA)
+# with scatter/gather DMA, 100 Hz hardware clock, 4.3BSD FFS root mount,
+# interactive TCS console I/O, file write/read-back, and clean /etc/halt.
+NAME="BBN Butterfly TC2000 - BBN nX interactive shell"
+MACHINE_JSON="tc2000-nx-shell.json"
+
+expect "nX Operating System" 30
+expect "Physical memory = 16.00 megabytes." 30
+expect "Interphase firmware 10I, Product Code 421, Product Var 0:" 30
+expect "sdprobe:adap 0 bus 0 busid 0:DEFAULT LABEL" 30
+expect "Root fstype 4.3" 30
+expect "Done synching rtc's" 30
+expect "# " 30
+
+send "cat /bootconf\r"
+expect "version 1" 15
+expect "node master" 15
+expect "# " 15
+
+send "echo tc2000_m2_ok > /tmp/t && cat /tmp/t\r"
+expect "tc2000_m2_ok" 15
+expect "# " 15
+
+send "dd if=/vmunix of=/dev/null bs=8192 count=8\r"
+expect "records in" 15
+expect "records out" 15
+expect "# " 15
+
+send "expr 6 '*' 7\r"
+expect "42" 15
+expect "# " 15
+
+send "date\r"
+expect "2026" 15
+expect "# " 15
+
+send "/etc/halt\r"
+expect "syncing disks... done" 15

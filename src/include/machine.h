@@ -253,6 +253,7 @@ struct machine {
 		struct ncd88k_data	*ncd88k;
 		struct aviion_data	*aviion;
 		struct xd88_data	*xd88;
+		struct tc2000_data	*tc2000;
 	} md;
 
 	/*  Bus-specific interrupt data:  */
@@ -338,6 +339,7 @@ struct machine {
 #define	MACHINE_NCD88K		7005
 #define	MACHINE_AVIION		7006
 #define	MACHINE_XD88		7007
+#define	MACHINE_TC2000		7008
 
 /*  i960:  */
 #define	MACHINE_BAREI960	8000
@@ -436,6 +438,9 @@ struct machine {
 
 /*  XD88  */
 #define MACHINE_XD88_01			1
+
+/*  BBN Butterfly TC2000  */
+#define MACHINE_TC2000_NODE		1
 
 /*  Android ARM  */
 #define MACHINE_ANDROIDARM_SONYXPERIAMINI	1
@@ -541,6 +546,10 @@ int aviion_load_rom(struct machine *machine, const char *filename,
 
 /*  machine_xd88.c:  */
 int xd88_load_rom(struct machine *machine, const char *filename,
+	uint64_t *entrypointp);
+
+/*  machine_tc2000.c:  */
+int tc2000_load_file(struct machine *machine, const char *filename,
 	uint64_t *entrypointp);
 
 void machine_entry_add_subtype(struct machine_entry *me, const char *name,
