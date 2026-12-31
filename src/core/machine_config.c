@@ -2315,9 +2315,15 @@ bool machine_config_has_prom_emulation(const struct machine_config *c)
 
 	if (machine_config_machine_type(c->type) == MACHINE_TP881V ||
 	    machine_config_machine_type(c->type) == MACHINE_NCD88K ||
-	    machine_config_machine_type(c->type) == MACHINE_AVIION ||
-	    machine_config_machine_type(c->type) == MACHINE_XD88)
+	    machine_config_machine_type(c->type) == MACHINE_AVIION)
 		return false;
+	if (machine_config_machine_type(c->type) == MACHINE_XD88) {
+		if (!lookup_machine(c->type, c->model, &t, &st, &err)) {
+			free(err);
+			return false;
+		}
+		return st == MACHINE_XD88_10;
+	}
 	if (machine_config_rom_address(c->type) == 0)
 		return true;
 	if (!lookup_machine(c->type, c->model, &t, &st, &err)) {

@@ -250,11 +250,11 @@ as if they were running on real physical hardware. It executes original firmware
 
   <!-- Tektronix XD88 (M88K) -->
   <div class="card">
-    <h3><span class="tested-ok">Works</span><a href="machine_xd88.html">Tektronix XD88/01 (M88K)</a></h3>
-    <p><b>Architecture:</b> Motorola MC88100 with Code &amp; Data MC88200 CMMUs, Futurebus IOB (slot 1) &amp; CE (slot 2) boards, DP8571A RTC/timer, dual Z85C30 SCCs, X2444 serial NOVRAM, Am7990 LANCE Ethernet (256 KB LAN RAM), NCR 53C90/ESP SCSI with dual 4-channel DMACs, and FTV VMEbus bridge.</p>
+    <h3><span class="tested-ok">Works</span><a href="machine_xd88.html">Tektronix XD88/01 &amp; XD88/10 (M88K)</a></h3>
+    <p><b>Architecture:</b> Motorola MC88100 with Code &amp; Data MC88200 CMMUs, DP8571A RTC/timer, Z85C30 SCC, X2444 serial NOVRAM, Am7990 LANCE Ethernet, and WE32104 DMAC + NCR 53C90/ESP SCSI &mdash; both Futurebus IOB+CE (<b>XD88/01</b>) and integrated 1280&times;1024 8-bit color framebuffer + CDP + Bt458 RAMDAC + dual Bt431 hardware cursors + TNT keyboard/mouse (<b>XD88/10</b>).</p>
     <ul>
-      <li><span class="tested-ok">Works</span> <a href="machine_xd88.html#prom">Genuine Boot EPROM v1.4</a> (all CE &amp; IOB power-up self-tests, NVRAM, LANCE loopback/CRC, ESP SCSI disk/tape probe, FTV VMEbus, and interactive boot monitor)</li>
-      <li><span class="tested-ok">Works</span> <a href="machine_xd88.html#prom">Tektronix UTekV Release 3.2d</a> (cold SCSI disk boot via <code>DiNEX-2</code> or LAN RARP+TFTP, native FFS root &amp; <code>/usr2</code>, SCSI cartridge tape, DP8571A TOD/60 Hz clock, and TCP/IP + NFS on <code>ioln1</code>)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_xd88.html#prom">XD88/01 Genuine Boot EPROM v1.4 &amp; UTekV 3.2d</a> (all CE &amp; IOB self-tests, cold SCSI boot via <code>DiNEX-2</code> or LAN RARP+TFTP, SCSI tape, and TCP/IP + NFS)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_xd88.html#xd88_10">XD88/10 (&ldquo;Redwing&rdquo;) UTekV 3.2d &amp; X11</a> (direct FFS <code>/unix</code> boot, 1280&times;1024 graphical console, Tektronix TNT keyboard/mouse, and <code>/etc/X</code> with <code>tekwm</code> &amp; <code>xterm</code>)</li>
     </ul>
     <p>&rarr; <b><a href="machine_xd88.html">Open Tektronix XD88 Guide</a></b></p>
   </div>

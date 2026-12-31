@@ -537,6 +537,160 @@ static void test_xd88_dip_switches_and_menu(void)
 }
 
 
+static struct machine *make_xd88_10(int ram_mb)
+{
+	static char program[] = "test/FileLoader_A.OUT_M88K";
+	char *files[1] = { program };
+	struct machine *m = emul_add_machine(test_emul, NULL);
+	char type_buf[16] = "xd88";
+	char sub_buf[16] = "xd88_10";
+
+	CHECK(machine_name_to_type(type_buf, sub_buf, &m->machine_type,
+	    &m->machine_subtype));
+	m->physical_ram_in_mb = ram_mb;
+	CHECK(emul_machine_setup(m, 1, files, 0, NULL));
+	return m;
+}
+
+
+static void test_xd88_10_board_pic_cdp_and_duart(void)
+{
+	struct machine *m = make_xd88_10(16);
+	struct cpu *c0 = m->cpus[0];
+
+	/*  CMMUs: Data CMMU 0 @ 0xfff00000 (ID 0), Code CMMU 0 @ 0xfff04000 (ID 4):  */
+	CHECK_EQ(rd32(c0, 0xfff00000U) >> 24, 0x00U);
+	CHECK_EQ(rd32(c0, 0xfff04000U) >> 24, 0x04U);
+
+	/*  ce_CSR: PONSW + BANK0/1 + default serial switches (0x8b):  */
+	CHECK_EQ(rd32(c0, 0xfff10000U) & 0xffU, 0x8bU);
+	CHECK((rd32(c0, 0xfff10000U) & 0x00800000U) != 0);
+
+	/*  Hardcopy status (0xfff30103): bit 7 = 1 (no HC IRQ):  */
+	CHECK_EQ(rd8(c0, 0xfff30103U), 0x80U);
+
+	/*  Intel 82C59A PIC: init ICW1..4, unmask IRQ 7, trigger soft IRQ via
+	    ce_CSR bit 28 (SMI), poll via OCW3 (0x0c), and Specific EOI (0x67):  */
+	wr8(c0, 0xfff1c003U, 0x13U);	/*  ICW1: edge, single, ICW4  */
+	wr8(c0, 0xfff1c007U, 0x00U);	/*  ICW2  */
+	wr8(c0, 0xfff1c007U, 0x01U);	/*  ICW4  */
+	wr8(c0, 0xfff1c007U, 0x7fU);	/*  OCW1: unmask IRQ 7  */
+	CHECK_EQ(rd8(c0, 0xfff1c007U), 0x7fU);
+
+	wr32(c0, 0xfff10000U, rd32(c0, 0xfff10000U) | 0x10000000U); /* SMI */
+	wr8(c0, 0xfff1c003U, 0x0cU);	/*  OCW3 Poll  */
+	CHECK_EQ(rd8(c0, 0xfff1c003U), 0x87U);	/*  valid | IRQ 7  */
+	wr32(c0, 0xfff10000U, rd32(c0, 0xfff10000U) & ~0x10000000U);
+	wr8(c0, 0xfff1c003U, 0x67U);	/*  Specific EOI IRQ 7  */
+	wr8(c0, 0xfff1c003U, 0x0cU);
+	CHECK_EQ(rd8(c0, 0xfff1c003U), 0x00U);
+
+	/*  Armed warm reset via ce_CSR bit 30 (WRSTEN) + 0xfff18000:  */
+	{
+		unsigned char tmp[4] = { 0, 0, 0, 0 };
+		c0->running = true;
+		wr32(c0, 0xfff10000U, rd32(c0, 0xfff10000U) | 0x40000000U);
+		CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfff18000U, tmp, 4,
+		    MEM_WRITE, CACHE_DATA | PHYSICAL), MEMORY_ACCESS_FAILED);
+		CHECK_EQ(c0->running, false);
+		wr32(c0, 0xfff10000U, rd32(c0, 0xfff10000U) & ~0x40000000U);
+		c0->running = true;
+	}
+
+	/*  DP8571A Bank 1 RTMR has CLKRUN (bit 3) and Bank 2 has 0x5b magic:  */
+	wr8(c0, 0xfff20003U, 0x40U);	/*  Bank 1  */
+	CHECK((rd8(c0, 0xfff20007U) & 0x08U) != 0);
+	wr8(c0, 0xfff20003U, 0x80U);	/*  Bank 2  */
+	CHECK_EQ(rd8(c0, 0xfff20007U), 0x5bU);
+
+	/*  WE32104 DMAC ch0 mem-to-mem copy + maskr aliasing at +0x490:  */
+	wr32(c0, 0x00020000U, 0x11223344U);
+	wr32(c0, 0x00020100U, 0x00000000U);
+	wr32(c0, 0xfff30490U, 0x00U);	/*  unmask all channels via +0x490  */
+	CHECK_EQ(rd32(c0, 0xfff30410U), 0x00U);
+	wr32(c0, 0xfff30200U, 0x00020000U);	/*  sadr  */
+	wr32(c0, 0xfff30204U, 0x00020100U);	/*  dadr  */
+	wr32(c0, 0xfff30210U, 4U);		/*  txcnt  */
+	wr32(c0, 0xfff30224U, 0x0080U);		/*  mem->mem  */
+	wr32(c0, 0xfff30220U, 0x0800U);		/*  SCR_STR  */
+	CHECK_EQ(rd32(c0, 0x00020100U), 0x11223344U);
+	CHECK_EQ(rd32(c0, 0xfff30220U) & 0x0101U, 0x0001U);
+
+	/*  CDP + Two-Color (0x80180000) + One-Color (0x80100000) +
+	    Packed-Pixel MSKREG (0x80200000) + 32-pixel VRAM latch copy:  */
+	wr32(c0, 0x80040000U, 0xffU);		/*  plane_enable = 0xff  */
+	wr32(c0, 0x80040004U, 0x2aU);		/*  filter = 0x2a  */
+	wr32(c0, 0x80040008U, 0x10U);		/*  wr0 (0-bit) = 0x10  */
+	wr32(c0, 0x8004000cU, 0x2aU);		/*  wr1 (1-bit) = 0x2a  */
+	wr8(c0, 0x80180000U, 0xa5U);		/*  Two-Color 8 px at (0,0)  */
+	CHECK_EQ(rd8(c0, 0x80200000U), 0x2aU);
+	CHECK_EQ(rd8(c0, 0x80200001U), 0x10U);
+	CHECK_EQ(rd8(c0, 0x80200007U), 0x2aU);
+	CHECK_EQ(rd8(c0, 0x80180000U), 0xa5U);
+
+	/*  One-Color transparent stipple leaves 0-bits untouched:  */
+	wr32(c0, 0x8004000cU, 0x77U);		/*  wr1 = 0x77  */
+	wr8(c0, 0x80100000U, 0x40U);		/*  only pixel 1  */
+	CHECK_EQ(rd8(c0, 0x80200000U), 0x2aU);
+	CHECK_EQ(rd8(c0, 0x80200001U), 0x77U);
+
+	/*  Packed-Pixel MSKREG persistent (+0x14) and one-shot (+0x10):  */
+	wr32(c0, 0x80040014U, 0x00ff00ffU);
+	wr32(c0, 0x80200000U, 0x11223344U);
+	CHECK_EQ(rd8(c0, 0x80200000U), 0x2aU);	/*  masked out  */
+	CHECK_EQ(rd8(c0, 0x80200001U), 0x22U);	/*  written  */
+	/*  Persistent mask remains active across multiple writes:  */
+	wr32(c0, 0x80200000U, 0x55223344U);
+	CHECK_EQ(rd8(c0, 0x80200000U), 0x2aU);
+	/*  One-shot mask (+0x10) applies once, then auto-resets to ~0:  */
+	wr32(c0, 0x80040010U, 0x00ff0000U);
+	CHECK((rd32(c0, 0x80040000U) & 0x80000000U) != 0);
+	wr32(c0, 0x80200000U, 0x99223344U);
+	CHECK_EQ(rd8(c0, 0x80200000U), 0x2aU);
+	CHECK_EQ(rd32(c0, 0x80040000U) & 0x80000000U, 0U);
+	CHECK_EQ(rd32(c0, 0x80040014U), 0xffffffffU);
+
+	/*  VideoStatus bit 0 = 1 -> 32-pixel VRAM latch block-copy:  */
+	wr8(c0, 0x80020000U, 0x01U);
+	(void) rd32(c0, 0x80100000U);		/*  latch pixels 0..31  */
+	wr32(c0, 0x80100004U, 0U);		/*  replicate to pixels 32..63  */
+	wr8(c0, 0x80020000U, 0x00U);
+	CHECK_EQ(rd8(c0, 0x80200020U), 0x2aU);
+	CHECK_EQ(rd8(c0, 0x80200021U), 0x22U);
+
+	/*  Bt458 RAMDAC palette write/readback & Bt431 cursor reg readback:  */
+	wr8(c0, 0x80020500U, 0x05U);
+	wr8(c0, 0x80020504U, 0x12U);
+	wr8(c0, 0x80020504U, 0x34U);
+	wr8(c0, 0x80020504U, 0x56U);
+	wr8(c0, 0x80020500U, 0x05U);
+	CHECK_EQ(rd8(c0, 0x80020504U), 0x12U);
+	CHECK_EQ(rd8(c0, 0x80020504U), 0x34U);
+	CHECK_EQ(rd8(c0, 0x80020504U), 0x56U);
+
+	wr8(c0, 0x80020600U, 0x01U);
+	wr8(c0, 0x80020604U, 0x00U);
+	wr8(c0, 0x8002060cU, 0x55U);
+	wr8(c0, 0x8002060cU, 0x0aU);
+	wr8(c0, 0x80020600U, 0x01U);
+	CHECK_EQ(rd8(c0, 0x8002060cU), 0x55U);
+	CHECK_EQ(rd8(c0, 0x8002060cU), 0x0aU);
+
+	/*  SCN2681 TNT keyboard reset & identify handshake:  */
+	wr8(c0, 0x8002013cU, 0x08U);		/*  ROPBC release reset  */
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0xf0U);	/*  Self-test OK  */
+	wr8(c0, 0x8002010cU, 0x20U);		/*  Identify keyboard  */
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0xf1U);	/*  TNT US keyboard  */
+	wr8(c0, 0x8002010cU, 0x28U);		/*  Query TNT mode  */
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x02U);	/*  TNT mode rev 2  */
+
+	/*  DIAGS_CONFIG population at 0x1000:  */
+	dev_xd88_10_populate_diags_config(m->md.xd88_10);
+	CHECK_EQ(rd32(c0, 0x00001000U), 0xf1d3b597U);
+	CHECK_EQ(rd32(c0, 0x00001010U), 16U * 1024U * 1024U);
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -554,6 +708,7 @@ int main(void)
 	test_xd88_iob_dmac_lance_esp_vme();
 	test_xd88_dp8571_and_ce_scc_irq();
 	test_xd88_dip_switches_and_menu();
+	test_xd88_10_board_pic_cdp_and_duart();
 
 	return unit_result();
 }

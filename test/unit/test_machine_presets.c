@@ -164,6 +164,16 @@ static void test_m88k_ui_capabilities_and_cpus(void)
 	free(err);
 	machine_config_free(c);
 
+	c = make_cfg("xd88", "xd88_10");
+	CHECK(machine_config_has_prom_emulation(c));
+	CHECK(machine_config_has_nvram(c));
+	CHECK(!machine_config_has_failing_tests(c));
+	CHECK(!machine_config_has_ide(c->type));
+	c->ncpus = 2;
+	CHECK((err = machine_config_check_ex(c, true)) != NULL);
+	free(err);
+	machine_config_free(c);
+
 	c = make_cfg("ncd88k", "ncd19c");
 	CHECK(!machine_config_has_prom_emulation(c));
 	CHECK(machine_config_has_nvram(c));

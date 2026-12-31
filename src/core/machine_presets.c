@@ -393,6 +393,27 @@ static const struct machine_preset presets[] = {
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
+		"xd88", "xd88_10",
+		"Tektronix XD88/10 (Redwing) graphics workstation (MC88100 CPU "
+		"with Code & Data MC88200 CMMUs, Intel 82C59A PIC, Z85C30 SCC, "
+		"DP8571A RTC/Timer, X2444 serial NOVRAM, Am7990 LANCE Ethernet, "
+		"WE32104 DMAC + NCR 53C90/ESP SCSI, and integrated 1280x1024 "
+		"8-bit framebuffer with Color Display Processor, Bt458 RAMDAC, "
+		"dual Bt431 hardware cursors, and SCN2681 Tektronix TNT "
+		"keyboard/mouse DUART). Uses built-in PROM emulation to load "
+		"/unix directly from a UTekV 3.2d FFS disk image; see "
+		"doc/machine_xd88.html.",
+		"{ \"gxemul\": 1, \"name\": \"Tektronix XD88/10\","
+		"  \"machine\": { \"type\": \"xd88\", \"model\": \"xd88_10\","
+		"                 \"memory_mb\": 16 },"
+		"  \"boot\": { \"prom_emulation\": true,"
+		"             \"nvram\": \"nvram.bin\" },"
+		"  \"display\": { \"enabled\": true },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"id\": 0 } ],"
+		"  \"network\": { \"nat\": true } }"
+	},
+	{
 		"tc2000", "tc2000",
 		"BBN Butterfly TC2000 NUMA multiprocessor supercomputer (1 to "
 		"63 MC88100 processor nodes with split I/D MC88200 CMMUs, "

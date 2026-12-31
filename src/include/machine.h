@@ -256,6 +256,7 @@ struct machine {
 		struct ncd88k_data	*ncd88k;
 		struct aviion_data	*aviion;
 		struct xd88_data	*xd88;
+		struct xd88_10_data	*xd88_10;
 		struct tc2000_data	*tc2000;
 	} md;
 
@@ -441,6 +442,7 @@ struct machine {
 
 /*  XD88  */
 #define MACHINE_XD88_01			1
+#define MACHINE_XD88_10			2
 
 /*  BBN Butterfly TC2000  */
 #define MACHINE_TC2000_NODE		1

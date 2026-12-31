@@ -213,10 +213,15 @@ void file_load(struct machine *machine, struct memory *mem,
 	    aviion_load_rom(machine, filename, entrypointp))
 		goto ret;
 
-	/*  Tektronix XD88 firmware (Boot EPROM image)?  */
+	/*  Tektronix XD88 firmware (XD88/01 Boot EPROM) or kernel (XD88/10)?  */
 	if (machine->machine_type == MACHINE_XD88 &&
-	    xd88_load_rom(machine, filename, entrypointp))
+	    xd88_load_rom(machine, filename, entrypointp)) {
+		if (machine->machine_subtype == MACHINE_XD88_10) {
+			*byte_orderp = EMUL_BIG_ENDIAN;
+			n_executables_loaded ++;
+		}
 		goto ret;
+	}
 
 	/*  BBN Butterfly TC2000 kernel (ZMAGIC a.out or UFS1 boot image)?  */
 	if (machine->machine_type == MACHINE_TC2000 &&

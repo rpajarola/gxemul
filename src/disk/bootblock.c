@@ -45,6 +45,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "dev_xd88.h"
 #include "diskimage.h"
 #include "emul.h"
 #include "machine.h"
@@ -161,6 +162,18 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		free(bootblock_buf);
 
 		break;
+
+	case MACHINE_XD88:
+		if (m->machine_subtype == MACHINE_XD88_10) {
+			uint64_t entry = 0;
+			if (!xd88_10_boot_from_disk(m, boot_disk_id,
+			    boot_disk_type, &entry))
+				return 0;
+			cpu->pc = entry;
+			cpu->byte_order = EMUL_BIG_ENDIAN;
+			return 1;
+		}
+		return 0;
 
 	case MACHINE_LUNA88K:
 		{

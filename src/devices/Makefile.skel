@@ -27,7 +27,7 @@ OBJS=device.o bus_isa.o bus_pci.o lk201.o \
 	dev_sgi_mec.o dev_sgi_re.o \
 	dev_sh4.o dev_sii.o dev_sn.o dev_ssc.o dev_tc2000.o dev_tp881v.o dev_turbochannel.o \
 	dev_uninorth.o dev_unreadable.o dev_v3.o dev_vga.o \
-	dev_vr41xx.o dev_wd33c93.o dev_wdc.o dev_xd88.o dev_z8030.o dev_z8036.o dev_z8530.o dev_zero.o
+	dev_vr41xx.o dev_wd33c93.o dev_wdc.o dev_xd88.o dev_xd88_10.o dev_z8030.o dev_z8036.o dev_z8530.o dev_zero.o
 
 all: fonts_done
 	$(MAKE) objs

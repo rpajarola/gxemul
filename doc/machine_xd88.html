@@ -46,13 +46,28 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 <p>The Tektronix <b>XD88</b> series (XD88/01, XD88/10, XD88/20, XD88/30) is a
 family of graphics workstations based on the
 <a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a>
-RISC architecture with a Futurebus backplane housing a Compute Engine (CE)
-board and an I/O Board (IOB). GXemul emulates the XD88/01 closely enough to
-pass all CE and IOB power-up self-tests in the genuine <b>v1.4 Boot EPROM</b>
-and boot <b>Tektronix UTekV Release 3.2d</b> multi-user directly from a SCSI
-disk (via <tt>DiNEX-2</tt>) or over Ethernet (RARP + TFTP), with working SCSI
-disks, SCSI cartridge tape, Am7990 LANCE networking, and DP8571A real-time
-clock. The machine type is <tt>xd88</tt>, and the model is <tt>xd88_01</tt>.
+RISC architecture. GXemul emulates two XD88 models under machine type
+<tt>xd88</tt>:
+<ul>
+	<li><b><tt>xd88_01</tt> (XD88/01 &ldquo;Blackbird&rdquo;):</b>
+		Futurebus Compute Engine (CE) + I/O Board (IOB) workstation.
+		Runs the genuine <b>v1.4 Boot EPROM</b> (passing all CE and IOB
+		power-up self-tests) and boots <b>Tektronix UTekV Release
+		3.2d</b> multi-user via <tt>DiNEX-2</tt> from SCSI disk or over
+		Ethernet (RARP + TFTP).
+	<li><b><tt>xd88_10</tt> (XD88/10 &ldquo;Redwing&rdquo;):</b>
+		Integrated-display desktop workstation with a single-board CE
+		(Intel 82C59A PIC, Z85C30 SCC, DP8571A RTC/Timer, X2444 NOVRAM,
+		Am7990 LANCE, WE32104 DMAC + NCR 53C90/ESP SCSI) and integrated
+		<b>1280&times;1024 8-bit color framebuffer</b> (Color Display
+		Processor with Packed-Pixel, Two-Color, One-Color, and 32-pixel
+		VRAM latch block-copy modes, Brooktree Bt458 RAMDAC, dual Bt431
+		64&times;64 hardware cursors, and SCN2681 Tektronix TNT
+		keyboard/mouse DUART). Uses built-in PROM emulation to load
+		<tt>/unix</tt> directly from a UTekV 3.2d FFS disk image and
+		runs both the graphical console and full <b>X11
+		(<tt>/etc/X</tt>, <tt>tekwm</tt>, <tt>xterm</tt>)</b>.
+</ul>
 
 <p>Emulated hardware:
 <ul>
@@ -203,6 +218,62 @@ fsstat: root file system okay
 ...
 unix login: <b>root</b>
 </pre>
+
+
+<p><br>
+<a name="xd88_10"></a>
+<h3>Tektronix XD88/10 (&ldquo;Redwing&rdquo;) Graphics Workstation &amp; X11:</h3>
+
+<p>The XD88/10 (<tt>-E xd88 -e xd88_10</tt>) is Tektronix&rsquo;s desktop
+single-board workstation with an integrated 1280&times;1024 8-bit framebuffer.
+Emulated Redwing hardware:
+<ul>
+	<li>MC88100 CPU with Data MC88200 CMMU (<tt>0xfff00000</tt>, ID 0) and
+		Code MC88200 CMMU (<tt>0xfff04000</tt>, ID 4), 16 MB DRAM
+		(required so Am7990 LANCE 24-bit DMA stays below 16 MB), and
+		built-in <tt>DIAGS_CONFIG</tt> population at <tt>0x1000</tt>.
+	<li>Intel 82C59A PIC (<tt>0xfff1c003</tt>/<tt>0xfff1c007</tt>) in poll
+		mode with Specific EOI and IMR routing DP8571A (IRQ 0), Z85C30
+		SCC (IRQ 1), 60 Hz VSYNC (IRQ 2), ESP SCSI/DMAC (IRQ 4), LANCE
+		(IRQ 5), SCN2681 keyboard/mouse DUART (IRQ 6), and software
+		interrupts (IRQ 7).
+	<li>Z85C30 SCC (<tt>0xfff14000</tt>), National DP8571A RTC/Timer
+		(<tt>0xfff20000</tt>), Xicor X2444 serial NOVRAM
+		(<tt>0xfff22003</tt>, DO in <tt>ce_CSR</tt> bit 20), Am7990
+		LANCE Ethernet (<tt>0xfff24000</tt>, DMA in main DRAM), and
+		WE32104 4-channel DMAC + NCR 53C90/ESP SCSI
+		(<tt>0xfff30080</tt>&ndash;<tt>0xfff3a000</tt>).
+	<li>Integrated 1280&times;1024 8-bit graphics subsystem
+		(<tt>0x80000000</tt>&ndash;<tt>0x803fffff</tt>):
+		<ul>
+			<li>Color Display Processor (<tt>0x80040000</tt>: plane
+				enable, Write0/Write1 colors, filter, and
+				packed-pixel <tt>MSKREG</tt> lane masks).
+			<li>2 MB Packed-Pixel VRAM (<tt>0x80200000</tt>),
+				256 KB Two-Color 1-bit VRAM (<tt>0x80180000</tt>,
+				used by the kernel graphical console), 256 KB
+				One-Color transparent stipple VRAM
+				(<tt>0x80100000</tt>), and 32-pixel VRAM latch
+				block-copy mode (<tt>VideoStatus</tt> bit 0).
+			<li>Brooktree Bt458 256-color 8-bit RAMDAC
+				(<tt>0x80020500</tt>) and dual Brooktree Bt431
+				64&times;64 hardware cursor generators
+				(<tt>0x80020600</tt>/<tt>0x80020700</tt>).
+			<li>SCN2681 DUART (<tt>0x80020100</tt>, IRQ 6) speaking
+				the Tektronix TNT keyboard scancode and 3-byte
+				mouse protocol.
+		</ul>
+</ul>
+
+<p>Booting directly from a UTekV 3.2d XD88/10 FFS disk image (built-in PROM
+emulation parses the Tektronix VTOC and loads <tt>/unix</tt> automatically):
+<pre>
+./gxemul -E xd88 -e xd88_10 -M 16 -X -d 0:xd88_10_utekv_3.2d.img
+</pre>
+
+<p>Once logged in on the graphical console (or serial console when <tt>-X</tt>
+is omitted), start the direct-framebuffer X11 server (<tt>/etc/X</tt>) with
+<tt>/usr/bin/runx11</tt> or <tt>xinit</tt>.
 
 </body>
 </html>
