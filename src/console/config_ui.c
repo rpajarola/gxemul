@@ -2377,7 +2377,7 @@ static void page_display(void)
 
 	row(1, full);
 	check("Framebuffer window (graphics, keyboard and mouse)", &c->display);
-	if (c->display) {
+	if (c->display || c->serial_window) {
 		row(2, lw);
 		mu_label(ctx, "Window size");
 		sel = -1;
@@ -2387,7 +2387,7 @@ static void page_display(void)
 		if (dropdown("scale", scale_labels, 4, &sel))
 			c->scale = scale_values[sel];
 
-		if (max_cards > 1) {
+		if (c->display && max_cards > 1) {
 			mu_label(ctx, "Graphics cards");
 			sel = (c->gfx_cards < 1 ? 1 : c->gfx_cards) - 1;
 			if (dropdown("cards", card_labels, max_cards, &sel))
@@ -2405,12 +2405,20 @@ static void page_display(void)
 	check("Serial console in a window (built-in terminal emulator)",
 	    &c->serial_window);
 	{
+		static const char *size_labels[] = {
+			"Default (80x24 / 80x25)", "80x24", "80x25",
+			"132x24", "132x43"
+		};
+		static const char *size_values[] = {
+			"", "80x24", "80x25", "132x24", "132x43"
+		};
 		int np = 0;
 		const struct term_personality *const *plist =
 		    term_personalities(&np);
 		const char *plabels[16];
 		const char *tlabels[TERM_THEME_COUNT];
-		int psel = 0, tsel = (int) term_theme_from_name(c->serial_theme);
+		int psel = 0, ssel = 0;
+		int tsel = (int) term_theme_from_name(c->serial_theme);
 		const struct term_personality *cur_p =
 		    term_find_personality(c->serial_terminal);
 
@@ -2421,6 +2429,10 @@ static void page_display(void)
 			if (plist[i] == cur_p)
 				psel = i;
 		}
+		for (i = 0; i < 5; i++)
+			if (c->serial_size != NULL &&
+			    strcasecmp(c->serial_size, size_values[i]) == 0)
+				ssel = i;
 		for (i = 0; i < TERM_THEME_COUNT; i++)
 			tlabels[i] = term_theme_label((enum term_theme) i);
 
@@ -2430,12 +2442,18 @@ static void page_display(void)
 			machine_config_set(&c->serial_terminal,
 			    plist[psel]->name);
 
+		mu_label(ctx, "Terminal size");
+		if (dropdown("term_size", size_labels, 5, &ssel))
+			machine_config_set(&c->serial_size, size_values[ssel]);
+
 		mu_label(ctx, "Terminal theme");
 		if (dropdown("term_theme", tlabels, TERM_THEME_COUNT, &tsel))
 			machine_config_set(&c->serial_theme,
 			    term_theme_name((enum term_theme) tsel));
 	}
 	row(1, full);
+	check("Backspace sends DEL (0x7f) on serial terminal",
+	    &c->serial_backspace_del);
 	check("Serial ports on telnet ports (localhost, 4000 and up)",
 	    &c->serial_telnet);
 	check("Translate 8-bit controls to 7-bit VT100 on serial console",

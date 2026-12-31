@@ -345,8 +345,14 @@ static void menu_term_bs_del(struct machine *m, struct menu_item *item)
 	struct term_fb *tf = machine_term_fb(m);
 
 	(void) item;
-	if (tf != NULL)
-		term_fb_set_backspace_del(tf, !term_fb_get_backspace_del(tf));
+	if (tf != NULL) {
+		bool del = !term_fb_get_backspace_del(tf);
+		char *err = NULL;
+		term_fb_set_backspace_del(tf, del);
+		machine_config_persist_serial_terminal(m, NULL, NULL, NULL,
+		    del ? 1 : 0, &err);
+		free(err);
+	}
 }
 
 static void menu_term_personality(struct machine *m, struct menu_item *item)
@@ -356,8 +362,40 @@ static void menu_term_personality(struct machine *m, struct menu_item *item)
 	    (const struct term_personality *) item->data;
 
 	if (tf != NULL && p != NULL) {
+		char *err = NULL;
 		term_fb_set_personality(tf, p);
+		machine_config_persist_serial_terminal(m, p->name, NULL, NULL,
+		    -1, &err);
+		free(err);
 		display_message(m, "Terminal: %s", p->label);
+	}
+}
+
+static const struct {
+	const char	*label;
+	int		cols;
+	int		rows;
+} term_size_presets[4] = {
+	{ "80x24",  80,  24 },
+	{ "80x25",  80,  25 },
+	{ "132x24", 132, 24 },
+	{ "132x43", 132, 43 }
+};
+
+static void menu_term_size(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+	int idx = (int) (intptr_t) item->data;
+
+	if (tf != NULL && idx >= 0 && idx < 4) {
+		char *err = NULL;
+		term_fb_set_size(tf, term_size_presets[idx].cols,
+		    term_size_presets[idx].rows);
+		machine_config_persist_serial_terminal(m, NULL,
+		    term_size_presets[idx].label, NULL, -1, &err);
+		free(err);
+		display_message(m, "Terminal size: %s",
+		    term_size_presets[idx].label);
 	}
 }
 
@@ -366,8 +404,13 @@ static void menu_term_theme(struct machine *m, struct menu_item *item)
 	struct term_fb *tf = machine_term_fb(m);
 	enum term_theme theme = (enum term_theme) (intptr_t) item->data;
 
-	if (tf != NULL)
+	if (tf != NULL) {
+		char *err = NULL;
 		term_fb_set_theme(tf, theme);
+		machine_config_persist_serial_terminal(m, NULL, NULL,
+		    term_theme_name(theme), -1, &err);
+		free(err);
+	}
 }
 
 
@@ -604,6 +647,13 @@ struct display_menus *display_menus(struct machine *m)
 			    pitem->submenu, MENU_ITEM_CHECK, plist[i]->label,
 			    menu_term_personality, (void *) plist[i]);
 
+		struct menu_item *sitem = menu_append(tm, MENU_ITEM_SUBMENU,
+		    "Size", NULL, NULL);
+		for (int i = 0; i < 4; i++)
+			menus->term_sizes[i] = menu_append(sitem->submenu,
+			    MENU_ITEM_CHECK, term_size_presets[i].label,
+			    menu_term_size, (void *) (intptr_t) i);
+
 		struct menu_item *thitem = menu_append(tm, MENU_ITEM_SUBMENU,
 		    "Theme", NULL, NULL);
 		for (int i = 0; i < TERM_THEME_COUNT; i++)
@@ -664,6 +714,17 @@ void display_menus_update(struct machine *m)
 				    cur_p;
 				if (menus->term_personalities[i]->checked != ch) {
 					menus->term_personalities[i]->checked = ch;
+					menus_changed(menus);
+				}
+			}
+			int cur_cols = 0, cur_rows = 0;
+			term_fb_get_size(tf, &cur_cols, &cur_rows);
+			for (int i = 0; i < 4; i++) {
+				bool ch = cur_cols == term_size_presets[i].cols &&
+				    cur_rows == term_size_presets[i].rows;
+				if (menus->term_sizes[i] != NULL &&
+				    menus->term_sizes[i]->checked != ch) {
+					menus->term_sizes[i]->checked = ch;
 					menus_changed(menus);
 				}
 			}

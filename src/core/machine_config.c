@@ -220,6 +220,7 @@ struct machine_config *machine_config_new(void)
 	c->gfx_cards = -1;
 	c->serial_terminal = xstrdup("vt220");
 	c->serial_theme = xstrdup("ansi");
+	c->serial_size = xstrdup("");
 	c->net = true;
 	c->net_mac = xstrdup("");
 	c->net_nat = true;
@@ -272,6 +273,7 @@ void machine_config_free(struct machine_config *c)
 	free(c->rom); free(c->bootname); free(c->bootarg); free(c->nvram);
 	free(c->date);
 	free(c->serial_terminal); free(c->serial_theme);
+	free(c->serial_size);
 	for (i = 0; i < c->n_load; i++)
 		free(c->load[i]);
 	free(c->load);
@@ -317,6 +319,7 @@ struct machine_config *machine_config_copy(const struct machine_config *src)
 	c->date = xstrdup(src->date);
 	c->serial_terminal = xstrdup(src->serial_terminal);
 	c->serial_theme = xstrdup(src->serial_theme);
+	c->serial_size = xstrdup(src->serial_size);
 
 	c->n_load = 0; c->load = NULL;
 	for (i = 0; i < src->n_load; i++)
@@ -1268,13 +1271,15 @@ static const struct key_alias display_aliases[] = {
 };
 
 static const char *serial_keys[] = {
-	"telnet", "terminal", "theme", "vt100", "window"
+	"backspace_del", "size", "telnet", "terminal", "theme", "vt100", "window"
 };
 static const struct key_alias serial_aliases[] = {
 	{ "tcp", "telnet" },
 	{ "network", "telnet" },
 	{ "term", "terminal" },
 	{ "type", "terminal" },
+	{ "geometry", "size" },
+	{ "bs_del", "backspace_del" },
 	{ "vt100_7bit", "vt100" },
 	{ "translate_vt100", "vt100" },
 	{ "7bit", "vt100" }
@@ -1923,6 +1928,9 @@ struct machine_config *machine_config_parse(const char *text,
 		get_bool(o, "serial", "window", &c->serial_window, &err);
 		get_str(o, "serial", "terminal", &c->serial_terminal, &err);
 		get_str(o, "serial", "theme", &c->serial_theme, &err);
+		get_str(o, "serial", "size", &c->serial_size, &err);
+		get_bool(o, "serial", "backspace_del", &c->serial_backspace_del,
+		    &err);
 	}
 
 	if ((o = section(root, "slots", &err)) != NULL) {
@@ -2069,6 +2077,9 @@ bool machine_config_save(struct machine_config *c, const char *path,
 		cJSON_AddStringToObject(o, "terminal", c->serial_terminal);
 	if (c->serial_theme != NULL && c->serial_theme[0] != '\0')
 		cJSON_AddStringToObject(o, "theme", c->serial_theme);
+	if (c->serial_size != NULL && c->serial_size[0] != '\0')
+		cJSON_AddStringToObject(o, "size", c->serial_size);
+	cJSON_AddBoolToObject(o, "backspace_del", c->serial_backspace_del);
 
 	o = cJSON_AddObjectToObject(root, "slots");
 	for (i = 0; i < MC_MAX_SLOTS; i++)
@@ -2648,6 +2659,11 @@ char *machine_config_check_ex(const struct machine_config *c,
 		return xprintf("unknown serial terminal theme \"%s\" "
 		    "(valid options: ansi, green, amber, white)",
 		    c->serial_theme);
+	if (c->serial_size != NULL && c->serial_size[0] != '\0' &&
+	    !term_parse_size(c->serial_size, NULL, NULL))
+		return xprintf("bad serial terminal size \"%s\" "
+		    "(use COLSxROWS up to %dx%d, e.g. 80x24 or 132x43)",
+		    c->serial_size, TERM_MAX_COLS, TERM_MAX_ROWS);
 	if (c->gfx_cards > machine_config_max_gfx_cards(c))
 		return xprintf("this machine can have at most %i graphics "
 		    "card%s", machine_config_max_gfx_cards(c),
@@ -2838,6 +2854,9 @@ char *machine_config_summary(const struct machine_config *c)
 	if (c->display)
 		snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf),
 		    ", framebuffer");
+	else if (c->serial_window)
+		snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf),
+		    ", serial terminal");
 	for (i = 0; i < c->n_drives; i++) {
 		const char *f = c->drives[i].file;
 		p = strrchr(f, '/');
@@ -3770,6 +3789,12 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 	free(m->serial_theme);
 	m->serial_theme = (c->serial_theme != NULL &&
 	    c->serial_theme[0] != '\0') ? xstrdup(c->serial_theme) : NULL;
+	m->serial_cols = 0;
+	m->serial_rows = 0;
+	if (c->serial_size != NULL && c->serial_size[0] != '\0')
+		term_parse_size(c->serial_size, &m->serial_cols,
+		    &m->serial_rows);
+	m->serial_backspace_del = c->serial_backspace_del;
 
 	for (i = 0; machine_config_uses_rom(c) && i < MC_MAX_SLOTS &&
 	    i < MACHINE_MAX_TC_SLOTS; i++)
@@ -3958,6 +3983,65 @@ bool machine_config_persist_dip_switches(struct machine *m, int switches,
 		return false;
 
 	c->dip_switches = switches;
+	ok = machine_config_save(c, m->config_path, errp);
+	machine_config_free(c);
+	return ok;
+}
+
+
+/*
+ *  machine_config_persist_serial_terminal():
+ *
+ *  Updates any non-NULL / non-negative serial terminal setting on m and, if
+ *  the machine was loaded from a JSON configuration file (m->config_path),
+ *  persists the change back to that file so it survives Reset and future runs.
+ */
+bool machine_config_persist_serial_terminal(struct machine *m,
+	const char *terminal, const char *size, const char *theme,
+	int backspace_del, char **errp)
+{
+	struct machine_config *c;
+	bool ok;
+
+	if (errp != NULL)
+		*errp = NULL;
+	if (m == NULL)
+		return false;
+
+	if (terminal != NULL) {
+		free(m->serial_terminal);
+		m->serial_terminal = xstrdup(terminal);
+	}
+	if (size != NULL) {
+		int cols = 0, rows = 0;
+		if (term_parse_size(size, &cols, &rows)) {
+			m->serial_cols = cols;
+			m->serial_rows = rows;
+		}
+	}
+	if (theme != NULL) {
+		free(m->serial_theme);
+		m->serial_theme = xstrdup(theme);
+	}
+	if (backspace_del >= 0)
+		m->serial_backspace_del = backspace_del != 0;
+
+	if (m->config_path == NULL || m->config_path[0] == '\0')
+		return false;
+
+	c = machine_config_load(m->config_path, errp);
+	if (c == NULL)
+		return false;
+
+	if (terminal != NULL)
+		machine_config_set(&c->serial_terminal, terminal);
+	if (size != NULL)
+		machine_config_set(&c->serial_size, size);
+	if (theme != NULL)
+		machine_config_set(&c->serial_theme, theme);
+	if (backspace_del >= 0)
+		c->serial_backspace_del = backspace_del != 0;
+
 	ok = machine_config_save(c, m->config_path, errp);
 	machine_config_free(c);
 	return ok;

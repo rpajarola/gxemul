@@ -165,6 +165,7 @@ struct display_menus {
 	struct menu_item	*term_bs_del;	/*  Terminal -> Backspace sends DEL  */
 	struct menu_item	**term_personalities;
 	int			n_term_personalities;
+	struct menu_item	*term_sizes[4];
 	struct menu_item	*term_themes[4];
 	struct menu_item	**action_items;
 	int			n_action_items;

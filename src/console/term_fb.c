@@ -503,7 +503,7 @@ static void update_window_title(struct term_fb *tf)
 
 struct term_fb *term_fb_create(struct machine *m, int console_handle,
 	const char *personality_name, const char *theme_name,
-	bool suppress_stdout)
+	int cols, int rows, bool backspace_del, bool suppress_stdout)
 {
 	const struct term_personality *p =
 	    term_find_personality(personality_name);
@@ -511,6 +511,14 @@ struct term_fb *term_fb_create(struct machine *m, int console_handle,
 		p = &term_personality_vt220;
 
 	struct term_screen *ts = term_screen_new(p);
+	if (cols > 0 && rows > 0) {
+		ts->base_cols = cols > TERM_MAX_COLS ? TERM_MAX_COLS : cols;
+		ts->base_rows = rows > TERM_MAX_ROWS ? TERM_MAX_ROWS : rows;
+		term_resize(ts, ts->base_cols, ts->base_rows);
+		ts->resized = false;
+	}
+	term_screen_set_backspace_del(ts, backspace_del);
+
 	int xsize = ts->cols * CELL_W;
 	int ysize = ts->rows * CELL_H;
 	char title[256];
@@ -725,6 +733,40 @@ const struct term_personality *term_fb_get_personality(
 	const struct term_fb *tf)
 {
 	return tf != NULL ? tf->ts->personality : NULL;
+}
+
+
+void term_fb_set_size(struct term_fb *tf, int cols, int rows)
+{
+	if (tf == NULL)
+		return;
+	if (cols > 0 && rows > 0) {
+		tf->ts->base_cols = cols > TERM_MAX_COLS ? TERM_MAX_COLS : cols;
+		tf->ts->base_rows = rows > TERM_MAX_ROWS ? TERM_MAX_ROWS : rows;
+		term_resize(tf->ts, tf->ts->base_cols, tf->ts->base_rows);
+	} else {
+		tf->ts->base_cols = 0;
+		tf->ts->base_rows = 0;
+		term_resize(tf->ts, tf->ts->personality->default_cols,
+		    tf->ts->personality->default_rows);
+	}
+	term_fb_render(tf);
+}
+
+
+void term_fb_get_size(const struct term_fb *tf, int *colsp, int *rowsp)
+{
+	if (tf == NULL) {
+		if (colsp != NULL)
+			*colsp = 0;
+		if (rowsp != NULL)
+			*rowsp = 0;
+		return;
+	}
+	if (colsp != NULL)
+		*colsp = tf->ts->cols;
+	if (rowsp != NULL)
+		*rowsp = tf->ts->rows;
 }
 
 
