@@ -47,44 +47,55 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 family of graphics workstations based on the
 <a href="https://en.wikipedia.org/wiki/Motorola_88000">Motorola 88100</a>
 RISC architecture with a Futurebus backplane housing a Compute Engine (CE)
-board and an I/O Board (IOB). GXemul emulates the XD88 Compute Engine Module
-(CEM) closely enough to pass all CE and IOB power-up self-tests in the
-genuine <b>v1.4 Boot EPROM</b> and reach the interactive boot monitor (with
-SCSI disk detection and Am7990 LANCE Ethernet ready for UTekV if OS media
-becomes available). The machine type is <tt>xd88</tt>, and the model is
-<tt>xd88_01</tt>.
+board and an I/O Board (IOB). GXemul emulates the XD88/01 closely enough to
+pass all CE and IOB power-up self-tests in the genuine <b>v1.4 Boot EPROM</b>
+and boot <b>Tektronix UTekV Release 3.2d</b> multi-user directly from a SCSI
+disk (via <tt>DiNEX-2</tt>) or over Ethernet (RARP + TFTP), with working SCSI
+disks, SCSI cartridge tape, Am7990 LANCE networking, and DP8571A real-time
+clock. The machine type is <tt>xd88</tt>, and the model is <tt>xd88_01</tt>.
 
 <p>Emulated hardware:
 <ul>
 	<li>Motorola MC88100 CPU with Data MC88200 CMMU (<tt>0xfff00000</tt>,
 		ID 0) and Code MC88200 CMMU (<tt>0xfff04000</tt>, ID 4).
-	<li>8 MB to 64 MB of CE local DRAM (default 16 MB, configured via CE
-		memory straps in <tt>0xfdfff81b</tt>), and 256 KB Boot EPROM at
+	<li>8 MB to 64 MB of CE local DRAM (default 16 MB; 32 MB recommended
+		for UTekV, configured via CE memory straps in
+		<tt>0xfdfff81b</tt>), and 256 KB Boot EPROM at
 		<tt>0xfe000000</tt> (aliased at <tt>0x00000000</tt> until CE
 		DRAM mapping bit 7 is set).
 	<li>Futurebus (FBUS) 32-slot CSR &amp; geographic slot space
 		(<tt>0xfdfe0000</tt>&ndash;<tt>0xfdffffff</tt>):
 		<ul>
 			<li>Slot 0: Broadcast/Broadcall CSR space.
-			<li>Slot 1 (aliased at local slot 31,
+			<li>Slot 1 (<tt>0xfdfe1000</tt>): I/O Board
+				(<tt>Tek 6710538-00 XD88 IOB</tt>) with
+				relocatable 16 MB local window
+				(<tt>IOBlocal_bar</tt>, typically mapped at
+				<tt>0xe0000000</tt>), IOB Xilinx LCA, and IOB
+				interrupt controller with per-class
+				<tt>IOBintsent</tt> hold-off latching.
+			<li>Slot 2 (aliased at local slot 31,
 				<tt>0xfdfff000</tt>): Master CE board
 				(<tt>Tek 6710541-00 XD88 CE</tt>), 512-entry
 				8 MB Memory Map RAM, 14-level CE interrupt
 				controller, 8 message interrupts, and CE
 				Xilinx LCA port.
-			<li>Slot 2 (<tt>0xfdfe2000</tt>): I/O Board
-				(<tt>Tek 6710538-00 XD88 IOB</tt>) with
-				relocatable 16 MB local window
-				(<tt>IOBlocal_bar</tt>, typically mapped at
-				<tt>0xe0000000</tt>), IOB Xilinx LCA, and IOB
-				interrupt controller.
 		</ul>
 	<li>CE local I/O (<tt>0xfff10000</tt>&ndash;<tt>0xfff1bfff</tt>):
 		board control/status registers, CMMU presence mask, rear-panel
 		configuration DIP switches, 7-segment diagnostic LED, and CE
-		<b>Z85C30 SCC</b> (Channel A = Port 1 serial console).
+		<b>Z85C30 SCC</b> (Channel A = Port 1 serial console,
+		level-sensitive CE interrupt bit 9).
 	<li>IOB peripherals (relative to <tt>IOBlocal_bar</tt>):
 		<ul>
+			<li><b>National Semiconductor DP8571A</b> Timer Clock
+				Peripheral (<tt>+0x0000</tt>&ndash;<tt>+0x007f</tt>,
+				stride 4): Bank 0 BCD TOD + Julian day
+				counters, 1 kHz / 1 s periodic flags, and
+				Timer 0/1 (routing 60 Hz system ticks via
+				<tt>IOBgenint</tt> bit 8 / CE class 7), Bank 1
+				control registers, and Bank 2 CMOS RAM
+				pre-initialized with valid UTekV TOD metadata.
 			<li><b>Xicor X2444</b> 16&times;16-bit serial NOVRAM
 				(<tt>+0x1003</tt> control, <tt>IOB_stat</tt>
 				bit 5 <tt>DO</tt>) initialized with a valid
@@ -100,13 +111,13 @@ becomes available). The machine type is <tt>xd88</tt>, and the model is
 				(<b>DMACA</b> at <tt>+0x10200</tt> and
 				<b>DMACB</b> at <tt>+0x12200</tt>) supporting
 				fill, memory-to-memory, chained descriptors,
-				and SCSI device DMA with flush strobe
-				(<tt>+0x14000</tt>).
+				and bidirectional SCSI device DMA with flush
+				strobe (<tt>+0x14000</tt>).
 			<li><b>NCR 53C90 / Emulex ESP</b> SCSI controller
 				(<tt>+0x10083</tt>&ndash;<tt>+0x100ab</tt>)
-				supporting both PIO and chained DMACA ch1
+				supporting PIO and chained DMACA ch1 read/write
 				transfers for attached GXemul SCSI disks,
-				CD-ROMs, and tapes.
+				CD-ROMs, and cartridge tapes.
 			<li>IOB <b>Z85C30 SCC</b> (<tt>+0x12003</tt>,
 				<tt>+0x12043</tt>) with per-channel
 				<tt>ser_ctl</tt> registers.
@@ -125,19 +136,20 @@ EPROMs <tt>160-5796-04</tt> u3930, <tt>160-5797-04</tt> u4230,
 
 <p><br>
 <a name="prom"></a>
-<h3>Boot EPROM v1.4 and Configuration:</h3>
+<h3>Boot EPROM v1.4, UTekV 3.2d, and Configuration:</h3>
 
-<p>A configuration file for a Tektronix XD88/01 with 16 MB RAM, a SCSI disk,
-and NAT networking (also available as the <i>Tektronix XD88/01</i> preset in
-the configuration window):
+<p>A configuration file for a Tektronix XD88/01 with 32 MB RAM, a UTekV 3.2d
+SCSI disk, an optional SCSI cartridge tape at ID 2, and NAT networking (also
+available as the <i>Tektronix XD88/01</i> preset in the configuration window):
 <pre>
 {
   "gxemul": 1,
   "name": "Tektronix XD88/01",
-  "machine": { "type": "xd88", "model": "xd88_01", "memory_mb": 16 },
+  "machine": { "type": "xd88", "model": "xd88_01", "memory_mb": 32 },
   "boot": { "prom_emulation": false, "rom": "xd88_v1.4.bin" },
   "drives": [
-    { "file": "disk.img", "kind": "disk", "id": 0 }
+    { "file": "utekv_disk.img", "kind": "disk", "id": 0 },
+    { "file": "utekv.tap", "kind": "tape", "id": 2, "readonly": true }
   ],
   "network": { "nat": true }
 }
@@ -145,7 +157,7 @@ the configuration window):
 
 <p>Or from the command line:
 <pre>
-./gxemul -E xd88 -e xd88_01 -M 16 -d 0:disk.img xd88_v1.4.bin
+./gxemul -E xd88 -e xd88_01 -M 32 -d 0:utekv_disk.img xd88_v1.4.bin
 </pre>
 
 <p>At power-on, the default rear-panel DIP switches (<tt>0x9b</tt>:
@@ -155,8 +167,22 @@ present the interactive boot prompt:
 <pre>
 Select boot device(h for help): <b>h</b>    (list boot monitor commands)
 Select boot device(h for help): <b>v</b>    (verbose SCSI and LAN device list)
-Select boot device(h for help): <b>d</b>    (boot from first SCSI hard disk)
-Select boot device(h for help): <b>n</b>    (network boot from IOB LAN)
+Select boot device(h for help): <b>d</b>    (boot DiNEX-2 from SCSI hard disk ID 0)
+Select boot device(h for help): <b>n unix</b> (network boot /unix via RARP + TFTP)
+</pre>
+
+<p>Booting from a UTekV 3.2d FFS SCSI disk with <tt>d</tt> loads
+<tt>boot/dinex2</tt> from partition <tt>s7</tt> into the <tt>DiNEX-2</tt>
+interactive boot monitor, from which <tt>run /unix</tt> boots the UTekV 3.2d
+kernel multi-user:
+<pre>
+1  DiNEX-2&gt; <b>run /unix</b>
+...
+XD88/01 release 3.2d, version 3.1994 90/01/11
+...
+fsstat: root file system okay
+...
+unix login: <b>root</b>
 </pre>
 
 </body>

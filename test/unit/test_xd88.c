@@ -154,16 +154,16 @@ static void test_xd88_fbus_and_ce_intr(void)
 	char id[30];
 	int i;
 
-	/*  FBUS ID PROMs in slot 1 (CE) and slot 2 (IOB):  */
+	/*  FBUS ID PROMs in slot 1 (IOB) and slot 2 (CE):  */
 	for (i = 0; i < 29; i++)
 		id[i] = (char) rd8(c0, 0xfdfe1003U + (uint32_t) i * 4U);
 	id[29] = '\0';
-	CHECK(strstr(id, "XD88 CE") != NULL);
+	CHECK(strstr(id, "XD88 IOB") != NULL);
 
 	for (i = 0; i < 29; i++)
 		id[i] = (char) rd8(c0, 0xfdfe2003U + (uint32_t) i * 4U);
 	id[29] = '\0';
-	CHECK(strstr(id, "XD88 IOB") != NULL);
+	CHECK(strstr(id, "XD88 CE") != NULL);
 
 	/*  Empty slot 3 raises DACC with ADR error (0x10).  */
 	CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdfe3807U, tmp, 1, MEM_READ,
@@ -174,18 +174,18 @@ static void test_xd88_fbus_and_ce_intr(void)
 
 	/*  CE MSPC attach/detach and Broadcast detach with BC=1:  */
 	wr8(c0, 0xfdffffe0U, 0U);		/*  CE MSPC attach  */
-	CHECK_EQ(rd8(c0, 0xfdfff807U) & 0x5fU, 0x41U);
-	wr8(c0, 0xfdfe2fe0U, 0U);		/*  IOB MSPC attach  */
-	CHECK_EQ(rd8(c0, 0xfdfe2807U) & 0x5fU, 0x42U);
+	CHECK_EQ(rd8(c0, 0xfdfff807U) & 0x5fU, 0x42U);
+	wr8(c0, 0xfdfe1fe0U, 0U);		/*  IOB MSPC attach  */
+	CHECK_EQ(rd8(c0, 0xfdfe1807U) & 0x5fU, 0x41U);
 	wr8(c0, 0xfdfff803U, 0x02U);		/*  BC enable  */
 	wr8(c0, 0xfdfe0fe4U, 0U);		/*  Broadcast MSPC detach  */
 	CHECK_EQ(rd8(c0, 0xfdfff807U) & 0x40U, 0x00U);
 	/*  With CE MSPC detached, off-board IOB fbus_sr read raises DACC:  */
-	CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdfe2807U, tmp, 1, MEM_READ,
+	CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdfe1807U, tmp, 1, MEM_READ,
 	    CACHE_DATA | PHYSICAL), MEMORY_ACCESS_FAILED);
 	/*  Re-attach CE MSPC and confirm IOB MSPC was detached too:  */
 	wr8(c0, 0xfdffffe0U, 0U);
-	CHECK_EQ(rd8(c0, 0xfdfe2807U) & 0x40U, 0x00U);
+	CHECK_EQ(rd8(c0, 0xfdfe1807U) & 0x40U, 0x00U);
 
 	/*  CE interrupt controller: mask, set/clr, HIGHPRIOR (bit 13), msg (bit 11):  */
 	wr16(c0, 0xfdfff826U, 0x3fffU);		/*  unmask all 14 bits  */
@@ -215,8 +215,8 @@ static void test_xd88_iob_dmac_lance_esp_vme(void)
 
 	/*  Attach CE & IOB MSPC, map IOB local window at 0xe0000000:  */
 	wr8(c0, 0xfdffffe0U, 0U);
-	wr8(c0, 0xfdfe2fe0U, 0U);
-	wr32(c0, 0xfdfe2810U, 0xe0000000U);
+	wr8(c0, 0xfdfe1fe0U, 0U);
+	wr32(c0, 0xfdfe1810U, 0xe0000000U);
 
 	/*  IOB_stat LCA ready (0x1c) + SCSI_INTR_STAT idle high (0x80):  */
 	CHECK_EQ(rd8(c0, 0xe000a002U) & 0x9cU, 0x9cU);
@@ -240,6 +240,14 @@ static void test_xd88_iob_dmac_lance_esp_vme(void)
 	CHECK_EQ(rd32(c0, 0xe0100000U), 0x55aa946bU);
 	CHECK_EQ(rd32(c0, 0xe010003cU), 0x55aa946bU);
 
+	/*  DMACA ch1 ABORT (0x200) preserves bit 0x200 while clearing active:  */
+	wr32(c0, 0xe00102a4U, 0x2000U);		/*  device-driven SCSI IN  */
+	wr32(c0, 0xe0010410U, 0x0dU);		/*  unmask ch1  */
+	wr32(c0, 0xe00102a0U, 0x0800U);		/*  GO -> active (0x0100)  */
+	CHECK_EQ(rd32(c0, 0xe00102a0U) & 0x0100U, 0x0100U);
+	wr32(c0, 0xe00102a0U, 0x0200U);		/*  ABORT  */
+	CHECK_EQ(rd32(c0, 0xe00102a0U) & 0x0b00U, 0x0200U);
+
 	/*  Am7990 LANCE CSR0/CSR3 + INIT interrupt:  */
 	wr16(c0, 0xe0002006U, 0U);		/*  RAP = CSR0  */
 	wr16(c0, 0xe0002002U, 0x0004U);		/*  STOP  */
@@ -256,46 +264,127 @@ static void test_xd88_iob_dmac_lance_esp_vme(void)
 	wr16(c0, 0xe0002006U, 0U);
 	wr16(c0, 0xe0002002U, 0x0041U);		/*  INIT | INEA  */
 	CHECK_EQ(rd16(c0, 0xe0002002U) & 0x01c1U, 0x01c1U);
-	CHECK_EQ(rd16(c0, 0xfdfe2822U), 0xfffbU);	/*  IOBgenint bit 2  */
+	CHECK_EQ(rd16(c0, 0xfdfe1822U), 0xfffbU);	/*  IOBgenint bit 2  */
 	CHECK_EQ(rd16(c0, 0xfdfff822U), 0x0010U);	/*  CEintr bit 4  */
 	wr16(c0, 0xe0002002U, 0x0100U);		/*  clear IDON  */
-	wr16(c0, 0xfdfe283eU, 0x0004U);
+	wr16(c0, 0xfdfe183eU, 0x0004U);
 	wr16(c0, 0xfdfff82aU, 0x0010U);
-	CHECK_EQ(rd16(c0, 0xfdfe2822U), 0xffffU);
+	CHECK_EQ(rd16(c0, 0xfdfe1822U), 0xffffU);
 
-	/*  NCR 53C90 ESP FIFO, flush, and illegal command IRQ:  */
+	/*  NCR 53C90 ESP FIFO, flush, and illegal command IRQ + IOBintsent hold-off:  */
 	wr8(c0, 0xe001008bU, 0xa5U);		/*  esp_fifo  */
 	CHECK_EQ(rd8(c0, 0xe001009fU) & 0x1fU, 1U);
 	CHECK_EQ(rd8(c0, 0xe001008bU), 0xa5U);
 	CHECK_EQ(rd8(c0, 0xe001009fU) & 0x1fU, 0U);
 	wr8(c0, 0xe001008fU, 0x07U);		/*  illegal command  */
 	CHECK_EQ(rd8(c0, 0xe000a002U) & 0x80U, 0x00U);	/*  SCSI_INTR low  */
-	CHECK_EQ(rd16(c0, 0xfdfe2822U), 0xff7fU);	/*  IOBgenint bit 7  */
+	CHECK_EQ(rd16(c0, 0xfdfe1822U), 0xff7fU);	/*  IOBgenint bit 7  */
+	CHECK_EQ(rd16(c0, 0xfdfe183aU), 0xffbfU);	/*  IOBintsent bit 6  */
 	CHECK_EQ(rd16(c0, 0xfdfff822U), 0x0100U);	/*  CEintr bit 8  */
+	/*  Clearing CEintr bit 8 while IOBintsent bit 6 is 0 must hold off re-fire:  */
+	wr16(c0, 0xfdfff82aU, 0x0100U);
+	CHECK_EQ(rd16(c0, 0xfdfff822U), 0x0000U);
+	/*  Re-arming IOBintsent_clr bit 6 while ESP IRQ is still asserted re-delivers:  */
+	wr16(c0, 0xfdfe183eU, 0x0040U);
+	CHECK_EQ(rd16(c0, 0xfdfff822U), 0x0100U);
 	CHECK_EQ(rd8(c0, 0xe0010097U), 0x40U);		/*  ESP_INTR_IC  */
 	CHECK_EQ(rd8(c0, 0xe000a002U) & 0x80U, 0x80U);	/*  cleared  */
-	wr16(c0, 0xfdfe283eU, 0x0040U);
+	wr16(c0, 0xfdfe183eU, 0x0040U);
 	wr16(c0, 0xfdfff82aU, 0x0100U);
 
 	/*  FTV VMEbus window: BERR on unmapped address & slot 12 reg:  */
-	wr32(c0, 0xfdfe2818U, 0xc0000000U);	/*  IOBftv_bar  */
+	wr32(c0, 0xfdfe1818U, 0xc0000000U);	/*  IOBftv_bar  */
 	wr8(c0, 0xe000a003U, 0xc0U);		/*  IRQ EN | FTV_ENABLE  */
 	CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xdef00000U, tmp, 1, MEM_READ,
 	    CACHE_DATA | PHYSICAL), MEMORY_ACCESS_FAILED);
 	CHECK_EQ(rd8(c0, 0xfdfff80bU) & 0x36U, 0x06U);	/*  VME BERR, no BTO  */
-	CHECK_EQ(rd16(c0, 0xfdfe2832U), 0xf7ffU);	/*  VME BERR bit 11  */
-	wr8(c0, 0xfdfe282bU, 0x04U);			/*  clear VME BERR  */
-	CHECK_EQ(rd16(c0, 0xfdfe2832U), 0xffffU);
+	CHECK_EQ(rd16(c0, 0xfdfe1832U), 0xf7ffU);	/*  VME BERR bit 11  */
+	wr8(c0, 0xfdfe182bU, 0x04U);			/*  clear VME BERR  */
+	CHECK_EQ(rd16(c0, 0xfdfe1832U), 0xffffU);
 
 	/*  VME slot 12 register (0xdef00081): R/W mask 0xf7 & IRQ trigger:  */
 	wr8(c0, 0xdef00081U, 0x40U);
 	CHECK_EQ(rd8(c0, 0xdef00081U) & 0xf7U, 0x40U);
-	wr8(c0, 0xfdfe2837U, 0x01U);		/*  enable VME IRQ routing  */
+	wr8(c0, 0xfdfe1837U, 0x01U);		/*  enable VME IRQ routing  */
 	wr8(c0, 0xdef00081U, 0x7fU);		/*  assert VME IRQ  */
-	CHECK_EQ(rd16(c0, 0xfdfe2832U), 0xfdffU);
+	CHECK_EQ(rd16(c0, 0xfdfe1832U), 0xfdffU);
 	CHECK_EQ(rd16(c0, 0xfdfff822U), 0x0008U);
 	wr8(c0, 0xdef00081U, 0xffU);
-	CHECK_EQ(rd16(c0, 0xfdfe2832U), 0xffffU);
+	CHECK_EQ(rd16(c0, 0xfdfe1832U), 0xffffU);
+}
+
+
+static void test_xd88_dp8571_and_ce_scc_irq(void)
+{
+	struct machine *m = make_xd88(16);
+	struct cpu *c0 = m->cpus[0];
+	uint8_t sec, mon, yr, jlo, jhi;
+
+	/*  Attach CE & IOB MSPC, map IOB local window at 0xe0000000:  */
+	wr8(c0, 0xfdffffe0U, 0U);
+	wr8(c0, 0xfdfe1fe0U, 0U);
+	wr32(c0, 0xfdfe1810U, 0xe0000000U);
+	wr8(c0, 0xe000a003U, 0x80U);		/*  IOB IRQ enable  */
+	wr16(c0, 0xfdfff826U, 0x3fffU);		/*  unmask all CE IRQs  */
+
+	/*  DP8571A Bank 2 CMOS RAM: UTekV magic (0x5b) + read/write scratch:  */
+	wr8(c0, 0xe0000003U, 0x80U);		/*  MSR = Bank 2  */
+	CHECK_EQ(rd8(c0, 0xe0000007U), 0x5bU);	/*  UTekV valid-TOD magic  */
+	wr8(c0, 0xe000007bU, 0xa5U);		/*  reg 30 scratch byte  */
+	CHECK_EQ(rd8(c0, 0xe000007bU), 0xa5U);
+
+	/*  Bank 0: oscillator OK (PFR bit 6 == 0), battery OK (IRR bit 6 == 0),
+	    and valid BCD TOD + Julian day counters:  */
+	wr8(c0, 0xe0000003U, 0x00U);		/*  MSR = Bank 0  */
+	CHECK_EQ(rd8(c0, 0xe000000fU) & 0x40U, 0x00U);	/*  PFR OSF == 0  */
+	CHECK_EQ(rd8(c0, 0xe0000013U) & 0x40U, 0x00U);	/*  IRR LBF == 0  */
+	sec = rd8(c0, 0xe000001bU);		/*  reg 6: BCD seconds  */
+	mon = rd8(c0, 0xe000002bU);		/*  reg 10: BCD month  */
+	yr = rd8(c0, 0xe000002fU);		/*  reg 11: BCD year  */
+	jlo = rd8(c0, 0xe0000033U);		/*  reg 12: Julian day low  */
+	jhi = rd8(c0, 0xe0000037U);		/*  reg 13: Julian day high  */
+	CHECK((sec & 0x0fU) <= 9U && (sec >> 4) <= 5U);
+	CHECK((mon & 0x0fU) <= 9U && mon >= 0x01U && mon <= 0x12U);
+	CHECK((yr & 0x0fU) <= 9U && (yr >> 4) <= 9U);
+	CHECK((jlo & 0x0fU) <= 9U && (jhi & 0x0fU) <= 3U);
+
+	/*  Bank 0 PFR 1 kHz pulse (bit 5) advances on virtual instruction count
+	    and clears on read:  */
+	(void) rd8(c0, 0xe000000fU);
+	c0->ninstrs += 50000;
+	CHECK_EQ(rd8(c0, 0xe000000fU) & 0x20U, 0x20U);
+	CHECK_EQ(rd8(c0, 0xe000000fU) & 0x20U, 0x00U);
+
+	/*  Timer 0 reload + enable (T0CR=0x03, ICR0 bit 6 = T0IE) -> routes
+	    through IOBgenint bit 8 (0x0100), IOBintsent bit 7 (0x0080),
+	    and CEintr_sr bit 10 (0x0400):  */
+	wr8(c0, 0xe000003fU, 0x22U);		/*  T0 low = 0x0222 (546)  */
+	wr8(c0, 0xe0000043U, 0x02U);		/*  T0 high  */
+	wr8(c0, 0xe0000007U, 0x03U);		/*  T0CR: enable + reload  */
+	wr8(c0, 0xe0000003U, 0x40U);		/*  MSR = Bank 1  */
+	wr8(c0, 0xe000000fU, 0x40U);		/*  ICR0: T0IE  */
+	wr8(c0, 0xe0000003U, 0x00U);		/*  MSR = Bank 0  */
+	c0->ninstrs += 200000;
+	CHECK_EQ(rd8(c0, 0xe0000003U) & 0x11U, 0x11U);	/*  MSR.INT | T0F  */
+	CHECK_EQ(rd16(c0, 0xfdfe1822U) & 0x0100U, 0x0000U);	/*  IOBgenint bit 8  */
+	CHECK_EQ(rd16(c0, 0xfdfe183aU) & 0x0080U, 0x0000U);	/*  IOBintsent bit 7  */
+	CHECK_EQ(rd16(c0, 0xfdfff822U) & 0x0400U, 0x0400U);	/*  CEintr bit 10  */
+	wr8(c0, 0xe0000003U, 0x10U);		/*  W1C MSR.T0F  */
+	CHECK_EQ(rd8(c0, 0xe0000003U) & 0x11U, 0x00U);
+	CHECK_EQ(rd16(c0, 0xfdfe1822U) & 0x0100U, 0x0100U);
+	wr16(c0, 0xfdfe183eU, 0x0080U);
+	wr16(c0, 0xfdfff82aU, 0x0400U);
+	CHECK_EQ(rd16(c0, 0xfdfff822U), 0x0000U);
+
+	/*  CE Z85C30 SCC level-sensitive IRQ -> CEintr_sr bit 9 (0x0200):  */
+	wr8(c0, 0xfff1400bU, 9U);		/*  WR9: MIE (0x08)  */
+	wr8(c0, 0xfff1400bU, 0x08U);
+	wr8(c0, 0xfff1400bU, 1U);		/*  WR1: Tx IE (0x02)  */
+	wr8(c0, 0xfff1400bU, 0x02U);
+	wr8(c0, 0xfff1400fU, 'A');		/*  Tx byte -> asserts TxIP  */
+	CHECK_EQ(rd16(c0, 0xfdfff822U) & 0x0200U, 0x0200U);
+	wr8(c0, 0xfff1400bU, 0x28U);		/*  WR0: Reset TxIP  */
+	CHECK_EQ(rd16(c0, 0xfdfff822U) & 0x0200U, 0x0000U);
 }
 
 
@@ -314,6 +403,7 @@ int main(void)
 	test_xd88_cmmu_and_ce_io();
 	test_xd88_fbus_and_ce_intr();
 	test_xd88_iob_dmac_lance_esp_vme();
+	test_xd88_dp8571_and_ce_scc_irq();
 
 	return unit_result();
 }

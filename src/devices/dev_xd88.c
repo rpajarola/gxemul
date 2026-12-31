@@ -71,6 +71,7 @@
 #include "device.h"
 #include "diskimage.h"
 #include "emul.h"
+#include "guest_time.h"
 #include "interrupt.h"
 #include "machine.h"
 #include "memory.h"
@@ -244,9 +245,61 @@ struct xd88_esp {
 	uint8_t		clkconv;	/*  reg 9 W  */
 	uint8_t		test;		/*  reg 10 W  */
 	int		irq_asserted;
+	int		irq_pending;
+	uint8_t		pending_stat;
+	uint8_t		pending_intr;
+	uint8_t		pending_seq;
 	int		target_id;
 	struct scsi_transfer *xfer;
 	size_t		data_pos;
+};
+
+/*  National Semiconductor DP8571A Timer Clock Peripheral (IOB +0x0000..0x7f).  */
+#define	DP8571_MSR_PS_MASK	0xc0U
+#define	DP8571_MSR_T1F		0x20U
+#define	DP8571_MSR_T0F		0x10U
+#define	DP8571_MSR_ALMF		0x08U
+#define	DP8571_MSR_PERF		0x04U
+#define	DP8571_MSR_PF		0x02U
+#define	DP8571_MSR_INT		0x01U
+
+#define	DP8571_PFR_OSF		0x40U
+#define	DP8571_PFR_1KHZ		0x20U
+#define	DP8571_PFR_1S		0x04U
+
+#define	DP8571_RTMR_RUN		0x08U
+#define	DP8571_ICR0_T0IE	0x40U
+#define	DP8571_ICR0_T1IE	0x80U
+
+#define	DP8571_1KHZ_INSTRS	2048ULL
+#define	DP8571_T0_BASE_INSTRS	131072ULL
+
+struct xd88_dp8571 {
+	uint8_t		msr;		/*  reg 0 (all banks)  */
+	uint8_t		t0cr;		/*  bank 0 reg 1  */
+	uint8_t		t1cr;		/*  bank 0 reg 2  */
+	uint8_t		pfr;		/*  bank 0 reg 3 (periodic flags)  */
+	uint8_t		irr;		/*  bank 0 reg 4 (IRQ routing / LB)  */
+	uint8_t		tod[10];	/*  bank 0 regs 5..14 (BCD TOD)  */
+	uint16_t	t0_reload;	/*  bank 0 regs 15..16  */
+	uint16_t	t0_count;
+	uint16_t	t1_reload;	/*  bank 0 regs 17..18  */
+	uint16_t	t1_count;
+	uint8_t		cmp_ram[13];	/*  bank 0 regs 19..31  */
+
+	uint8_t		rtmr;		/*  bank 1 reg 1  */
+	uint8_t		omr;		/*  bank 1 reg 2  */
+	uint8_t		icr0;		/*  bank 1 reg 3  */
+	uint8_t		icr1;		/*  bank 1 reg 4  */
+	uint8_t		bank1_ram[27];	/*  bank 1 regs 5..31  */
+
+	uint8_t		ram[31];	/*  bank 2 regs 1..31 (CMOS RAM)  */
+
+	int64_t		tod_offset;	/*  offset from guest_time()  */
+	int64_t		last_tod_sec;
+	uint64_t	last_1khz_ninstr;
+	uint64_t	last_t0_ninstr;
+	int		irq_asserted;
 };
 
 struct xd88_data {
@@ -273,13 +326,13 @@ struct xd88_data {
 
 	struct xd88_scc	ce_scc;		/*  0xfff14003..0xfff1400f  */
 
-	/*  CE local FBUS CSR & Memory Map RAM (0xfdfffxxx / slot 1):  */
+	/*  CE local FBUS CSR & Memory Map RAM (0xfdfffxxx / slot 2):  */
 	uint32_t	mem_map_addr;	/*  0xfdfff810 / 0xfdfff80c  */
 	uint8_t		mem_map_ram[512]; /*  0xfdfff817 indexed by [31:23]  */
 	uint8_t		mem_ctl;	/*  0xfdfff81b bits [7,3:0]  */
 	uint8_t		mem_size_bits;	/*  0xfdfff81b bits [5:4] RO  */
 
-	/*  Futurebus boards (slot 1 = Master CE, slot 2 = IOB):  */
+	/*  Futurebus boards (slot 1 = IOB, slot 2 = Master CE):  */
 	uint8_t		ce_idprom[32];
 	uint8_t		ce_fbus_icr;	/*  +0x803  */
 	uint8_t		ce_fbus_sr;	/*  +0x807 (bits 7..5; bits 4..0 = slot)  */
@@ -310,6 +363,7 @@ struct xd88_data {
 	struct xd88_dmac dmac_a;	/*  IOB_base + 0x10000  */
 	struct xd88_dmac dmac_b;	/*  IOB_base + 0x12000  */
 	struct xd88_x2444 iob_nvram;	/*  IOB_base + 0x1003 (X2444)  */
+	struct xd88_dp8571 iob_dp8571;	/*  IOB_base + 0x0000..0x007f  */
 	struct xd88_lance iob_lance;	/*  IOB_base + 0x2002/2006  */
 	struct xd88_esp	iob_esp;	/*  IOB_base + 0x10083..100ab  */
 	uint8_t		*iob_lanram;	/*  IOB_base + 0x100000 (256 KB)  */
@@ -318,8 +372,11 @@ struct xd88_data {
 	uint32_t	fbus_local_regs[0x400];	/*  0xfdfff000..0xfdffffff  */
 };
 
-#define	XD88_CE_SLOT		1
-#define	XD88_IOB_SLOT		2
+/*  On real XD88 hardware (and assumed by UTekV mvme332xt), the primary IOB
+    occupies Futurebus slot 1 (vme_access_slot == 1) and the master CE
+    occupies slot 2.  */
+#define	XD88_IOB_SLOT		1
+#define	XD88_CE_SLOT		2
 
 /*  FBUS Interface Control Register (+0x803):  */
 #define	FBUS_ICR_ESR_CLR	0x80U
@@ -655,7 +712,8 @@ static void xd88_iob_set_genint(struct xd88_data *d, uint16_t gen_mask,
 {
 	if (asserted) {
 		d->iob_genint_sr &= (uint16_t) ~gen_mask;
-		if ((d->iob_ctl & 0x80U) != 0) {
+		if ((d->iob_ctl & 0x80U) != 0 &&
+		    (d->iob_intsent_sr & sent_mask) != 0) {
 			d->iob_intsent_sr &= (uint16_t) ~sent_mask;
 			d->ce_intr_sr |= ce_mask;
 			xd88_update_irq(d);
@@ -669,6 +727,377 @@ static void xd88_iob_scc_irq(void *extra, int asserted)
 {
 	struct xd88_data *d = (struct xd88_data *) extra;
 	xd88_iob_set_genint(d, 0x0020U, 0x0020U, 0x0080U, asserted);
+}
+
+static void xd88_iob_deliver_pending(struct xd88_data *d)
+{
+	static const struct {
+		uint16_t gen;
+		uint16_t sent;
+		uint16_t ce;
+	} map[] = {
+		{ 0x0100U, 0x0080U, 0x0400U },	/*  DP8571A TOD/Timer  */
+		{ 0x0080U, 0x0040U, 0x0100U },	/*  ESP SCSI  */
+		{ 0x0020U, 0x0020U, 0x0080U },	/*  IOB SCC  */
+		{ 0x0010U, 0x0020U, 0x0080U },	/*  DMACB  */
+		{ 0x0008U, 0x0010U, 0x0040U },	/*  DMACA  */
+		{ 0x0004U, 0x0004U, 0x0010U },	/*  LANCE  */
+	};
+	size_t i;
+
+	if ((d->iob_ctl & 0x80U) == 0)
+		return;
+	for (i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+		if ((d->iob_genint_sr & map[i].gen) == 0 &&
+		    (d->iob_intsent_sr & map[i].sent) != 0) {
+			d->iob_intsent_sr &= (uint16_t) ~map[i].sent;
+			d->ce_intr_sr |= map[i].ce;
+		}
+	}
+	xd88_update_irq(d);
+}
+
+
+/*****************************************************************************
+ *  National Semiconductor DP8571A Timer Clock Peripheral (IOB +0x0000..0x7f)
+ */
+
+static uint8_t xd88_to_bcd(int v)
+{
+	if (v < 0)
+		v = 0;
+	if (v > 99)
+		v %= 100;
+	return (uint8_t) (((v / 10) << 4) | (v % 10));
+}
+
+static int xd88_from_bcd(uint8_t b)
+{
+	return ((b >> 4) & 0x0f) * 10 + (b & 0x0f);
+}
+
+static int xd88_is_leap(int y)
+{
+	return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
+}
+
+static void xd88_dp8571_epoch_to_tod(int64_t sec, uint8_t tod[10])
+{
+	static const int mdays[12] = {
+		31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+	};
+	int64_t days, rem;
+	int y = 1970, m = 0, doy, dow;
+
+	if (sec < 0)
+		sec = 0;
+	days = sec / 86400;
+	rem = sec % 86400;
+
+	/*  1970-01-01 was Thursday; DP8571A DOW is 1=Sun..7=Sat (Thu=5).  */
+	dow = (int) ((days + 4) % 7) + 1;
+
+	while (1) {
+		int yd = xd88_is_leap(y) ? 366 : 365;
+		if (days < yd)
+			break;
+		days -= yd;
+		y++;
+	}
+	doy = (int) days + 1;	/*  1..366  */
+
+	while (m < 11) {
+		int md = mdays[m] + (m == 1 && xd88_is_leap(y) ? 1 : 0);
+		if (days < md)
+			break;
+		days -= md;
+		m++;
+	}
+
+	tod[0] = 0;					/*  1/100 sec  */
+	tod[1] = xd88_to_bcd((int) (rem % 60));		/*  sec  */
+	tod[2] = xd88_to_bcd((int) ((rem / 60) % 60));	/*  min  */
+	tod[3] = xd88_to_bcd((int) (rem / 3600));	/*  hour  */
+	tod[4] = xd88_to_bcd((int) days + 1);		/*  day of month  */
+	tod[5] = xd88_to_bcd(m + 1);			/*  month  */
+	tod[6] = xd88_to_bcd(y % 100);			/*  year (00..99)  */
+	tod[7] = xd88_to_bcd(doy % 100);		/*  Julian day low  */
+	tod[8] = xd88_to_bcd(doy / 100);		/*  Julian day high  */
+	tod[9] = xd88_to_bcd(dow);			/*  day of week  */
+}
+
+static int64_t xd88_dp8571_tod_to_epoch(const uint8_t tod[10])
+{
+	int sec = xd88_from_bcd(tod[1]);
+	int min = xd88_from_bcd(tod[2]);
+	int hr  = xd88_from_bcd(tod[3]);
+	int yr  = xd88_from_bcd(tod[6]);
+	int doy = xd88_from_bcd(tod[8]) * 100 + xd88_from_bcd(tod[7]);
+	int y, full_y;
+	int64_t days = 0;
+
+	full_y = (yr < 70) ? (2000 + yr) : (1900 + yr);
+	for (y = 1970; y < full_y; y++)
+		days += xd88_is_leap(y) ? 366 : 365;
+	if (doy > 0)
+		days += doy - 1;
+	return days * 86400 + (int64_t) hr * 3600 + (int64_t) min * 60 + sec;
+}
+
+static void xd88_dp8571_update_irq(struct xd88_data *d)
+{
+	struct xd88_dp8571 *dp = &d->iob_dp8571;
+	int asserted = 0;
+
+	if ((dp->msr & DP8571_MSR_T0F) != 0 &&
+	    (dp->icr0 & DP8571_ICR0_T0IE) != 0)
+		asserted = 1;
+	if ((dp->msr & DP8571_MSR_T1F) != 0 &&
+	    (dp->icr0 & DP8571_ICR0_T1IE) != 0)
+		asserted = 1;
+
+	if (asserted)
+		dp->msr |= DP8571_MSR_INT;
+	else
+		dp->msr &= (uint8_t) ~DP8571_MSR_INT;
+
+	if (asserted != dp->irq_asserted) {
+		dp->irq_asserted = asserted;
+		xd88_iob_set_genint(d, 0x0100U, 0x0080U, 0x0400U, asserted);
+	}
+}
+
+static void xd88_dp8571_sync_tod(struct xd88_dp8571 *dp)
+{
+	int64_t now;
+
+	if ((dp->rtmr & DP8571_RTMR_RUN) == 0)
+		return;
+	now = (int64_t) guest_time() + dp->tod_offset;
+	if (now != dp->last_tod_sec) {
+		dp->last_tod_sec = now;
+		dp->pfr |= DP8571_PFR_1S;
+	}
+	xd88_dp8571_epoch_to_tod(now, dp->tod);
+}
+
+static void xd88_dp8571_poll(struct xd88_data *d, struct cpu *cpu)
+{
+	struct xd88_dp8571 *dp = &d->iob_dp8571;
+	uint64_t ninstrs = (cpu != NULL) ? (uint64_t) cpu->ninstrs : 0;
+
+	if (ninstrs >= dp->last_1khz_ninstr + DP8571_1KHZ_INSTRS) {
+		dp->last_1khz_ninstr = ninstrs;
+		dp->pfr |= DP8571_PFR_1KHZ;
+	}
+
+	if ((dp->t0cr & 0x01U) != 0) {
+		uint64_t reload = dp->t0_reload ? dp->t0_reload : 546ULL;
+		uint64_t period = (DP8571_T0_BASE_INSTRS * reload) / 546ULL;
+		if (period < 16384ULL)
+			period = 16384ULL;
+		if (ninstrs >= dp->last_t0_ninstr + period) {
+			dp->last_t0_ninstr = ninstrs;
+			dp->msr |= DP8571_MSR_T0F;
+			if ((dp->t0cr & 0x02U) == 0)
+				dp->t0cr &= (uint8_t) ~0x01U;
+			xd88_dp8571_update_irq(d);
+		}
+	}
+}
+
+static void xd88_dp8571_init(struct xd88_dp8571 *dp)
+{
+	int64_t now = (int64_t) guest_time();
+	uint32_t base32;
+	int year;
+
+	memset(dp, 0, sizeof(*dp));
+	if (now < 631152000LL)	/*  1990-01-01  */
+		now = 631152000LL;
+	dp->tod_offset = now - (int64_t) guest_time();
+	dp->last_tod_sec = now;
+	xd88_dp8571_epoch_to_tod(now, dp->tod);
+	year = xd88_from_bcd(dp->tod[6]);
+	dp->rtmr = (uint8_t) (DP8571_RTMR_RUN | (year & 3));
+
+	/*  Pre-populate UTekV Bank 2 CMOS RAM header so clock boots valid:
+	    reg 1 = 0x5b magic, regs 2..5 = BE baseline epoch,
+	    regs 6..13 = IEEE-754 double 1.0 (0x3ff0000000000000).  */
+	base32 = (uint32_t) now;
+	dp->ram[0] = 0x5bU;
+	dp->ram[1] = (uint8_t) (base32 >> 24);
+	dp->ram[2] = (uint8_t) (base32 >> 16);
+	dp->ram[3] = (uint8_t) (base32 >> 8);
+	dp->ram[4] = (uint8_t) base32;
+	dp->ram[5] = 0x3fU;
+	dp->ram[6] = 0xf0U;
+}
+
+static uint8_t xd88_dp8571_read(struct xd88_data *d, struct cpu *cpu,
+	unsigned int reg)
+{
+	struct xd88_dp8571 *dp = &d->iob_dp8571;
+	unsigned int bank = (dp->msr >> 6) & 3U;
+
+	xd88_dp8571_poll(d, cpu);
+
+	if (reg == 0)
+		return dp->msr;
+
+	if (bank == 2) {
+		return (reg >= 1 && reg <= 31) ? dp->ram[reg - 1] : 0;
+	}
+
+	if (bank == 1) {
+		switch (reg) {
+		case 1: return dp->rtmr;
+		case 2: return dp->omr;
+		case 3: return dp->icr0;
+		case 4: return dp->icr1;
+		default:
+			return (reg >= 5 && reg <= 31) ?
+			    dp->bank1_ram[reg - 5] : 0;
+		}
+	}
+
+	/*  Bank 0:  */
+	switch (reg) {
+	case 1:
+		return dp->t0cr;
+	case 2:
+		return dp->t1cr;
+	case 3: {
+		uint8_t v;
+		xd88_dp8571_sync_tod(dp);
+		v = (uint8_t) (dp->pfr & ~DP8571_PFR_OSF);
+		dp->pfr &= (uint8_t) ~0x3fU;	/*  clear periodic flags  */
+		return v;
+	}
+	case 4:
+		/*  IRR / status: bit 6 (Low Battery) = 0 -> battery OK  */
+		return (uint8_t) (dp->irr & ~0x40U);
+	case 5: case 6: case 7: case 8: case 9:
+	case 10: case 11: case 12: case 13: case 14:
+		xd88_dp8571_sync_tod(dp);
+		return dp->tod[reg - 5];
+	case 15:
+		return (uint8_t) (dp->t0_count & 0xffU);
+	case 16:
+		return (uint8_t) ((dp->t0_count >> 8) & 0xffU);
+	case 17:
+		return (uint8_t) (dp->t1_count & 0xffU);
+	case 18:
+		return (uint8_t) ((dp->t1_count >> 8) & 0xffU);
+	default:
+		return (reg >= 19 && reg <= 31) ? dp->cmp_ram[reg - 19] : 0;
+	}
+}
+
+static void xd88_dp8571_write(struct xd88_data *d, struct cpu *cpu,
+	unsigned int reg, uint8_t val)
+{
+	struct xd88_dp8571 *dp = &d->iob_dp8571;
+	unsigned int bank = (dp->msr >> 6) & 3U;
+
+	if (reg == 0) {
+		/*  MSR: [7:6] = Bank Select, [5:2] = W1C IRQ flags.  */
+		dp->msr = (uint8_t) ((dp->msr & 0x3fU) | (val & 0xc0U));
+		dp->msr &= (uint8_t) ~(val & 0x3cU);
+		xd88_dp8571_update_irq(d);
+		return;
+	}
+
+	if (bank == 2) {
+		if (reg >= 1 && reg <= 31)
+			dp->ram[reg - 1] = val;
+		return;
+	}
+
+	if (bank == 1) {
+		switch (reg) {
+		case 1: {
+			int was_run = (dp->rtmr & DP8571_RTMR_RUN) != 0;
+			int now_run = (val & DP8571_RTMR_RUN) != 0;
+			dp->rtmr = val;
+			if (!was_run && now_run) {
+				int64_t t = xd88_dp8571_tod_to_epoch(dp->tod);
+				dp->tod_offset = t - (int64_t) guest_time();
+				dp->last_tod_sec = t;
+			}
+			break;
+		}
+		case 2:
+			dp->omr = val;
+			break;
+		case 3:
+			dp->icr0 = val;
+			xd88_dp8571_update_irq(d);
+			break;
+		case 4:
+			dp->icr1 = val;
+			break;
+		default:
+			if (reg >= 5 && reg <= 31)
+				dp->bank1_ram[reg - 5] = val;
+			break;
+		}
+		return;
+	}
+
+	/*  Bank 0:  */
+	switch (reg) {
+	case 1: {
+		int was_en = (dp->t0cr & 0x01U) != 0;
+		dp->t0cr = val;
+		if (!was_en && (val & 0x01U) != 0) {
+			dp->t0_count = dp->t0_reload;
+			dp->last_t0_ninstr =
+			    (cpu != NULL) ? (uint64_t) cpu->ninstrs : 0;
+		}
+		break;
+	}
+	case 2:
+		dp->t1cr = val;
+		break;
+	case 3:
+		dp->pfr &= (uint8_t) ~val;
+		break;
+	case 4:
+		dp->irr = val;
+		break;
+	case 5: case 6: case 7: case 8: case 9:
+	case 10: case 11: case 12: case 13: case 14:
+		dp->tod[reg - 5] = val;
+		if ((dp->rtmr & DP8571_RTMR_RUN) != 0) {
+			int64_t t = xd88_dp8571_tod_to_epoch(dp->tod);
+			dp->tod_offset = t - (int64_t) guest_time();
+			dp->last_tod_sec = t;
+		}
+		break;
+	case 15:
+		dp->t0_reload = (uint16_t) ((dp->t0_reload & 0xff00U) | val);
+		dp->t0_count = dp->t0_reload;
+		break;
+	case 16:
+		dp->t0_reload = (uint16_t) ((dp->t0_reload & 0x00ffU) |
+		    ((uint16_t) val << 8));
+		dp->t0_count = dp->t0_reload;
+		break;
+	case 17:
+		dp->t1_reload = (uint16_t) ((dp->t1_reload & 0xff00U) | val);
+		dp->t1_count = dp->t1_reload;
+		break;
+	case 18:
+		dp->t1_reload = (uint16_t) ((dp->t1_reload & 0x00ffU) |
+		    ((uint16_t) val << 8));
+		dp->t1_count = dp->t1_reload;
+		break;
+	default:
+		if (reg >= 19 && reg <= 31)
+			dp->cmp_ram[reg - 19] = val;
+		break;
+	}
 }
 
 
@@ -1259,6 +1688,25 @@ static void xd88_dmac_xfer(struct cpu *cpu, struct xd88_data *d,
 	}
 }
 
+static void xd88_dmac_load_desc(struct cpu *cpu, struct xd88_data *d,
+	struct xd88_dmac_ch *c)
+{
+	uint8_t desc[16];
+	xd88_dma_rw(cpu, d, c->badr, desc, 16, MEM_READ);
+	c->sadr = ((uint32_t) desc[0] << 24) |
+	    ((uint32_t) desc[1] << 16) |
+	    ((uint32_t) desc[2] << 8) | desc[3];
+	c->dadr = ((uint32_t) desc[4] << 24) |
+	    ((uint32_t) desc[5] << 16) |
+	    ((uint32_t) desc[6] << 8) | desc[7];
+	c->txcnt = (((uint32_t) desc[8] << 24) |
+	    ((uint32_t) desc[9] << 16) |
+	    ((uint32_t) desc[10] << 8) | desc[11]) & 0xffffU;
+	c->badr = ((uint32_t) desc[12] << 24) |
+	    ((uint32_t) desc[13] << 16) |
+	    ((uint32_t) desc[14] << 8) | desc[15];
+}
+
 static void xd88_dmac_start(struct cpu *cpu, struct xd88_data *d,
 	struct xd88_dmac *dm, unsigned int ch, int is_dmac_a)
 {
@@ -1273,22 +1721,8 @@ static void xd88_dmac_start(struct cpu *cpu, struct xd88_data *d,
 		    bytes or software flushes the channel.  If chained
 		    (statctl & 0x1000), preload first descriptor from badr.  */
 		c->pending_len = 0;
-		if ((c->statctl & 0x1000U) != 0 && c->badr != 0) {
-			uint8_t desc[16];
-			xd88_dma_rw(cpu, d, c->badr, desc, 16, MEM_READ);
-			c->sadr = ((uint32_t) desc[0] << 24) |
-			    ((uint32_t) desc[1] << 16) |
-			    ((uint32_t) desc[2] << 8) | desc[3];
-			c->dadr = ((uint32_t) desc[4] << 24) |
-			    ((uint32_t) desc[5] << 16) |
-			    ((uint32_t) desc[6] << 8) | desc[7];
-			c->txcnt = (((uint32_t) desc[8] << 24) |
-			    ((uint32_t) desc[9] << 16) |
-			    ((uint32_t) desc[10] << 8) | desc[11]) & 0xffffU;
-			c->badr = ((uint32_t) desc[12] << 24) |
-			    ((uint32_t) desc[13] << 16) |
-			    ((uint32_t) desc[14] << 8) | desc[15];
-		}
+		if ((c->statctl & 0x1000U) != 0 && c->badr != 0)
+			xd88_dmac_load_desc(cpu, d, c);
 		c->statctl = (c->statctl & ~0x0001U) | 0x0100U;
 		return;
 	}
@@ -1297,25 +1731,8 @@ static void xd88_dmac_start(struct cpu *cpu, struct xd88_data *d,
 		/*  Chained DMA: descriptors at badr = {sadr, dadr, txcnt, next}.  */
 		int limit = 64;
 		while (c->badr != 0 && limit-- > 0) {
-			uint8_t desc[16];
-			uint32_t next_badr;
-
-			xd88_dma_rw(cpu, d, c->badr, desc, 16, MEM_READ);
-			c->sadr = ((uint32_t) desc[0] << 24) |
-			    ((uint32_t) desc[1] << 16) |
-			    ((uint32_t) desc[2] << 8) | desc[3];
-			c->dadr = ((uint32_t) desc[4] << 24) |
-			    ((uint32_t) desc[5] << 16) |
-			    ((uint32_t) desc[6] << 8) | desc[7];
-			c->txcnt = (((uint32_t) desc[8] << 24) |
-			    ((uint32_t) desc[9] << 16) |
-			    ((uint32_t) desc[10] << 8) | desc[11]) & 0xffffU;
-			next_badr = ((uint32_t) desc[12] << 24) |
-			    ((uint32_t) desc[13] << 16) |
-			    ((uint32_t) desc[14] << 8) | desc[15];
-
+			xd88_dmac_load_desc(cpu, d, c);
 			xd88_dmac_xfer(cpu, d, c);
-			c->badr = next_badr;
 		}
 	} else {
 		xd88_dmac_xfer(cpu, d, c);
@@ -1366,11 +1783,17 @@ static int xd88_dmac_access(struct cpu *cpu, struct xd88_data *d,
 				int was_active = (c->statctl & 0x0100U) != 0;
 				c->statctl = (c->statctl & ~0x1f00U) |
 				    ((uint32_t) idata & 0x1f00U);
-				if (was_active)
+				if ((idata & 0x0200U) != 0 ||
+				    (idata & 0x0800U) == 0) {
+					/*  ABORT (0x200) or GO=0 stops channel.  */
+					c->statctl = (c->statctl & ~0x0900U) |
+					    0x0001U;
+				} else if (was_active) {
 					c->statctl |= 0x0100U;
-				if (!was_active && (idata & 0x0800U) != 0)
+				} else {
 					xd88_dmac_start(cpu, d, dm, ch,
 					    is_dmac_a);
+				}
 			} else {
 				*odatap = c->statctl;
 			}
@@ -1437,6 +1860,8 @@ static void xd88_esp_update_irq(struct xd88_data *d, int asserted)
 	if (asserted != esp->irq_asserted) {
 		esp->irq_asserted = asserted;
 		xd88_iob_set_genint(d, 0x0080U, 0x0040U, 0x0100U, asserted);
+		if (asserted && d->cpu != NULL)
+			d->cpu->cd.m88k.irq_just_asserted = 0;
 	}
 }
 
@@ -1458,9 +1883,34 @@ static void xd88_esp_reset(struct xd88_data *d)
 	esp->seq = 0;
 	esp->cnfg = 0x07U;	/*  default initiator ID 7  */
 	esp->test = 0;
+	esp->irq_pending = 0;
 	esp->target_id = -1;
 	esp->data_pos = 0;
 	xd88_esp_update_irq(d, 0);
+}
+
+static void xd88_esp_schedule_irq(struct xd88_data *d, uint8_t stat,
+	uint8_t intr, uint8_t seq)
+{
+	struct xd88_esp *esp = &d->iob_esp;
+
+	esp->pending_stat = stat;
+	esp->pending_intr = intr;
+	esp->pending_seq = seq;
+	esp->irq_pending = 1;
+}
+
+static void xd88_esp_poll(struct xd88_data *d)
+{
+	struct xd88_esp *esp = &d->iob_esp;
+
+	if (!esp->irq_pending)
+		return;
+	esp->irq_pending = 0;
+	esp->stat = esp->pending_stat;
+	esp->intr = esp->pending_intr;
+	esp->seq = esp->pending_seq;
+	xd88_esp_update_irq(d, 1);
 }
 
 static void xd88_esp_fifo_push(struct xd88_esp *esp, uint8_t b)
@@ -1559,10 +2009,8 @@ static void xd88_esp_finish_select(struct cpu *cpu, struct xd88_data *d,
 		debugmsg_cpu(cpu, d->subsys, "esp", VERBOSITY_DEBUG,
 		    "select id=%d lun=%d cdb_len=%d -> no device",
 		    id, lun, cdb_len);
-		esp->seq = 0;
-		esp->intr = ESP_INTR_DC;	/*  selection timeout  */
 		esp->target_id = -1;
-		xd88_esp_update_irq(d, 1);
+		xd88_esp_schedule_irq(d, esp->stat, ESP_INTR_DC, 0);
 		return;
 	}
 	debugmsg_cpu(cpu, d->subsys, "esp", VERBOSITY_DEBUG,
@@ -1579,21 +2027,31 @@ static void xd88_esp_finish_select(struct cpu *cpu, struct xd88_data *d,
 	esp->target_id = id;
 	esp->data_pos = 0;
 
-	diskimage_scsicommand(d->cpu, id, DISKIMAGE_SCSI, esp->xfer);
-
-	esp->seq = 4;
-	if (esp->xfer->data_in != NULL && esp->xfer->data_in_len > 0) {
-		esp->stat = (uint8_t) ((esp->stat & ~ESP_STAT_PHASE_MASK) |
-		    ESP_PHASE_DATA_IN);
-	} else if (esp->xfer->data_out != NULL && esp->xfer->data_out_len > 0) {
-		esp->stat = (uint8_t) ((esp->stat & ~ESP_STAT_PHASE_MASK) |
-		    ESP_PHASE_DATA_OUT);
-	} else {
-		esp->stat = (uint8_t) ((esp->stat & ~ESP_STAT_PHASE_MASK) |
-		    ESP_PHASE_STATUS);
+	{
+		int scsi_rc = diskimage_scsicommand(d->cpu, id,
+		    DISKIMAGE_SCSI, esp->xfer);
+		uint8_t next_stat = esp->stat;
+		if (scsi_rc == 2 && esp->xfer->data_out_len > 0) {
+			if (esp->xfer->data_out == NULL) {
+				scsi_transfer_allocbuf(
+				    &esp->xfer->data_out_len,
+				    &esp->xfer->data_out,
+				    esp->xfer->data_out_len, 1);
+				esp->xfer->data_out_offset = 0;
+			}
+			next_stat = (uint8_t) ((next_stat &
+			    ~ESP_STAT_PHASE_MASK) | ESP_PHASE_DATA_OUT);
+		} else if (esp->xfer->data_in != NULL &&
+		    esp->xfer->data_in_len > 0) {
+			next_stat = (uint8_t) ((next_stat &
+			    ~ESP_STAT_PHASE_MASK) | ESP_PHASE_DATA_IN);
+		} else {
+			next_stat = (uint8_t) ((next_stat &
+			    ~ESP_STAT_PHASE_MASK) | ESP_PHASE_STATUS);
+		}
+		xd88_esp_schedule_irq(d, next_stat,
+		    ESP_INTR_FC | ESP_INTR_BS, 4);
 	}
-	esp->intr = ESP_INTR_FC | ESP_INTR_BS;
-	xd88_esp_update_irq(d, 1);
 }
 
 static void xd88_esp_cmd(struct cpu *cpu, struct xd88_data *d, uint8_t cmd)
@@ -1606,8 +2064,10 @@ static void xd88_esp_cmd(struct cpu *cpu, struct xd88_data *d, uint8_t cmd)
 	debugmsg_cpu(cpu, d->subsys, "esp", VERBOSITY_DEBUG,
 	    "cmd=0x%02x stat=0x%02x fifo=%d tcnt=%u",
 	    cmd, esp->stat, esp->fifo_count, esp->tcnt_load);
-	if (is_dma)
+	if (is_dma) {
 		esp->tcnt = esp->tcnt_load;
+		esp->stat &= (uint8_t) ~ESP_STAT_TC;
+	}
 
 	switch (op) {
 	case 0x00:	/*  NOP  */
@@ -1677,11 +2137,12 @@ static void xd88_esp_cmd(struct cpu *cpu, struct xd88_data *d, uint8_t cmd)
 		esp->tcnt = 0;
 		esp->stat |= ESP_STAT_TC;
 		if (esp->xfer != NULL) {
-			esp->stat = (uint8_t) ((esp->stat &
+			uint8_t st = (uint8_t) ((esp->stat &
 			    ~ESP_STAT_PHASE_MASK) | ESP_PHASE_STATUS);
+			xd88_esp_schedule_irq(d, st, ESP_INTR_BS, esp->seq);
+		} else {
+			xd88_esp_schedule_irq(d, esp->stat, ESP_INTR_DC, 0);
 		}
-		esp->intr = ESP_INTR_BS;
-		xd88_esp_update_irq(d, 1);
 		break;
 
 	case 0x10:	/*  Transfer Info  */
@@ -1712,32 +2173,9 @@ static void xd88_esp_cmd(struct cpu *cpu, struct xd88_data *d, uint8_t cmd)
 						left -= step;
 						if (c->txcnt == 0 &&
 						    (c->statctl & 0x1000U) != 0
-						    && c->badr != 0) {
-							uint8_t desc[16];
-							xd88_dma_rw(cpu, d,
-							    c->badr, desc, 16,
-							    MEM_READ);
-							c->sadr =
-							    ((uint32_t) desc[0] << 24) |
-							    ((uint32_t) desc[1] << 16) |
-							    ((uint32_t) desc[2] << 8) |
-							    desc[3];
-							c->dadr =
-							    ((uint32_t) desc[4] << 24) |
-							    ((uint32_t) desc[5] << 16) |
-							    ((uint32_t) desc[6] << 8) |
-							    desc[7];
-							c->txcnt =
-							    (((uint32_t) desc[8] << 24) |
-							    ((uint32_t) desc[9] << 16) |
-							    ((uint32_t) desc[10] << 8) |
-							    desc[11]) & 0xffffU;
-							c->badr =
-							    ((uint32_t) desc[12] << 24) |
-							    ((uint32_t) desc[13] << 16) |
-							    ((uint32_t) desc[14] << 8) |
-							    desc[15];
-						}
+						    && c->badr != 0)
+							xd88_dmac_load_desc(
+							    cpu, d, c);
 					}
 					if (esp->tcnt == 0)
 						esp->stat |= ESP_STAT_TC;
@@ -1758,8 +2196,68 @@ static void xd88_esp_cmd(struct cpu *cpu, struct xd88_data *d, uint8_t cmd)
 				esp->stat = (uint8_t) ((esp->stat &
 				    ~ESP_STAT_PHASE_MASK) | ESP_PHASE_STATUS);
 			}
-			esp->intr = ESP_INTR_BS;
-			xd88_esp_update_irq(d, 1);
+			xd88_esp_schedule_irq(d, esp->stat, ESP_INTR_BS,
+			    esp->seq);
+		} else if (esp->xfer != NULL &&
+		    (esp->stat & ESP_STAT_PHASE_MASK) == ESP_PHASE_DATA_OUT) {
+			size_t rem = esp->xfer->data_out_len -
+			    esp->xfer->data_out_offset;
+			size_t n = is_dma ? (esp->tcnt ? esp->tcnt : 65536U) : 1;
+			if (n > rem)
+				n = rem;
+			if (is_dma) {
+				struct xd88_dmac_ch *c = &d->dmac_a.ch[1];
+				if ((c->statctl & 0x0100U) != 0 &&
+				    (d->dmac_a.maskr & 0x02U) == 0) {
+					size_t left = n;
+					while (left > 0 && c->txcnt > 0) {
+						size_t step = left;
+						if (step > c->txcnt)
+							step = c->txcnt;
+						xd88_dma_rw(cpu, d, c->sadr,
+						    esp->xfer->data_out +
+						    esp->xfer->data_out_offset,
+						    (uint32_t) step, MEM_READ);
+						c->sadr += (uint32_t) step;
+						c->txcnt -= (uint32_t) step;
+						esp->xfer->data_out_offset +=
+						    step;
+						esp->data_pos += step;
+						esp->tcnt = (uint16_t)
+						    (esp->tcnt - step);
+						left -= step;
+						if (c->txcnt == 0 &&
+						    (c->statctl & 0x1000U) != 0
+						    && c->badr != 0)
+							xd88_dmac_load_desc(
+							    cpu, d, c);
+					}
+					if (esp->tcnt == 0)
+						esp->stat |= ESP_STAT_TC;
+					if (c->txcnt == 0) {
+						c->statctl = (c->statctl &
+						    ~0x0900U) | 0x0001U;
+						if ((c->mode & 0x0004U) != 0)
+							xd88_iob_set_genint(d,
+							    0x0008U, 0x0010U,
+							    0x0040U, 1);
+					}
+				}
+			} else if (n > 0 && esp->fifo_count > 0) {
+				esp->xfer->data_out[
+				    esp->xfer->data_out_offset++] =
+				    xd88_esp_fifo_pop(esp);
+				esp->data_pos++;
+			}
+			if (esp->xfer->data_out_offset >=
+			    esp->xfer->data_out_len) {
+				diskimage_scsicommand(d->cpu, esp->target_id,
+				    DISKIMAGE_SCSI, esp->xfer);
+				esp->stat = (uint8_t) ((esp->stat &
+				    ~ESP_STAT_PHASE_MASK) | ESP_PHASE_STATUS);
+			}
+			xd88_esp_schedule_irq(d, esp->stat, ESP_INTR_BS,
+			    esp->seq);
 		} else {
 			esp->intr = ESP_INTR_IC;
 			xd88_esp_update_irq(d, 1);
@@ -1769,12 +2267,13 @@ static void xd88_esp_cmd(struct cpu *cpu, struct xd88_data *d, uint8_t cmd)
 	case 0x11:	/*  Initiator Command Complete  */
 		esp->fifo_head = 0;
 		esp->fifo_count = 0;
-		xd88_esp_fifo_push(esp, 0x00);	/*  GOOD status  */
+		xd88_esp_fifo_push(esp,
+		    (esp->xfer != NULL && esp->xfer->status != NULL &&
+		    esp->xfer->status_len > 0) ? esp->xfer->status[0] : 0x00);
 		xd88_esp_fifo_push(esp, 0x00);	/*  COMMAND COMPLETE msg  */
-		esp->stat = (uint8_t) ((esp->stat & ~ESP_STAT_PHASE_MASK) |
-		    ESP_PHASE_MSG_IN);
-		esp->intr = ESP_INTR_FC;
-		xd88_esp_update_irq(d, 1);
+		xd88_esp_schedule_irq(d,
+		    (uint8_t) ((esp->stat & ~ESP_STAT_PHASE_MASK) |
+		    ESP_PHASE_MSG_IN), ESP_INTR_FC, esp->seq);
 		break;
 
 	case 0x12:	/*  Message Accepted  */
@@ -1783,8 +2282,7 @@ static void xd88_esp_cmd(struct cpu *cpu, struct xd88_data *d, uint8_t cmd)
 			esp->xfer = NULL;
 		}
 		esp->target_id = -1;
-		esp->intr = ESP_INTR_DC;
-		xd88_esp_update_irq(d, 1);
+		xd88_esp_schedule_irq(d, esp->stat, ESP_INTR_DC, esp->seq);
 		break;
 
 	default:
@@ -1907,6 +2405,17 @@ static int xd88_iob_local_access(struct cpu *cpu, struct xd88_data *d,
 	    off >= 0xa000U && off <= 0xa003U)
 		return 0;
 
+	/*  DP8571A Timer Clock Peripheral (+0x0000..+0x007f, stride 4):  */
+	if (off < 0x80U && (off & 3U) == 3U) {
+		unsigned int reg = off >> 2;
+		if (writeflag == MEM_WRITE)
+			xd88_dp8571_write(d, cpu, reg, (uint8_t) idata);
+		else
+			memory_writemax64(cpu, data, len,
+			    xd88_dp8571_read(d, cpu, reg));
+		return 1;
+	}
+
 	/*  NCR 53C90 / ESP SCSI (+0x10083..+0x100af, stride 4):  */
 	if (off >= 0x10080U && off < 0x100c0U && (off & 3U) == 3U) {
 		unsigned int reg = (off - 0x10083U) >> 2;
@@ -1990,12 +2499,7 @@ static int xd88_iob_local_access(struct cpu *cpu, struct xd88_data *d,
 	case 0xa003:	/*  IOB_ctl (bit 7 = IOB IRQ enable)  */
 		if (writeflag == MEM_WRITE) {
 			d->iob_ctl = (uint8_t) idata;
-			if ((d->iob_ctl & 0x80U) != 0 &&
-			    d->iob_genint_sr != 0xffffU) {
-				d->iob_intsent_sr &= d->iob_genint_sr;
-				d->ce_intr_sr |= 0x0080U;
-				xd88_update_irq(d);
-			}
+			xd88_iob_deliver_pending(d);
 		} else {
 			odata = d->iob_ctl;
 		}
@@ -2152,6 +2656,8 @@ static uint16_t xd88_ce_intr_status(const struct xd88_data *d)
 {
 	uint16_t sr = d->ce_intr_sr;
 
+	if (d->ce_scc.irq_asserted)
+		sr |= 0x0200U;	/*  bit 9 = CE Z85C30 SCC (level-sensitive)  */
 	if (d->ce_msg_intr_sr != 0)
 		sr |= 0x0800U;	/*  bit 11 = CE message interrupt summary  */
 	return (uint16_t) (sr & d->ce_intr_msk);
@@ -2179,8 +2685,8 @@ static void xd88_update_irq(struct xd88_data *d)
 static void xd88_ce_scc_irq(void *extra, int asserted)
 {
 	struct xd88_data *d = (struct xd88_data *) extra;
-	(void) d;
 	(void) asserted;
+	xd88_update_irq(d);
 }
 
 DEVICE_ACCESS(xd88_ce_io)
@@ -2297,8 +2803,8 @@ DEVICE_ACCESS(xd88_ce_io)
  *
  *  0xfdfe0000 + slot * 0x1000 (32 slots, 4 KB each):
  *    slot  0 (0xfdfe0000): Broadcall / Broadcast
- *    slot  1 (0xfdfe1000): Master CE board (aliased at local slot 31)
- *    slot  2 (0xfdfe2000): I/O Board (IOB)
+ *    slot  1 (0xfdfe1000): I/O Board (IOB)
+ *    slot  2 (0xfdfe2000): Master CE board (aliased at local slot 31)
  *    slot 31 (0xfdfff000): Local CE board CSRs
  */
 
@@ -2568,8 +3074,10 @@ static int xd88_fbus_board_access(struct cpu *cpu, struct xd88_data *d,
 			return 1;
 
 		case 0x83e:	/*  IOBintsent_clr (16-bit W)  */
-			if (writeflag == MEM_WRITE)
+			if (writeflag == MEM_WRITE) {
 				d->iob_intsent_sr |= (uint16_t) idata;
+				xd88_iob_deliver_pending(d);
+			}
 			return 1;
 		}
 	}
@@ -2668,7 +3176,8 @@ DEVICE_ACCESS(xd88_fbus)
 DEVICE_TICK(xd88)
 {
 	struct xd88_data *d = (struct xd88_data *) extra;
-	(void) cpu;
+	xd88_dp8571_poll(d, cpu);
+	xd88_esp_poll(d);
 	xd88_scc_poll_console(&d->ce_scc);
 	xd88_lance_poll_net(d);
 }
@@ -2777,6 +3286,7 @@ struct xd88_data *dev_xd88_init(struct machine *machine)
 	xd88_dmac_init(&d->dmac_a);
 	xd88_dmac_init(&d->dmac_b);
 	xd88_x2444_init(&d->iob_nvram);
+	xd88_dp8571_init(&d->iob_dp8571);
 	xd88_esp_reset(d);
 	d->iob_lance.csr[0] = LANCE_CSR0_STOP;
 	net_generate_unique_mac(machine, d->iob_lance.nic.mac_address);
