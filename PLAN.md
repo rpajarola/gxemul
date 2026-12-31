@@ -1678,9 +1678,15 @@ Milestones (branch `rs6000-860`, worktree `../gx-rs6000-860`):
       `prep`/`ibm860` preset in `machine_presets.c`, `doc/machine_rs6000_860.html`,
       `doc/index.html`, and `docs/assets.md` (with credits to Art Yerkes and
       Anders Gavare).
-- [ ] **RS/6000 860 M3b (optional follow-up) — Model 850 WD90C24A + OS/2 PPC & PCMCIA Ethernet:**
-      port BSD-3-Clause `dev_wd90c00` (`ibm850`) once Model 850 ROM/OS/2 media
-      are available, and PCMCIA / Ethernet.
+- [x] **RS/6000 860 M3b — Model 850 WD90C24A + OS/2 PPC & PCMCIA Ethernet:**
+      BSD-3-Clause C11 port of Western Digital Paradise WD90C24A (`dev_wd90c00.c`)
+      for `ibm850`, PowerPC `icbi` + dyntrans read-ahead barriers, Symbios
+      53c810 post-reset `DSTAT_DFE` handling (OS/2 Warp PowerPC Edition boots
+      to 800×600 Workplace Shell desktop, `test/guests/rs6000-850-os2`), dual
+      Intel 82365SL PCIC (`dev_rs6000_pcic.c`) + datasheet-derived BSD-3-Clause
+      DP8390D / IBM Credit Card Adapter for Ethernet II (`dev_dp8390.c`) wired
+      to GXemul's network layer, `prep`/`ibm850` Config UI preset, unit tests,
+      and updated documentation (crediting Art Yerkes and Anders Gavare).
 
 ---
 

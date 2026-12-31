@@ -555,6 +555,260 @@ static void test_ppc_prep_le(struct machine *m)
 }
 
 
+/*
+ *  Verify PowerPC icbi invalidates cached dyntrans translations when code in
+ *  RAM is overwritten in-place (required by OS/2 Warp PPC bootloaders).
+ */
+static void test_ppc_icbi(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	uint32_t code_pa = 0x00028000U;
+	uint32_t target_pa = 0x00029000U;
+
+	/*  Start in big-endian real mode (no bytelane swap):  */
+	c->cd.ppc.bytelane_swap = 0;
+	c->cd.ppc.bytelane_swap_latch = 0;
+	c->cd.ppc.msr = PPC_MSR_ME;
+	c->cd.ppc.spr[SPR_DEC] = 0x7fffffff;
+	c->invalidate_translation_caches(c, 0, INVALIDATE_ALL);
+	c->invalidate_code_translation(c, 0, INVALIDATE_ALL);
+
+	/*  First execute target_pa with "li r3, 0x11; b .":  */
+	write_be32_ram(c, target_pa + 0, 0x38600011U);
+	write_be32_ram(c, target_pa + 4, 0x48000000U);
+	c->pc = target_pa;
+	c->cd.ppc.gpr[3] = 0;
+	c->running = 1;
+	c->run_instr(c);
+	CHECK_EQ((uint32_t) c->cd.ppc.gpr[3], 0x11U);
+
+	/*  Overwrite target_pa directly (simulating DMA) with "li r3, 0x77; b .",
+	    then run a small stub that executes icbi on target_pa and branches
+	    to target_pa:  */
+	write_be32_ram(c, target_pa + 0, 0x38600077U);
+	write_be32_ram(c, code_pa + 0x00, 0x3c800002U);	/*  lis r4, 0x0002  */
+	write_be32_ram(c, code_pa + 0x04, 0x60849000U);	/*  ori r4, r4, 0x9000 */
+	write_be32_ram(c, code_pa + 0x08, 0x7c0027acU);	/*  icbi 0, r4  */
+	write_be32_ram(c, code_pa + 0x0c, 0x4c00012cU);	/*  isync  */
+	write_be32_ram(c, code_pa + 0x10, 0x7c8903a6U);	/*  mtctr r4  */
+	write_be32_ram(c, code_pa + 0x14, 0x4e800420U);	/*  bctr  */
+
+	c->pc = code_pa;
+	c->cd.ppc.gpr[3] = 0;
+	c->running = 1;
+	c->run_instr(c);
+	CHECK_EQ((uint32_t) c->cd.ppc.gpr[3], 0x77U);
+}
+
+
+/*
+ *  Verify Western Digital Paradise WD90C24A PCI VGA + 2D BitBLT on Model 850.
+ */
+static void test_wd90c24a(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	static const char expected_rev[] = "WD90C24AREV";
+	unsigned char px[8];
+	uint32_t id, bar0;
+	int i;
+
+	/*  PCI dev 14 on ibm850 is WD90C24A (vendor 0x101c, device 0xc24a):  */
+	id = pci_type1_read32(c, 0, 14, 0, 0);
+	CHECK_EQ(id, 0xc24a101cU);
+
+	/*  CR29[2:0] == 5 unlocks "WD90C24AREV" signature at CR31..CR3B:  */
+	io_write8(c, 0x3d4, 0x29);
+	io_write8(c, 0x3d5, 0x05);
+	for (i = 0; i < 11; i++) {
+		io_write8(c, 0x3d4, (uint8_t) (0x31 + i));
+		CHECK_EQ(io_read8(c, 0x3d5), (uint8_t) expected_rev[i]);
+	}
+	io_write8(c, 0x3d4, 0x29);
+	io_write8(c, 0x3d5, 0x00);
+
+	/*  Relocate BAR0 to 0x12000000 via PCI config write and verify VRAM:  */
+	pci_type1_write32(c, 0, 14, 0, 0x10, 0x12000000U);
+	bar0 = pci_type1_read32(c, 0, 14, 0, 0x10);
+	CHECK_EQ(bar0, 0x12000000U);
+
+	px[0] = 0x55; px[1] = 0xaa;
+	CHECK(rw(c, PCI_MEM_BASE + 0x12000000ULL + 32, px, 2, MEM_WRITE));
+	px[0] = px[1] = 0;
+	CHECK(rw(c, PCI_MEM_BASE + 0x12000000ULL + 32, px, 2, MEM_READ));
+	CHECK_EQ(px[0], 0x55);
+	CHECK_EQ(px[1], 0xaa);
+
+	/*  WD90C24A BitBLT solid color fill via ISA ports 0x23c0..0x23c7:  */
+	io_write16_le(c, 0x23c0, 0x0001);	/*  select BitBLT block 1  */
+	io_write16_le(c, 0x23c2, 0x1000);	/*  reg 1: control 2 = 0  */
+	io_write16_le(c, 0x23c2, 0x4100);	/*  reg 4: dst low = 0x100  */
+	io_write16_le(c, 0x23c2, 0x5000);	/*  reg 5: dst high = 0  */
+	io_write16_le(c, 0x23c2, 0x6008);	/*  reg 6: width = 8  */
+	io_write16_le(c, 0x23c2, 0x7002);	/*  reg 7: height = 2  */
+	io_write16_le(c, 0x23c2, 0x8020);	/*  reg 8: pitch = 32  */
+	io_write16_le(c, 0x23c2, 0xa03c);	/*  reg 10: fg = 0x3c  */
+	io_write16_le(c, 0x23c2, 0xe0ff);	/*  reg 14: mask = 0xff  */
+	/*  reg 0: execute (1<<11) | fixed-color source (2<<2) = 0x0808  */
+	io_write16_le(c, 0x23c2, 0x0808);
+
+	CHECK(rw(c, PCI_MEM_BASE + 0x12000000ULL + 0x100, px, 8, MEM_READ));
+	CHECK_EQ(px[0], 0x3c);
+	CHECK_EQ(px[7], 0x3c);
+	CHECK(rw(c, PCI_MEM_BASE + 0x12000000ULL + 0x120, px, 8, MEM_READ));
+	CHECK_EQ(px[0], 0x3c);
+	CHECK_EQ(px[7], 0x3c);
+}
+
+
+static uint8_t pcic_read(struct cpu *c, uint16_t base, uint8_t reg)
+{
+	io_write8(c, base, reg);
+	return io_read8(c, base + 1);
+}
+
+
+static void pcic_write(struct cpu *c, uint16_t base, uint8_t reg, uint8_t val)
+{
+	io_write8(c, base, reg);
+	io_write8(c, base + 1, val);
+}
+
+
+/*
+ *  Verify dual Intel 82365SL PCIC (ISA 0x3e0..0x3e7) + IBM Credit Card
+ *  Adapter for Ethernet II (DP8390D / NE2000): CIS attribute ROM, MAC PROM,
+ *  I/O window routing, Remote DMA, internal loopback TX->RX ring buffer, and
+ *  ISR/IMR status.
+ */
+static void test_pcic_and_dp8390(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	uint8_t cis[4], mac[6], frame[64], rx_hdr[4], rx_body[64];
+	int i;
+
+	/*  Both 82365SL controllers identify as 0x83 (Mem+IO, Rev 1):  */
+	CHECK_EQ(pcic_read(c, 0x3e0, 0x00), 0x83);
+	CHECK_EQ(pcic_read(c, 0x3e0, 0x40), 0x83);
+	CHECK_EQ(pcic_read(c, 0x3e2, 0x00), 0x83);
+	CHECK_EQ(pcic_read(c, 0x3e2, 0x40), 0x83);
+
+	/*  Card present in controller 0 socket 0 (CD1|CD2 = 0x0c), empty in 1: */
+	CHECK_EQ(pcic_read(c, 0x3e0, 0x01) & 0x0c, 0x0c);
+	CHECK_EQ(pcic_read(c, 0x3e0, 0x41) & 0x0c, 0x00);
+
+	/*  Map PCIC mem window 0 at sys 0x000e0000..0x000e0fff -> card attr 0x0
+	    (card_add = 0x3f20000 so (0xe0000 + 0x3f20000) & 0x3ffffff == 0):  */
+	pcic_write(c, 0x3e0, 0x10, 0xe0);	/*  start LSB = 0xe0000  */
+	pcic_write(c, 0x3e0, 0x11, 0x00);	/*  start MSB = 0  */
+	pcic_write(c, 0x3e0, 0x12, 0xe0);	/*  stop LSB = 0xe0fff  */
+	pcic_write(c, 0x3e0, 0x13, 0x00);	/*  stop MSB = 0  */
+	pcic_write(c, 0x3e0, 0x14, 0x20);	/*  card_add LSB = 0x20000  */
+	pcic_write(c, 0x3e0, 0x15, 0x7f);	/*  card_add MSB = 0x3f | regspace */
+	pcic_write(c, 0x3e0, 0x06, 0x01);	/*  enable MEM0  */
+
+	/*  Read CISTPL_DEVICE (0x01) and CISTPL_MANFID (0x20: 0x00a4, 0x0002): */
+	CHECK(rw(c, PCI_MEM_BASE + 0xe0000ULL + 0x00, &cis[0], 1, MEM_READ));
+	CHECK_EQ(cis[0], 0x01);
+	CHECK(rw(c, PCI_MEM_BASE + 0xe0000ULL + 0x20, &cis[0], 1, MEM_READ));
+	CHECK(rw(c, PCI_MEM_BASE + 0xe0000ULL + 0x24, &cis[1], 1, MEM_READ));
+	CHECK(rw(c, PCI_MEM_BASE + 0xe0000ULL + 0x26, &cis[2], 1, MEM_READ));
+	CHECK(rw(c, PCI_MEM_BASE + 0xe0000ULL + 0x28, &cis[3], 1, MEM_READ));
+	CHECK_EQ(cis[0], 0x20);
+	CHECK_EQ(cis[1], 0xa4);
+	CHECK_EQ(cis[2], 0x00);
+	CHECK_EQ(cis[3], 0x02);
+
+	/*  Read IBM Ethernet II station MAC at attribute offset 0x0ff0..0x0ffb: */
+	for (i = 0; i < 6; i++) {
+		CHECK(rw(c, PCI_MEM_BASE + 0xe0000ULL + 0xff0ULL +
+		    (uint64_t) (i * 2), &mac[i], 1, MEM_READ));
+	}
+
+	/*  Disable MEM0 and enable I/O window 0 at ISA 0x0300..0x031f:  */
+	pcic_write(c, 0x3e0, 0x08, 0x00);	/*  IO0 start LSB  */
+	pcic_write(c, 0x3e0, 0x09, 0x03);	/*  IO0 start MSB  */
+	pcic_write(c, 0x3e0, 0x0a, 0x1f);	/*  IO0 stop LSB   */
+	pcic_write(c, 0x3e0, 0x0b, 0x03);	/*  IO0 stop MSB   */
+	pcic_write(c, 0x3e0, 0x06, 0x40);	/*  enable IO0 only  */
+
+	/*  Reset DP8390 via NE2000 reset port 0x31f and verify ISR_RST:  */
+	(void) io_read8(c, 0x31f);
+	CHECK((io_read8(c, 0x307) & 0x80) != 0);
+
+	/*  Read MAC PROM via Remote DMA (RSAR=0x0000, RBCR=12) and match:  */
+	io_write8(c, 0x300, 0x21);		/*  CR: Page 0, Abort DMA, STP  */
+	io_write8(c, 0x30e, 0x49);		/*  DCR: 16-bit WTS, normal  */
+	io_write8(c, 0x30a, 12);		/*  RBCR0 = 12  */
+	io_write8(c, 0x30b, 0);			/*  RBCR1 = 0   */
+	io_write8(c, 0x308, 0);			/*  RSAR0 = 0   */
+	io_write8(c, 0x309, 0);			/*  RSAR1 = 0   */
+	io_write8(c, 0x300, 0x0a);		/*  CR: Remote Read + STA  */
+	for (i = 0; i < 6; i++) {
+		uint8_t b0 = io_read8(c, 0x310);
+		uint8_t b1 = io_read8(c, 0x310);
+		CHECK_EQ(b0, mac[i]);
+		CHECK_EQ(b1, mac[i]);
+	}
+	CHECK((io_read8(c, 0x307) & 0x40) != 0);	/*  ISR_RDC set  */
+
+	/*  Configure RX ring [0x46..0x80), loopback TX, write 64-byte frame
+	    to TX page 0x40 via Remote DMA, transmit, and verify RX ring:  */
+	io_write8(c, 0x300, 0x21);		/*  CR: Page 0, STP  */
+	io_write8(c, 0x301, 0x46);		/*  PSTART = 0x46  */
+	io_write8(c, 0x302, 0x80);		/*  PSTOP  = 0x80  */
+	io_write8(c, 0x303, 0x46);		/*  BNRY   = 0x46  */
+	io_write8(c, 0x307, 0xff);		/*  clear ISR  */
+	io_write8(c, 0x30c, 0x14);		/*  RCR: PRO | AB  */
+	io_write8(c, 0x30d, 0x02);		/*  TCR: internal loopback  */
+	io_write8(c, 0x300, 0x61);		/*  CR: Page 1, STP  */
+	io_write8(c, 0x307, 0x47);		/*  CURR = 0x47  */
+	io_write8(c, 0x300, 0x22);		/*  CR: Page 0, STA  */
+
+	memset(frame, 0, sizeof(frame));
+	memcpy(frame + 0, mac, 6);		/*  dst = our MAC  */
+	memcpy(frame + 6, mac, 6);		/*  src = our MAC  */
+	frame[12] = 0x08; frame[13] = 0x00;
+	for (i = 14; i < 64; i++)
+		frame[i] = (uint8_t) (i ^ 0x5a);
+
+	io_write8(c, 0x30a, 64);		/*  RBCR0 = 64  */
+	io_write8(c, 0x30b, 0);
+	io_write8(c, 0x308, 0x00);		/*  RSAR = 0x4000  */
+	io_write8(c, 0x309, 0x40);
+	io_write8(c, 0x300, 0x12);		/*  CR: Remote Write + STA  */
+	for (i = 0; i < 64; i++)
+		io_write8(c, 0x310, frame[i]);
+
+	io_write8(c, 0x307, 0xff);		/*  clear ISR  */
+	io_write8(c, 0x304, 0x40);		/*  TPSR = 0x40  */
+	io_write8(c, 0x305, 64);		/*  TBCR0 = 64  */
+	io_write8(c, 0x306, 0);			/*  TBCR1 = 0  */
+	io_write8(c, 0x300, 0x26);		/*  CR: TXP | STA | Abort  */
+
+	/*  Verify both PTX (0x02) and PRX (0x01) fired and CURR advanced:  */
+	CHECK_EQ(io_read8(c, 0x307) & 0x03, 0x03);
+	io_write8(c, 0x300, 0x62);		/*  Page 1  */
+	CHECK_EQ(io_read8(c, 0x307), 0x48);	/*  CURR == 0x48  */
+
+	/*  Read back 4-byte RX header + 64-byte frame from page 0x47:  */
+	io_write8(c, 0x300, 0x22);		/*  Page 0  */
+	io_write8(c, 0x30a, 68);
+	io_write8(c, 0x30b, 0);
+	io_write8(c, 0x308, 0x00);
+	io_write8(c, 0x309, 0x47);
+	io_write8(c, 0x300, 0x0a);		/*  Remote Read  */
+	for (i = 0; i < 4; i++)
+		rx_hdr[i] = io_read8(c, 0x310);
+	for (i = 0; i < 64; i++)
+		rx_body[i] = io_read8(c, 0x310);
+
+	CHECK_EQ(rx_hdr[0], 0x01);		/*  RSR_PRX  */
+	CHECK_EQ(rx_hdr[1], 0x48);		/*  next_page == 0x48  */
+	CHECK_EQ((uint16_t) rx_hdr[2] | ((uint16_t) rx_hdr[3] << 8), 72);
+	CHECK(memcmp(rx_body, frame, 64) == 0);
+}
+
+
 int main(void)
 {
 	struct machine *m860, *m850;
@@ -572,12 +826,15 @@ int main(void)
 	test_s3_aurora(m860);
 	test_sym53c810_scripts(m860);
 	test_ppc_prep_le(m860);
+	test_ppc_icbi(m860);
+	test_pcic_and_dp8390(m860);
 
 	m850 = setup_machine("ibm850");
 	CHECK_EQ(m850->machine_subtype, MACHINE_PREP_IBM850);
 	CHECK_EQ(m850->physical_ram_in_mb, 32);
 	CHECK(m850->md.rs6000_860 != NULL);
 	test_isa_and_board_regs(m850, 0);
+	test_wd90c24a(m850);
 
 	return unit_result();
 }

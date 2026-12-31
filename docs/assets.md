@@ -114,6 +114,7 @@ it.
 | `ppc_rs6000_860/860.nvram` | 8 KB | Seed NVRAM image for RS/6000 Model 860 Personal Power Firmware | `prozacchiwawa/gxemul-rs6000-860-test` |
 | `ppc_rs6000_860/860.nvram.aix415` | 8 KB | Seed NVRAM image configured to boot AIX 4.1.5 from SCSI ID 3 | `prozacchiwawa/gxemul-rs6000-860-test` |
 | `ppc_rs6000_860/860.nvram.windows` | 8 KB | Seed NVRAM image configured to boot Windows NT 4.0 PPC from SCSI ID 6 | `prozacchiwawa/gxemul-rs6000-860-test` |
+| `ppc_rs6000_860/850.nvram.os2` | 8 KB | Seed NVRAM image configured to boot OS/2 Warp PPC on Model 850 from SCSI ID 6 | `prozacchiwawa/gxemul-rs6000-860-test` |
 
 ```
 47e6bbc3e3096eeb2791abb16d4747d8502d1461a827a322045abc8bdde61ca7  roms/decstation_5000_200/kn02_aa_5.3s.bin
@@ -179,6 +180,7 @@ c53e491215016b9fa5dd529d74f3d4f43d7614bbeea9aa1d53c7240161d8c1f8  roms/ppc_rs600
 2f3e0978699a9b48fdb0be71cce12e02a6c4227cbc273e49718b9fd14c812c1d  roms/ppc_rs6000_860/860.nvram
 136b9dca2d15fe6619a36974281d535adf86753d7cc80e2561ac4840922860a9  roms/ppc_rs6000_860/860.nvram.aix415
 dcb4463158aa6d95d659c4d152c7fb420cc5dd09ffe078316503163c6fb84eda  roms/ppc_rs6000_860/860.nvram.windows
+dcab039e27b7f702bbca4db0db56ca2a9676f8832494c9ea1f592f3f1b3cf12d  roms/ppc_rs6000_860/850.nvram.os2
 # generated, not stored:
 0a114fa9dbee3e3b95f47c042e141af9a89190b2cfaca3df6ccd68a686c9d27f  avanti.rom  (cat AVANTI_E13 E19 E33 E46 E47)
 ```
@@ -804,24 +806,31 @@ graphics board. Boot suite guest: `test/guests/sgi-ip6-irix-4.0.5`.
 
 ### `ppc_rs6000_860`
 
-AIX 4.1.5 and Windows NT 4.0 Workstation (PowerPC, Build 1381) on an IBM
-RS/6000 Model 860 (ThinkPad Power Series 860, PReP). Boot suite guests:
-`test/guests/rs6000-860-aix415` and `test/guests/rs6000-860-nt40`.
+AIX 4.1.5, Windows NT 4.0 Workstation (PowerPC, Build 1381), and OS/2 Warp
+PowerPC Edition on the IBM RS/6000 Model 860 and Model 850 (ThinkPad Power
+Series, PReP). Boot suite guests: `test/guests/rs6000-860-aix415`,
+`test/guests/rs6000-860-nt40`, and `test/guests/rs6000-850-os2`.
 
 | File | Size | SHA-256 |
 |---|---|---|
 | `disks/ppc_rs6000_860/aix415.img` (SCSI ID 3, unpacked from `hd2.img.gz`) | 1073741824 | `8f6906d998ad35d1a5c5b883a7c24c222e709c4d12f764b34ae22294146d66f9` |
 | `disks/ppc_rs6000_860/nt40.img` (SCSI ID 6, unpacked from `hd.img.gz`) | 268435456 | `526366f9ac127242f4807f371c813ad4a502423e7be5395e5bf89594052fa733` |
+| `disks/ppc_rs6000_860/os2.img` (SCSI ID 6, unpacked from `os2.img.gz`) | 536870912 | `06cfffc3bd6bc853c1b21f9275b8f1a6019d8498e2588b68637407d6a342440e` |
 | `roms/ppc_rs6000_860/860.nvram.aix415` | 8192 | `136b9dca2d15fe6619a36974281d535adf86753d7cc80e2561ac4840922860a9` |
 | `roms/ppc_rs6000_860/860.nvram.windows` | 8192 | `dcb4463158aa6d95d659c4d152c7fb420cc5dd09ffe078316503163c6fb84eda` |
+| `roms/ppc_rs6000_860/850.nvram.os2` | 8192 | `dcab039e27b7f702bbca4db0db56ca2a9676f8832494c9ea1f592f3f1b3cf12d` |
 
 - **Source:** `prozacchiwawa/gxemul-rs6000-860-test` (Art Yerkes).
-- **AIX 4.1.5:** 128 MB RAM, SCSI ID 3. Boots multi-user into X11 CDE
-  Installation Assistant on the S3 Aurora64V+ 1024×768 framebuffer.
-- **Windows NT 4.0 PPC:** 32 MB RAM, SCSI ID 6. Boots in PReP Little-Endian
-  mode through PowerPC Portable Boot Loader Ver. 1.51 into Windows NT 4.0
-  Workstation (Build 1381) Begin Logon / Explorer desktop (Administrator
-  password `test`).
+- **AIX 4.1.5:** Model 860, 128 MB RAM, SCSI ID 3. Boots multi-user into X11
+  CDE Installation Assistant on the S3 Aurora64V+ 1024×768 framebuffer.
+- **Windows NT 4.0 PPC:** Model 860, 32 MB RAM, SCSI ID 6. Boots in PReP
+  Little-Endian mode through PowerPC Portable Boot Loader Ver. 1.51 into
+  Windows NT 4.0 Workstation (Build 1381) Begin Logon / Explorer desktop
+  (Administrator password `test`).
+- **OS/2 Warp PowerPC Edition:** Model 850 (`ibm850`), 128 MB RAM, SCSI ID 6.
+  Boots in PReP Little-Endian mode on the Western Digital Paradise WD90C24A
+  800×600 framebuffer into the OS/2 Presentation Manager / Workplace Shell
+  desktop (`STARTUP.CMD` and "Introducing OS/2").
 
 Still to make: NetBSD 10.1/pmax, OpenVMS 1.5 on the Jensen, OpenBSD/luna88k
 (from the 8.0 tree), NetBSD/arc, NetBSD/hpcmips. Each comes from one install

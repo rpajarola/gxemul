@@ -92,7 +92,7 @@
   <a href="machine_aviion.html">AViiON 4600 Guide</a>
   <a href="machine_xd88.html">Tektronix XD88 Guide</a>
   <a href="machine_tc2000.html">BBN TC2000 Guide</a>
-  <a href="machine_rs6000_860.html">IBM RS/6000 860 Guide</a>
+  <a href="machine_rs6000_860.html">IBM RS/6000 850/860 Guide</a>
   <a href="configfiles.html">Configuration Files</a>
   <a href="networking.html">Networking</a>
   <a href="https://github.com/rpajarola/gxemul">GitHub Repository</a>
@@ -271,16 +271,17 @@ as if they were running on real physical hardware. It executes original firmware
     <p>&rarr; <b><a href="machine_tc2000.html">Open BBN TC2000 Guide</a></b></p>
   </div>
 
-  <!-- IBM RS/6000 Model 860 (ThinkPad Power Series, PReP) -->
+  <!-- IBM RS/6000 Model 860 / 850 (ThinkPad Power Series, PReP) -->
   <div class="card">
-    <h3><span class="tested-ok">Works</span><a href="machine_rs6000_860.html">IBM RS/6000 Model 860 (PReP)</a></h3>
-    <p><b>Architecture:</b> PowerPC 604 (big-endian and PReP little-endian), MPC105 Eagle PCI/ISA bridge, 8 KB battery-backed PReP NVRAM, Symbios 53C810 PCI SCSI, Intel 82077AA floppy, and S3 Aurora64V+ 1024&times;768 2D-accelerated graphics.</p>
+    <h3><span class="tested-ok">Works</span><a href="machine_rs6000_860.html">IBM RS/6000 Model 860 / 850 (PReP)</a></h3>
+    <p><b>Architecture:</b> PowerPC 604 (big-endian and PReP little-endian), MPC105 Eagle PCI/ISA bridge, 8 KB battery-backed PReP NVRAM, Symbios 53C810 PCI SCSI, Intel 82077AA floppy, dual Intel 82365SL PCMCIA with IBM Credit Card Adapter for Ethernet II (DP8390), and S3 Aurora64V+ 1024&times;768 (Model 860) or WD90C24A 800&times;600 (Model 850) 2D-accelerated graphics.</p>
     <ul>
       <li><span class="tested-ok">Works</span> <a href="machine_rs6000_860.html#firmware">Personal Power System Firmware &amp; Personal Power DOS</a> (genuine <code>P91G1671.IMG</code> POST, Easy Setup, and <code>eatabug</code> Resident Monitor)</li>
-      <li><span class="tested-ok">Works</span> <a href="machine_rs6000_860.html#aix">AIX 4.1.5</a> (SCSI boot, multi-user init, and 1024&times;768 X11 CDE desktop on S3 Aurora64V+)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_rs6000_860.html#aix">AIX 4.1.5</a> (SCSI boot, multi-user init, PCMCIA CIS detection, and 1024&times;768 X11 CDE desktop on S3 Aurora64V+)</li>
       <li><span class="tested-ok">Works</span> <a href="machine_rs6000_860.html#nt40">Windows NT 4.0 Workstation (PowerPC)</a> (PReP Little-Endian mode, Portable Boot Loader v1.51, Build 1381 graphical logon &amp; desktop)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_rs6000_860.html#os2">OS/2 Warp PowerPC Edition</a> (Model 850, WD90C24A 800&times;600 graphics, Presentation Manager &amp; Workplace Shell desktop)</li>
     </ul>
-    <p>&rarr; <b><a href="machine_rs6000_860.html">Open IBM RS/6000 Model 860 Guide</a></b></p>
+    <p>&rarr; <b><a href="machine_rs6000_860.html">Open IBM RS/6000 Model 860 / 850 Guide</a></b></p>
   </div>
 </div>
 
