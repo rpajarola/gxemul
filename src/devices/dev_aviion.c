@@ -517,19 +517,19 @@ static void aviion_rtc_update_regs(struct aviion_data *d)
 	time_t now = d->boot_time +
 	    (time_t) (aviion_time_us(d) / 1000000ULL) +
 	    (time_t) d->rtc_offset;
-	struct tm tm;
+	struct tm *tm = gmtime(&now);
 	uint8_t *r = &d->nvram[0x7f8];
 
-	if (gmtime_r(&now, &tm) == NULL)
+	if (tm == NULL)
 		return;
 
-	r[1] = (uint8_t) ((r[1] & 0x80) | BCD(tm.tm_sec));
-	r[2] = (uint8_t) BCD(tm.tm_min);
-	r[3] = (uint8_t) BCD(tm.tm_hour);
-	r[4] = (uint8_t) ((r[4] & 0x40) | (tm.tm_wday + 1));
-	r[5] = (uint8_t) BCD(tm.tm_mday);
-	r[6] = (uint8_t) BCD(tm.tm_mon + 1);
-	r[7] = (uint8_t) BCD(tm.tm_year % 100);
+	r[1] = (uint8_t) ((r[1] & 0x80) | BCD(tm->tm_sec));
+	r[2] = (uint8_t) BCD(tm->tm_min);
+	r[3] = (uint8_t) BCD(tm->tm_hour);
+	r[4] = (uint8_t) ((r[4] & 0x40) | (tm->tm_wday + 1));
+	r[5] = (uint8_t) BCD(tm->tm_mday);
+	r[6] = (uint8_t) BCD(tm->tm_mon + 1);
+	r[7] = (uint8_t) BCD(tm->tm_year % 100);
 }
 
 static void aviion_rtc_set_time(struct aviion_data *d)
