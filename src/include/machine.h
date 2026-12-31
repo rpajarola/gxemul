@@ -171,6 +171,9 @@ struct machine {
 
 	int	main_console_handle;
 	bool	vt100_7bit;
+	bool	serial_term_window;	/*  open built-in terminal window  */
+	char	*serial_terminal;	/*  e.g. "vt220", "vt220-arc", "dasher"  */
+	char	*serial_theme;		/*  e.g. "ansi", "green", "amber", "white"  */
 	void	(*display_key_handler)(struct machine *m, int ch);
 	void	(*display_key_event)(struct machine *m, int sym, int down);
 

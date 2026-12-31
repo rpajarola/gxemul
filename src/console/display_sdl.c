@@ -46,6 +46,7 @@
 #include "machine.h"
 #include "misc.h"
 #include "display.h"
+#include "term.h"
 
 
 #ifdef	WITH_SDL
@@ -1210,6 +1211,27 @@ void display_backend_raise(struct machine *m)
 }
 
 
+char *display_backend_clipboard_get(void)
+{
+	if (!sdl_initialized || !SDL_HasClipboardText())
+		return NULL;
+	char *s = SDL_GetClipboardText();
+	if (s == NULL)
+		return NULL;
+	char *copy = strdup(s);
+	SDL_free(s);
+	return copy;
+}
+
+
+void display_backend_clipboard_set(const char *text)
+{
+	if (!sdl_initialized || text == NULL)
+		return;
+	SDL_SetClipboardText(text);
+}
+
+
 void display_backend_update(struct fb_window *win, int x, int y, int w, int h)
 {
 	struct sdl_window *sw = SWIN(win);
@@ -1258,8 +1280,9 @@ void display_backend_flush(struct fb_window *win)
 
 
 /*  Sends text from an SDL_TEXTINPUT event (UTF-8) as Latin-1.  */
-static void text_input(struct machine *m, const char *text)
+static void text_input(struct fb_window *win, const char *text)
 {
+	struct machine *m = win->machine;
 	const unsigned char *p = (const unsigned char *) text;
 
 	while (*p != '\0') {
@@ -1280,7 +1303,9 @@ static void text_input(struct machine *m, const char *text)
 		}
 
 		if (c >= 0) {
-			if (m != NULL && m->display_key_handler != NULL) {
+			if (win->is_terminal && win->term != NULL) {
+				term_fb_char(win->term, c, 0);
+			} else if (m != NULL && m->display_key_handler != NULL) {
 				m->display_key_handler(m, c);
 			} else if (last_keydown_scancode != SDL_SCANCODE_UNKNOWN) {
 				if (!last_keydown_repeat ||
@@ -1327,8 +1352,101 @@ static int key_mods(struct machine *m, int mod)
  *  scancodes', for example for the DECstation's keyboard or the PC-style
  *  8042 controller.
  */
+/*  Handles a key press in a built-in serial terminal window.  */
+static void terminal_key_down(struct fb_window *win,
+	const SDL_KeyboardEvent *kev)
+{
+	struct term_fb *tf = win->term;
+	const SDL_Keysym *keysym = &kev->keysym;
+	SDL_Keycode key = keysym->sym;
+	bool numlock = (keysym->mod & KMOD_NUM) != 0;
+	bool shift = (keysym->mod & KMOD_SHIFT) != 0;
+	bool ctrl = (keysym->mod & KMOD_CTRL) != 0;
+	bool lalt = (keysym->mod & KMOD_LALT) != 0;
+	bool gui = (keysym->mod & KMOD_GUI) != 0;
+	int mods = (shift ? DISPLAY_MOD_SHIFT : 0) |
+	    (lalt ? DISPLAY_MOD_ALT : 0) |
+	    (ctrl ? DISPLAY_MOD_CTRL : 0);
+
+	/*  Local terminal shortcuts: scrollback & clipboard:  */
+	if (shift && key == SDLK_PAGEUP) {
+		term_fb_scroll(tf, 12);
+		return;
+	}
+	if (shift && key == SDLK_PAGEDOWN) {
+		term_fb_scroll(tf, -12);
+		return;
+	}
+	if (((ctrl && shift) || gui) && key == SDLK_v) {
+		char *clip = display_backend_clipboard_get();
+		if (clip != NULL) {
+			term_fb_paste(tf, clip);
+			free(clip);
+		}
+		return;
+	}
+	if (((ctrl && shift) || gui) && key == SDLK_c) {
+		term_fb_copy_screen(tf);
+		return;
+	}
+	if (gui)
+		return;
+
+	switch (key) {
+	case SDLK_RETURN:
+	case SDLK_KP_ENTER:	term_fb_key(tf, TERM_KEY_RETURN, mods); return;
+	case SDLK_BACKSPACE:	term_fb_key(tf, TERM_KEY_BACKSPACE, mods); return;
+	case SDLK_TAB:		term_fb_key(tf, TERM_KEY_TAB, mods); return;
+	case SDLK_ESCAPE:	term_fb_key(tf, TERM_KEY_ESCAPE, mods); return;
+	case SDLK_INSERT:	term_fb_key(tf, TERM_KEY_INSERT, mods); return;
+	case SDLK_DELETE:	term_fb_key(tf, TERM_KEY_DELETE, mods); return;
+	case SDLK_UP:		term_fb_key(tf, TERM_KEY_UP, mods); return;
+	case SDLK_DOWN:		term_fb_key(tf, TERM_KEY_DOWN, mods); return;
+	case SDLK_LEFT:		term_fb_key(tf, TERM_KEY_LEFT, mods); return;
+	case SDLK_RIGHT:	term_fb_key(tf, TERM_KEY_RIGHT, mods); return;
+	case SDLK_HOME:		term_fb_key(tf, TERM_KEY_HOME, mods); return;
+	case SDLK_END:		term_fb_key(tf, TERM_KEY_END, mods); return;
+	case SDLK_PAGEUP:	term_fb_key(tf, TERM_KEY_PAGE_UP, mods); return;
+	case SDLK_PAGEDOWN:	term_fb_key(tf, TERM_KEY_PAGE_DOWN, mods); return;
+	case SDLK_KP_8:		if (!numlock) { term_fb_key(tf, TERM_KEY_UP, mods); return; } break;
+	case SDLK_KP_2:		if (!numlock) { term_fb_key(tf, TERM_KEY_DOWN, mods); return; } break;
+	case SDLK_KP_4:		if (!numlock) { term_fb_key(tf, TERM_KEY_LEFT, mods); return; } break;
+	case SDLK_KP_6:		if (!numlock) { term_fb_key(tf, TERM_KEY_RIGHT, mods); return; } break;
+	case SDLK_KP_7:		if (!numlock) { term_fb_key(tf, TERM_KEY_HOME, mods); return; } break;
+	case SDLK_KP_1:		if (!numlock) { term_fb_key(tf, TERM_KEY_END, mods); return; } break;
+	case SDLK_KP_9:		if (!numlock) { term_fb_key(tf, TERM_KEY_PAGE_UP, mods); return; } break;
+	case SDLK_KP_3:		if (!numlock) { term_fb_key(tf, TERM_KEY_PAGE_DOWN, mods); return; } break;
+	case SDLK_KP_0:		if (!numlock) { term_fb_key(tf, TERM_KEY_INSERT, mods); return; } break;
+	case SDLK_KP_PERIOD:	if (!numlock) { term_fb_key(tf, TERM_KEY_DELETE, mods); return; } break;
+	case SDLK_F1:  case SDLK_F2:  case SDLK_F3:  case SDLK_F4:
+	case SDLK_F5:  case SDLK_F6:  case SDLK_F7:  case SDLK_F8:
+	case SDLK_F9:  case SDLK_F10: case SDLK_F11: case SDLK_F12:
+		term_fb_key(tf, (enum term_key) (TERM_KEY_F1 +
+		    (key - SDLK_F1)), mods);
+		return;
+	default:
+		if (ctrl && ((key >= 'a' && key <= 'z') ||
+		    (key >= '@' && key <= '_') || key == ' ')) {
+			term_fb_char(tf, (int) (key & 0x1f),
+			    lalt ? DISPLAY_MOD_ALT : 0);
+			return;
+		}
+		if (lalt && key >= ' ' && key < 0x7f) {
+			term_fb_char(tf, (int) key, DISPLAY_MOD_ALT);
+			return;
+		}
+		break;
+	}
+}
+
+
 static void key_down(struct fb_window *win, const SDL_KeyboardEvent *kev)
 {
+	if (win->is_terminal && win->term != NULL) {
+		terminal_key_down(win, kev);
+		return;
+	}
+
 	struct machine *m = win->machine;
 	const SDL_Keysym *keysym = &kev->keysym;
 	SDL_Keycode key = keysym->sym;
@@ -1487,17 +1605,35 @@ static void handle_event(const SDL_Event *ev)
 		    keyboard that takes it, were sent by key_down(), and the
 		    menus take all keys while they are open.)  */
 		if ((win = fb_window_of(ev->text.windowID)) != NULL &&
-		    (win->machine == NULL || win->machine->display_key_event == NULL) &&
-		    !(SDL_GetModState() & KMOD_CTRL) &&
-		    !(key_mods(win->machine, SDL_GetModState()) &
-		    DISPLAY_MOD_ALT) && SWIN(win)->menu_depth == 0)
-			text_input(win->machine, ev->text.text);
+		    SWIN(win)->menu_depth == 0) {
+			if (win->is_terminal && win->term != NULL) {
+				SDL_Keymod km = SDL_GetModState();
+				if (!(km & (KMOD_CTRL | KMOD_LALT | KMOD_GUI)))
+					text_input(win, ev->text.text);
+			} else if ((win->machine == NULL ||
+			    win->machine->display_key_event == NULL) &&
+			    !(SDL_GetModState() & KMOD_CTRL) &&
+			    !(key_mods(win->machine, SDL_GetModState()) &
+			    DISPLAY_MOD_ALT)) {
+				text_input(win, ev->text.text);
+			}
+		}
+		break;
+
+	case SDL_MOUSEWHEEL:
+		win = fb_window_of(ev->wheel.windowID);
+		if (win != NULL && win->is_terminal && win->term != NULL)
+			term_fb_scroll(win->term, ev->wheel.y * 3);
 		break;
 
 	case SDL_MOUSEMOTION:
 		win = fb_window_of(ev->motion.windowID);
 		if (win == NULL)
 			break;
+		if (win->is_terminal) {
+			menu_mouse_event(win, ev);
+			break;
+		}
 		if (grabbed != win) {
 			if (!menu_mouse_event(win, ev)) {
 				if (ev->motion.xrel != 0 || ev->motion.yrel != 0)
@@ -1519,6 +1655,10 @@ static void handle_event(const SDL_Event *ev)
 		win = fb_window_of(ev->button.windowID);
 		if (win == NULL)
 			break;
+		if (win->is_terminal) {
+			menu_mouse_event(win, ev);
+			break;
+		}
 		if (grabbed == win) {
 			console_mouse_button(ev->button.button, 1);
 		} else if (!menu_mouse_event(win, ev)) {
@@ -1532,6 +1672,10 @@ static void handle_event(const SDL_Event *ev)
 		win = fb_window_of(ev->button.windowID);
 		if (win == NULL)
 			break;
+		if (win->is_terminal) {
+			menu_mouse_event(win, ev);
+			break;
+		}
 		if (grabbed == win)
 			console_mouse_button(ev->button.button, 0);
 		else if (!menu_mouse_event(win, ev))

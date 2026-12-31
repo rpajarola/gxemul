@@ -6308,3 +6308,17 @@ Changelog for GXemul:
 		  Inspired by and building on the prior RS/6000 Model 860
 		  emulation work by Art Yerkes (`prozacchiwawa/gxemul-rs6000-860`)
 		  and Anders Gavare's GXemul PowerPC/PReP foundation.
+		Built-in GUI serial terminal emulator (`docs/arch/terminal.md`):
+		  renders serial consoles into standard SDL2/VNC framebuffer
+		  windows with the menu bar (`Terminal` menu: Paste with paced
+		  delivery, Copy Screen, Clear Scrollback, Reset, Backspace
+		  sends DEL toggle, live Personality & Theme switching),
+		  scrollback, and pluggable terminal personalities: DEC VT220 /
+		  ANSI (`vt220`, native 7-bit & 8-bit C1), DEC VT220 ARC 8-bit
+		  (`vt220-arc`, 80x25 with CP437 box drawing and 8-bit CSI
+		  arrows for Jensen/Avanti), and Data General Dasher D210/D200
+		  (`dasher`, DG native mode for AViiON 4600 / DG/UX). Opens
+		  automatically on `-X` or `--ui` for serial-only machines, or
+		  explicitly via `--terminal[=type]` / `--terminal-theme=...` /
+		  `"serial": { "window", "terminal", "theme" }` in `machine.json`
+		  and the Configuration UI.

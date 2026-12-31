@@ -41,12 +41,14 @@
 #include "cpu.h"
 #include "device.h"
 #include "diskimage.h"
+#include "display.h"
 #include "emul.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
 #include "settings.h"
 #include "symbol.h"
+#include "term.h"
 
 
 extern bool debugmsg_executing_noninteractively;
@@ -336,6 +338,14 @@ void machine_destroy(struct machine *machine)
 
 	if (machine->path != NULL)
 		free(machine->path);
+
+	for (i = 0; i < machine->display_md.n_fb_windows; i++)
+		if (machine->display_md.fb_windows[i] != NULL &&
+		    machine->display_md.fb_windows[i]->term != NULL)
+			term_fb_destroy(machine->display_md.fb_windows[i]->term);
+
+	free(machine->serial_terminal);
+	free(machine->serial_theme);
 
 	for (i = 0; i < machine->actions.n; i++) {
 		free(machine->actions.submenu[i]);

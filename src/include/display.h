@@ -43,6 +43,7 @@
 
 struct emul;
 struct machine;
+struct term_fb;
 
 
 #define N_GRAYCOLORS            16
@@ -83,6 +84,11 @@ struct fb_window {
 	int		shown_cursor_on;
 
 	bool		need_flush;
+
+	/*  Built-in serial terminal window (term_fb.c):  */
+	bool		is_terminal;	/*  no mouse grab; terminal input  */
+	int		console_handle;	/*  -1 = machine->main_console_handle  */
+	struct term_fb	*term;
 
 	/*  Owned by the backend:  */
 	void		*backend;
@@ -156,6 +162,10 @@ struct display_menus {
 	struct menu_item	*record;
 	struct menu_item	*debugger;
 	struct menu_item	*zoom[4];	/*  the View menu's sizes  */
+	struct menu_item	*term_bs_del;	/*  Terminal -> Backspace sends DEL  */
+	struct menu_item	**term_personalities;
+	int			n_term_personalities;
+	struct menu_item	*term_themes[4];
 	struct menu_item	**action_items;
 	int			n_action_items;
 
@@ -204,6 +214,7 @@ void display_check_event(struct emul *emul);
 void display_key(struct machine *m, int key, int mods);
 void display_char(struct machine *m, int ch, int mods);
 bool display_keysym(struct machine *m, uint32_t keysym, int mods);
+bool display_keysym_window(struct fb_window *win, uint32_t keysym, int mods);
 int display_screenshot(struct machine *, const char *file);
 int display_screendump(struct machine *, int n, const char *file,
 	char **namep, int *wp, int *hp);
@@ -235,6 +246,8 @@ void display_backend_update(struct fb_window *win, int x, int y,
 void display_backend_flush(struct fb_window *win);
 void display_backend_check_events(struct machine *m);
 void display_backend_raise(struct machine *m);
+char *display_backend_clipboard_get(void);
+void display_backend_clipboard_set(const char *text);
 
 
 #endif	/*  DISPLAY_H  */

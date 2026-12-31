@@ -58,6 +58,7 @@
 #include "machine_config.h"
 #include "misc.h"
 #include "display.h"
+#include "term.h"
 
 
 extern bool single_step;
@@ -287,6 +288,89 @@ static void menu_quit(struct machine *m, struct menu_item *item)
 }
 
 
+/*  Terminal menu (shown when the machine has a built-in terminal window):  */
+
+static struct term_fb *machine_term_fb(struct machine *m)
+{
+	for (int i = 0; i < m->display_md.n_fb_windows; i++)
+		if (m->display_md.fb_windows[i]->term != NULL)
+			return m->display_md.fb_windows[i]->term;
+	return NULL;
+}
+
+static void menu_term_paste(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+	char *text;
+
+	(void) item;
+	if (tf == NULL)
+		return;
+	text = display_backend_clipboard_get();
+	if (text != NULL) {
+		term_fb_paste(tf, text);
+		free(text);
+	}
+}
+
+static void menu_term_copy(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+
+	(void) item;
+	if (tf != NULL)
+		term_fb_copy_screen(tf);
+}
+
+static void menu_term_clear_sb(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+
+	(void) item;
+	if (tf != NULL)
+		term_fb_clear_scrollback(tf);
+}
+
+static void menu_term_reset(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+
+	(void) item;
+	if (tf != NULL)
+		term_fb_reset(tf);
+}
+
+static void menu_term_bs_del(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+
+	(void) item;
+	if (tf != NULL)
+		term_fb_set_backspace_del(tf, !term_fb_get_backspace_del(tf));
+}
+
+static void menu_term_personality(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+	const struct term_personality *p =
+	    (const struct term_personality *) item->data;
+
+	if (tf != NULL && p != NULL) {
+		term_fb_set_personality(tf, p);
+		display_message(m, "Terminal: %s", p->label);
+	}
+}
+
+static void menu_term_theme(struct machine *m, struct menu_item *item)
+{
+	struct term_fb *tf = machine_term_fb(m);
+	enum term_theme theme = (enum term_theme) (intptr_t) item->data;
+
+	if (tf != NULL)
+		term_fb_set_theme(tf, theme);
+}
+
+
 /*  Media menu:  */
 
 static const char *basename_of(const char *path)
@@ -489,6 +573,46 @@ struct display_menus *display_menus(struct machine *m)
 		    zoom_labels[i], menu_zoom, (void *) (intptr_t)
 		    zoom_values[i]);
 
+	if (machine_term_fb(m) != NULL) {
+		int np = 0;
+		const struct term_personality *const *plist =
+		    term_personalities(&np);
+		struct menu_item *titem = menu_append(menus->bar,
+		    MENU_ITEM_SUBMENU, "Terminal", NULL, NULL);
+		struct menu *tm = titem->submenu;
+
+		menu_append(tm, MENU_ITEM_ACTION, "Paste",
+		    menu_term_paste, NULL);
+		menu_append(tm, MENU_ITEM_ACTION, "Copy Screen",
+		    menu_term_copy, NULL);
+		menu_append(tm, MENU_ITEM_ACTION, "Clear Scrollback",
+		    menu_term_clear_sb, NULL);
+		menu_append(tm, MENU_ITEM_ACTION, "Reset Terminal",
+		    menu_term_reset, NULL);
+		menus->term_bs_del = menu_append(tm, MENU_ITEM_CHECK,
+		    "Backspace sends DEL", menu_term_bs_del, NULL);
+		menu_append(tm, MENU_ITEM_SEPARATOR, NULL, NULL, NULL);
+
+		struct menu_item *pitem = menu_append(tm, MENU_ITEM_SUBMENU,
+		    "Personality", NULL, NULL);
+		menus->n_term_personalities = np;
+		CHECK_ALLOCATION(menus->term_personalities =
+		    (struct menu_item **) calloc((size_t) np,
+		    sizeof(*menus->term_personalities)));
+		for (int i = 0; i < np; i++)
+			menus->term_personalities[i] = menu_append(
+			    pitem->submenu, MENU_ITEM_CHECK, plist[i]->label,
+			    menu_term_personality, (void *) plist[i]);
+
+		struct menu_item *thitem = menu_append(tm, MENU_ITEM_SUBMENU,
+		    "Theme", NULL, NULL);
+		for (int i = 0; i < TERM_THEME_COUNT; i++)
+			menus->term_themes[i] = menu_append(thitem->submenu,
+			    MENU_ITEM_CHECK,
+			    term_theme_label((enum term_theme) i),
+			    menu_term_theme, (void *) (intptr_t) i);
+	}
+
 	item = menu_append(menus->bar, MENU_ITEM_SUBMENU, "Media", NULL, NULL);
 	menus->media = item->submenu;
 
@@ -522,6 +646,37 @@ void display_menus_update(struct machine *m)
 	if (menus->debugger->enabled == single_step) {
 		menus->debugger->enabled = !single_step;
 		menus_changed(menus);
+	}
+	{
+		struct term_fb *tf = machine_term_fb(m);
+		if (tf != NULL) {
+			if (menus->term_bs_del != NULL &&
+			    menus->term_bs_del->checked !=
+			    term_fb_get_backspace_del(tf)) {
+				menus->term_bs_del->checked =
+				    term_fb_get_backspace_del(tf);
+				menus_changed(menus);
+			}
+			const struct term_personality *cur_p =
+			    term_fb_get_personality(tf);
+			for (int i = 0; i < menus->n_term_personalities; i++) {
+				bool ch = menus->term_personalities[i]->data ==
+				    cur_p;
+				if (menus->term_personalities[i]->checked != ch) {
+					menus->term_personalities[i]->checked = ch;
+					menus_changed(menus);
+				}
+			}
+			enum term_theme cur_t = term_fb_get_theme(tf);
+			for (int i = 0; i < TERM_THEME_COUNT; i++) {
+				bool ch = (i == (int) cur_t);
+				if (menus->term_themes[i] != NULL &&
+				    menus->term_themes[i]->checked != ch) {
+					menus->term_themes[i]->checked = ch;
+					menus_changed(menus);
+				}
+			}
+		}
 	}
 	for (int i = 0; i < menus->n_action_items && i < m->actions.n; i++) {
 		if (m->actions.checked[i] == NULL ||

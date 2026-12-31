@@ -104,7 +104,8 @@ static const struct machine_preset presets[] = {
 		"             \"nvram\": \"nvram.bin\", \"skip_failing_tests\": true },"
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 },"
-		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ] }"
+		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" } }"
 	},
 	{
 		"sgi", "ip6",
@@ -175,7 +176,8 @@ static const struct machine_preset presets[] = {
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
-		"  \"serial\": { \"telnet\": true, \"vt100\": true } }"
+		"  \"serial\": { \"telnet\": true, \"vt100\": true,"
+		"                \"terminal\": \"vt220-arc\" } }"
 	},
 	{
 		"avanti", "200",
@@ -196,7 +198,8 @@ static const struct machine_preset presets[] = {
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
 		"  \"display\": { \"enabled\": true },"
-		"  \"serial\": { \"telnet\": true, \"vt100\": true } }"
+		"  \"serial\": { \"telnet\": true, \"vt100\": true,"
+		"                \"terminal\": \"vt220-arc\" } }"
 	},
 	{
 		"avanti", "400",
@@ -215,7 +218,8 @@ static const struct machine_preset presets[] = {
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
 		"  \"display\": { \"enabled\": true },"
-		"  \"serial\": { \"telnet\": true, \"vt100\": true } }"
+		"  \"serial\": { \"telnet\": true, \"vt100\": true,"
+		"                \"terminal\": \"vt220-arc\" } }"
 	},
 	{
 		"mvme88k", "mvme181",
@@ -231,6 +235,7 @@ static const struct machine_preset presets[] = {
 		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"181bug.bin\" },"
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" },"
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
@@ -250,7 +255,8 @@ static const struct machine_preset presets[] = {
 		"                  \"id\": 0, \"vendor\": \"SEAGATE\","
 		"                  \"product\": \"ST31200N\" },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 },"
-		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 5 } ] }"
+		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 5 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" } }"
 	},
 	{
 		"mvme88k", "mvme188",
@@ -269,6 +275,7 @@ static const struct machine_preset presets[] = {
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 2 },"
 		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 4 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" },"
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
@@ -286,7 +293,8 @@ static const struct machine_preset presets[] = {
 		"             \"nvram\": \"nvram.bin\" },"
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 },"
-		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 2 } ] }"
+		"                { \"file\": \"\", \"kind\": \"tape\", \"id\": 2 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" } }"
 	},
 	{
 		"luna88k", "luna-88k",
@@ -372,6 +380,7 @@ static const struct machine_preset presets[] = {
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
+		"  \"serial\": { \"terminal\": \"dasher\" },"
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
@@ -390,6 +399,7 @@ static const struct machine_preset presets[] = {
 		"             \"nvram\": \"nvram.bin\" },"
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" },"
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
@@ -411,6 +421,7 @@ static const struct machine_preset presets[] = {
 		"  \"display\": { \"enabled\": true },"
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" },"
 		"  \"network\": { \"nat\": true } }"
 	},
 	{
@@ -430,6 +441,7 @@ static const struct machine_preset presets[] = {
 		"             \"load\": [ \"nx_standalone.img\" ] },"
 		"  \"drives\": [ { \"file\": \"nx_standalone.img\", \"kind\": \"disk\","
 		"                  \"bus\": \"scsi\", \"id\": 0 } ],"
+		"  \"serial\": { \"terminal\": \"vt220\" },"
 		"  \"network\": { \"enabled\": false } }"
 	},
 	{

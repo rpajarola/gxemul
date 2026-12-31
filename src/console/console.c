@@ -169,6 +169,11 @@ struct console_handle {
 	int		fifo_head;
 	int		fifo_tail;
 
+	/*  Optional built-in terminal output sink:  */
+	console_output_fn	output_sink;
+	void			*output_sink_ctx;
+	bool			suppress_stdout;
+
 	/*  The last CONSOLE_OUTLOG_LEN bytes of output, when outlog_enabled.
 	    outlog_total counts all bytes ever written:  */
 	unsigned char	*outlog;
@@ -666,6 +671,14 @@ static void console_vt100_flush_pending(int handle)
 }
 
 
+void console_makeavail_direct(int handle, char ch)
+{
+	if (handle < 0 || handle >= n_console_handles)
+		return;
+	console_makeavail_raw(handle, ch);
+}
+
+
 /*
  *  console_makeavail():
  *
@@ -1005,8 +1018,9 @@ int console_readchar(int handle)
 
 static void console_putchar_raw(int handle, int ch)
 {
+	struct console_handle *chp = &console_handles[handle];
+
 	if (outlog_enabled) {
-		struct console_handle *chp = &console_handles[handle];
 		if (chp->outlog == NULL)
 			CHECK_ALLOCATION(chp->outlog = (unsigned char *)
 			    malloc(CONSOLE_OUTLOG_LEN));
@@ -1014,7 +1028,10 @@ static void console_putchar_raw(int handle, int ch)
 		chp->outlog_total ++;
 	}
 
-	if (!console_handles[handle].using_telnet) {
+	if (!chp->using_telnet) {
+		if (chp->suppress_stdout)
+			return;
+
 		/*  stdout:  */
 		putchar(ch);
 
@@ -1027,7 +1044,7 @@ static void console_putchar_raw(int handle, int ch)
 		return;
 	}
 
-	if (!console_handles[handle].in_use) {
+	if (!chp->in_use) {
 		debugmsg(SUBSYS_EMUL, "console", VERBOSITY_WARNING,
 		    "[ console_putchar(): handle %i not in use! ]", handle);
 		return;
@@ -1041,6 +1058,8 @@ static void console_putchar_raw(int handle, int ch)
  *  console_putchar():
  *
  *  Prints a char to stdout or telnet, and sets the console_stdout_pending flag.
+ *  If an output sink (e.g. built-in terminal emulator) is attached, it always
+ *  receives the raw byte before any 7-bit VT100 translation.
  *  If 7-bit VT100 translation is enabled, DEC 8-bit C1 controls (0x80..0x9f,
  *  such as 0x9b for CSI) are translated to standard 7-bit escape sequences
  *  (such as ESC [ for CSI), and CP437 box drawing characters are mapped to
@@ -1048,13 +1067,17 @@ static void console_putchar_raw(int handle, int ch)
  */
 void console_putchar(int handle, int ch)
 {
-	if (!console_handles[handle].in_use_for_input &&
-	    !console_handles[handle].outputonly)
+	struct console_handle *chp = &console_handles[handle];
+
+	if (!chp->in_use_for_input && !chp->outputonly)
 		console_change_inputability(handle, 1);
 
 	ch &= 0xff;
 
-	if (console_handles[handle].vt100) {
+	if (chp->output_sink != NULL)
+		chp->output_sink(chp->output_sink_ctx, ch);
+
+	if (chp->vt100 && (!chp->suppress_stdout || chp->using_telnet)) {
 		if (ch >= 0x80 && ch <= 0x9f) {
 			/*  DEC C1 control character -> 7-bit VT100 ESC sequence  */
 			console_putchar_raw(handle, 0x1b);
@@ -1087,6 +1110,18 @@ void console_putchar(int handle, int ch)
 	}
 
 	console_putchar_raw(handle, ch);
+}
+
+
+void console_set_output_sink(int handle, console_output_fn fn, void *ctx,
+	bool suppress_stdout)
+{
+	if (handle < 0 || handle >= n_console_handles)
+		return;
+	console_handles[handle].output_sink = fn;
+	console_handles[handle].output_sink_ctx = ctx;
+	console_handles[handle].suppress_stdout = (fn != NULL) &&
+	    suppress_stdout;
 }
 
 

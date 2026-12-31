@@ -8,7 +8,8 @@
 CFLAGS=$(CWARNINGS) $(COPTIM) $(DISPLAYINCLUDE) $(DINCLUDE) $(DEPFLAGS)
 
 OBJS=config_ui.o console.o display.o display_files.o display_menu.o \
-	display_sdl.o microui.o vnc.o $(WINRES_OBJS)
+	display_sdl.o microui.o term.o term_dasher.o term_fb.o term_vt220.o \
+	vnc.o $(WINRES_OBJS)
 
 all: $(OBJS)
 
