@@ -412,6 +412,25 @@ static const struct machine_preset presets[] = {
 		"  \"network\": { \"enabled\": false } }"
 	},
 	{
+		"prep", "ibm860",
+		"IBM RS/6000 Model 860 / ThinkPad Power Series 860 (PowerPC 604, "
+		"MPC105 Eagle PCI/ISA bridge, 8 KB battery-backed PReP NVRAM, "
+		"Symbios 53c810 SCSI, Intel 82077AA floppy, and S3 Aurora64V+ "
+		"1024x768 2D-accelerated graphics). Runs the genuine 512 KB "
+		"Personal Power System Firmware (P91G1671.IMG; choose under "
+		"Firmware) and boots Personal Power DOS, AIX 4.1.5 (128 MB RAM, "
+		"SCSI ID 3), and Windows NT 4.0 Workstation PPC (32 MB RAM, "
+		"SCSI ID 6); see doc/machine_rs6000_860.html.",
+		"{ \"gxemul\": 1, \"name\": \"IBM RS/6000 Model 860\","
+		"  \"machine\": { \"type\": \"prep\", \"model\": \"ibm860\","
+		"                 \"memory_mb\": 32 },"
+		"  \"boot\": { \"prom_emulation\": false, \"rom\": \"P91G1671.IMG\","
+		"             \"nvram\": \"860.nvram\" },"
+		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
+		"                  \"bus\": \"scsi\", \"id\": 6 } ],"
+		"  \"display\": { \"enabled\": true } }"
+	},
+	{
 		"testalpha", "",
 		"gxemul's simple Alpha machine, for running a program of your "
 		"own (add it under Firmware, Files to load).",

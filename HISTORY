@@ -6303,7 +6303,8 @@ Changelog for GXemul:
 		  32-bit `SPRG2` write support, Symbios 53c810 `DMODE_SIOM`/
 		  `DMODE_DIOM` I/O-BAR memory moves and `TEMP` preservation
 		  across `MOVE MEMORY`, and S3 Aurora64V+ `0x3da`/`0x3db`
-		  16-bit VRETRACE status mirroring.
+		  16-bit VRETRACE status mirroring. Added Configuration UI
+		  preset and `doc/machine_rs6000_860.html`.
 		  Inspired by and building on the prior RS/6000 Model 860
 		  emulation work by Art Yerkes (`prozacchiwawa/gxemul-rs6000-860`)
 		  and Anders Gavare's GXemul PowerPC/PReP foundation.

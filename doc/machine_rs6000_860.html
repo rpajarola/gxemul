@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+  <title>GXemul: IBM RS/6000 Model 860 (ThinkPad Power Series) emulation</title>
+  <meta name="robots" content="noarchive,nofollow,noindex">
+</head>
+<body style="font-family : sans-serif;">
+
+<!-- 10 lines header.  -->
+
+<h1>GXemul: IBM RS/6000 Model 860 (ThinkPad Power Series) emulation</h1>
+<p>
+
+<a href="./">Back to the index.</a>
+
+<!--
+
+Copyright (C) 2026  Rico Pajarola.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-->
+
+
+<p>The IBM <b>RS/6000 Model 860</b> (ThinkPad Power Series 860 / Type 7249) is
+a portable PowerPC Reference Platform (<b>PReP</b>) laptop workstation built
+around a PowerPC 604/603e processor, the Motorola MPC105 &ldquo;Eagle&rdquo;
+PCI/ISA host bridge, Symbios 53C810 PCI SCSI, and S3 Aurora64V+ (86CM65)
+1024&times;768 graphics. GXemul emulates the Model 860 closely enough to run
+the genuine 512 KB <b>Personal Power System Firmware</b>
+(<tt>P91G1671.IMG</tt>), <b>Personal Power DOS</b>, <b>AIX 4.1.5</b> (multi-user
+X11 CDE), and <b>Windows NT 4.0 Workstation (PowerPC, Build 1381)</b> in PReP
+Little-Endian mode. The machine type is <tt>prep</tt>, and the model is
+<tt>ibm860</tt> (alias <tt>rs6000-860</tt>).
+
+<p>Emulated hardware:
+<ul>
+	<li>PowerPC 604 CPU (<tt>PPC604</tt>) with dynamic big-endian and
+		PowerPC PReP little-endian (<tt>MSR[LE]</tt> / <tt>MSR[ILE]</tt>
+		+ port <tt>0x92</tt> byte-lane swapper and LE hardware
+		page-table walks).
+	<li>32 MB to 128+ MB of RAM (default 32 MB; use 128 MB for AIX 4.1.5)
+		and 512 KB Personal Power Firmware ROM mirrored across
+		<tt>0xfff00000</tt>&ndash;<tt>0xffffffff</tt> (reset vector
+		<tt>0xfff00100</tt>).
+	<li>Motorola <b>MPC105 &ldquo;Eagle&rdquo;</b> PCI host bridge
+		(<tt>0:0:0</tt>) with Address Map A contiguous and
+		discontiguous 8 MB PReP ISA I/O window
+		(<tt>0x80000000</tt>&ndash;<tt>0x807fffff</tt>), direct PReP
+		PCI Type 0 config space (<tt>0x80800800</tt>&ndash;<tt>0x80ffffff</tt>),
+		PCI Type 1 config (<tt>0xcf8</tt>/<tt>0xcfc</tt>), PCI
+		interrupt acknowledge (<tt>0xbffffff0</tt>), and PCI DMA
+		translation (<tt>0x80000000+</tt> &rarr; system RAM).
+	<li>PReP system board registers: port <tt>0x92</tt> (endianness latch),
+		equipment/SIMM presence (<tt>0x800</tt>&ndash;<tt>0x8a0</tt>,
+		<tt>0xd00</tt>), discontiguous I/O selector (<tt>0x850</tt>),
+		CS4231 audio stub (<tt>0x830</tt>), IBM Carrera handshake
+		(<tt>0x4100</tt>), IBM ISA bridge (<tt>0:11:0</tt>), and Intel
+		82378ZB SIO (<tt>0:13:0</tt>).
+	<li>8 KB battery-backed PReP NVRAM (ISA ports <tt>0x74</tt>&ndash;<tt>0x77</tt>,
+		persisted via <tt>nvram</tt>) and MC146818 RTC/watchdog
+		(<tt>0x70</tt>&ndash;<tt>0x73</tt>).
+	<li><b>Symbios/NCR 53C810</b> PCI SCSI host adapter (<tt>0:12:0</tt>,
+		IRQ 13) with full SCRIPTS execution including
+		<tt>DMODE_SIOM</tt>/<tt>DMODE_DIOM</tt> I/O-BAR memory moves.
+	<li><b>S3 Aurora64V+ (86CM65)</b> PCI graphics controller
+		(<tt>0:14:0</tt>, 2 MB VRAM, dynamic 32 MB BAR0 + MMIO
+		enhanced registers, 2D FillRect/BitBLT/PatBLT/LineDraw/PixTrans
+		acceleration, and hardware cursor).
+	<li>Intel 82077AA floppy controller + 82378ZB ISA DMA, dual 8259A
+		PICs, 8253 PIT, PS/2 keyboard &amp; mouse (<tt>pckbc</tt>), and
+		dual NS16550 serial ports.
+</ul>
+
+<p>There is no PROM emulation for <tt>ibm860</tt>: it requires the genuine
+512 KB firmware ROM (<tt>P91G1671.IMG</tt>) and a seed 8 KB NVRAM image.
+Note that on <tt>prep</tt> machines, drives in <tt>machine.json</tt> default
+to IDE unless <tt>"bus": "scsi"</tt> is specified; always set
+<tt>"bus": "scsi"</tt> for RS/6000 Model 860 SCSI disks.
+
+
+<p><br>
+<a name="firmware"></a>
+<h2>Personal Power System Firmware &amp; Personal Power DOS</h2>
+
+<p>With <tt>P91G1671.IMG</tt> and a seed NVRAM image (<tt>860.nvram</tt>), the
+machine executes POST, displays the ThinkPad Power Series splash screen on the
+S3 Aurora64V+ framebuffer, and enters the graphical <b>Easy Setup</b> utility
+when no bootable disk is attached (or when configured to stop in setup):
+
+<pre>
+{
+  "gxemul": 1,
+  "name": "IBM RS/6000 Model 860 - Personal Power Firmware",
+  "machine": { "type": "prep", "model": "ibm860", "memory_mb": 32 },
+  "boot": {
+    "prom_emulation": false,
+    "rom": "P91G1671.IMG",
+    "nvram": "860.nvram"
+  },
+  "display": { "enabled": true }
+}
+</pre>
+
+<p>Inside Easy Setup, typing the undocumented <tt>eatabug</tt> key sequence
+drops into the built-in <b>Personal Power DOS</b> Resident Monitor.
+
+
+<p><br>
+<a name="aix"></a>
+<h2>AIX 4.1.5</h2>
+
+<p>AIX 4.1.5 runs in big-endian PowerPC mode with 128 MB of RAM and its boot
+disk attached at <b>SCSI ID 3</b> (matching <tt>860.nvram.aix415</tt>):
+
+<pre>
+{
+  "gxemul": 1,
+  "name": "IBM RS/6000 Model 860 - AIX 4.1.5",
+  "machine": { "type": "prep", "model": "ibm860", "memory_mb": 128 },
+  "boot": {
+    "prom_emulation": false,
+    "rom": "P91G1671.IMG",
+    "nvram": "860.nvram.aix415"
+  },
+  "drives": [
+    { "file": "aix415.img", "kind": "disk", "bus": "scsi", "id": 3,
+      "overlay": true }
+  ],
+  "display": { "enabled": true }
+}
+</pre>
+
+<p>AIX boots through firmware POST, Symbios 53C810 SCSI disk boot, kernel
+initialization, <tt>cfgmgr</tt>, LVM volume groups, <tt>swapon</tt>,
+<tt>srcmstr</tt>, and <tt>tcpip</tt>, then starts the X11 server on the S3
+Aurora64V+ 1024&times;768 color framebuffer (launching the CDE Help Viewer /
+Installation Assistant).
+
+
+<p><br>
+<a name="nt40"></a>
+<h2>Windows NT 4.0 Workstation (PowerPC, Build 1381)</h2>
+
+<p>Windows NT 4.0 PPC runs in PReP Little-Endian mode with 32 MB of RAM and its
+boot disk attached at <b>SCSI ID 6</b> (matching <tt>860.nvram.windows</tt>):
+
+<pre>
+{
+  "gxemul": 1,
+  "name": "IBM RS/6000 Model 860 - Windows NT 4.0 PPC",
+  "machine": { "type": "prep", "model": "ibm860", "memory_mb": 32 },
+  "boot": {
+    "prom_emulation": false,
+    "rom": "P91G1671.IMG",
+    "nvram": "860.nvram.windows"
+  },
+  "drives": [
+    { "file": "nt40.img", "kind": "disk", "bus": "scsi", "id": 6,
+      "overlay": true }
+  ],
+  "display": { "enabled": true }
+}
+</pre>
+
+<p>The big-endian firmware loads the NT boot partition from SCSI ID 6, which
+switches the MPC105 byte-lane swapper (port <tt>0x92</tt>) and
+<tt>MSR[LE]</tt>/<tt>MSR[ILE]</tt> via the <tt>0x38010138</tt> palindrome sled
+into little-endian mode, then displays the <b>PowerPC Portable Boot Loader
+Ver. 1.51</b> menu. Pressing <tt>Enter</tt> (or waiting for the countdown)
+boots <tt>OSLOADER.EXE</tt>, <tt>ntoskrnl.exe</tt>, <tt>hal.dll</tt>,
+<tt>symc810.sys</tt>, <tt>Disk.sys</tt>, <tt>Fastfat.sys</tt>, and the S3
+graphics driver to the 1024&times;768 <b>Begin Logon</b> screen
+(<tt>Ctrl+Alt+Delete</tt> to log in).
+
+
+<p><br>
+<a name="credits"></a>
+<h2>Credits &amp; Prior Work</h2>
+
+<p>GXemul&rsquo;s IBM RS/6000 Model 860 support was inspired by and built upon
+the prior reverse-engineering, hardware documentation, BSD-3-Clause S3
+Aurora64V+ / PReP chipset work, and test images created by <b>Art Yerkes</b>
+(<a href="https://github.com/prozacchiwawa/gxemul-rs6000-860">prozacchiwawa/gxemul-rs6000-860</a>
+and
+<a href="https://github.com/prozacchiwawa/gxemul-rs6000-860-test">prozacchiwawa/gxemul-rs6000-860-test</a>),
+as well as <b>Anders Gavare</b>&rsquo;s original GXemul PowerPC and PReP
+emulation framework.
+
+</body>
+</html>
