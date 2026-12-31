@@ -260,7 +260,8 @@ static void usage(bool longusage)
 	printf("  --terminal[=type]\n"
 	       "            open a GUI terminal window for the serial console\n"
 	       "            (type: vt220, vt220-arc, dasher; --no-terminal disables\n"
-	       "            auto-open from -X or --ui; --terminal-theme=ansi|green|amber|white)\n");
+	       "            auto-open from -X or --ui; --terminal-size=80x24|132x43;\n"
+	       "            --terminal-theme=ansi|green|amber|white; --backspace-del)\n");
 	printf("  --control unix:path | tcp:port\n"
 	       "            listen for requests from programs; send them with\n"
 	       "            %s --ctl unix:path|tcp:port command [argument]\n"
@@ -751,6 +752,9 @@ int main(int argc, char *argv[])
 	bool cli_no_terminal = false;
 	const char *cli_terminal_type = NULL;
 	const char *cli_terminal_theme = NULL;
+	int cli_terminal_cols = 0;
+	int cli_terminal_rows = 0;
+	bool cli_backspace_del = false;
 	char **diskimages = NULL;
 	int n_diskimages = 0;
 	int i;
@@ -877,6 +881,25 @@ int main(int argc, char *argv[])
 				    cli_terminal_theme);
 				return 1;
 			}
+			memmove(&argv[i], &argv[i + 1],
+			    sizeof(char *) * (argc - i));
+			argc--;
+			i--;
+		} else if (strncmp(argv[i], "--terminal-size=", 16) == 0) {
+			if (!term_parse_size(argv[i] + 16,
+			    &cli_terminal_cols, &cli_terminal_rows)) {
+				fatal_error(SUBSYS_STARTUP, "main",
+				    "bad terminal size '%s' "
+				    "(use COLSxROWS up to %dx%d, e.g. 80x24 or 132x43).",
+				    argv[i] + 16, TERM_MAX_COLS, TERM_MAX_ROWS);
+				return 1;
+			}
+			memmove(&argv[i], &argv[i + 1],
+			    sizeof(char *) * (argc - i));
+			argc--;
+			i--;
+		} else if (strcmp(argv[i], "--backspace-del") == 0) {
+			cli_backspace_del = true;
 			memmove(&argv[i], &argv[i + 1],
 			    sizeof(char *) * (argc - i));
 			argc--;
@@ -1269,8 +1292,14 @@ int main(int argc, char *argv[])
 			}
 			const char *theme = cli_terminal_theme != NULL ?
 			    cli_terminal_theme : mm->serial_theme;
+			int tcols = cli_terminal_cols > 0 ?
+			    cli_terminal_cols : mm->serial_cols;
+			int trows = cli_terminal_rows > 0 ?
+			    cli_terminal_rows : mm->serial_rows;
+			bool bs_del = cli_backspace_del ||
+			    mm->serial_backspace_del;
 			term_fb_create(mm, mm->main_console_handle,
-			    ptype, theme, true);
+			    ptype, theme, tcols, trows, bs_del, true);
 		}
 	}
 

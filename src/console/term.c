@@ -127,6 +127,40 @@ const char *term_theme_label(enum term_theme theme)
 }
 
 
+bool term_parse_size(const char *s, int *colsp, int *rowsp)
+{
+	char *end1, *end2;
+	long cols, rows;
+
+	if (s == NULL || s[0] == '\0' || str_ieq(s, "default")) {
+		if (colsp != NULL)
+			*colsp = 0;
+		if (rowsp != NULL)
+			*rowsp = 0;
+		return true;
+	}
+
+	if (!isdigit((unsigned char) s[0]))
+		return false;
+	cols = strtol(s, &end1, 10);
+	if (end1 == s || (*end1 != 'x' && *end1 != 'X') ||
+	    !isdigit((unsigned char) end1[1]))
+		return false;
+	rows = strtol(end1 + 1, &end2, 10);
+	if (end2 == end1 + 1 || *end2 != '\0')
+		return false;
+	if (cols < 1 || cols > TERM_MAX_COLS ||
+	    rows < 1 || rows > TERM_MAX_ROWS)
+		return false;
+
+	if (colsp != NULL)
+		*colsp = (int) cols;
+	if (rowsp != NULL)
+		*rowsp = (int) rows;
+	return true;
+}
+
+
 struct term_cell term_blank_cell(const struct term_screen *ts)
 {
 	struct term_cell c;
@@ -290,10 +324,12 @@ void term_screen_free(struct term_screen *ts)
 void term_screen_reset(struct term_screen *ts)
 {
 	struct term_cell blank = default_blank_cell();
-	int def_cols = ts->personality->default_cols > 0 ?
-	    ts->personality->default_cols : 80;
-	int def_rows = ts->personality->default_rows > 0 ?
-	    ts->personality->default_rows : 24;
+	int def_cols = ts->base_cols > 0 ? ts->base_cols :
+	    (ts->personality->default_cols > 0 ?
+	    ts->personality->default_cols : 80);
+	int def_rows = ts->base_rows > 0 ? ts->base_rows :
+	    (ts->personality->default_rows > 0 ?
+	    ts->personality->default_rows : 24);
 
 	if (ts->cols != def_cols || ts->rows != def_rows)
 		term_resize(ts, def_cols, def_rows);

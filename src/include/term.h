@@ -145,6 +145,7 @@ struct term_sb_line {
 
 struct term_screen {
 	int		cols, rows;
+	int		base_cols, base_rows;	/*  0 = personality default  */
 	struct term_cell *cells;
 	struct term_cell *alt_cells;
 	bool		using_alt;
@@ -203,6 +204,7 @@ const struct term_personality *const *term_personalities(int *countp);
 enum term_theme term_theme_from_name(const char *name);
 const char *term_theme_name(enum term_theme theme);
 const char *term_theme_label(enum term_theme theme);
+bool term_parse_size(const char *s, int *colsp, int *rowsp);
 
 /*  Screen lifecycle & I/O (term.c):  */
 struct term_screen *term_screen_new(const struct term_personality *p);
@@ -259,7 +261,7 @@ void term_reply(struct term_screen *ts, const uint8_t *buf, size_t len);
 /*  Framebuffer bridge (term_fb.c):  */
 struct term_fb *term_fb_create(struct machine *m, int console_handle,
 	const char *personality_name, const char *theme_name,
-	bool suppress_stdout);
+	int cols, int rows, bool backspace_del, bool suppress_stdout);
 void term_fb_destroy(struct term_fb *tf);
 void term_fb_tick(struct term_fb *tf);
 void term_fb_key(struct term_fb *tf, enum term_key key, int mods);
@@ -273,6 +275,8 @@ void term_fb_set_personality(struct term_fb *tf,
 	const struct term_personality *p);
 const struct term_personality *term_fb_get_personality(
 	const struct term_fb *tf);
+void term_fb_set_size(struct term_fb *tf, int cols, int rows);
+void term_fb_get_size(const struct term_fb *tf, int *colsp, int *rowsp);
 void term_fb_set_theme(struct term_fb *tf, enum term_theme theme);
 enum term_theme term_fb_get_theme(const struct term_fb *tf);
 void term_fb_set_backspace_del(struct term_fb *tf, bool del);

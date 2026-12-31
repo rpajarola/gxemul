@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "display.h"
 #include "machine.h"
@@ -58,6 +59,35 @@ static void test_registry_and_themes(void)
 	CHECK_EQ(term_theme_from_name("white"), TERM_THEME_WHITE);
 	CHECK_EQ(term_theme_from_name("unknown"), TERM_THEME_ANSI);
 	CHECK(strcmp(term_theme_name(TERM_THEME_GREEN), "green") == 0);
+
+	/*  Terminal size parser:  */
+	int cols = -1, rows = -1;
+	CHECK(term_parse_size("", &cols, &rows) && cols == 0 && rows == 0);
+	CHECK(term_parse_size("default", &cols, &rows) &&
+	    cols == 0 && rows == 0);
+	CHECK(term_parse_size("80x24", &cols, &rows) &&
+	    cols == 80 && rows == 24);
+	CHECK(term_parse_size("132x43", &cols, &rows) &&
+	    cols == 132 && rows == 43);
+	CHECK(term_parse_size("132X24", &cols, &rows) &&
+	    cols == 132 && rows == 24);
+	CHECK(!term_parse_size("0x24", NULL, NULL));
+	CHECK(!term_parse_size("133x43", NULL, NULL));
+	CHECK(!term_parse_size("80x51", NULL, NULL));
+	CHECK(!term_parse_size("80x", NULL, NULL));
+	CHECK(!term_parse_size("big", NULL, NULL));
+
+	/*  Explicit 132x43 base size survives term_screen_reset():  */
+	struct term_screen *ts = term_screen_new(&term_personality_vt220);
+	ts->base_cols = 132;
+	ts->base_rows = 43;
+	term_resize(ts, 132, 43);
+	CHECK_EQ(ts->cols, 132);
+	CHECK_EQ(ts->rows, 43);
+	term_screen_reset(ts);
+	CHECK_EQ(ts->cols, 132);
+	CHECK_EQ(ts->rows, 43);
+	term_screen_free(ts);
 }
 
 static void test_vt220_basic_and_wrap(void)
@@ -370,18 +400,56 @@ static void test_machine_config_serial_terminal(void)
 	    "  \"machine\": { \"type\": \"testmips\" },"
 	    "  \"boot\": { \"load\": [ \"test/FileLoader_ELF_MIPS\" ] },"
 	    "  \"serial\": { \"window\": true, \"terminal\": \"dasher\","
-	    "                \"theme\": \"amber\" } }";
+	    "                \"size\": \"132x43\", \"theme\": \"amber\","
+	    "                \"backspace_del\": true } }";
 	struct machine_config *c = machine_config_parse(json, NULL, &err);
 
 	CHECK(c != NULL);
 	CHECK(err == NULL);
 	CHECK(c->serial_window);
 	CHECK(strcmp(c->serial_terminal, "dasher") == 0);
+	CHECK(strcmp(c->serial_size, "132x43") == 0);
 	CHECK(strcmp(c->serial_theme, "amber") == 0);
+	CHECK(c->serial_backspace_del);
 
 	err = machine_config_check_ex(c, true);
 	CHECK(err == NULL);
 	free(err);
+
+	{
+		char *sum = machine_config_summary(c);
+		CHECK(strstr(sum, "serial terminal") != NULL);
+		free(sum);
+	}
+
+	/*  Save/load round-trip preserves size and backspace_del:  */
+	{
+		char tmpl[] = "/tmp/gxemul-term-cfg-XXXXXX";
+		int fd = mkstemp(tmpl);
+		CHECK(fd >= 0);
+		if (fd >= 0) {
+			close(fd);
+			char *serr = NULL;
+			CHECK(machine_config_save(c, tmpl, &serr));
+			free(serr);
+			struct machine_config *loaded =
+			    machine_config_load(tmpl, &serr);
+			CHECK(loaded != NULL && serr == NULL);
+			free(serr);
+			if (loaded != NULL) {
+				CHECK(loaded->serial_window);
+				CHECK(strcmp(loaded->serial_terminal,
+				    "dasher") == 0);
+				CHECK(strcmp(loaded->serial_size,
+				    "132x43") == 0);
+				CHECK(strcmp(loaded->serial_theme,
+				    "amber") == 0);
+				CHECK(loaded->serial_backspace_del);
+				machine_config_free(loaded);
+			}
+			remove(tmpl);
+		}
+	}
 
 	/*  Verify Jensen and AViiON presets have expected terminal types:  */
 	{
@@ -427,6 +495,12 @@ static void test_machine_config_serial_terminal(void)
 
 	machine_config_set(&c->serial_terminal, "vt220");
 	machine_config_set(&c->serial_theme, "neon");
+	err = machine_config_check_ex(c, true);
+	CHECK(err != NULL);
+	free(err);
+
+	machine_config_set(&c->serial_theme, "ansi");
+	machine_config_set(&c->serial_size, "999x99");
 	err = machine_config_check_ex(c, true);
 	CHECK(err != NULL);
 	free(err);

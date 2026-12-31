@@ -6342,5 +6342,8 @@ Changelog for GXemul:
 		  (`dasher`, DG native mode for AViiON 4600 / DG/UX). Opens
 		  automatically on `-X` or `--ui` for serial-only machines, or
 		  explicitly via `--terminal[=type]` / `--terminal-theme=...` /
-		  `"serial": { "window", "terminal", "theme" }` in `machine.json`
-		  and the Configuration UI.
+		  `--terminal-size=80x24|132x43` / `--backspace-del` /
+		  `"serial": { "window", "terminal", "size", "theme",
+		  "backspace_del" }` in `machine.json` and the Configuration UI
+		  (`Display` tab; runtime `Terminal` menu changes also persist
+		  to `machine.json`).

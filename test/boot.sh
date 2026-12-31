@@ -415,10 +415,10 @@ convert_json() {
         add("string", "machine.byte_order boot.bootname network.mac")
         add("string", "network.nat.net network.nat.gateway network.nat.bootfile drives[].kind")
         add("string", "drives[].bus drives[].vendor drives[].product")
-        add("string", "drives[].revision serial.terminal serial.theme")
+        add("string", "drives[].revision serial.terminal serial.theme serial.size")
         add("bool", "machine.random_memory machine.random_bootstrap_cpu")
         add("bool", "boot.prom_emulation boot.netboot boot.start_paused")
-        add("bool", "boot.skip_failing_tests boot.populate_ecu serial.vt100")
+        add("bool", "boot.skip_failing_tests boot.populate_ecu serial.vt100 serial.backspace_del")
         add("bool", "drives[].readonly drives[].overlay drives[].boot")
         add("bool", "network.enabled network.nat.enabled")
         known["network.nat"] = "bool or object"

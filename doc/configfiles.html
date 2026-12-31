@@ -318,7 +318,9 @@ shown here, except for the machine type:
     "vt100": false,             <font color="#2020cf">7-bit VT100 translation on host terminal/telnet (as -7 or --vt100)</font>
     "window": false,            <font color="#2020cf">built-in GUI terminal emulator window (as --terminal; also auto-opens on -X or --ui when there is no framebuffer)</font>
     "terminal": "vt220",        <font color="#2020cf">terminal personality: "vt220", "vt220-arc", or "dasher"</font>
-    "theme": "ansi"             <font color="#2020cf">color theme: "ansi", "green", "amber", or "white"</font>
+    "size": "",                 <font color="#2020cf">terminal dimensions (e.g. "80x24", "80x25", "132x24", "132x43"), "" = personality default</font>
+    "theme": "ansi",            <font color="#2020cf">color theme: "ansi", "green", "amber", or "white"</font>
+    "backspace_del": false      <font color="#2020cf">send DEL (0x7f) instead of BS (0x08) for Backspace</font>
   },
   "slots": { "0": "PMAG-BA.bin" },  <font color="#2020cf">option ROM images, by TURBOchannel slot (see <a href="machine_decstation.html#PROM200">the 5000/200's slots 5 and 6</a>)</font>
   "network": {                  <font color="#2020cf">leave out the parts that aren't used; without any of nat, udp,</font>

@@ -174,6 +174,9 @@ struct machine {
 	bool	serial_term_window;	/*  open built-in terminal window  */
 	char	*serial_terminal;	/*  e.g. "vt220", "vt220-arc", "dasher"  */
 	char	*serial_theme;		/*  e.g. "ansi", "green", "amber", "white"  */
+	int	serial_cols;		/*  0 = personality default  */
+	int	serial_rows;		/*  0 = personality default  */
+	bool	serial_backspace_del;	/*  Backspace sends 0x7f instead of 0x08  */
 	void	(*display_key_handler)(struct machine *m, int ch);
 	void	(*display_key_event)(struct machine *m, int sym, int down);
 

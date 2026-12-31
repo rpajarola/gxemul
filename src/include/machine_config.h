@@ -125,6 +125,8 @@ struct machine_config {
 	bool		serial_window;	/*  built-in GUI terminal window  */
 	char		*serial_terminal; /*  "vt220", "vt220-arc", "dasher"  */
 	char		*serial_theme;	/*  "ansi", "green", "amber", "white"  */
+	char		*serial_size;	/*  "", "80x24", "80x25", "132x24", "132x43"  */
+	bool		serial_backspace_del; /*  Backspace sends DEL (0x7f)  */
 
 	/*  TURBOchannel option ROM images (with a system ROM only):  */
 	char		*slot_rom[MC_MAX_SLOTS];	/*  NULL = built-in  */
@@ -193,6 +195,9 @@ bool machine_config_apply(struct machine_config *, struct emul *,
 	struct machine *);
 bool machine_config_persist_dip_switches(struct machine *, int switches,
 	char **errp);
+bool machine_config_persist_serial_terminal(struct machine *,
+	const char *terminal, const char *size, const char *theme,
+	int backspace_del, char **errp);
 struct emul *machine_config_create_emul(struct machine_config *);
 bool machine_config_make_dir(const char *path);
 
