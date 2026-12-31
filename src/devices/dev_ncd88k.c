@@ -750,13 +750,17 @@ static void ncd88k_nvram_init_defaults(struct ncd88k_data *d)
 
 	memset(raw, 0, sizeof(raw));
 
-	/*  0x002..0x007: Ethernet MAC (NCD OUI 00:00:a7):  */
-	raw[0x002] = 0x00;
-	raw[0x003] = 0x00;
-	raw[0x004] = 0xa7;
-	raw[0x005] = d->is_mcx ? 0x1c : 0x19;
-	raw[0x006] = (uint8_t) (sn >> 8);
-	raw[0x007] = (uint8_t) ((sn & 0xffU) ? (sn & 0xffU) : 0x01U);
+	/*  0x002..0x007: Ethernet MAC (configured NIC MAC or NCD OUI):  */
+	if (d->machine->nic_mac_set) {
+		memcpy(raw + 0x002, d->machine->nic_mac, 6);
+	} else {
+		raw[0x002] = 0x00;
+		raw[0x003] = 0x00;
+		raw[0x004] = 0xa7;
+		raw[0x005] = d->is_mcx ? 0x1c : 0x19;
+		raw[0x006] = (uint8_t) (sn >> 8);
+		raw[0x007] = (uint8_t) ((sn & 0xffU) ? (sn & 0xffU) : 0x01U);
+	}
 
 	/*  Boot Monitor V2.7.3 X-server default parameters:
 	    Bit 4 of byte 0x010 controls autoboot; clear it by default so a

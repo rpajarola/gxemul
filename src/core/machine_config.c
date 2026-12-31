@@ -2282,7 +2282,47 @@ bool machine_config_has_prom_emulation(const struct machine_config *c)
 		free(err);
 		return true;
 	}
-	return !(t == MACHINE_AVANTI || (t == MACHINE_SGI && st == 6));
+	return !(t == MACHINE_AVANTI || (t == MACHINE_SGI && st == 6) ||
+	    (t == MACHINE_MVME88K && (st == MACHINE_MVME88K_181 ||
+	    st == MACHINE_MVME88K_188)));
+}
+
+
+/*
+ *  machine_config_has_nvram():
+ *
+ *  False for machines with no onboard NVRAM hardware (such as the MVME181).
+ */
+bool machine_config_has_nvram(const struct machine_config *c)
+{
+	int t, st;
+	char *err;
+
+	if (!lookup_machine(c->type, c->model, &t, &st, &err)) {
+		free(err);
+		return true;
+	}
+	return !(t == MACHINE_MVME88K && st == MACHINE_MVME88K_181);
+}
+
+
+/*
+ *  machine_config_has_failing_tests():
+ *
+ *  True for machines whose ROMs have entries in failing_tests[] below
+ *  (DECstation and MVME187).
+ */
+bool machine_config_has_failing_tests(const struct machine_config *c)
+{
+	int t, st;
+	char *err;
+
+	if (!lookup_machine(c->type, c->model, &t, &st, &err)) {
+		free(err);
+		return false;
+	}
+	return t == MACHINE_PMAX ||
+	    (t == MACHINE_MVME88K && st == MACHINE_MVME88K_187);
 }
 
 
@@ -2534,6 +2574,26 @@ char *machine_config_check_ex(const struct machine_config *c,
 		    machine_config_max_gfx_cards(c) == 1 ? "" : "s");
 	if (c->ncpus < 0)
 		return xstrdup("the number of CPUs can't be negative");
+	if (c->ncpus > 0) {
+		if ((t == MACHINE_MVME88K && (st == MACHINE_MVME88K_181 ||
+		    st == MACHINE_MVME88K_187)) ||
+		    t == MACHINE_TP881V || t == MACHINE_NCD88K ||
+		    t == MACHINE_XD88) {
+			if (c->ncpus != 1)
+				return xstrdup("this machine supports 1 CPU");
+		} else if (t == MACHINE_MVME88K && st == MACHINE_MVME88K_188) {
+			if (c->ncpus != 1 && c->ncpus != 2 && c->ncpus != 4)
+				return xstrdup("MVME188 supports 1, 2, or 4 "
+				    "CPUs");
+		} else if (t == MACHINE_LUNA88K) {
+			if (c->ncpus > 4)
+				return xstrdup("LUNA-88K supports 1 to 4 CPUs");
+		} else if (t == MACHINE_AVIION) {
+			if (c->ncpus > 2)
+				return xstrdup("AViiON 4600 supports 1 or 2 "
+				    "CPUs");
+		}
+	}
 	if (c->date[0] && !guest_time_parse(c->date, &date))
 		return xprintf("the date \"%s\" isn't valid (it should be "
 		    GUEST_TIME_FORMAT ")", c->date);
@@ -2830,7 +2890,8 @@ static int64_t file_size(const char *path)
 }
 
 
-enum { FIELD_ROM, FIELD_LOAD, FIELD_DRIVE, FIELD_SLOT, FIELD_NVRAM };
+enum { FIELD_ROM, FIELD_LOAD, FIELD_DRIVE, FIELD_SLOT, FIELD_NVRAM,
+	FIELD_TFTP };
 
 static void add_file(int *np, struct mc_file **listp,
 	const struct machine_config *c, int field, int index, const char *name,
@@ -2897,6 +2958,13 @@ int machine_config_files(const struct machine_config *c,
 		    label);
 	}
 	add_file(&n, listp, c, FIELD_NVRAM, 0, c->nvram, "NVRAM");
+	if (c->net && c->net_nat && c->net_nat_tftp[0] != '\0') {
+		char *tftp = machine_config_resolve(c, c->net_nat_tftp);
+		if (!is_dir(tftp))
+			add_file(&n, listp, c, FIELD_TFTP, 0, c->net_nat_tftp,
+			    "TFTP boot file");
+		free(tftp);
+	}
 	return n;
 }
 
@@ -2921,6 +2989,7 @@ static char **file_field(struct machine_config *c, const struct mc_file *f)
 	case FIELD_SLOT:	return &c->slot_rom[f->index];
 	case FIELD_LOAD:	return &c->load[f->index];
 	case FIELD_DRIVE:	return &c->drives[f->index].file;
+	case FIELD_TFTP:	return &c->net_nat_tftp;
 	default:		return &c->nvram;
 	}
 }

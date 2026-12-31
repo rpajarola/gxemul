@@ -1996,17 +1996,25 @@ static void page_firmware(void)
 		mu_label(ctx, "System ROM image:");
 		file_field(&c->rom, "Choose the system ROM image", true, true);
 		rom_found(c->rom);
-		row(1, full);
-		check("Skip the self-tests that fail only in gxemul (KN02-BA "
-		    "V5.7j: cache, rtc/time; PMAG-BA V5.3a: curs, ptrn)",
-		    &c->skip_failing_tests);
+		if (machine_config_has_failing_tests(c)) {
+			row(1, full);
+			check(machine_config_machine_type(c->type) ==
+			    MACHINE_MVME88K ?
+			    "Skip the self-tests that fail only in gxemul "
+			    "(187Bug 2.2: CMMU cache tests)" :
+			    "Skip the self-tests that fail only in gxemul "
+			    "(KN02-BA V5.7j: cache, rtc/time; PMAG-BA V5.3a: "
+			    "curs, ptrn)",
+			    &c->skip_failing_tests);
+		}
 		if (machine_config_machine_type(c->type) == MACHINE_JENSEN) {
 			row(1, full);
 			check("Pre-populate ECU and NVRAM configuration",
 			    &c->populate_ecu);
 		}
 		option_roms();
-		nvram_field();
+		if (machine_config_has_nvram(c))
+			nvram_field();
 		row(1, full);
 		mu_label(ctx, "");
 		check("Start paused, in the debugger", &c->start_paused);
@@ -2065,7 +2073,8 @@ static void page_firmware(void)
 	row(1, full);
 	check("Boot from the network (DECstation, SGI, ARC)",
 	    &c->force_netboot);
-	nvram_field();
+	if (machine_config_has_nvram(c))
+		nvram_field();
 	row(1, full);
 	mu_label(ctx, "");
 	check("Start paused, in the debugger", &c->start_paused);

@@ -99,6 +99,9 @@ void net_random_mac(int machine_type, unsigned char *macbuf)
 	case MACHINE_TP881V:
 		oui[0] = 0x00; oui[1] = 0x00; oui[2] = 0x83;	/*  Tadpole  */
 		break;
+	case MACHINE_NCD88K:
+		oui[0] = 0x00; oui[1] = 0x00; oui[2] = 0xa7;	/*  NCD  */
+		break;
 	case MACHINE_AVIION:
 		oui[0] = 0x08; oui[1] = 0x00; oui[2] = 0x1b;	/*  Data General  */
 		break;

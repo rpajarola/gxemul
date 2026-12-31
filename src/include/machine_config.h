@@ -221,6 +221,8 @@ bool machine_config_has_ide(const char *type);
 uint64_t machine_config_rom_address(const char *type);
 bool machine_config_uses_rom(const struct machine_config *);
 bool machine_config_has_prom_emulation(const struct machine_config *);
+bool machine_config_has_nvram(const struct machine_config *);
+bool machine_config_has_failing_tests(const struct machine_config *);
 struct mc_slot {
 	int		slot;		/*  TURBOchannel slot number  */
 	const char	*device;	/*  e.g. "PMAZ-AA SCSI"  */
