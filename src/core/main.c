@@ -53,6 +53,7 @@
 #include "misc.h"
 #include "net.h"
 #include "settings.h"
+#include "term.h"
 #include "timer.h"
 
 
@@ -256,6 +257,10 @@ static void usage(bool longusage)
 	       "            -X is used, off otherwise)\n");
 	printf("  -7, --vt100\n"
 	       "            translate 8-bit controls to 7-bit VT100 on serial console\n");
+	printf("  --terminal[=type]\n"
+	       "            open a GUI terminal window for the serial console\n"
+	       "            (type: vt220, vt220-arc, dasher; --no-terminal disables\n"
+	       "            auto-open from -X or --ui; --terminal-theme=ansi|green|amber|white)\n");
 	printf("  --control unix:path | tcp:port\n"
 	       "            listen for requests from programs; send them with\n"
 	       "            %s --ctl unix:path|tcp:port command [argument]\n"
@@ -742,6 +747,10 @@ int main(int argc, char *argv[])
 	char *tap_devname = NULL;
 	const char *tftp_root = NULL;
 	const char *tftp_bootfile = NULL;
+	bool cli_terminal = false;
+	bool cli_no_terminal = false;
+	const char *cli_terminal_type = NULL;
+	const char *cli_terminal_theme = NULL;
 	char **diskimages = NULL;
 	int n_diskimages = 0;
 	int i;
@@ -833,6 +842,53 @@ int main(int argc, char *argv[])
 			console_set_all_vt100(1);
 			break;
 		}
+
+	/*  --terminal[=type], --terminal-theme=name, --no-terminal:  */
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--terminal") == 0) {
+			cli_terminal = true;
+			memmove(&argv[i], &argv[i + 1],
+			    sizeof(char *) * (argc - i));
+			argc--;
+			i--;
+		} else if (strncmp(argv[i], "--terminal=", 11) == 0) {
+			cli_terminal = true;
+			cli_terminal_type = argv[i] + 11;
+			if (term_find_personality(cli_terminal_type) == NULL) {
+				fatal_error(SUBSYS_STARTUP, "main",
+				    "unknown terminal type '%s' "
+				    "(valid: vt220, vt220-arc, dasher).",
+				    cli_terminal_type);
+				return 1;
+			}
+			memmove(&argv[i], &argv[i + 1],
+			    sizeof(char *) * (argc - i));
+			argc--;
+			i--;
+		} else if (strncmp(argv[i], "--terminal-theme=", 17) == 0) {
+			cli_terminal_theme = argv[i] + 17;
+			if (strcasecmp(cli_terminal_theme, "ansi") != 0 &&
+			    strcasecmp(cli_terminal_theme, "green") != 0 &&
+			    strcasecmp(cli_terminal_theme, "amber") != 0 &&
+			    strcasecmp(cli_terminal_theme, "white") != 0) {
+				fatal_error(SUBSYS_STARTUP, "main",
+				    "unknown terminal theme '%s' "
+				    "(valid: ansi, green, amber, white).",
+				    cli_terminal_theme);
+				return 1;
+			}
+			memmove(&argv[i], &argv[i + 1],
+			    sizeof(char *) * (argc - i));
+			argc--;
+			i--;
+		} else if (strcmp(argv[i], "--no-terminal") == 0) {
+			cli_no_terminal = true;
+			memmove(&argv[i], &argv[i + 1],
+			    sizeof(char *) * (argc - i));
+			argc--;
+			i--;
+		}
+	}
 
 	/*  --no-start, with --edit: for a machine that is running (from its
 	    Edit Configuration... menu item):  */
@@ -1177,12 +1233,45 @@ int main(int argc, char *argv[])
 
 	if (vnc_spec != NULL) {
 		bool any_display = false;
-		for (i = 0; i < emul->n_machines; i++)
-			any_display |= emul->machines[i]->display_md.in_use;
+		for (i = 0; i < emul->n_machines; i++) {
+			struct machine *mm = emul->machines[i];
+			any_display |= mm->display_md.in_use ||
+			    (!cli_no_terminal && (cli_terminal ||
+			    mm->serial_term_window || want_ui));
+		}
 		if (!any_display)
 			fatal_error(SUBSYS_STARTUP, "main", "gxemul: --vnc: no machine has a "
-			    "framebuffer; use -X, or turn the display on in "
-			    "the machine's settings");
+			    "framebuffer or terminal window; use -X, --terminal, "
+			    "or turn the display on in the machine's settings");
+	}
+
+	/*  Open built-in GUI serial terminal windows where requested or
+	    auto-enabled (-X or --ui on machines without a framebuffer):  */
+	if (!cli_no_terminal && (display_backend_available() || vnc_active())) {
+		for (i = 0; i < emul->n_machines; i++) {
+			struct machine *mm = emul->machines[i];
+			bool want_term = cli_terminal ||
+			    mm->serial_term_window ||
+			    ((mm->display_md.in_use || want_ui) &&
+			    mm->display_md.n_fb_windows == 0);
+			if (!want_term)
+				continue;
+
+			const char *ptype = cli_terminal_type != NULL ?
+			    cli_terminal_type : mm->serial_terminal;
+			if (ptype == NULL || ptype[0] == '\0') {
+				if (mm->machine_type == MACHINE_JENSEN)
+					ptype = "vt220-arc";
+				else if (mm->machine_type == MACHINE_AVIION)
+					ptype = "dasher";
+				else
+					ptype = "vt220";
+			}
+			const char *theme = cli_terminal_theme != NULL ?
+			    cli_terminal_theme : mm->serial_theme;
+			term_fb_create(mm, mm->main_console_handle,
+			    ptype, theme, true);
+		}
 	}
 
 	/*  Run the emulation:  */

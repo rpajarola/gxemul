@@ -1041,7 +1041,7 @@ static void key_event(struct vnc_client *c, bool down, uint32_t key)
 	if (key == XK_Alt_L)
 		c->alt_l = down;
 	if (down)
-		display_keysym(c->win->machine, key,
+		display_keysym_window(c->win, key,
 		    (c->shift_l || c->shift_r ? DISPLAY_MOD_SHIFT : 0) |
 		    (c->ctrl_l || c->ctrl_r ? DISPLAY_MOD_CTRL : 0) |
 		    (c->alt_l ? DISPLAY_MOD_ALT : 0));
@@ -1055,6 +1055,9 @@ static void key_event(struct vnc_client *c, bool down, uint32_t key)
 static void pointer_event(struct vnc_client *c, int buttons, int x, int y)
 {
 	struct fb_window *win = c->win;
+
+	if (win->is_terminal)
+		return;
 
 	if (c->mouse_known && (x != c->mouse_x || y != c->mouse_y))
 		console_mouse_coordinate_update(

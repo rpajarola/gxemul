@@ -49,6 +49,7 @@ struct emul;
 void console_deinit_main(void);
 void console_sigcont(int x);
 void console_makeavail(int handle, char ch);
+void console_makeavail_direct(int handle, char ch);
 void console_key_hold(int handle);
 void console_key_up(int handle);
 int console_charavail(int handle);
@@ -79,6 +80,9 @@ void console_allow_slaves(int);
 void console_set_vt100(int handle, int enabled);
 int console_get_vt100(int handle);
 void console_set_all_vt100(int enabled);
+typedef void (*console_output_fn)(void *ctx, int ch);
+void console_set_output_sink(int handle, console_output_fn fn, void *ctx,
+	bool suppress_stdout);
 void console_enable_output_log(void);
 size_t console_output_read(int handle, uint64_t since, unsigned char *buf,
 	size_t maxlen, uint64_t *startp, uint64_t *totalp);

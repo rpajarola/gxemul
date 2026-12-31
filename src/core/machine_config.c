@@ -103,6 +103,7 @@
 #include "machine_config.h"
 #include "misc.h"
 #include "net.h"
+#include "term.h"
 #include "thirdparty/cJSON.h"
 
 
@@ -217,6 +218,8 @@ struct machine_config *machine_config_new(void)
 	c->date = xstrdup("");
 	c->scale = 0;
 	c->gfx_cards = -1;
+	c->serial_terminal = xstrdup("vt220");
+	c->serial_theme = xstrdup("ansi");
 	c->net = true;
 	c->net_mac = xstrdup("");
 	c->net_nat = true;
@@ -268,6 +271,7 @@ void machine_config_free(struct machine_config *c)
 	free(c->type); free(c->model); free(c->cpu); free(c->byte_order);
 	free(c->rom); free(c->bootname); free(c->bootarg); free(c->nvram);
 	free(c->date);
+	free(c->serial_terminal); free(c->serial_theme);
 	for (i = 0; i < c->n_load; i++)
 		free(c->load[i]);
 	free(c->load);
@@ -311,6 +315,8 @@ struct machine_config *machine_config_copy(const struct machine_config *src)
 	c->bootarg = src->bootarg ? xstrdup(src->bootarg) : NULL;
 	c->nvram = xstrdup(src->nvram);
 	c->date = xstrdup(src->date);
+	c->serial_terminal = xstrdup(src->serial_terminal);
+	c->serial_theme = xstrdup(src->serial_theme);
 
 	c->n_load = 0; c->load = NULL;
 	for (i = 0; i < src->n_load; i++)
@@ -1262,11 +1268,13 @@ static const struct key_alias display_aliases[] = {
 };
 
 static const char *serial_keys[] = {
-	"telnet", "vt100"
+	"telnet", "terminal", "theme", "vt100", "window"
 };
 static const struct key_alias serial_aliases[] = {
 	{ "tcp", "telnet" },
 	{ "network", "telnet" },
+	{ "term", "terminal" },
+	{ "type", "terminal" },
 	{ "vt100_7bit", "vt100" },
 	{ "translate_vt100", "vt100" },
 	{ "7bit", "vt100" }
@@ -1912,6 +1920,9 @@ struct machine_config *machine_config_parse(const char *text,
 		    serial_aliases, sizeof(serial_aliases) / sizeof(serial_aliases[0]), &err);
 		get_bool(o, "serial", "telnet", &c->serial_telnet, &err);
 		get_bool(o, "serial", "vt100", &c->serial_vt100, &err);
+		get_bool(o, "serial", "window", &c->serial_window, &err);
+		get_str(o, "serial", "terminal", &c->serial_terminal, &err);
+		get_str(o, "serial", "theme", &c->serial_theme, &err);
 	}
 
 	if ((o = section(root, "slots", &err)) != NULL) {
@@ -2053,6 +2064,11 @@ bool machine_config_save(struct machine_config *c, const char *path,
 	o = cJSON_AddObjectToObject(root, "serial");
 	cJSON_AddBoolToObject(o, "telnet", c->serial_telnet);
 	cJSON_AddBoolToObject(o, "vt100", c->serial_vt100);
+	cJSON_AddBoolToObject(o, "window", c->serial_window);
+	if (c->serial_terminal != NULL && c->serial_terminal[0] != '\0')
+		cJSON_AddStringToObject(o, "terminal", c->serial_terminal);
+	if (c->serial_theme != NULL && c->serial_theme[0] != '\0')
+		cJSON_AddStringToObject(o, "theme", c->serial_theme);
 
 	o = cJSON_AddObjectToObject(root, "slots");
 	for (i = 0; i < MC_MAX_SLOTS; i++)
@@ -2619,6 +2635,19 @@ char *machine_config_check_ex(const struct machine_config *c,
 	if (c->scale != 0 && (c->scale < 10 || c->scale > 800))
 		return xstrdup("the window scale must be a percentage from 10 "
 		    "to 800, or 0 (fit the screen)");
+	if (c->serial_terminal != NULL && c->serial_terminal[0] != '\0' &&
+	    term_find_personality(c->serial_terminal) == NULL)
+		return xprintf("unknown serial terminal type \"%s\" "
+		    "(valid options: vt220, vt220-arc, dasher)",
+		    c->serial_terminal);
+	if (c->serial_theme != NULL && c->serial_theme[0] != '\0' &&
+	    strcasecmp(c->serial_theme, "ansi") != 0 &&
+	    strcasecmp(c->serial_theme, "green") != 0 &&
+	    strcasecmp(c->serial_theme, "amber") != 0 &&
+	    strcasecmp(c->serial_theme, "white") != 0)
+		return xprintf("unknown serial terminal theme \"%s\" "
+		    "(valid options: ansi, green, amber, white)",
+		    c->serial_theme);
 	if (c->gfx_cards > machine_config_max_gfx_cards(c))
 		return xprintf("this machine can have at most %i graphics "
 		    "card%s", machine_config_max_gfx_cards(c),
@@ -3734,6 +3763,13 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		m->vt100_7bit = true;
 		console_set_vt100(m->main_console_handle, 1);
 	}
+	m->serial_term_window = c->serial_window;
+	free(m->serial_terminal);
+	m->serial_terminal = (c->serial_terminal != NULL &&
+	    c->serial_terminal[0] != '\0') ? xstrdup(c->serial_terminal) : NULL;
+	free(m->serial_theme);
+	m->serial_theme = (c->serial_theme != NULL &&
+	    c->serial_theme[0] != '\0') ? xstrdup(c->serial_theme) : NULL;
 
 	for (i = 0; machine_config_uses_rom(c) && i < MC_MAX_SLOTS &&
 	    i < MACHINE_MAX_TC_SLOTS; i++)

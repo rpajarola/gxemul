@@ -295,6 +295,8 @@ refused_json "a display" '"display.enabled" must be false' \
     '"display": { "enabled": true }'
 refused_json "telnet ports" '"serial.telnet" must be false' \
     '"serial": { "telnet": true }'
+refused_json "a serial terminal window" '"serial.window" must be false' \
+    '"serial": { "window": true }'
 refused_json "devices" '"devices" must be empty' '"devices": [ "x" ]'
 
 refused_json "an empty date" '"boot.date" is empty' '"boot": { "date": "" }'

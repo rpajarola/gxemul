@@ -49,6 +49,7 @@
 #include "machine.h"
 #include "misc.h"
 #include "display.h"
+#include "term.h"
 #include "vnc.h"
 
 #ifdef WITH_ZLIB
@@ -69,6 +70,8 @@ void display_backend_update(struct fb_window *win, int x, int y,
 void display_backend_flush(struct fb_window *win) { }
 void display_backend_check_events(struct machine *m) { }
 void display_backend_raise(struct machine *m) { }
+char *display_backend_clipboard_get(void) { return NULL; }
+void display_backend_clipboard_set(const char *text) { (void) text; }
 
 #endif
 
@@ -125,6 +128,7 @@ struct fb_window *display_fb_init(int xsize, int ysize, const char *name,
 	win->fb_number = m->display_md.n_fb_windows;
 	win->machine = m;
 	win->scaledown = scaledown;
+	win->console_handle = -1;
 	CHECK_ALLOCATION(win->name = strdup(name));
 	alloc_images(win, xsize, ysize);
 
@@ -520,6 +524,80 @@ bool display_keysym(struct machine *m, uint32_t key, int mods)
 
 	if (ch >= 0)
 		display_char(m, ch, mods);
+	return true;
+}
+
+
+/*
+ *  display_keysym_window():
+ *
+ *  Like display_keysym(), but routes keys to a terminal window's active
+ *  personality when win->is_terminal is set.
+ */
+bool display_keysym_window(struct fb_window *win, uint32_t key, int mods)
+{
+	if (win == NULL)
+		return false;
+	if (!win->is_terminal || win->term == NULL)
+		return display_keysym(win->machine, key, mods);
+
+	struct term_fb *tf = win->term;
+	int ch = -1;
+
+	if (key >= 0x01000000 && key < 0x01000100)
+		key -= 0x01000000;
+
+	switch (key) {
+	case XK_Return:
+	case XK_KP_Enter:	term_fb_key(tf, TERM_KEY_RETURN, mods); return true;
+	case XK_BackSpace:	term_fb_key(tf, TERM_KEY_BACKSPACE, mods); return true;
+	case XK_ISO_Left_Tab:
+	case XK_Tab:		term_fb_key(tf, TERM_KEY_TAB, mods); return true;
+	case XK_Escape:		term_fb_key(tf, TERM_KEY_ESCAPE, mods); return true;
+	case XK_Delete:
+	case XK_KP_Delete:	term_fb_key(tf, TERM_KEY_DELETE, mods); return true;
+	case XK_Up:
+	case XK_KP_Up:		term_fb_key(tf, TERM_KEY_UP, mods); return true;
+	case XK_Down:
+	case XK_KP_Down:	term_fb_key(tf, TERM_KEY_DOWN, mods); return true;
+	case XK_Left:
+	case XK_KP_Left:	term_fb_key(tf, TERM_KEY_LEFT, mods); return true;
+	case XK_Right:
+	case XK_KP_Right:	term_fb_key(tf, TERM_KEY_RIGHT, mods); return true;
+	case XK_Home:
+	case XK_KP_Home:	term_fb_key(tf, TERM_KEY_HOME, mods); return true;
+	case XK_End:
+	case XK_KP_End:		term_fb_key(tf, TERM_KEY_END, mods); return true;
+	case XK_Prior:
+	case XK_KP_Prior:	term_fb_key(tf, TERM_KEY_PAGE_UP, mods); return true;
+	case XK_Next:
+	case XK_KP_Next:	term_fb_key(tf, TERM_KEY_PAGE_DOWN, mods); return true;
+	case XK_Insert:
+	case XK_KP_Insert:	term_fb_key(tf, TERM_KEY_INSERT, mods); return true;
+	default:
+		if (key >= XK_F1 && key <= XK_F12) {
+			term_fb_key(tf, (enum term_key) (TERM_KEY_F1 +
+			    (key - XK_F1)), mods);
+			return true;
+		}
+		if (key >= XK_KP_Multiply && key <= XK_KP_9)
+			ch = (int) (key - XK_KP_Multiply + '*');
+		else if ((key >= 0x20 && key < 0x7f) ||
+		    (key >= 0xa0 && key < 0x100)) {
+			ch = (int) key;
+			mods &= ~DISPLAY_MOD_SHIFT;
+			if ((mods & DISPLAY_MOD_CTRL) && ((key >= 'a' &&
+			    key <= 'z') || (key >= '@' && key <= '_') ||
+			    key == ' ')) {
+				ch = (int) (key & 0x1f);
+				mods &= ~DISPLAY_MOD_CTRL;
+			}
+		} else
+			return false;
+	}
+
+	if (ch >= 0)
+		term_fb_char(tf, ch, mods);
 	return true;
 }
 
@@ -1061,8 +1139,13 @@ uint32_t display_ticks(void)
  */
 void display_check_event(struct emul *emul)
 {
-	for (int i=0; i<emul->n_machines; i++)
-		display_backend_check_events(emul->machines[i]);
+	for (int i=0; i<emul->n_machines; i++) {
+		struct machine *m = emul->machines[i];
+		for (int w = 0; w < m->display_md.n_fb_windows; w++)
+			if (m->display_md.fb_windows[w]->term != NULL)
+				term_fb_tick(m->display_md.fb_windows[w]->term);
+		display_backend_check_events(m);
+	}
 
 	vnc_poll(emul);
 

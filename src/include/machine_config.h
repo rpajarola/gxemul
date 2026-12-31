@@ -122,6 +122,9 @@ struct machine_config {
 	int		gfx_cards;	/*  -1 = default  */
 	bool		serial_telnet;	/*  serial ports on telnet ports  */
 	bool		serial_vt100;	/*  7-bit VT100 translation on serial console  */
+	bool		serial_window;	/*  built-in GUI terminal window  */
+	char		*serial_terminal; /*  "vt220", "vt220-arc", "dasher"  */
+	char		*serial_theme;	/*  "ansi", "green", "amber", "white"  */
 
 	/*  TURBOchannel option ROM images (with a system ROM only):  */
 	char		*slot_rom[MC_MAX_SLOTS];	/*  NULL = built-in  */

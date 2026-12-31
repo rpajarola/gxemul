@@ -60,6 +60,7 @@
 #include "machine_config.h"
 #include "misc.h"
 #include "net.h"
+#include "term.h"
 
 
 #ifndef	WITH_SDL
@@ -2401,6 +2402,40 @@ static void page_display(void)
 	}
 	row(1, full);
 	mu_label(ctx, "");
+	check("Serial console in a window (built-in terminal emulator)",
+	    &c->serial_window);
+	{
+		int np = 0;
+		const struct term_personality *const *plist =
+		    term_personalities(&np);
+		const char *plabels[16];
+		const char *tlabels[TERM_THEME_COUNT];
+		int psel = 0, tsel = (int) term_theme_from_name(c->serial_theme);
+		const struct term_personality *cur_p =
+		    term_find_personality(c->serial_terminal);
+
+		if (np > 16)
+			np = 16;
+		for (i = 0; i < np; i++) {
+			plabels[i] = plist[i]->label;
+			if (plist[i] == cur_p)
+				psel = i;
+		}
+		for (i = 0; i < TERM_THEME_COUNT; i++)
+			tlabels[i] = term_theme_label((enum term_theme) i);
+
+		row(2, lw);
+		mu_label(ctx, "Terminal type");
+		if (dropdown("term_type", plabels, np, &psel))
+			machine_config_set(&c->serial_terminal,
+			    plist[psel]->name);
+
+		mu_label(ctx, "Terminal theme");
+		if (dropdown("term_theme", tlabels, TERM_THEME_COUNT, &tsel))
+			machine_config_set(&c->serial_theme,
+			    term_theme_name((enum term_theme) tsel));
+	}
+	row(1, full);
 	check("Serial ports on telnet ports (localhost, 4000 and up)",
 	    &c->serial_telnet);
 	check("Translate 8-bit controls to 7-bit VT100 on serial console",

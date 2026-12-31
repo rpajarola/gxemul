@@ -415,7 +415,7 @@ convert_json() {
         add("string", "machine.byte_order boot.bootname network.mac")
         add("string", "network.nat.net network.nat.gateway network.nat.bootfile drives[].kind")
         add("string", "drives[].bus drives[].vendor drives[].product")
-        add("string", "drives[].revision")
+        add("string", "drives[].revision serial.terminal serial.theme")
         add("bool", "machine.random_memory machine.random_bootstrap_cpu")
         add("bool", "boot.prom_emulation boot.netboot boot.start_paused")
         add("bool", "boot.skip_failing_tests boot.populate_ecu serial.vt100")
@@ -428,7 +428,7 @@ convert_json() {
         known["boot.nvram"] = "nvram"
         known["boot.date"] = "date"
         known["machine.dip_switches"] = "dip_switches"
-        add("false", "display.enabled serial.telnet")
+        add("false", "display.enabled serial.telnet serial.window")
     }
 
     { text = text $0 "\n" }
