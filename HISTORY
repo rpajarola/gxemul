@@ -6324,3 +6324,9 @@ Changelog for GXemul:
 		  network layer, plus `prep`/`ibm850` Configuration UI preset
 		  and headless boot test. Crediting Art Yerkes
 		  (`prozacchiwawa/gxemul-rs6000-860`) and Anders Gavare.
+		Tektronix XD88/10 (`dev_xd88_10.c`): fixed severe keyboard
+		  auto-repeat (~20x per tap in UTekV) by emitting immediate
+		  TNT make+break scancodes via `console_charavail()` /
+		  `console_readchar()` instead of holding make until host
+		  `SDL_KEYUP` across instruction-counted DP8571A clock ticks
+		  (also fixes lone Escape stalling on `CONSOLE_KEY_UP`).

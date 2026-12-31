@@ -691,6 +691,67 @@ static void test_xd88_10_board_pic_cdp_and_duart(void)
 }
 
 
+static void test_xd88_10_kbd_immediate_make_break(void)
+{
+	struct machine *m = make_xd88_10(16);
+	struct cpu *c0 = m->cpus[0];
+	int h = console_start_slave_inputonly(m, "test_xd88_10_kbd", 0);
+
+	/*  Simulate SDL2 keydown + textinput (CONSOLE_KEY_HOLD + 'r') before
+	    SDL_KEYUP arrives.  TNT must emit both make (0x2e) and break (0xae)
+	    immediately so UTekV's instruction-counted clock does not falsely
+	    auto-repeat a single human keypress ~20 times.  */
+	console_key_hold(h);
+	console_makeavail(h, 'r');
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+
+	CHECK((rd8(c0, 0x80020104U) & 0x01U) != 0);	/*  SRA RxRDY  */
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x2eU);		/*  'r' make  */
+	CHECK((rd8(c0, 0x80020104U) & 0x01U) != 0);	/*  break queued  */
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0xaeU);		/*  'r' break  */
+	CHECK_EQ(rd8(c0, 0x80020104U) & 0x01U, 0U);	/*  FIFO empty  */
+
+	/*  Subsequent CONSOLE_KEY_UP must not emit a duplicate break:  */
+	console_key_up(h);
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+	CHECK_EQ(rd8(c0, 0x80020104U) & 0x01U, 0U);
+
+	/*  Shifted key 'R': Shift make, 'r' make, 'r' break, Shift break:  */
+	console_key_hold(h);
+	console_makeavail(h, 'R');
+	console_key_up(h);
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x01U);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x2eU);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0xaeU);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x81U);
+	CHECK_EQ(rd8(c0, 0x80020104U) & 0x01U, 0U);
+
+	/*  Lone Escape followed by CONSOLE_KEY_UP must emit ESC immediately:  */
+	console_key_hold(h);
+	console_makeavail(h, 0x1b);
+	console_key_up(h);
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x0aU);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x8aU);
+	CHECK_EQ(rd8(c0, 0x80020104U) & 0x01U, 0U);
+
+	/*  CSI Up arrow (ESC [ A) emits TNT Up (0x3c / 0xbc):  */
+	console_key_hold(h);
+	console_makeavail(h, 0x1b);
+	console_makeavail(h, '[');
+	console_makeavail(h, 'A');
+	console_key_up(h);
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+	dev_xd88_10_kbd_poll(m->md.xd88_10, h);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0x3cU);
+	CHECK_EQ(rd8(c0, 0x8002010cU), 0xbcU);
+	CHECK_EQ(rd8(c0, 0x80020104U) & 0x01U, 0U);
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -709,6 +770,7 @@ int main(void)
 	test_xd88_dp8571_and_ce_scc_irq();
 	test_xd88_dip_switches_and_menu();
 	test_xd88_10_board_pic_cdp_and_duart();
+	test_xd88_10_kbd_immediate_make_break();
 
 	return unit_result();
 }

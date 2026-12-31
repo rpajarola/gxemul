@@ -63,6 +63,7 @@ void dev_xd88_10_populate_diags_config(struct xd88_10_data *d);
 void dev_xd88_10_set_switches(struct xd88_10_data *d, uint8_t sw);
 uint8_t dev_xd88_10_get_switches(struct xd88_10_data *d);
 int dev_xd88_10_console_handle(struct xd88_10_data *d);
+void dev_xd88_10_kbd_poll(struct xd88_10_data *d, int handle);
 int xd88_10_boot_from_disk(struct machine *machine, int disk_id,
 	int disk_type, uint64_t *entrypointp);
 

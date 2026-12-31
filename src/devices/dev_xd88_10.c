@@ -365,9 +365,6 @@ struct xd88_10_data {
 	struct rw_duart	duart;
 	int		kbd_console_handle;
 	int		mouse_buttons;
-	bool		kbd_hold_next;
-	uint8_t		kbd_held[8];
-	int		kbd_n_held;
 	int		kbd_esc_state;
 	struct fb_window *fb_win;
 	bool		fb_dirty;
@@ -2181,49 +2178,33 @@ static bool rw_tnt_ascii_to_scancode(int ch, uint8_t *codep, bool *shiftp,
 static void rw_tnt_emit_key(struct xd88_10_data *d, uint8_t code,
 	bool shift, bool ctrl)
 {
-	bool hold = d->kbd_hold_next;
-	d->kbd_hold_next = false;
-
+	/*  Always emit immediate make + break: the XD88/10 DP8571A timer
+	    ticks by instruction count without realtime_hz throttling, so
+	    holding make until host SDL_KEYUP lets UTekV's software key-repeat
+	    fire ~20 times on a single tap.  SDL2 already delivers host-timed
+	    repeat events when a key is held down.  */
 	if (ctrl)
 		rw_duart_push_rx(d, 0x03U);
 	if (shift)
 		rw_duart_push_rx(d, 0x01U);
 	rw_duart_push_rx(d, code);
-
-	if (hold) {
-		if (d->kbd_n_held < (int) sizeof(d->kbd_held))
-			d->kbd_held[d->kbd_n_held++] = code;
-		if (shift && d->kbd_n_held < (int) sizeof(d->kbd_held))
-			d->kbd_held[d->kbd_n_held++] = 0x01U;
-		if (ctrl && d->kbd_n_held < (int) sizeof(d->kbd_held))
-			d->kbd_held[d->kbd_n_held++] = 0x03U;
-	} else {
-		rw_duart_push_rx(d, (uint8_t) (code | 0x80U));
-		if (shift)
-			rw_duart_push_rx(d, 0x81U);
-		if (ctrl)
-			rw_duart_push_rx(d, 0x83U);
-	}
+	rw_duart_push_rx(d, (uint8_t) (code | 0x80U));
+	if (shift)
+		rw_duart_push_rx(d, 0x81U);
+	if (ctrl)
+		rw_duart_push_rx(d, 0x83U);
 }
 
-static void rw_kbd_mouse_poll(struct xd88_10_data *d)
+void dev_xd88_10_kbd_poll(struct xd88_10_data *d, int handle)
 {
-	if (!d->machine->display_md.in_use)
-		return;
-
 	/*  Poll SDL / control-socket keyboard input (paced so kernel's 64-byte
-	    _id_Iqueue never overflows during bulk paste/script typing):  */
-	if (d->kbd_console_handle >= 0 && d->duart.rx_count == 0 &&
-	    console_keyavail(d->kbd_console_handle)) {
-		int key = console_readkey(d->kbd_console_handle);
-		if (key == CONSOLE_KEY_HOLD) {
-			d->kbd_hold_next = true;
-		} else if (key == CONSOLE_KEY_UP) {
-			while (d->kbd_n_held > 0) {
-				uint8_t c = d->kbd_held[--d->kbd_n_held];
-				rw_duart_push_rx(d, (uint8_t) (c | 0x80U));
-			}
-		} else if (key >= 0 && key <= 255) {
+	    _id_Iqueue never overflows during bulk paste/script typing).
+	    console_charavail/console_readchar strip CONSOLE_KEY_HOLD and
+	    CONSOLE_KEY_UP cleanly.  */
+	if (handle >= 0 && d->duart.rx_count == 0 &&
+	    console_charavail(handle)) {
+		int key = console_readchar(handle);
+		if (key >= 0 && key <= 255) {
 			bool handled = false;
 			if (d->kbd_esc_state == 1) {
 				if (key == '[' || key == 'O') {
@@ -2254,7 +2235,7 @@ static void rw_kbd_mouse_poll(struct xd88_10_data *d)
 
 			if (!handled) {
 				if (key == 0x1b &&
-				    console_keyavail(d->kbd_console_handle)) {
+				    console_charavail(handle)) {
 					d->kbd_esc_state = 1;
 				} else {
 					uint8_t sc = 0;
@@ -2265,12 +2246,20 @@ static void rw_kbd_mouse_poll(struct xd88_10_data *d)
 				}
 			}
 		}
-	} else if (d->kbd_console_handle >= 0 && d->duart.rx_count == 0 &&
+	} else if (handle >= 0 && d->duart.rx_count == 0 &&
 	    d->kbd_esc_state == 1 &&
-	    !console_keyavail(d->kbd_console_handle)) {
+	    !console_charavail(handle)) {
 		d->kbd_esc_state = 0;
 		rw_tnt_emit_key(d, 0x0aU, false, false);
 	}
+}
+
+static void rw_kbd_mouse_poll(struct xd88_10_data *d)
+{
+	if (!d->machine->display_md.in_use)
+		return;
+
+	dev_xd88_10_kbd_poll(d, d->kbd_console_handle);
 
 	/*  Poll mouse delta & buttons -> 3-byte Tektronix TNT mouse packet:  */
 	if (d->duart.rx_count == 0) {
