@@ -446,9 +446,37 @@ struct display_menus *display_menus(struct machine *m)
 	if (console_takes_breaks(m->main_console_handle))
 		menu_append(machine, MENU_ITEM_ACTION, "Send Break",
 		    menu_break, NULL);
-	for (int i = 0; i < m->actions.n; i++)
-		menu_append(machine, MENU_ITEM_ACTION, m->actions.label[i],
-		    menu_action, (void *) (intptr_t) i);
+	if (m->actions.n > 0) {
+		menus->n_action_items = m->actions.n;
+		CHECK_ALLOCATION(menus->action_items = (struct menu_item **)
+		    calloc((size_t) m->actions.n,
+		    sizeof(*menus->action_items)));
+	}
+	for (int i = 0; i < m->actions.n; i++) {
+		struct menu *parent = machine;
+		enum menu_item_type type = m->actions.checked[i] != NULL ?
+		    MENU_ITEM_CHECK : MENU_ITEM_ACTION;
+
+		if (m->actions.submenu[i] != NULL) {
+			struct menu_item *sub = NULL;
+			for (struct menu_item *it = machine->items;
+			    it != NULL; it = it->next) {
+				if (it->type == MENU_ITEM_SUBMENU &&
+				    it->label != NULL &&
+				    strcmp(it->label,
+				    m->actions.submenu[i]) == 0) {
+					sub = it;
+					break;
+				}
+			}
+			if (sub == NULL)
+				sub = menu_append(machine, MENU_ITEM_SUBMENU,
+				    m->actions.submenu[i], NULL, NULL);
+			parent = sub->submenu;
+		}
+		menus->action_items[i] = menu_append(parent, type,
+		    m->actions.label[i], menu_action, (void *) (intptr_t) i);
+	}
 	menu_append(machine, MENU_ITEM_ACTION, "Reset", menu_reset, NULL);
 	if (m->config_path != NULL)
 		menu_append(machine, MENU_ITEM_ACTION,
@@ -494,6 +522,16 @@ void display_menus_update(struct machine *m)
 	if (menus->debugger->enabled == single_step) {
 		menus->debugger->enabled = !single_step;
 		menus_changed(menus);
+	}
+	for (int i = 0; i < menus->n_action_items && i < m->actions.n; i++) {
+		if (m->actions.checked[i] == NULL ||
+		    menus->action_items[i] == NULL)
+			continue;
+		bool checked = m->actions.checked[i](m, m->actions.extra[i]);
+		if (menus->action_items[i]->checked != checked) {
+			menus->action_items[i]->checked = checked;
+			menus_changed(menus);
+		}
 	}
 
 	if (menus->message != NULL &&

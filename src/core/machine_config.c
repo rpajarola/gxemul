@@ -208,6 +208,7 @@ struct machine_config *machine_config_new(void)
 	c->model = xstrdup("");
 	c->cpu = xstrdup("");
 	c->byte_order = xstrdup("");
+	c->dip_switches = -1;
 	c->prom_emulation = true;
 	c->rom = xstrdup("");
 	c->populate_ecu = true;
@@ -1175,8 +1176,9 @@ static const struct key_alias root_aliases[] = {
 };
 
 static const char *machine_keys[] = {
-	"byte_order", "cpu", "cpus", "emulated_hz", "memory_mb",
-	"model", "random_bootstrap_cpu", "random_memory", "serial_nr", "type"
+	"byte_order", "cpu", "cpus", "dip_switches", "emulated_hz",
+	"memory_mb", "model", "random_bootstrap_cpu", "random_memory",
+	"serial_nr", "type"
 };
 static const struct key_alias machine_aliases[] = {
 	{ "memory", "memory_mb" },
@@ -1191,6 +1193,8 @@ static const struct key_alias machine_aliases[] = {
 	{ "endianity", "byte_order" },
 	{ "serial_number", "serial_nr" },
 	{ "serial", "serial_nr" },
+	{ "switches", "dip_switches" },
+	{ "dip", "dip_switches" },
 	{ "ncpus", "cpus" },
 	{ "processors", "cpus" },
 	{ "cpu_name", "cpu" }
@@ -1749,6 +1753,39 @@ struct machine_config *machine_config_parse(const char *text,
 		get_bool(o, "machine", "random_bootstrap_cpu",
 		    &c->random_bootstrap_cpu, &err);
 		get_int(o, "machine", "serial_nr", &c->serial_nr, &err);
+		v = cJSON_GetObjectItemCaseSensitive(o, "dip_switches");
+		if (v != NULL && !cJSON_IsNull(v) && err == NULL) {
+			if (cJSON_IsNumber(v)) {
+				int sw = v->valueint;
+				if ((double) sw != v->valuedouble ||
+				    sw < -1 || sw > 0xff)
+					err = xstrdup("in \"machine\": "
+					    "\"dip_switches\" must be 0..255 "
+					    "(or \"0x00\"..\"0xff\")");
+				else
+					c->dip_switches = sw;
+			} else if (cJSON_IsString(v)) {
+				const char *sws = v->valuestring;
+				if (sws[0] == '\0') {
+					c->dip_switches = -1;
+				} else {
+					char *end = NULL;
+					long val = strtol(sws, &end, 0);
+					if (end == sws || *end != '\0' ||
+					    val < 0 || val > 0xff)
+						err = xprintf("in \"machine\": "
+						    "bad \"dip_switches\" "
+						    "value \"%s\" (expected "
+						    "0x00..0xff)", sws);
+					else
+						c->dip_switches = (int) val;
+				}
+			} else {
+				err = xstrdup("in \"machine\": "
+				    "\"dip_switches\" should be a hex string "
+				    "(e.g. \"0x8b\") or integer 0..255");
+			}
+		}
 	}
 
 	if ((o = section(root, "boot", &err)) != NULL) {
@@ -1969,6 +2006,11 @@ bool machine_config_save(struct machine_config *c, const char *path,
 	cJSON_AddBoolToObject(o, "random_bootstrap_cpu",
 	    c->random_bootstrap_cpu);
 	cJSON_AddNumberToObject(o, "serial_nr", c->serial_nr);
+	if (c->dip_switches >= 0 && c->dip_switches <= 0xff) {
+		char swbuf[8];
+		snprintf(swbuf, sizeof(swbuf), "0x%02x", c->dip_switches);
+		cJSON_AddStringToObject(o, "dip_switches", swbuf);
+	}
 
 	o = cJSON_AddObjectToObject(root, "boot");
 	cJSON_AddBoolToObject(o, "prom_emulation", c->prom_emulation);
@@ -3653,6 +3695,7 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		m->serial_nr = c->serial_nr;
 		emul->next_serial_nr = c->serial_nr + 1;
 	}
+	m->dip_switches = c->dip_switches;
 
 	m->prom_emulation = c->prom_emulation;
 	m->force_netboot = c->force_netboot && !machine_config_uses_rom(c);
@@ -3836,6 +3879,41 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 	for (i = 0; i < n_loads; i++)
 		free(loads[i]);
 	free(loads);
+	return ok;
+}
+
+
+/*
+ *  machine_config_persist_dip_switches():
+ *
+ *  Updates m->dip_switches and, if the machine was loaded from a JSON
+ *  configuration file (m->config_path), writes the new value back into
+ *  that file so it survives Machine -> Reset and future runs.
+ *  Returns true if persisted to disk; returns false with *errp == NULL
+ *  when there is no config file, or with an error message on I/O error.
+ */
+bool machine_config_persist_dip_switches(struct machine *m, int switches,
+	char **errp)
+{
+	struct machine_config *c;
+	bool ok;
+
+	if (errp != NULL)
+		*errp = NULL;
+	if (m == NULL)
+		return false;
+
+	m->dip_switches = switches;
+	if (m->config_path == NULL || m->config_path[0] == '\0')
+		return false;
+
+	c = machine_config_load(m->config_path, errp);
+	if (c == NULL)
+		return false;
+
+	c->dip_switches = switches;
+	ok = machine_config_save(c, m->config_path, errp);
+	machine_config_free(c);
 	return ok;
 }
 

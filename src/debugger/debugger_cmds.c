@@ -42,8 +42,23 @@ static void debugger_cmd_action(struct machine *m, char *args)
 	while (*args == ' ')
 		args ++;
 	if (*args == '\0') {
-		for (i = 0; i < m->actions.n; i++)
-			printf("%i\t%s\n", i, m->actions.label[i]);
+		for (i = 0; i < m->actions.n; i++) {
+			const char *sub = m->actions.submenu[i];
+			if (m->actions.checked[i] != NULL) {
+				bool on = m->actions.checked[i](m,
+				    m->actions.extra[i]);
+				printf("%i\t%s%s%s [%s]\n", i,
+				    sub != NULL ? sub : "",
+				    sub != NULL ? ": " : "",
+				    m->actions.label[i],
+				    on ? "ON" : "OFF");
+			} else {
+				printf("%i\t%s%s%s\n", i,
+				    sub != NULL ? sub : "",
+				    sub != NULL ? ": " : "",
+				    m->actions.label[i]);
+			}
+		}
 		if (m->actions.n == 0)
 			printf("this machine has no actions\n");
 		return;
@@ -57,6 +72,10 @@ static void debugger_cmd_action(struct machine *m, char *args)
 	}
 	printf("%s\n", m->actions.label[i]);
 	m->actions.f[i](m, m->actions.extra[i]);
+	if (m->actions.checked[i] != NULL) {
+		bool on = m->actions.checked[i](m, m->actions.extra[i]);
+		printf("  -> [%s]\n", on ? "ON" : "OFF");
+	}
 }
 
 

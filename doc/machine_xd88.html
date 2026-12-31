@@ -161,15 +161,34 @@ available as the <i>Tektronix XD88/01</i> preset in the configuration window):
 </pre>
 
 <p>At power-on, the default rear-panel DIP switches (<tt>0x9b</tt>:
-single-user manual verbose boot, CE board Port 1 console at 9600 baud) run
-the full CE and IOB self-test suite, scan Futurebus, VMEbus, and SCSI, and
-present the interactive boot prompt:
+manual verbose boot, CE board Port 1 console at 9600 baud) run the full CE
+and IOB self-test suite, scan Futurebus, VMEbus, and SCSI, and present the
+interactive boot prompt:
 <pre>
 Select boot device(h for help): <b>h</b>    (list boot monitor commands)
 Select boot device(h for help): <b>v</b>    (verbose SCSI and LAN device list)
 Select boot device(h for help): <b>d</b>    (boot DiNEX-2 from SCSI hard disk ID 0)
 Select boot device(h for help): <b>n unix</b> (network boot /unix via RARP + TFTP)
 </pre>
+
+<p>The rear-panel 8-bit DIP switches (<tt>0xfff10003</tt>) can be configured
+in <tt>machine.json</tt> via <tt>"dip_switches"</tt> under <tt>"machine"</tt>
+(hex string such as <tt>"0x8b"</tt>, or integer <tt>0</tt>&ndash;<tt>255</tt>),
+in the configuration window (under <i>Firmware</i>), or toggled at runtime
+from the <i>Machine &rarr; DIP Switches</i> menu or the debugger's
+<tt>action</tt> command (and inspected/set directly via
+<tt>machine[0].dip_switches</tt>). Runtime toggles update the live register
+immediately (taking effect on the next reset) and automatically persist the
+new value back to the machine's <tt>machine.json</tt> when launched from one.
+
+<table border="1" cellpadding="4" cellspacing="0">
+<tr><th>Value</th><th>Bits</th><th>Behavior in Boot EPROM v1.4</th></tr>
+<tr><td><tt>0x9b</tt></td><td>default</td><td>Manual boot (<tt>Select boot device</tt>), verbose POST &amp; SCSI diagnostics (<tt>scsi_try-</tt> messages), CE Port 1 @ 9600 baud</td></tr>
+<tr><td><tt>0x8b</tt></td><td>bit 4 = 0</td><td>Manual boot, <b>quiet</b> (suppresses <tt>Extended DRAM Test</tt>, <tt>bzero</tt>, and <tt>scsi_try-</tt> output)</td></tr>
+<tr><td><tt>0x0b</tt> / <tt>0x1b</tt></td><td>bits 7:6 = 00</td><td><b>Auto-boot from SCSI</b> (quiet / verbose)</td></tr>
+<tr><td><tt>0x2b</tt> / <tt>0x3b</tt></td><td>bit 5 = 1, 7:6 = 00</td><td><b>Auto-boot from LAN</b> (<tt>dinex.xd8801</tt>, quiet / verbose)</td></tr>
+<tr><td><tt>0xdb</tt></td><td>special</td><td>Interactive <tt>POWER_UP MODE SETUP MENU</tt> (<tt>verb</tt>, <tt>scsidbg</tt>, <tt>short</tt>, <tt>run</tt>, &hellip;)</td></tr>
+</table>
 
 <p>Booting from a UTekV 3.2d FFS SCSI disk with <tt>d</tt> loads
 <tt>boot/dinex2</tt> from partition <tt>s7</tt> into the <tt>DiNEX-2</tt>

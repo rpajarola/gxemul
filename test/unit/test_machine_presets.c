@@ -363,6 +363,104 @@ static void test_xd88_nvram_persistence(void)
 }
 
 
+static void test_dip_switches_json_config(void)
+{
+	char tmpl[] = "/tmp/gxemul-dip-cfg-XXXXXX";
+	char *err = NULL;
+	struct machine_config *c;
+	FILE *f;
+	char buf[4096];
+	size_t n;
+	int fd;
+
+	/*  Hex string, decimal integer, and empty string parsing:  */
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"xd88\","
+	    "  \"model\": \"xd88_01\", \"dip_switches\": \"0x8b\" } }",
+	    NULL, &err);
+	CHECK(c != NULL && err == NULL);
+	CHECK_EQ(c->dip_switches, 0x8b);
+	machine_config_free(c);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"xd88\","
+	    "  \"model\": \"xd88_01\", \"dip_switches\": 11 } }",
+	    NULL, &err);
+	CHECK(c != NULL && err == NULL);
+	CHECK_EQ(c->dip_switches, 0x0b);
+	machine_config_free(c);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"xd88\","
+	    "  \"model\": \"xd88_01\", \"dip_switches\": \"\" } }",
+	    NULL, &err);
+	CHECK(c != NULL && err == NULL);
+	CHECK_EQ(c->dip_switches, -1);
+	machine_config_free(c);
+
+	/*  Out-of-range and malformed values are rejected:  */
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"xd88\","
+	    "  \"model\": \"xd88_01\", \"dip_switches\": \"0x100\" } }",
+	    NULL, &err);
+	CHECK(c == NULL && err != NULL);
+	free(err);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"xd88\","
+	    "  \"model\": \"xd88_01\", \"dip_switches\": 256 } }",
+	    NULL, &err);
+	CHECK(c == NULL && err != NULL);
+	free(err);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"xd88\","
+	    "  \"model\": \"xd88_01\", \"dip_switches\": \"bogus\" } }",
+	    NULL, &err);
+	CHECK(c == NULL && err != NULL);
+	free(err);
+
+	/*  Save omits dip_switches when unset (-1) and writes hex when set:  */
+	fd = mkstemp(tmpl);
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	close(fd);
+
+	c = make_cfg("xd88", "xd88_01");
+	CHECK_EQ(c->dip_switches, -1);
+	CHECK(machine_config_save(c, tmpl, &err));
+	free(err);
+	f = fopen(tmpl, "rb");
+	CHECK(f != NULL);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+	CHECK(strstr(buf, "dip_switches") == NULL);
+
+	c->dip_switches = 0x0b;
+	CHECK(machine_config_save(c, tmpl, &err));
+	free(err);
+	machine_config_free(c);
+
+	f = fopen(tmpl, "rb");
+	CHECK(f != NULL);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+	CHECK(strstr(buf, "\"dip_switches\":\t\"0x0b\"") != NULL ||
+	    strstr(buf, "\"dip_switches\": \"0x0b\"") != NULL);
+
+	c = machine_config_load(tmpl, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	CHECK_EQ(c->dip_switches, 0x0b);
+	machine_config_free(c);
+
+	remove(tmpl);
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -378,6 +476,7 @@ int main(void)
 	test_m88k_ui_capabilities_and_cpus();
 	test_vendor_macs_and_tftp_export();
 	test_xd88_nvram_persistence();
+	test_dip_switches_json_config();
 
 	return unit_result();
 }

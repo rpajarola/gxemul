@@ -70,13 +70,16 @@
 #include "dev_xd88.h"
 #include "device.h"
 #include "diskimage.h"
+#include "display.h"
 #include "emul.h"
 #include "guest_time.h"
 #include "interrupt.h"
 #include "machine.h"
+#include "machine_config.h"
 #include "memory.h"
 #include "misc.h"
 #include "net.h"
+#include "settings.h"
 
 #include "thirdparty/m8820x.h"
 #include "thirdparty/z8530reg.h"
@@ -95,11 +98,6 @@
 
 #define	XD88_TICK_SHIFT		14
 #define	XD88_SCC_FIFO_SIZE	32
-
-/*  Default rear-panel DIP switches (active-low: 0=ON, 1=OFF):
-    SW1..4 = 0x9 (Single-user manual boot, verbose),
-    SW5..8 = 0xb (CE Board serial Port 1 @ 9600 baud).  */
-#define	XD88_DEFAULT_SWITCHES	0x9bU
 
 /*  Z85C30 SCC channel (0 = Ch B, 1 = Ch A).  */
 struct xd88_scc_ch {
@@ -3259,6 +3257,120 @@ void dev_xd88_set_switches(struct xd88_data *d, uint8_t sw)
 		d->ce_switches = sw;
 }
 
+uint8_t dev_xd88_get_switches(struct xd88_data *d)
+{
+	return d != NULL ? d->ce_switches : (uint8_t) XD88_DEFAULT_SWITCHES;
+}
+
+/*  Update live DIP switches and persist to machine.json when loaded from one.  */
+static void xd88_apply_runtime_switches(struct machine *m,
+	struct xd88_data *d, uint8_t sw)
+{
+	char *err = NULL;
+	bool saved;
+
+	d->ce_switches = sw;
+	saved = machine_config_persist_dip_switches(m, (int) sw, &err);
+
+	if (err != NULL) {
+		debugmsg(d->subsys, "switches", VERBOSITY_WARNING,
+		    "DIP switches set to 0x%02x (could not save: %s)",
+		    sw, err);
+		if (m->display_md.n_fb_windows > 0)
+			display_message(m, "DIP switches: 0x%02x (not saved: %s)",
+			    sw, err);
+		free(err);
+	} else if (saved) {
+		debugmsg(d->subsys, "switches", VERBOSITY_INFO,
+		    "DIP switches set to 0x%02x (saved to %s; takes effect on reset)",
+		    sw, m->config_path);
+		if (m->display_md.n_fb_windows > 0)
+			display_message(m, "DIP switches: 0x%02x (saved; "
+			    "takes effect on Reset)", sw);
+	} else {
+		debugmsg(d->subsys, "switches", VERBOSITY_INFO,
+		    "DIP switches set to 0x%02x (in memory only; takes effect on reset)",
+		    sw);
+		if (m->display_md.n_fb_windows > 0)
+			display_message(m, "DIP switches: 0x%02x (in memory "
+			    "only; takes effect on Reset)", sw);
+	}
+}
+
+static bool xd88_sw_verbose_checked(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	(void) m;
+	return (d->ce_switches & XD88_SW_VERBOSE) != 0;
+}
+
+static void xd88_sw_verbose_toggle(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	uint8_t sw = d->ce_switches;
+
+	/*  Avoid landing on an invalid 0xc0 early-diagnostic code:  */
+	if ((sw & XD88_SW_MODE_MASK) == XD88_SW_MODE_MASK)
+		sw = (uint8_t) ((sw & 0x3fU) | XD88_SW_MODE_MANUAL);
+	sw ^= XD88_SW_VERBOSE;
+	xd88_apply_runtime_switches(m, d, sw);
+}
+
+static bool xd88_sw_autoboot_checked(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	(void) m;
+	return (d->ce_switches & XD88_SW_MODE_MASK) == 0;
+}
+
+static void xd88_sw_autoboot_toggle(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	uint8_t sw = d->ce_switches;
+
+	if ((sw & XD88_SW_MODE_MASK) == 0)
+		sw = (uint8_t) ((sw & 0x3fU) | XD88_SW_MODE_MANUAL);
+	else
+		sw = (uint8_t) (sw & 0x3fU);
+	xd88_apply_runtime_switches(m, d, sw);
+}
+
+static bool xd88_sw_boot_lan_checked(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	(void) m;
+	return (d->ce_switches & XD88_SW_MODE_MASK) != XD88_SW_MODE_MASK &&
+	    (d->ce_switches & XD88_SW_BOOT_LAN) != 0;
+}
+
+static void xd88_sw_boot_lan_toggle(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	uint8_t sw = d->ce_switches;
+
+	if ((sw & XD88_SW_MODE_MASK) == XD88_SW_MODE_MASK)
+		sw = (uint8_t) ((sw & 0x1fU) | XD88_SW_BOOT_LAN);
+	else
+		sw ^= XD88_SW_BOOT_LAN;
+	xd88_apply_runtime_switches(m, d, sw);
+}
+
+static bool xd88_sw_setup_menu_checked(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	(void) m;
+	return d->ce_switches == XD88_SW_SETUP_MENU;
+}
+
+static void xd88_sw_setup_menu_toggle(struct machine *m, void *extra)
+{
+	struct xd88_data *d = (struct xd88_data *) extra;
+	uint8_t sw = (d->ce_switches == XD88_SW_SETUP_MENU) ?
+	    (uint8_t) XD88_DEFAULT_SWITCHES : (uint8_t) XD88_SW_SETUP_MENU;
+
+	xd88_apply_runtime_switches(m, d, sw);
+}
+
 int dev_xd88_console_handle(struct xd88_data *d)
 {
 	return d != NULL ? d->ce_scc.ch[1].console_handle : -1;
@@ -3289,7 +3401,9 @@ struct xd88_data *dev_xd88_init(struct machine *machine)
 	d->ce_ctl = 0x00;
 	d->ce_status = 0x87;		/*  [7:6]=10 Master CE; [2:0]=LCA ready  */
 	d->ce_cmmu_mask = 0x11;		/*  Code CMMU 0 + Data CMMU 0  */
-	d->ce_switches = XD88_DEFAULT_SWITCHES;
+	d->ce_switches = (machine->dip_switches >= 0 &&
+	    machine->dip_switches <= 0xff) ?
+	    (uint8_t) machine->dip_switches : (uint8_t) XD88_DEFAULT_SWITCHES;
 	d->ce_led = 0xff;
 	d->iob_stat = 0x1c;		/*  PONSW=0, LCA_INIT|LCA_BSY|LCA_DONE  */
 	d->iob_genint_sr = 0xffffU;
@@ -3374,6 +3488,23 @@ struct xd88_data *dev_xd88_init(struct machine *machine)
 	    XD88_FBUS_SIZE, dev_xd88_fbus_access, d, DM_DEFAULT, NULL);
 
 	machine_add_tickfunction(machine, dev_xd88_tick, d, XD88_TICK_SHIFT);
+
+	/*  Expose DIP switches to the debugger settings and runtime menu:  */
+	settings_add(machine->settings, "dip_switches", 1,
+	    SETTINGS_TYPE_UINT8, SETTINGS_FORMAT_HEX8,
+	    (void *) &d->ce_switches);
+	machine_add_toggle(machine, "DIP Switches",
+	    "Verbose POST & SCSI diagnostics",
+	    xd88_sw_verbose_toggle, xd88_sw_verbose_checked, d);
+	machine_add_toggle(machine, "DIP Switches",
+	    "Auto-boot on power-up",
+	    xd88_sw_autoboot_toggle, xd88_sw_autoboot_checked, d);
+	machine_add_toggle(machine, "DIP Switches",
+	    "Auto-boot from LAN (instead of SCSI)",
+	    xd88_sw_boot_lan_toggle, xd88_sw_boot_lan_checked, d);
+	machine_add_toggle(machine, "DIP Switches",
+	    "Power-up Mode Setup Menu (0xdb)",
+	    xd88_sw_setup_menu_toggle, xd88_sw_setup_menu_checked, d);
 
 	return d;
 }

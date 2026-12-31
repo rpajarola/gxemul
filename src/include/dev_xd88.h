@@ -34,6 +34,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/*  CE board rear-panel 8-bit DIP switches (0xfff10003):
+    bits 3:0  console port & baud (0xb = CE Port 1 @ 9600 baud)
+    bit  4    verbose POST & SCSI diagnostics (1 = verbose, 0 = quiet)
+    bit  5    auto-boot source (0 = SCSI, 1 = LAN dinex.xd8801)
+    bits 7:6  boot mode (0x00 = auto-boot, 0x80 = manual boot> prompt;
+              0xdb = interactive POWER_UP MODE SETUP MENU)  */
+#define	XD88_DEFAULT_SWITCHES	0x9bU
+#define	XD88_SW_VERBOSE		0x10U
+#define	XD88_SW_BOOT_LAN	0x20U
+#define	XD88_SW_MODE_MASK	0xc0U
+#define	XD88_SW_MODE_MANUAL	0x80U
+#define	XD88_SW_SETUP_MENU	0xdbU
+
 struct machine;
 struct xd88_data;
 
@@ -41,6 +54,7 @@ struct xd88_data *dev_xd88_init(struct machine *machine);
 void dev_xd88_set_rom(struct xd88_data *d, const unsigned char *image,
 	size_t len);
 void dev_xd88_set_switches(struct xd88_data *d, uint8_t sw);
+uint8_t dev_xd88_get_switches(struct xd88_data *d);
 int dev_xd88_console_handle(struct xd88_data *d);
 
 #endif	/*  DEV_XD88_H  */

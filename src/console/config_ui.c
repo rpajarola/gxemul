@@ -54,6 +54,7 @@
 #include <sys/stat.h>
 
 #include "config_ui.h"
+#include "dev_xd88.h"
 #include "display.h"
 #include "machine.h"
 #include "machine_config.h"
@@ -1973,6 +1974,72 @@ static void nvram_field(void)
 }
 
 
+/*
+ *  Tektronix XD88/01 rear-panel 8-bit DIP switches (0xfff10003).
+ */
+static void xd88_dip_switches_fields(void)
+{
+	mu_Context *ctx = ui.ctx;
+	struct machine_config *c = ui.cfg;
+	uint8_t sw = (c->dip_switches >= 0 && c->dip_switches <= 0xff) ?
+	    (uint8_t) c->dip_switches : (uint8_t) XD88_DEFAULT_SWITCHES;
+	bool verbose = (sw & XD88_SW_VERBOSE) != 0;
+	bool autoboot = (sw & XD88_SW_MODE_MASK) == 0;
+	bool boot_lan = (sw & XD88_SW_MODE_MASK) != XD88_SW_MODE_MASK &&
+	    (sw & XD88_SW_BOOT_LAN) != 0;
+	bool setup_menu = (sw == XD88_SW_SETUP_MENU);
+	bool orig_verbose = verbose, orig_autoboot = autoboot;
+	bool orig_boot_lan = boot_lan, orig_setup_menu = setup_menu;
+	int full[1] = { -1 };
+	int hdr[2] = { -CH(18), CH(17) };
+	char title[64];
+
+	row(1, full);
+	mu_label(ctx, "");
+	row(2, hdr);
+	snprintf(title, sizeof(title),
+	    "Rear-panel DIP switches (0x%02x%s):", sw,
+	    c->dip_switches < 0 ? ", default" : "");
+	mu_label(ctx, title);
+	if (c->dip_switches >= 0 && mu_button(ctx, "Default (0x9b)")) {
+		c->dip_switches = -1;
+		return;
+	}
+
+	row(1, full);
+	check("Verbose POST & SCSI diagnostics (shows scsi_try- messages)",
+	    &verbose);
+	check("Auto-boot on power-up (unchecked stops at boot> prompt)",
+	    &autoboot);
+	check("Auto-boot from LAN (dinex.xd8801) instead of SCSI",
+	    &boot_lan);
+	check("Power-up Mode Setup Menu (0xdb)", &setup_menu);
+
+	if (setup_menu != orig_setup_menu) {
+		sw = setup_menu ? (uint8_t) XD88_SW_SETUP_MENU :
+		    (uint8_t) XD88_DEFAULT_SWITCHES;
+		c->dip_switches = (int) sw;
+	} else if (verbose != orig_verbose) {
+		if ((sw & XD88_SW_MODE_MASK) == XD88_SW_MODE_MASK)
+			sw = (uint8_t) ((sw & 0x3fU) | XD88_SW_MODE_MANUAL);
+		sw ^= XD88_SW_VERBOSE;
+		c->dip_switches = (int) sw;
+	} else if (autoboot != orig_autoboot) {
+		if (autoboot)
+			sw = (uint8_t) (sw & 0x3fU);
+		else
+			sw = (uint8_t) ((sw & 0x3fU) | XD88_SW_MODE_MANUAL);
+		c->dip_switches = (int) sw;
+	} else if (boot_lan != orig_boot_lan) {
+		if ((sw & XD88_SW_MODE_MASK) == XD88_SW_MODE_MASK)
+			sw = (uint8_t) ((sw & 0x1fU) | XD88_SW_BOOT_LAN);
+		else
+			sw ^= XD88_SW_BOOT_LAN;
+		c->dip_switches = (int) sw;
+	}
+}
+
+
 static void page_firmware(void)
 {
 	mu_Context *ctx = ui.ctx;
@@ -2012,6 +2079,8 @@ static void page_firmware(void)
 			check("Pre-populate ECU and NVRAM configuration",
 			    &c->populate_ecu);
 		}
+		if (machine_config_machine_type(c->type) == MACHINE_XD88)
+			xd88_dip_switches_fields();
 		option_roms();
 		if (machine_config_has_nvram(c))
 			nvram_field();

@@ -102,13 +102,15 @@ struct machine_events {
 };
 
 /*  Things a machine's board can do when asked, such as a switch on its
-    front panel (see machine_add_action); the window's Machine menu has
-    them:  */
-#define	MAX_MACHINE_ACTIONS	4
+    front panel (see machine_add_action / machine_add_toggle); the window's
+    Machine menu has them:  */
+#define	MAX_MACHINE_ACTIONS	16
 struct machine_actions {
 	int		n;
+	char		*submenu[MAX_MACHINE_ACTIONS];
 	char		*label[MAX_MACHINE_ACTIONS];
 	void		(*f[MAX_MACHINE_ACTIONS])(struct machine *, void *);
+	bool		(*checked[MAX_MACHINE_ACTIONS])(struct machine *, void *);
 	void		*extra[MAX_MACHINE_ACTIONS];
 };
 
@@ -159,6 +161,7 @@ struct machine {
 	    in a network. nr_of_nics is the current nr of network cards, which
 	    is useful when emulating multiple cards in one machine:  */
 	int	serial_nr;
+	int	dip_switches;		/*  -1 = machine default, 0..255  */
 	int	nr_of_nics;
 	unsigned char nic_mac[6];	/*  the first NIC's address, if  */
 	bool	nic_mac_set;		/*  given in the configuration  */
@@ -500,6 +503,9 @@ void machine_add_event(struct machine *machine, uint64_t when,
 void machine_shift_events(struct machine *machine, uint64_t n);
 void machine_add_action(struct machine *machine, const char *label,
 	void (*func)(struct machine *, void *), void *extra);
+void machine_add_toggle(struct machine *machine, const char *submenu,
+	const char *label, void (*func)(struct machine *, void *),
+	bool (*checked)(struct machine *, void *), void *extra);
 void machine_statistics_init(struct machine *, char *fname);
 void machine_register(char *name, MACHINE_SETUP_TYPE(setup));
 void machine_setup(struct machine *);

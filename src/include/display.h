@@ -156,6 +156,8 @@ struct display_menus {
 	struct menu_item	*record;
 	struct menu_item	*debugger;
 	struct menu_item	*zoom[4];	/*  the View menu's sizes  */
+	struct menu_item	**action_items;
+	int			n_action_items;
 
 	char			*message;
 	uint32_t		message_expires;	/*  ms ticks  */

@@ -80,6 +80,7 @@ struct machine *machine_new(char *name, struct emul *emul, int id)
 
 	/*  Sane default values:  */
 	m->serial_nr = 1;
+	m->dip_switches = -1;
 	m->machine_type = MACHINE_NONE;
 	m->machine_subtype = MACHINE_NONE;
 	m->arch_pagesize = 4096;	/*  Should be overriden in
@@ -336,8 +337,10 @@ void machine_destroy(struct machine *machine)
 	if (machine->path != NULL)
 		free(machine->path);
 
-	for (i = 0; i < machine->actions.n; i++)
+	for (i = 0; i < machine->actions.n; i++) {
+		free(machine->actions.submenu[i]);
 		free(machine->actions.label[i]);
+	}
 
 	/*  Remove any remaining level-1 settings:  */
 	settings_remove_all(machine->settings);
@@ -862,6 +865,13 @@ void machine_default_cputype(struct machine *m)
 void machine_add_action(struct machine *machine, const char *label,
 	void (*func)(struct machine *, void *), void *extra)
 {
+	machine_add_toggle(machine, NULL, label, func, NULL, extra);
+}
+
+void machine_add_toggle(struct machine *machine, const char *submenu,
+	const char *label, void (*func)(struct machine *, void *),
+	bool (*checked)(struct machine *, void *), void *extra)
+{
 	struct machine_actions *a = &machine->actions;
 
 	if (a->n >= MAX_MACHINE_ACTIONS) {
@@ -869,8 +879,14 @@ void machine_add_action(struct machine *machine, const char *label,
 		    "too many actions; \"%s\" left out", label);
 		return;
 	}
+	if (submenu != NULL) {
+		CHECK_ALLOCATION(a->submenu[a->n] = strdup(submenu));
+	} else {
+		a->submenu[a->n] = NULL;
+	}
 	CHECK_ALLOCATION(a->label[a->n] = strdup(label));
 	a->f[a->n] = func;
+	a->checked[a->n] = checked;
 	a->extra[a->n] = extra;
 	a->n ++;
 }

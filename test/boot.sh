@@ -279,6 +279,16 @@ convert_json() {
             return "null"
         if (kind == "null")
             kind = "string"
+        if (kind == "dip_switches") {
+            if (tok == "int")
+                return val
+            if (tok == "string") {
+                if (val != "" && val !~ /^(0[xX][0-9a-fA-F]+|[0-9]+)$/)
+                    refuse("bad value of \"" path "\"")
+                return quote(val)
+            }
+            refuse("bad value of \"" path "\"")
+        }
         if (tok != (kind ~ /^(file|load|nvram|date)$/ ? "string" : kind == "false" ? "bool" : kind))
             refuse("bad value of \"" path "\"")
         if (kind == "false" && val != "false")
@@ -417,6 +427,7 @@ convert_json() {
         known["boot.load[]"] = "load"
         known["boot.nvram"] = "nvram"
         known["boot.date"] = "date"
+        known["machine.dip_switches"] = "dip_switches"
         add("false", "display.enabled serial.telnet")
     }
 

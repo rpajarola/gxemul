@@ -95,6 +95,7 @@ struct machine_config {
 	bool		random_memory;
 	bool		random_bootstrap_cpu;
 	int		serial_nr;	/*  0 = automatic  */
+	int		dip_switches;	/*  -1 = machine default, 0..255  */
 
 	/*  Boot:  */
 	bool		prom_emulation;
@@ -187,6 +188,8 @@ void machine_config_remove_string(int *np, char ***listp, int i);
 void machine_config_set(char **field, const char *value);
 bool machine_config_apply(struct machine_config *, struct emul *,
 	struct machine *);
+bool machine_config_persist_dip_switches(struct machine *, int switches,
+	char **errp);
 struct emul *machine_config_create_emul(struct machine_config *);
 bool machine_config_make_dir(const char *path);
 

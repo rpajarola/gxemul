@@ -6,14 +6,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "console.h"
 #include "cpu.h"
 #include "dev_xd88.h"
 #include "device.h"
 #include "devices.h"
+#include "display.h"
 #include "emul.h"
 #include "machine.h"
+#include "machine_config.h"
 #include "memory.h"
 #include "misc.h"
 #include "settings.h"
@@ -402,6 +405,138 @@ static void test_xd88_dp8571_and_ce_scc_irq(void)
 }
 
 
+static void test_xd88_dip_switches_and_menu(void)
+{
+	char tmpl[] = "/tmp/gxemul-xd88-sw-XXXXXX";
+	char rom_tmpl[] = "/tmp/gxemul-xd88-rom-XXXXXX";
+	unsigned char dummy_rom[4096];
+	char *err = NULL;
+	struct machine_config *c, *reloaded;
+	struct machine *m;
+	struct cpu *c0;
+	struct display_menus *menus;
+	uint64_t val = 0;
+	int fd, rfd;
+
+	fd = mkstemp(tmpl);
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	close(fd);
+
+	rfd = mkstemp(rom_tmpl);
+	CHECK(rfd >= 0);
+	if (rfd < 0) {
+		remove(tmpl);
+		return;
+	}
+	memset(dummy_rom, 0, sizeof(dummy_rom));
+	CHECK_EQ(write(rfd, dummy_rom, sizeof(dummy_rom)),
+	    (ssize_t) sizeof(dummy_rom));
+	close(rfd);
+
+	c = machine_config_new();
+	machine_config_set(&c->name, "XD88 DIP switch test");
+	machine_config_set(&c->type, "xd88");
+	machine_config_set(&c->model, "xd88_01");
+	machine_config_set(&c->rom, rom_tmpl);
+	c->memory_mb = 16;
+	c->prom_emulation = false;
+	c->net = false;
+	c->dip_switches = 0x9b;
+	CHECK(machine_config_save(c, tmpl, &err));
+	free(err);
+	machine_config_free(c);
+
+	c = machine_config_load(tmpl, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	if (c == NULL) {
+		remove(tmpl);
+		remove(rom_tmpl);
+		return;
+	}
+	CHECK_EQ(c->dip_switches, 0x9b);
+
+	m = emul_add_machine(test_emul, NULL);
+	CHECK(machine_config_apply(c, test_emul, m));
+	machine_config_free(c);
+	if (m->cpus == NULL || m->cpus[0] == NULL) {
+		remove(tmpl);
+		remove(rom_tmpl);
+		return;
+	}
+	c0 = m->cpus[0];
+
+	/*  Initial value from JSON config:  */
+	CHECK_EQ(rd8(c0, 0xfff10003U), 0x9bU);
+	CHECK_EQ(dev_xd88_get_switches(m->md.xd88), 0x9bU);
+
+	/*  Four checkable DIP switch actions registered in "DIP Switches":  */
+	CHECK_EQ(m->actions.n, 4);
+	for (int i = 0; i < 4; i++) {
+		CHECK(m->actions.submenu[i] != NULL);
+		CHECK(strcmp(m->actions.submenu[i], "DIP Switches") == 0);
+		CHECK(m->actions.checked[i] != NULL);
+	}
+
+	/*  Menu builds checkable items and syncs checked state:  */
+	menus = display_menus(m);
+	CHECK(menus != NULL && menus->n_action_items == 4);
+	CHECK(menus->action_items[0]->checked);		/*  Verbose ON  */
+	CHECK(!menus->action_items[1]->checked);	/*  Auto-boot OFF  */
+	CHECK(!menus->action_items[2]->checked);	/*  LAN OFF  */
+	CHECK(!menus->action_items[3]->checked);	/*  Setup menu OFF  */
+
+	/*  Toggle 0 (Verbose OFF -> 0x8b) and verify JSON persistence:  */
+	display_menu_activate(m, menus->action_items[0]);
+	CHECK_EQ(rd8(c0, 0xfff10003U), 0x8bU);
+	CHECK(!menus->action_items[0]->checked);
+	reloaded = machine_config_load(tmpl, &err);
+	CHECK(reloaded != NULL && err == NULL);
+	free(err);
+	CHECK_EQ(reloaded->dip_switches, 0x8b);
+	machine_config_free(reloaded);
+
+	/*  Toggle 1 (Auto-boot ON -> 0x0b):  */
+	display_menu_activate(m, menus->action_items[1]);
+	CHECK_EQ(rd8(c0, 0xfff10003U), 0x0bU);
+	CHECK(menus->action_items[1]->checked);
+
+	/*  Toggle 2 (Auto-boot from LAN ON -> 0x2b):  */
+	display_menu_activate(m, menus->action_items[2]);
+	CHECK_EQ(rd8(c0, 0xfff10003U), 0x2bU);
+	CHECK(menus->action_items[2]->checked);
+
+	/*  Toggle 3 (Setup Menu ON -> 0xdb), then toggle Verbose -> 0x8b
+	    (must not land on invalid 0xcb early-diag code):  */
+	display_menu_activate(m, menus->action_items[3]);
+	CHECK_EQ(rd8(c0, 0xfff10003U), 0xdbU);
+	CHECK(menus->action_items[3]->checked);
+	CHECK(!menus->action_items[1]->checked);
+	CHECK(!menus->action_items[2]->checked);
+
+	display_menu_activate(m, menus->action_items[0]);
+	CHECK_EQ(rd8(c0, 0xfff10003U), 0x8bU);
+	CHECK(!menus->action_items[3]->checked);
+
+	/*  Debugger settings access:  */
+	CHECK_EQ(settings_access(m->settings, "dip_switches", 0, &val),
+	    SETTINGS_OK);
+	CHECK_EQ(val, 0x8bULL);
+	val = 0x1bULL;
+	CHECK_EQ(settings_access(m->settings, "dip_switches", 1, &val),
+	    SETTINGS_OK);
+	CHECK_EQ(rd8(c0, 0xfff10003U), 0x1bU);
+	display_menus_update(m);
+	CHECK(menus->action_items[0]->checked);
+	CHECK(menus->action_items[1]->checked);
+
+	remove(tmpl);
+	remove(rom_tmpl);
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -418,6 +553,7 @@ int main(void)
 	test_xd88_fbus_and_ce_intr();
 	test_xd88_iob_dmac_lance_esp_vme();
 	test_xd88_dp8571_and_ce_scc_irq();
+	test_xd88_dip_switches_and_menu();
 
 	return unit_result();
 }
