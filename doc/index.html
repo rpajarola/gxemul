@@ -251,9 +251,10 @@ as if they were running on real physical hardware. It executes original firmware
   <!-- Tektronix XD88 (M88K) -->
   <div class="card">
     <h3><span class="tested-ok">Works</span><a href="machine_xd88.html">Tektronix XD88/01 (M88K)</a></h3>
-    <p><b>Architecture:</b> Motorola MC88100 with Code &amp; Data MC88200 CMMUs, Futurebus CE &amp; IOB boards, dual Z85C30 SCCs, X2444 serial NOVRAM, Am7990 LANCE Ethernet (256 KB LAN RAM), NCR 53C90/ESP SCSI with dual 4-channel DMACs, and FTV VMEbus bridge.</p>
+    <p><b>Architecture:</b> Motorola MC88100 with Code &amp; Data MC88200 CMMUs, Futurebus IOB (slot 1) &amp; CE (slot 2) boards, DP8571A RTC/timer, dual Z85C30 SCCs, X2444 serial NOVRAM, Am7990 LANCE Ethernet (256 KB LAN RAM), NCR 53C90/ESP SCSI with dual 4-channel DMACs, and FTV VMEbus bridge.</p>
     <ul>
-      <li><span class="tested-ok">Works</span> <a href="machine_xd88.html#prom">Genuine Boot EPROM v1.4</a> (all CE &amp; IOB power-up self-tests, NVRAM, LANCE loopback/CRC, ESP SCSI disk probe, FTV VMEbus, and interactive boot monitor)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_xd88.html#prom">Genuine Boot EPROM v1.4</a> (all CE &amp; IOB power-up self-tests, NVRAM, LANCE loopback/CRC, ESP SCSI disk/tape probe, FTV VMEbus, and interactive boot monitor)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_xd88.html#prom">Tektronix UTekV Release 3.2d</a> (cold SCSI disk boot via <code>DiNEX-2</code> or LAN RARP+TFTP, native FFS root &amp; <code>/usr2</code>, SCSI cartridge tape, DP8571A TOD/60 Hz clock, and TCP/IP + NFS on <code>ioln1</code>)</li>
     </ul>
     <p>&rarr; <b><a href="machine_xd88.html">Open Tektronix XD88 Guide</a></b></p>
   </div>

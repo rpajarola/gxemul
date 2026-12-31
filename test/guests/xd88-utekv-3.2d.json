@@ -1,0 +1,16 @@
+{
+	"gxemul": 1,
+	"name": "Tektronix XD88/01 - UTekV Release 3.2d",
+	"machine": { "type": "xd88", "model": "xd88_01", "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/m88k_xd88/xd88_v1.4.bin"
+	},
+	"drives": [
+		{ "file": "media/m88k/m88k_utekv-3.2d/xd88_utekv_3.2d.img",
+		  "kind": "disk", "id": 0, "overlay": true },
+		{ "file": "media/m88k/m88k_utekv-3.2d/utekv-3.2d.tap",
+		  "kind": "tape", "id": 2, "readonly": true }
+	],
+	"network": { "nat": true }
+}

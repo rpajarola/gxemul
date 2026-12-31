@@ -260,10 +260,10 @@ static void test_xd88_nvram_persistence(void)
 
 		CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdffffe0U, &z, 1,
 		    MEM_WRITE, CACHE_DATA | PHYSICAL), MEMORY_ACCESS_OK);
-		CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdfe2fe0U, &z, 1,
+		CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdfe1fe0U, &z, 1,
 		    MEM_WRITE, CACHE_DATA | PHYSICAL), MEMORY_ACCESS_OK);
 		memory_writemax64(c0, b4, 4, 0xe0000000U);
-		CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdfe2810U, b4, 4,
+		CHECK_EQ(c0->memory_rw(c0, c0->mem, 0xfdfe1810U, b4, 4,
 		    MEM_WRITE, CACHE_DATA | PHYSICAL), MEMORY_ACCESS_OK);
 
 		for (k = 0; k < 2; k++) {
@@ -327,10 +327,10 @@ static void test_xd88_nvram_persistence(void)
 
 		CHECK_EQ(c1->memory_rw(c1, c1->mem, 0xfdffffe0U, &z, 1,
 		    MEM_WRITE, CACHE_DATA | PHYSICAL), MEMORY_ACCESS_OK);
-		CHECK_EQ(c1->memory_rw(c1, c1->mem, 0xfdfe2fe0U, &z, 1,
+		CHECK_EQ(c1->memory_rw(c1, c1->mem, 0xfdfe1fe0U, &z, 1,
 		    MEM_WRITE, CACHE_DATA | PHYSICAL), MEMORY_ACCESS_OK);
 		memory_writemax64(c1, b4, 4, 0xe0000000U);
-		CHECK_EQ(c1->memory_rw(c1, c1->mem, 0xfdfe2810U, b4, 4,
+		CHECK_EQ(c1->memory_rw(c1, c1->mem, 0xfdfe1810U, b4, 4,
 		    MEM_WRITE, CACHE_DATA | PHYSICAL), MEMORY_ACCESS_OK);
 
 		CHECK_EQ(c1->memory_rw(c1, c1->mem, 0xe0001003U, &z, 1,

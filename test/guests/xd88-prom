@@ -9,8 +9,8 @@ MACHINE_JSON="xd88-prom.json"
 
 expect "cmmu_cache_march" 30
 expect "CE ram_size= 0x1000000" 30
-expect "TEK CE brd in slot 1, id_string= Tek 6710541-00  XD88 CE" 30
-expect "TEK IOB brd in slot 2, id_string= Tek 6710538-00  XD88 IOB" 30
+expect "TEK IOB brd in slot 1, id_string= Tek 6710538-00  XD88 IOB" 30
+expect "TEK CE brd in slot 2, id_string= Tek 6710541-00  XD88 CE" 30
 expect "IOBnvram_chksum_tst" 30
 expect "LAN crc_error" 30
 expect "IOBscsi_tst" 30
