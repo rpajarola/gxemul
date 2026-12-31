@@ -254,7 +254,19 @@ static void test_pci_and_intack(struct machine *m)
 	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
 	CHECK_EQ(id, 0x000a1014U);
 
-	/*  0x80804000 (rel 0x3800) -> IDSEL bit 14 -> dev 14 (S3 Aurora64V+) */
+	/*  0x80801000 -> IDSEL bit 12 -> dev 12 (Symbios 53c810 SCSI)  */
+	CHECK(rw(c, 0x80801000ULL, b, 4, MEM_READ));
+	id = (uint32_t) b[0] | ((uint32_t) b[1] << 8) |
+	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
+	CHECK_EQ(id, 0x00011000U);
+
+	/*  0x80802000 -> IDSEL bit 13 -> dev 13 (Intel 82378ZB SIO)  */
+	CHECK(rw(c, 0x80802000ULL, b, 4, MEM_READ));
+	id = (uint32_t) b[0] | ((uint32_t) b[1] << 8) |
+	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
+	CHECK_EQ(id, 0x04848086U);
+
+	/*  0x80804000 -> IDSEL bit 14 -> dev 14 (S3 Aurora64V+)  */
 	CHECK(rw(c, 0x80804000ULL, b, 4, MEM_READ));
 	id = (uint32_t) b[0] | ((uint32_t) b[1] << 8) |
 	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
@@ -342,6 +354,204 @@ static void test_s3_aurora(struct machine *m)
 	    px, 4, MEM_READ));
 	CHECK_EQ(px[0], 0x37);
 	CHECK_EQ(px[3], 0x37);
+
+	/*  AIX X11 polls VRETRACE via 16-bit BE read at 0x3da, checking bit 3
+	    in the low byte (0x3db). Verify 0x3db mirrors 0x3da's VRETRACE.  */
+	{
+		unsigned char st[2] = { 0, 0 };
+		int saw_vret = 0, i;
+
+		for (i = 0; i < 4; i++) {
+			CHECK(rw(c, ISA_WINDOW + 0x3da, st, 2, MEM_READ));
+			if (st[1] & 0x08)
+				saw_vret = 1;
+		}
+		CHECK(saw_vret);
+	}
+}
+
+
+static void write_le32_ram(struct cpu *c, uint64_t paddr, uint32_t val)
+{
+	unsigned char b[4];
+
+	b[0] = (unsigned char) (val & 0xffU);
+	b[1] = (unsigned char) ((val >> 8) & 0xffU);
+	b[2] = (unsigned char) ((val >> 16) & 0xffU);
+	b[3] = (unsigned char) ((val >> 24) & 0xffU);
+	CHECK(rw(c, paddr, b, 4, MEM_WRITE));
+}
+
+
+static uint32_t read_le32_ram(struct cpu *c, uint64_t paddr)
+{
+	unsigned char b[4] = { 0, 0, 0, 0 };
+
+	CHECK(rw(c, paddr, b, 4, MEM_READ));
+	return (uint32_t) b[0] | ((uint32_t) b[1] << 8) |
+	    ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
+}
+
+
+static void test_sym53c810_scripts(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	uint32_t io_bar = 0x00001000U;
+	uint32_t script_pa = 0x00030000U;
+	uint32_t sub_pa = 0x00030100U;
+	uint32_t dst_pa = 0x00030200U;
+	uint32_t pci_dma = 0x80000000U;
+
+	/*  Configure sym53c810 (dev 12) I/O BAR0 at 0x1000 and enable I/O+BM:  */
+	pci_type1_write32(c, 0, 12, 0, 0x10, io_bar);
+	pci_type1_write32(c, 0, 12, 0, 0x04, 0x00000005U);
+
+	/*  Write sentinel to SCRATCHB (reg 0x5c) and set DMODE_SIOM (0x20):  */
+	io_write32_le(c, io_bar + 0x5c, 0x12345678U);
+	io_write8(c, io_bar + 0x38, 0x20);		/*  DMODE = SIOM  */
+
+	/*  Main script at script_pa:
+	      CALL sub_pa        (saves return address in TEMP)
+	      INT 0x00000042     (only reached if TEMP survived MOVE MEMORY!)  */
+	write_le32_ram(c, script_pa + 0, 0x88080000U);	/*  CALL TRUE  */
+	write_le32_ram(c, script_pa + 4, pci_dma + sub_pa);
+	write_le32_ram(c, script_pa + 8, 0x98080000U);	/*  INT TRUE  */
+	write_le32_ram(c, script_pa + 12, 0x00000042U);
+
+	/*  Subroutine at sub_pa:
+	      MOVE MEMORY 4, (io_bar + 0x5c), dst_pa   (uses DMODE_SIOM!)
+	      RETURN TRUE                               (jumps to TEMP)  */
+	write_le32_ram(c, sub_pa + 0, 0xc0000004U);	/*  MOVE MEMORY 4  */
+	write_le32_ram(c, sub_pa + 4, io_bar + 0x5c);	/*  src = SCRATCHB  */
+	write_le32_ram(c, sub_pa + 8, pci_dma + dst_pa);/*  dst = RAM  */
+	write_le32_ram(c, sub_pa + 12, 0x90080000U);	/*  RETURN TRUE  */
+	write_le32_ram(c, sub_pa + 16, 0x00000000U);
+
+	write_le32_ram(c, dst_pa, 0x00000000U);
+
+	/*  Start SCRIPTS by writing DSP (reg 0x2c):  */
+	io_write32_le(c, io_bar + 0x2c, pci_dma + script_pa);
+
+	/*  Verify DMODE_SIOM copied SCRATCHB -> dst_pa and RETURN used
+	    uncorrupted TEMP to reach INT 0x42:  */
+	CHECK_EQ(read_le32_ram(c, dst_pa), 0x12345678U);
+	CHECK_EQ(io_read32_le(c, io_bar + 0x30), 0x00000042U);	/*  DSPS  */
+	CHECK_EQ(io_read32_le(c, io_bar + 0x1c), pci_dma + script_pa + 8);
+}
+
+
+static void write_be32_ram(struct cpu *c, uint64_t paddr, uint32_t val)
+{
+	unsigned char b[4];
+
+	b[0] = (unsigned char) ((val >> 24) & 0xffU);
+	b[1] = (unsigned char) ((val >> 16) & 0xffU);
+	b[2] = (unsigned char) ((val >> 8) & 0xffU);
+	b[3] = (unsigned char) (val & 0xffU);
+	CHECK(rw(c, paddr, b, 4, MEM_WRITE));
+}
+
+
+/*
+ *  Verify PReP PowerPC Little-Endian transition (port 0x92 bit 1 + MSR[ILE|LE]
+ *  + 0x38010138 palindrome sled), 32-bit SPRG2 writes, and LE hardware
+ *  page-table walks (PTEH at pte+4, PTEL at pte+0 in true-LE RAM).
+ */
+static void test_ppc_prep_le(struct machine *m)
+{
+	struct cpu *c = m->cpus[0];
+	uint32_t be_code = 0x00020000U;
+	uint32_t le_code = 0x00021000U;
+	uint32_t data_pa = 0x00022000U;
+	uint32_t sdr1_pa = 0x00040000U;
+	/*  Virtual 0x10022000 -> segment 1 (VSID 1), page 0x0022, hash1 = 0x23. */
+	uint32_t pteg_pa = sdr1_pa + (0x23U << 6);
+	uint32_t pteh = 0x80000080U;	/*  V=1, VSID=1 (<<7), H=0, API=0  */
+	uint32_t ptel = data_pa | 0x192U; /*  R=1, C=1, M=1, PP=2 (RW)  */
+	uint64_t paddr = 0;
+	int i;
+
+	/*  Set up BE transition code at be_code:
+	      lis r3, 0x8000; ori r3, r3, 0x0092   ; port 0x92
+	      li  r4, 2
+	      stb r4, 0(r3)                        ; latch bytelane_swap = 1
+	      lis r5, 0x0002; ori r5, r5, 0x1000   ; SRR0 = le_code
+	      mtspr srr0, r5
+	      lis r5, 0x0001; ori r5, r5, 0x1001   ; SRR1 = ILE | ME | LE
+	      mtspr srr1, r5
+	      rfi                                  ; jump to le_code in LE  */
+	write_be32_ram(c, be_code + 0x00, 0x3c608000U);
+	write_be32_ram(c, be_code + 0x04, 0x60630092U);
+	write_be32_ram(c, be_code + 0x08, 0x38800002U);
+	write_be32_ram(c, be_code + 0x0c, 0x98830000U);
+	write_be32_ram(c, be_code + 0x10, 0x3ca00002U);
+	write_be32_ram(c, be_code + 0x14, 0x60a51000U);
+	write_be32_ram(c, be_code + 0x18, 0x7cba03a6U);	/*  mtspr srr0, r5  */
+	write_be32_ram(c, be_code + 0x1c, 0x3ca00001U);
+	write_be32_ram(c, be_code + 0x20, 0x60a51001U);
+	write_be32_ram(c, be_code + 0x24, 0x7cbb03a6U);	/*  mtspr srr1, r5  */
+	write_be32_ram(c, be_code + 0x28, 0x4c000064U);	/*  rfi  */
+
+	/*  Prepare le_code in BE pre-swapped doubleword format (matching NT
+	    4.0's BE boot stub before the 0x38010138 palindrome flips RAM to
+	    true little-endian). Each pair (w0, w1) of LE instructions becomes
+	    (bswap(w1), bswap(w0)) before the 64-bit doubleword reversal, which
+	    is simply writing w1 as LE at +0 and w0 as LE at +4... wait:
+	    let's write the true-LE bytes in reverse per 8-byte doubleword:
+	      dw[0]: instr0 = 0x38010138 (palindrome), instr1 = 0x3ca0cafe (lis r5,0xcafe)
+	      dw[1]: instr2 = 0x60a5babe (ori r5,r5,0xbabe), instr3 = 0x7cb243a6 (mtspr sprg2,r5)
+	      dw[2]: instr4 = 0x7cc242a6 (mfspr r6,sprg2),   instr5 = 0x90c70000 (stw r6,0(r7))
+	      dw[3]: instr6 = 0x81070000 (lwz r8,0(r7)),     instr7 = 0x48000000 (b .)  */
+	{
+		static const uint32_t le_insns[8] = {
+			0x38010138U,	/*  addi r0, r1, 0x0138 (palindrome) */
+			0x3ca0cafeU,	/*  lis r5, 0xcafe  */
+			0x60a5babeU,	/*  ori r5, r5, 0xbabe  */
+			0x7cb243a6U,	/*  mtspr sprg2, r5  */
+			0x7cd242a6U,	/*  mfspr r6, sprg2  */
+			0x90c70000U,	/*  stw r6, 0(r7)  */
+			0x81070000U,	/*  lwz r8, 0(r7)  */
+			0x48000000U	/*  b .  */
+		};
+		for (i = 0; i < 8; i += 2) {
+			/*  Before the 8-byte doubleword swap:
+			    w_even (LE at +0..3) sits reversed at +7..4 (= BE at +4),
+			    w_odd  (LE at +4..7) sits reversed at +3..0 (= BE at +0).  */
+			write_be32_ram(c, le_code + (uint32_t) i * 4,
+			    le_insns[i + 1]);
+			write_be32_ram(c, le_code + (uint32_t) i * 4 + 4,
+			    le_insns[i]);
+		}
+	}
+
+	c->pc = be_code;
+	c->cd.ppc.msr = PPC_MSR_ME;
+	c->cd.ppc.spr[SPR_DEC] = 0x7fffffff;
+	c->cd.ppc.gpr[1] = 0x1000;
+	c->cd.ppc.gpr[7] = data_pa;
+	c->cd.ppc.gpr[6] = 0;
+	c->cd.ppc.gpr[8] = 0;
+	c->invalidate_translation_caches(c, 0, INVALIDATE_ALL);
+	c->invalidate_code_translation(c, 0, INVALIDATE_ALL);
+	c->running = 1;
+	c->run_instr(c);
+
+	CHECK_EQ(c->pc, le_code + 28);
+	CHECK_EQ(c->cd.ppc.bytelane_swap, 1);
+	CHECK((c->cd.ppc.msr & PPC_MSR_LE) != 0);
+	CHECK_EQ((uint32_t) c->cd.ppc.gpr[0], 0x1138U);
+	CHECK_EQ((uint32_t) c->cd.ppc.gpr[6], 0xcafebabeU);
+	CHECK_EQ((uint32_t) c->cd.ppc.gpr[8], 0xcafebabeU);
+	CHECK_EQ(read_le32_ram(c, data_pa), 0xcafebabeU);
+
+	/*  Verify LE hardware page-table walk (PTEH at +4, PTEL at +0 in LE): */
+	write_le32_ram(c, pteg_pa + 0, ptel);
+	write_le32_ram(c, pteg_pa + 4, pteh);
+	c->cd.ppc.spr[SPR_SDR1] = sdr1_pa;
+	c->cd.ppc.sr[1] = 1;
+	c->cd.ppc.msr |= PPC_MSR_DR;
+	CHECK_EQ(c->translate_v2p(c, 0x10022123ULL, &paddr, FLAG_NOEXCEPTIONS), 2);
+	CHECK_EQ(paddr, (uint64_t) data_pa + 0x123ULL);
 }
 
 
@@ -360,6 +570,8 @@ int main(void)
 	test_nvram(m860);
 	test_pci_and_intack(m860);
 	test_s3_aurora(m860);
+	test_sym53c810_scripts(m860);
+	test_ppc_prep_le(m860);
 
 	m850 = setup_machine("ibm850");
 	CHECK_EQ(m850->machine_subtype, MACHINE_PREP_IBM850);

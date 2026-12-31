@@ -1819,6 +1819,12 @@ DEVICE_ACCESS(s3_aurora_ctrl)
 			break;
 
 		case VGA_INPUT_STATUS_1:
+		case VGA_INPUT_STATUS_1 + 1:
+			/*
+			 *  AIX 4.1.5's X server polls VRETRACE using a 16-bit
+			 *  big-endian lhz at 0x3da and tests bit 3 of the low
+			 *  byte (0x3db), so mirror 0x3da at 0x3db.
+			 */
 			d->attribute_state = 0;
 			odata = 0;
 			d->n_is1_reads++;

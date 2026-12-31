@@ -1,0 +1,14 @@
+{
+	"gxemul": 1,
+	"name": "IBM RS/6000 Model 860 - Windows NT 4.0 PPC",
+	"machine": { "type": "prep", "model": "ibm860", "memory_mb": 32 },
+	"boot": {
+		"prom_emulation": false,
+		"rom": "roms/ppc_rs6000_860/P91G1671.IMG",
+		"nvram": "860.nvram.windows"
+	},
+	"drives": [
+		{ "file": "disks/ppc_rs6000_860/nt40.img",
+		  "kind": "disk", "bus": "scsi", "id": 6, "overlay": true }
+	]
+}

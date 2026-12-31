@@ -177,6 +177,8 @@
 #define	SIST1_FATAL	(SIST1_STO)
 
 #define	CTEST2_SIGP	0x40
+#define	DMODE_SIOM	0x20	/*  Source I/O-Memory Enable (53C810A ch. 5)  */
+#define	DMODE_DIOM	0x10	/*  Destination I/O-Memory Enable  */
 #define	DMODE_MAN	0x01
 #define	DCNTL_SSM	0x10
 #define	DCNTL_STD	0x04
@@ -251,6 +253,7 @@ struct sym53c810_data {
 	/*  Where the registers are:  */
 	uint64_t		io_addr, mem_addr;
 	int			io_mapped, mem_mapped;
+	uint32_t		io_busaddr;	/*  the I/O BAR  */
 	uint32_t		mem_busaddr;	/*  the memory BAR  */
 
 	uint8_t			reg[SYM_NREGS];
@@ -358,8 +361,9 @@ static void sym_halt(struct sym53c810_data *d, int dstat, int sist0,
 static void sym_reg_access(struct sym53c810_data *d, struct cpu *cpu,
 	int r, uint8_t *val, int writeflag);
 
-static int sym_dma(struct sym53c810_data *d, struct cpu *cpu,
-	uint32_t busaddr, unsigned char *buf, size_t len, int writeflag)
+static int sym_dma_space(struct sym53c810_data *d, struct cpu *cpu,
+	uint32_t busaddr, unsigned char *buf, size_t len, int writeflag,
+	int io_space)
 {
 	while (len > 0) {
 		/*  At most up to the next 8 KB page (scatter/gather):  */
@@ -369,7 +373,13 @@ static int sym_dma(struct sym53c810_data *d, struct cpu *cpu,
 		if (chunk > len)
 			chunk = len;
 
-		if (d->mem_mapped && busaddr >= d->mem_busaddr &&
+		if (io_space && d->io_mapped && busaddr >= d->io_busaddr &&
+		    busaddr < d->io_busaddr + SYM_BAR_SIZE) {
+			sym_reg_access(d, cpu, busaddr & (SYM_NREGS - 1), buf,
+			    writeflag);
+			chunk = 1;
+		} else if (!io_space && d->mem_mapped &&
+		    busaddr >= d->mem_busaddr &&
 		    busaddr < d->mem_busaddr + SYM_BAR_SIZE) {
 			sym_reg_access(d, cpu, busaddr & (SYM_NREGS - 1), buf,
 			    writeflag);
@@ -393,6 +403,12 @@ static int sym_dma(struct sym53c810_data *d, struct cpu *cpu,
 	}
 
 	return 1;
+}
+
+static int sym_dma(struct sym53c810_data *d, struct cpu *cpu,
+	uint32_t busaddr, unsigned char *buf, size_t len, int writeflag)
+{
+	return sym_dma_space(d, cpu, busaddr, buf, len, writeflag, 0);
 }
 
 static int sym_dma_read32(struct sym53c810_data *d, struct cpu *cpu,
@@ -1193,25 +1209,30 @@ static void sym_execute(struct sym53c810_data *d, struct cpu *cpu)
 
 		if ((insn & 0xe0000000) == 0xc0000000) {
 			/*
-			 *  Memory move, through the DMA FIFO: the source is
-			 *  read before TEMP takes the destination address,
-			 *  which is written after it. (Symbios' SCRIPTS in
-			 *  NT 4.0 SP6's symc810 rely on both: a move from
-			 *  TEMP stores TEMP's old value, a move to TEMP
-			 *  leaves what was moved.)
+			 *  Memory-to-Memory Move, through the DMA FIFO.
+			 *  On the 53C810A (Data Manual, ch. 5/6), the chip
+			 *  tracks the move in its shadow TEMP register so
+			 *  TEMP itself is preserved for CALL/RETURN (AIX
+			 *  4.1.5 calls a subroutine that executes memory
+			 *  moves and ends with RETURN). Reading the source
+			 *  before writing the destination also preserves
+			 *  moves from/to TEMP itself (NT 4.0 SP6 symc810).
 			 */
 			uint32_t n = insn & 0xffffff;
 			unsigned char *buf;
+			int src_io = (d->reg[DMODE] & DMODE_SIOM) != 0;
+			int dst_io = (d->reg[DMODE] & DMODE_DIOM) != 0;
 
 			set_reg32(d, DSP, dsp + 12);
 			CHECK_ALLOCATION(buf = (unsigned char *) malloc(n + 1));
-			if (!sym_dma(d, cpu, addr2, buf, n, MEM_READ)) {
+			if (!sym_dma_space(d, cpu, addr2, buf, n, MEM_READ,
+			    src_io)) {
 				free(buf);
 				sym_halt(d, DSTAT_BF, 0, 0);
 				return;
 			}
-			set_reg32(d, TEMP, addr3);
-			if (!sym_dma(d, cpu, addr3, buf, n, MEM_WRITE)) {
+			if (!sym_dma_space(d, cpu, addr3, buf, n, MEM_WRITE,
+			    dst_io)) {
 				free(buf);
 				sym_halt(d, DSTAT_BF, 0, 0);
 				return;
@@ -1543,10 +1564,12 @@ static void sym_map(struct sym53c810_data *d, uint64_t *cur, int *mapped,
  *  address.
  */
 void dev_sym53c810_set_bars(struct sym53c810_data *d, uint64_t io_addr,
-	int io_enable, uint64_t mem_addr, int mem_enable, uint32_t mem_busaddr)
+	int io_enable, uint32_t io_busaddr, uint64_t mem_addr, int mem_enable,
+	uint32_t mem_busaddr)
 {
 	sym_map(d, &d->io_addr, &d->io_mapped, io_addr, io_enable, "I/O",
 	    "sym53c810_io");
+	d->io_busaddr = io_busaddr;
 	sym_map(d, &d->mem_addr, &d->mem_mapped, mem_addr, mem_enable,
 	    "memory", "sym53c810_mem");
 	d->mem_busaddr = mem_busaddr;

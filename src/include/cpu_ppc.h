@@ -198,6 +198,10 @@ struct ppc_cpu {
 	uint64_t	ll_addr;	/*  Load-linked / store-conditional  */
 	int		ll_bit;
 
+	/*  PReP MPC105 hardware byte-lane swap state (port 0x92 bit 1):  */
+	int		bytelane_swap;
+	int		bytelane_swap_latch;
+
 
 	/*
 	 *  Instruction translation cache and Virtual->Physical->Host
@@ -368,6 +372,7 @@ void ppc_init_64bit_dummy_tables(struct cpu *cpu);
 int ppc_memory_rw(struct cpu *cpu, struct memory *mem, uint64_t vaddr,
 	unsigned char *data, size_t len, int writeflag, int cache_flags);
 void ppc_cpu_family_init(struct cpu_family *);
+void ppc_prep_swap_ram_doublewords(struct cpu *cpu);
 
 /*  memory_ppc.c:  */
 void ppc603_tlb_load(struct cpu *cpu, uint32_t vaddr, int instr);

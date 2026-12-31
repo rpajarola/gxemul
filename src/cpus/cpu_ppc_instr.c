@@ -257,6 +257,27 @@ X(addi)
 {
 	reg(ic->arg[2]) = reg(ic->arg[0]) + (int32_t)ic->arg[1];
 }
+/*
+ *  addi_symmetric:  PReP BE<->LE transition palindrome (0x38010138,
+ *  "addi r0, r1, 0x0138"). Commits the latched MPC105 byte-lane swap mode
+ *  written to port 0x92 bit 1, swaps RAM doublewords into the new view,
+ *  and invalidates translation caches.
+ */
+X(addi_symmetric)
+{
+	if (cpu->cd.ppc.bytelane_swap != cpu->cd.ppc.bytelane_swap_latch) {
+		instr(sync_pc)(cpu, ic);
+		cpu->cd.ppc.bytelane_swap = cpu->cd.ppc.bytelane_swap_latch;
+		ppc_prep_swap_ram_doublewords(cpu);
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		cpu->invalidate_code_translation(cpu, 0, INVALIDATE_ALL);
+		reg(ic->arg[2]) = reg(ic->arg[0]) + (int32_t)ic->arg[1];
+		cpu->pc += 4;
+		quick_pc_to_pointers(cpu);
+		return;
+	}
+	reg(ic->arg[2]) = reg(ic->arg[0]) + (int32_t)ic->arg[1];
+}
 X(li)
 {
 	reg(ic->arg[2]) = (int32_t)ic->arg[1];
@@ -1611,67 +1632,75 @@ X(llsc)
 	if (ppc_alignment(cpu, addr, len, PPC_ACCESS_RESERVE))
 		return;
 
-	if (load) {
-		if (cpu->memory_rw(cpu, cpu->mem, addr, d, len,
-		    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
-			/*  Exception. There is no new reservation.  */
-			if (!cpu->running)
-				cpu->cd.ppc.next_ic = &nothing_call;
-			return;
-		}
+	{
+		int byte_swap, addr_xor;
+		uint64_t eff_addr;
 
-		value = 0;
-		for (i=0; i<len; i++) {
-			value <<= 8;
-			if (cpu->byte_order == EMUL_BIG_ENDIAN)
-				value |= d[i];
-			else
-				value |= d[len - 1 - i];
-		}
+		ppc_le_data_params(cpu, len, &byte_swap, &addr_xor);
+		eff_addr = addr ^ (uint64_t) addr_xor;
 
-		cpu->cd.ppc.gpr[rt] = value;
-		cpu->cd.ppc.ll_addr = addr;
-		cpu->cd.ppc.ll_bit = 1;
-	} else {
-		uint32_t old_so = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_SO;
-		value = cpu->cd.ppc.gpr[rt];
+		if (load) {
+			if (cpu->memory_rw(cpu, cpu->mem, eff_addr, d, len,
+			    MEM_READ, CACHE_DATA) != MEMORY_ACCESS_OK) {
+				/*  Exception. There is no new reservation.  */
+				if (!cpu->running)
+					cpu->cd.ppc.next_ic = &nothing_call;
+				return;
+			}
 
-		/*  "If the store is performed, bits 0-2 of Condition
-		    Register Field 0 are set to 0b001, otherwise, they are
-		    set to 0b000. The SO bit of the XER is copied to to bit
-		    4 of Condition Register Field 0.  */
-		if (!cpu->cd.ppc.ll_bit || cpu->cd.ppc.ll_addr != addr) {
+			value = 0;
+			for (i=0; i<len; i++) {
+				value <<= 8;
+				if (!byte_swap)
+					value |= d[i];
+				else
+					value |= d[len - 1 - i];
+			}
+
+			cpu->cd.ppc.gpr[rt] = value;
+			cpu->cd.ppc.ll_addr = addr;
+			cpu->cd.ppc.ll_bit = 1;
+		} else {
+			uint32_t old_so = cpu->cd.ppc.spr[SPR_XER] & PPC_XER_SO;
+			value = cpu->cd.ppc.gpr[rt];
+
+			/*  "If the store is performed, bits 0-2 of Condition
+			    Register Field 0 are set to 0b001, otherwise, they
+			    are set to 0b000. The SO bit of the XER is copied
+			    to bit 4 of Condition Register Field 0.  */
+			if (!cpu->cd.ppc.ll_bit || cpu->cd.ppc.ll_addr != addr) {
+				cpu->cd.ppc.cr &= 0x0fffffff;
+				if (old_so)
+					cpu->cd.ppc.cr |= 0x10000000;
+				cpu->cd.ppc.ll_bit = 0;
+				return;
+			}
+
+			for (i=0; i<len; i++) {
+				if (!byte_swap)
+					d[len - 1 - i] = value >> (8*i);
+				else
+					d[i] = value >> (8*i);
+			}
+
+			if (cpu->memory_rw(cpu, cpu->mem, eff_addr, d, len,
+			    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
+				/*  Exception. The reservation is kept, so that
+				    the instruction can be restarted.  */
+				if (!cpu->running)
+					cpu->cd.ppc.next_ic = &nothing_call;
+				return;
+			}
+
 			cpu->cd.ppc.cr &= 0x0fffffff;
+			cpu->cd.ppc.cr |= 0x20000000;	/*  success!  */
 			if (old_so)
 				cpu->cd.ppc.cr |= 0x10000000;
-			cpu->cd.ppc.ll_bit = 0;
-			return;
+
+			/*  Clear _all_ CPUs' ll_bits:  */
+			for (i=0; i<cpu->machine->ncpus; i++)
+				cpu->machine->cpus[i]->cd.ppc.ll_bit = 0;
 		}
-
-		for (i=0; i<len; i++) {
-			if (cpu->byte_order == EMUL_BIG_ENDIAN)
-				d[len - 1 - i] = value >> (8*i);
-			else
-				d[i] = value >> (8*i);
-		}
-
-		if (cpu->memory_rw(cpu, cpu->mem, addr, d, len,
-		    MEM_WRITE, CACHE_DATA) != MEMORY_ACCESS_OK) {
-			/*  Exception. The reservation is kept, so that the
-			    instruction can be restarted.  */
-			if (!cpu->running)
-				cpu->cd.ppc.next_ic = &nothing_call;
-			return;
-		}
-
-		cpu->cd.ppc.cr &= 0x0fffffff;
-		cpu->cd.ppc.cr |= 0x20000000;	/*  success!  */
-		if (old_so)
-			cpu->cd.ppc.cr |= 0x10000000;
-
-		/*  Clear _all_ CPUs' ll_bits:  */
-		for (i=0; i<cpu->machine->ncpus; i++)
-			cpu->machine->cpus[i]->cd.ppc.ll_bit = 0;
 	}
 }
 
@@ -2248,16 +2277,6 @@ X(mtspr) {
 X(mtspr_supervisor) {
 	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) = reg(ic->arg[0]);
-}
-X(mtspr_sprg2) {
-	CHECK_PRIVILEGE;
-	if (cpu->cd.ppc.bits == 32) {
-		// Ignore for now. FreeBSD/powerpc seems to write 0xffffffe0
-		// here, and read it back. If it is non-zero, it assumes a 64-bit
-		// cpu.
-	} else {
-		reg(ic->arg[1]) = reg(ic->arg[0]);
-	}
 }
 X(mtspr_rtcl) {
 	/*  601: The other bits are ignored. (Its manual, 2.2.5.3.1.)  */
@@ -4313,55 +4332,62 @@ X(to_be_translated)
 	addr &= ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 
 	/*  Read the instruction word from memory:  */
-#ifdef MODE32
-	page = cpu->cd.ppc.host_load[((uint32_t)addr) >> 12];
-#else
 	{
-		const uint32_t mask1 = (1 << DYNTRANS_L1N) - 1;
-		const uint32_t mask2 = (1 << DYNTRANS_L2N) - 1;
-		const uint32_t mask3 = (1 << DYNTRANS_L3N) - 1;
-		uint32_t x1 = (addr >> (64-DYNTRANS_L1N)) & mask1;
-		uint32_t x2 = (addr >> (64-DYNTRANS_L1N-DYNTRANS_L2N)) & mask2;
-		uint32_t x3 = (addr >> (64-DYNTRANS_L1N-DYNTRANS_L2N-
-		    DYNTRANS_L3N)) & mask3;
-		struct DYNTRANS_L2_64_TABLE *l2 = cpu->cd.ppc.l1_64[x1];
-		struct DYNTRANS_L3_64_TABLE *l3 = l2->l3[x2];
-		page = l3->host_load[x3];
-	}
+		int byte_swap, addr_xor;
+		uint64_t fetch_addr;
+
+		ppc_le_instr_params(cpu, &byte_swap, &addr_xor);
+		fetch_addr = addr ^ (uint64_t) addr_xor;
+
+#ifdef MODE32
+		page = cpu->cd.ppc.host_load[((uint32_t)fetch_addr) >> 12];
+#else
+		{
+			const uint32_t mask1 = (1 << DYNTRANS_L1N) - 1;
+			const uint32_t mask2 = (1 << DYNTRANS_L2N) - 1;
+			const uint32_t mask3 = (1 << DYNTRANS_L3N) - 1;
+			uint32_t x1 = (fetch_addr >> (64-DYNTRANS_L1N)) & mask1;
+			uint32_t x2 = (fetch_addr >> (64-DYNTRANS_L1N-
+			    DYNTRANS_L2N)) & mask2;
+			uint32_t x3 = (fetch_addr >> (64-DYNTRANS_L1N-
+			    DYNTRANS_L2N-DYNTRANS_L3N)) & mask3;
+			struct DYNTRANS_L2_64_TABLE *l2 = cpu->cd.ppc.l1_64[x1];
+			struct DYNTRANS_L3_64_TABLE *l3 = l2->l3[x2];
+			page = l3->host_load[x3];
+		}
 #endif
 
-	if (page != NULL) {
-		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION HIT!\n");  */
-		memcpy(ib, page + (addr & 0xfff), sizeof(ib));
-	} else {
-		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS!\n");  */
+		if (page != NULL) {
+			memcpy(ib, page + (fetch_addr & 0xfff), sizeof(ib));
+		} else {
+			/*  Read-ahead just ends where there is no translation,
+			    since the program may never go there:  */
+			if (cpu->translation_readahead && !cpu->translate_v2p(
+			    cpu, fetch_addr, &tmp_addr,
+			    FLAG_INSTR | FLAG_NOEXCEPTIONS))
+				return;
 
-		/*  Read-ahead just ends where there is no translation, since the
-		    program may never go there:  */
-		if (cpu->translation_readahead && !cpu->translate_v2p(cpu,
-		    addr, &tmp_addr, FLAG_INSTR | FLAG_NOEXCEPTIONS))
-			return;
-
-		if (!cpu->memory_rw(cpu, cpu->mem, addr, ib,
-		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
-			/*  Usually an exception, so the PC is its vector now.
-			    TODO: This should be a machine check if a device
-			    couldn't be read.  */
-			if (!cpu->translation_readahead && cpu->running &&
-			    cpu->pc == addr)
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu",
-				    "PPC to_be_translated(): couldn't read the "
-				    "instruction at 0x%" PRIx64"\n", addr);
-			if (!cpu->running)
-				cpu->cd.ppc.next_ic = &nothing_call;
-			return;
+			if (!cpu->memory_rw(cpu, cpu->mem, fetch_addr, ib,
+			    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+				if (!cpu->translation_readahead &&
+				    cpu->running && cpu->pc == addr)
+					fatal_error_cpu(cpu, SUBSYS_CPU, "cpu",
+					    "PPC to_be_translated(): couldn't "
+					    "read the instruction at 0x%" PRIx64
+					    "\n", addr);
+				if (!cpu->running)
+					cpu->cd.ppc.next_ic = &nothing_call;
+				return;
+			}
 		}
-	}
 
-	{
-		uint32_t *p = (uint32_t *) ib;
-		iword = *p;
-		iword = BE32_TO_HOST(iword);
+		if (byte_swap)
+			iword = (uint32_t) ib[0] | ((uint32_t) ib[1] << 8) |
+			    ((uint32_t) ib[2] << 16) | ((uint32_t) ib[3] << 24);
+		else
+			iword = ((uint32_t) ib[0] << 24) |
+			    ((uint32_t) ib[1] << 16) |
+			    ((uint32_t) ib[2] << 8) | (uint32_t) ib[3];
 	}
 
 #define DYNTRANS_TO_BE_TRANSLATED_HEAD
@@ -4496,7 +4522,10 @@ X(to_be_translated)
 	case PPC_HI6_ADDI:
 	case PPC_HI6_ADDIS:
 		rt = (iword >> 21) & 31; ra = (iword >> 16) & 31;
-		ic->f = instr(addi);
+		if (iword == 0x38010138U)
+			ic->f = instr(addi_symmetric);
+		else
+			ic->f = instr(addi);
 		if (ra == 0)
 			ic->f = instr(li);
 		else
@@ -5064,9 +5093,6 @@ mfspr:
 				break;
 			case SPR_CTR:
 				ic->f = instr(mtctr);
-				break;
-			case SPR_SPRG2:
-				ic->f = instr(mtspr_sprg2);
 				break;
 			case TBR_TBL:
 			case TBR_TBU:

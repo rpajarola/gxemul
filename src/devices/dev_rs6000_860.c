@@ -193,25 +193,13 @@ DEVICE_ACCESS(rs6000_pci_direct_cfg)
 		idata = memory_readmax64(cpu, data, len | MEM_PCI_LITTLE_ENDIAN);
 
 	/*
-	 *  Direct PReP config addresses have one device-select bit set in
-	 *  bits 11..21 (e.g. 0x80800800 = dev 11, 0x80801000 = dev 12,
-	 *  0x80802000 = dev 13, 0x80804000 = dev 14), or Type-1-style linear
-	 *  offsets as used by the firmware/reference port.
+	 *  Direct PReP Type 0 PCI config addresses have a single IDSEL bit set
+	 *  in bits 11..21: 0x80800800 = dev 11, 0x80801000 = dev 12 (53c810),
+	 *  0x80802000 = dev 13 (82378ZB), 0x80804000 = dev 14 (S3 Aurora64V+).
 	 */
-	if (relative_addr < 0x800) {
-		bus = 0;
-		dev = 11;
-		func = (int) ((relative_addr >> 8) & 7);
-		reg = (int) (relative_addr & 0xfc);
-	} else if (relative_addr < 0x1000) {
-		bus = 0;
-		dev = 13;
-		func = (int) ((relative_addr >> 8) & 7);
-		reg = (int) (relative_addr & 0xfc);
-	} else {
+	{
 		uint64_t abs_off = relative_addr + 0x800;
 		uint32_t devbits = (uint32_t) (abs_off >> 11);
-		/*  Check if power-of-two PReP Type 0 IDSEL bit is set:  */
 		if (devbits != 0 && (devbits & (devbits - 1)) == 0) {
 			int bit = 0;
 			while ((devbits >> bit) != 1)
@@ -407,9 +395,11 @@ DEVICE_ACCESS(rs6000_port92)
 	if (writeflag == MEM_WRITE) {
 		idata = memory_readmax64(cpu, data, len | MEM_PCI_LITTLE_ENDIAN);
 		d->port_92 = (uint8_t) idata;
+		cpu->cd.ppc.bytelane_swap_latch = (d->port_92 >> 1) & 1;
+		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
 		debugmsg(SUBSYS_DEVICE, "rs6000_860", VERBOSITY_DEBUG,
-		    "port 0x92 write 0x%02x @ pc=0x%08" PRIx64,
-		    d->port_92, cpu->pc);
+		    "port 0x92 write 0x%02x (latch=%d) @ pc=0x%08" PRIx64,
+		    d->port_92, cpu->cd.ppc.bytelane_swap_latch, cpu->pc);
 	} else {
 		memory_writemax64(cpu, data, len | MEM_PCI_LITTLE_ENDIAN,
 		    d->port_92);

@@ -1147,7 +1147,7 @@ static int sym53c810_cfg_reg_write(struct pci_device *pd, int reg,
 	if (pd->extra != NULL)
 		dev_sym53c810_set_bars((struct sym53c810_data *) pd->extra,
 		    io_base,
-		    (cmd & PCI_COMMAND_IO_ENABLE) && io != 0,
+		    (cmd & PCI_COMMAND_IO_ENABLE) && io != 0, io,
 		    pd->pcibus->pci_actual_mem_offset + mem,
 		    (cmd & PCI_COMMAND_MEM_ENABLE) && mem != 0, mem);
 

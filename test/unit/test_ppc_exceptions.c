@@ -270,11 +270,15 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 	uint64_t *spr = cpu->cd.ppc.spr;
 	uint64_t gpr6 = cpu->cd.ppc.gpr[6];
 	uint32_t vector = nr < 0x100 ? nr * 0x100 : nr;
+	uint32_t vec_slot;
 	int i, is_miss = nr >= 0x10 && nr <= 0x12;
 	int failed = unit_n_failed;
 
 	if (!cpu->is_32bit)
 		new_msr |= PPC_MSR_SF;
+	if ((new_msr & PPC_MSR_ILE) && strcmp(cpu->name, "PPC405GP") != 0 &&
+	    strcmp(cpu->name, "PPC601") != 0)
+		new_msr |= PPC_MSR_LE;
 
 	/*  405 (tables 5-7 to 5-15 in its manual): SRR1 is a copy of the MSR,
 	    and CE, ME, and DE aren't changed.  */
@@ -303,9 +307,10 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 		cpu->cd.ppc.tgpr[i] = 0x200 + i;
 	}
 
+	vec_slot = vector ^ ((new_msr & PPC_MSR_LE) ? 4 : 0);
 	put(CODE, iword);
 	put(CODE + 4, B_SELF);
-	put(vector, B_SELF);
+	put(vec_slot, B_SELF);
 	cpu->cd.ppc.cr = 0xa5a5a5a5;
 	spr[SPR_SRR0] = spr[SPR_SRR1] = 0x5555;
 	run(CODE, msr);
@@ -324,7 +329,7 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 	    instruction must not be traced.)  */
 	if (is_miss) {
 		msr &= ~(uint64_t) (PPC_MSR_SE | PPC_MSR_BE);
-		put(vector, RFI);
+		put(vec_slot, RFI);
 		spr[SPR_SRR0] = CODE + 4;
 		spr[SPR_SRR1] = (spr[SPR_SRR1] & ~(uint64_t) (PPC_MSR_SE |
 		    PPC_MSR_BE)) | PPC_MSR_TGPR;
@@ -335,7 +340,7 @@ static void test_exception(const char *name, int nr, uint32_t iword,
 			CHECK_EQ(cpu->cd.ppc.gpr[i], 0x100U + i);
 			CHECK_EQ(cpu->cd.ppc.tgpr[i], 0x200U + i);
 		}
-		put(vector, B_SELF);
+		put(vec_slot, B_SELF);
 	}
 
 	if (unit_n_failed != failed)
