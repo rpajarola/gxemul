@@ -224,6 +224,7 @@ void machine_config_export_free(struct mc_export *);
 /*  Machine descriptions (what the configuration window offers):  */
 int machine_config_machine_type(const char *type);
 bool machine_config_has_ide(const char *type);
+int machine_config_default_bus(const struct machine_config *);
 uint64_t machine_config_rom_address(const char *type);
 bool machine_config_uses_rom(const struct machine_config *);
 bool machine_config_has_prom_emulation(const struct machine_config *);

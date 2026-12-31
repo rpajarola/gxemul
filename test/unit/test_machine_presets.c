@@ -484,10 +484,21 @@ static void test_rs6000_860_capabilities(void)
 		CHECK(machine_config_has_nvram(c));
 		CHECK(machine_config_uses_rom(c));
 		CHECK(!machine_config_has_failing_tests(c));
+		CHECK_EQ(machine_config_default_bus(c), MC_BUS_SCSI);
 		machine_config_set(&c->rom, "test/FileLoader_A.OUT_M88K");
 		err = machine_config_check_ex(c, true);
 		CHECK(err == NULL);
 		free(err);
+
+		c->ncpus = 2;
+		err = machine_config_check_ex(c, true);
+		CHECK(err != NULL);
+		free(err);
+		c->ncpus = 1;
+		err = machine_config_check_ex(c, true);
+		CHECK(err == NULL);
+		free(err);
+
 		machine_config_free(c);
 	}
 }

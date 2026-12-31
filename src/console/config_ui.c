@@ -1739,6 +1739,8 @@ static void select_machine(struct machine_entry *me,
 	}
 	machine_config_set(&c->type, me->aliases[0]);
 	machine_config_set(&c->model, sub != NULL ? sub->aliases[0] : "");
+	if (!machine_config_has_prom_emulation(c))
+		c->prom_emulation = false;
 	edits_clear();
 }
 
@@ -1949,13 +1951,15 @@ static void nvram_field(void)
 	struct stat st;
 	char *f;
 	int full[1] = { -1 };
-	int w[3] = { CH(16), -CH(18), CH(17) };
+	int w[4] = { CH(16), -CH(28), CH(10), CH(17) };
 
 	row(1, full);
 	mu_label(ctx, "");
-	row(3, w);
+	row(4, w);
 	mu_label(ctx, "NVRAM file");
 	text_field(&c->nvram);
+	if (mu_button(ctx, "Browse..."))
+		pick_file(&c->nvram, "Choose an NVRAM image", false);
 	f = c->nvram[0] ? machine_config_resolve(c, c->nvram) : NULL;
 	if (f != NULL && c->dir != NULL && stat(f, &st) == 0) {
 		if (mu_button(ctx, "Reset NVRAM")) {
@@ -2333,17 +2337,21 @@ static void page_drives(void)
 	}
 
 	int bw[4] = { CH(12), CH(14), CH(12), CH(14) };
+	int def_bus = machine_config_default_bus(c);
 	row(4, bw);
 	if (mu_button(ctx, "Add disk")) {
 		machine_config_add_drive(c, "", MC_DRIVE_DISK, -1);
+		c->drives[c->n_drives - 1].bus = def_bus;
 		edits_clear();
 	}
 	if (mu_button(ctx, "Add CD-ROM")) {
 		machine_config_add_drive(c, "", MC_DRIVE_CDROM, -1);
+		c->drives[c->n_drives - 1].bus = def_bus;
 		edits_clear();
 	}
 	if (mu_button(ctx, "Add tape")) {
 		machine_config_add_drive(c, "", MC_DRIVE_TAPE, -1);
+		c->drives[c->n_drives - 1].bus = def_bus;
 		edits_clear();
 	}
 	if (mu_button(ctx, "Add floppy")) {

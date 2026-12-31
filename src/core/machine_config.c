@@ -2374,6 +2374,29 @@ bool machine_config_has_nvram(const struct machine_config *c)
 
 
 /*
+ *  machine_config_default_bus():
+ *
+ *  Preferred bus for newly added drives in the configuration UI.  On PReP
+ *  the generic default is IDE, but IBM RS/6000 Model 860 and 850 boot and
+ *  run from their Symbios 53c810 PCI SCSI controller.
+ */
+int machine_config_default_bus(const struct machine_config *c)
+{
+	int t, st;
+	char *err;
+
+	if (!lookup_machine(c->type, c->model, &t, &st, &err)) {
+		free(err);
+		return MC_BUS_DEFAULT;
+	}
+	if (t == MACHINE_PREP && (st == MACHINE_PREP_IBM860 ||
+	    st == MACHINE_PREP_IBM850))
+		return MC_BUS_SCSI;
+	return MC_BUS_DEFAULT;
+}
+
+
+/*
  *  machine_config_has_failing_tests():
  *
  *  True for machines whose ROMs have entries in failing_tests[] below
@@ -2658,7 +2681,9 @@ char *machine_config_check_ex(const struct machine_config *c,
 		if ((t == MACHINE_MVME88K && (st == MACHINE_MVME88K_181 ||
 		    st == MACHINE_MVME88K_187)) ||
 		    t == MACHINE_TP881V || t == MACHINE_NCD88K ||
-		    t == MACHINE_XD88) {
+		    t == MACHINE_XD88 ||
+		    (t == MACHINE_PREP && (st == MACHINE_PREP_IBM860 ||
+		    st == MACHINE_PREP_IBM850))) {
 			if (c->ncpus != 1)
 				return xstrdup("this machine supports 1 CPU");
 		} else if (t == MACHINE_MVME88K && st == MACHINE_MVME88K_188) {
