@@ -1,7 +1,8 @@
 /*
  *  Unit test of the address windows of the VGA device (src/devices/dev_vga.c):
  *  all accesses from the first to the last byte must work, in all modes. Also
- *  reading with 4 bits per pixel, and the display start address in text mode.
+ *  reading and writing with 4 bits per pixel, the display start address in text
+ *  mode, and text in a terminal.
  */
 
 #include <stdio.h>
@@ -201,6 +202,113 @@ static void test_planes(int mode)
 	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x0f);
 	if (unit_n_failed != failed)
 		printf("    ^ planes, mode 0x%02x\n", mode);
+}
+
+
+/*  Set or check the byte of each plane at an address. This needs write mode 0
+    and read mode 0, as after setting the mode.  */
+static void set_planes(uint32_t addr, const unsigned char *planes)
+{
+	unsigned char b;
+	int p;
+
+	for (p = 0; p < 4; p++) {
+		set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 1 << p);
+		b = planes[p];
+		CHECK(rw(VIDEOMEM + addr, &b, 1, MEM_WRITE));
+	}
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x0f);
+}
+
+static void check_planes(uint32_t addr, const unsigned char *planes)
+{
+	unsigned char b;
+	int p;
+
+	for (p = 0; p < 4; p++) {
+		set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_READMAPSELECT, p);
+		CHECK(rw(VIDEOMEM + addr, &b, 1, MEM_READ));
+		CHECK_EQ(b, planes[p]);
+	}
+}
+
+
+/*
+ *  The write modes: what a write at DST stores, after a read at SRC has loaded
+ *  the latches.
+ */
+static void test_write_mode(int mode, int rotate, int function, int set_reset,
+	int enable, int bit_mask, int map_mask, int data)
+{
+	static const unsigned char src[4] = { 0x5a, 0x33, 0x0f, 0xc1 };
+	static const unsigned char dst[4] = { 0x96, 0xf0, 0x55, 0x3c };
+	const uint32_t SRC = 20000, DST = 4321;	/*  (SRC isn't shown)  */
+	int rotated = (data >> rotate | data << (8 - rotate)) & 255;
+	unsigned char expected[4], b;
+	int p, failed = unit_n_failed;
+
+	set_mode(0x0d);
+	set_planes(SRC, src);
+	set_planes(DST, dst);
+	check_planes(SRC, src);
+	check_planes(DST, dst);
+	CHECK(rw(VIDEOMEM + SRC, &b, 1, MEM_READ));
+
+	for (p = 0; p < 4; p++) {
+		int v, mask = bit_mask, sr = set_reset >> p & 1 ? 255 : 0;
+
+		switch (mode) {
+		case 0:	v = enable >> p & 1 ? sr : rotated; break;
+		case 1:	v = src[p]; mask = 255; break;
+		case 2:	v = data >> p & 1 ? 255 : 0; break;
+		default:v = sr; mask &= rotated;
+		}
+		if (mode == 0 && function == 1)
+			v &= src[p];
+		if (mode == 0 && function == 2)
+			v |= src[p];
+		if (mode == 0 && function == 3)
+			v ^= src[p];
+		v = (v & mask) | (src[p] & ~mask);
+		expected[p] = map_mask >> p & 1 ? v : dst[p];
+	}
+
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, mode);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_DATAROTATE,
+	    function << 3 | rotate);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_SETRESET, set_reset);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_ENABLE, enable);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_MASK, bit_mask);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, map_mask);
+	b = data;
+	CHECK(rw(VIDEOMEM + DST, &b, 1, MEM_WRITE));
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, 0);
+	check_planes(DST, expected);
+	check_planes(SRC, src);
+
+	if (unit_n_failed != failed)
+		printf("    ^ write mode %i, rotate %i, function %i, set/reset "
+		    "0x%x, enable 0x%x, bit mask 0x%02x, map mask 0x%x, data "
+		    "0x%02x\n", mode, rotate, function, set_reset, enable,
+		    bit_mask, map_mask, data);
+}
+
+static void test_write_modes(void)
+{
+	int i;
+
+	test_write_mode(0, 0, 0, 0, 0, 0xff, 0x0f, 0xa7);
+	test_write_mode(0, 3, 0, 0, 0, 0xff, 0x0f, 0xa7);
+	test_write_mode(0, 0, 0, 0x0a, 0x06, 0xff, 0x0f, 0xa7);
+	test_write_mode(0, 0, 0, 0, 0, 0x3c, 0x05, 0xa7);
+	for (i = 1; i < 4; i++)
+		test_write_mode(0, 1, i, 0x09, 0x05, 0x7e, 0x0e, 0xa7);
+	test_write_mode(1, 2, 3, 0x0f, 0x0f, 0x00, 0x0f, 0xa7);
+	test_write_mode(1, 0, 0, 0, 0, 0xff, 0x03, 0xa7);
+	test_write_mode(2, 2, 0, 0x0f, 0x0f, 0xff, 0x0f, 0xa6);
+	test_write_mode(2, 0, 0, 0, 0, 0x81, 0x0f, 0xa9);
+	test_write_mode(3, 0, 0, 0x0c, 0, 0xff, 0x0f, 0xa7);
+	test_write_mode(3, 5, 0, 0x05, 0x0f, 0x3f, 0x07, 0xa7);
 }
 
 
@@ -416,6 +524,7 @@ int main(void)
 
 	for (i = 2; i < N_ELEM(modes) - 1; i++)
 		test_planes(modes[i]);
+	test_write_modes();
 	test_graphics_in_text_mode();
 	test_start_address();
 	test_terminal();
