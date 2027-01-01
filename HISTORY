@@ -6383,6 +6383,12 @@ Changelog for GXemul:
 		  (`cpio` UTekV tape installs now complete cleanly); added
 		  miniroot tape generator script and documented tape booting
 		  and UTekV 3.2d installation from tape.
+		Networking (`net_ip.c`): recognize old-style 4.2BSD all-zeros
+		  IPv4 broadcast addresses (subnet base and `0.0.0.0`) in
+		  `net_ip_broadcast()` and downgrade unhandled gateway
+		  broadcasts from `VERBOSITY_ERROR` to `VERBOSITY_DEBUG` (while
+		  continuing to forward all broadcasts to local NICs and
+		  UDP/L2TPv3 remote peers).
 
 
 

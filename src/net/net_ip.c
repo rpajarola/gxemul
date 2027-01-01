@@ -1730,8 +1730,11 @@ void net_ip_broadcast(struct net *net, struct nic_data *nic,
 	unsigned char *packet, int len)
 {
 	unsigned char *p = (unsigned char *) &net->netmask_ipv4;
-	uint32_t x, y;
+	uint32_t net_base, hostmask, bcast_allones, y;
 	int i, xl, warning = 0, match = 0;
+
+	if (len < 34)
+		return;
 
 	if (ENOUGH_VERBOSITY(SUBSYS_NET, VERBOSITY_DEBUG)) {
 		char s[4000];
@@ -1757,41 +1760,46 @@ void net_ip_broadcast(struct net *net, struct nic_data *nic,
 		debugmsg(SUBSYS_NET, "ip BROADCAST", VERBOSITY_DEBUG, "%s", s);
 	}
 
-	/*  Check for 10.0.0.255 first, maybe some guest OSes think that
-	    it's a /24 network, regardless of what it actually is.  */
 	y = ((uint32_t)packet[30] << 24) + ((uint32_t)packet[31] << 16) +
 	    ((uint32_t)packet[32] << 8) + (uint32_t)packet[33];
 
-	x = ((uint32_t)p[0] << 24) + ((uint32_t)p[1] << 16) +
+	net_base = ((uint32_t)p[0] << 24) + ((uint32_t)p[1] << 16) +
 	    ((uint32_t)p[2] << 8) + (uint32_t)p[3];
-	/*  Example: x = 10.0.0.0  */
-	x |= 255;
 
-	if (x == y) {
+	xl = 32 - net->netmask_ipv4_len;
+	hostmask = (xl >= 32) ? 0xffffffffU :
+	    (xl <= 0 ? 0U : ((1U << xl) - 1U));
+	net_base &= ~hostmask;
+	bcast_allones = net_base | hostmask;
+
+	/*  Standard all-ones broadcasts (directed & limited):  */
+	if (y == bcast_allones || y == 0xffffffffU)
+		match = 1;
+
+	/*  Old-style 4.2BSD all-zeros broadcasts (directed & limited):  */
+	if (y == net_base || y == 0x00000000U)
+		match = 1;
+
+	/*  Also tolerate /24 directed broadcast (e.g. 10.0.0.255) on a
+	    larger subnet such as 10.0.0.0/8:  */
+	if (!match && y == (net_base | 255U)) {
 		warning = 1;
 		match = 1;
 	}
 
-	xl = 32 - net->netmask_ipv4_len;
-	x |= (1U << xl) - 1U;
-	/*  x = 10.255.255.255  */
-
-	if (x == y)
-		match = 1;
-	if (y == 0xffffffff)
-		match = 1;
-
 	if (warning)
-		debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG, "[ net_ip_broadcast(): warning: broadcast to "
-		    "0x%08x, expecting broadcast to 0x%08x or "
-		    "0xffffffff ]", y, x);
+		debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG,
+		    "[ net_ip_broadcast(): warning: broadcast to 0x%08x, "
+		    "expecting 0x%08x, 0x%08x, 0xffffffff, or 0x00000000 ]",
+		    y, bcast_allones, net_base);
 
 	/*  Cut off overflowing tail data:  */
 	if (len > 14 + packet[16]*256 + packet[17])
 		len = 14 + packet[16]*256 + packet[17];
 
-	/*  Check for known packets:  */
-	if (packet[14] == 0x45 &&			/*  IPv4  */
+	/*  Check for known gateway broadcast protocols:  */
+	if (len >= 42 &&
+	    packet[14] == 0x45 &&			/*  IPv4  */
 	    packet[23] == 0x11 &&			/*  UDP  */
 	    packet[34] == 0 && packet[35] == 68 &&	/*  DHCP client  */
 	    packet[36] == 0 && packet[37] == 67) {	/*  DHCP server  */
@@ -1799,39 +1807,14 @@ void net_ip_broadcast(struct net *net, struct nic_data *nic,
 		return;
 	}
 
-	/*  NetBSD seems to send this during shutdown:  */
-	if (packet[14] == 0x45 &&			/*  IPv4  */
-	    packet[23] == 0x11 &&			/*  UDP  */
-	    packet[34] == 0xff && packet[35] == 0xff &&	/*  0xffff  */
-	    packet[36] == 0x00 && packet[37] == 0x6f) {	/*  ipx-in-ip  */
-		// Let's ignore for now.
-		return;
-	}
-
-	/*  Unknown packet:  */
-	if (ENOUGH_VERBOSITY(SUBSYS_NET, VERBOSITY_ERROR)) {
-		char s[4000];
-		
-		snprintf(s, sizeof(s), "ver=%02x ", packet[14]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "tos=%02x ", packet[15]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "len=%02x%02x ", packet[16], packet[17]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "id=%02x%02x ",  packet[18], packet[19]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "ofs=%02x%02x ", packet[20], packet[21]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "ttl=%02x ", packet[22]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "p=%02x ", packet[23]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "sum=%02x%02x ", packet[24], packet[25]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "src=%02x%02x%02x%02x ",
-		    packet[26], packet[27], packet[28], packet[29]);
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), "dst=%02x%02x%02x%02x ",
-		    packet[30], packet[31], packet[32], packet[33]);
-		for (i=34; i<len; i++) {
-			if (strlen(s) > sizeof(s) - 50)
-				break;
-			snprintf(s+strlen(s), sizeof(s)-strlen(s), "%02x", packet[i]);
-		}
-		snprintf(s+strlen(s), sizeof(s)-strlen(s), " (match=%i)", match);
-
-		debugmsg(SUBSYS_NET, "ip UNIMPLEMENTED BROADCAST", VERBOSITY_ERROR, "%s", s);
+	/*  Other IPv4 broadcasts (SunRPC/portmap/ypbind, RIP, rwho, NetBIOS,
+	    etc.) have already been forwarded to other local NICs and to any
+	    UDP / L2TPv3 remote peers by net_ethernet_tx(); the simulated NAT
+	    gateway itself ignores them.  */
+	if (ENOUGH_VERBOSITY(SUBSYS_NET, VERBOSITY_DEBUG)) {
+		debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG,
+		    "ignored IPv4 broadcast to 0x%08x proto=%u (match=%i)",
+		    y, (unsigned int) packet[23], match);
 	}
 }
 
