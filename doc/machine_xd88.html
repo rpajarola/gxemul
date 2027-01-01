@@ -272,8 +272,17 @@ emulation parses the Tektronix VTOC and loads <tt>/unix</tt> automatically):
 </pre>
 
 <p>Once logged in on the graphical console (or serial console when <tt>-X</tt>
-is omitted), start the direct-framebuffer X11 server (<tt>/etc/X</tt>) with
-<tt>/usr/bin/runx11</tt> or <tt>xinit</tt>.
+is omitted), start Tektronix&rsquo;s full X11 session (<tt>/etc/X</tt> +
+<tt>tekwm</tt> + <tt>xterm</tt>) with a single command:
+<pre>
+# <b>runx11</b>
+</pre>
+
+<p>To boot directly into Tektronix&rsquo;s graphical <tt>xdm</tt> login screen
+instead of the text console login (via <tt>/etc/tdm</tt> in
+<tt>/etc/inittab</tt>), change <tt>DisplayManager.serverMode</tt> from
+<tt>false</tt> to <tt>true</tt> in <tt>/usr/lib/X11/xdm/xdm-config</tt> and
+reboot.
 
 </body>
 </html>

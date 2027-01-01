@@ -684,8 +684,11 @@ static void test_xd88_10_board_pic_cdp_and_duart(void)
 	wr8(c0, 0x8002010cU, 0x28U);		/*  Query TNT mode  */
 	CHECK_EQ(rd8(c0, 0x8002010cU), 0x02U);	/*  TNT mode rev 2  */
 
-	/*  DIAGS_CONFIG population at 0x1000:  */
+	/*  PROM vector table (0x0000..0x0fff) + DIAGS_CONFIG at 0x1000:  */
 	dev_xd88_10_populate_diags_config(m->md.xd88_10);
+	CHECK_EQ(rd32(c0, 0x00000000U), 0xc3800000U);	/*  br 0xfe000000  */
+	CHECK(rd8(c0, 0x00000021U) != 0);		/*  non-zero page 0  */
+	CHECK(rd8(c0, 0x0000007eU) != 0);
 	CHECK_EQ(rd32(c0, 0x00001000U), 0xf1d3b597U);
 	CHECK_EQ(rd32(c0, 0x00001010U), 16U * 1024U * 1024U);
 }

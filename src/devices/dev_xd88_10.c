@@ -2975,6 +2975,18 @@ void dev_xd88_10_populate_diags_config(struct xd88_10_data *d)
 	if (d == NULL)
 		return;
 
+	/*  Populate the PROM's 4 KB MC88100 exception vector table at
+	    0x00000000..0x00000fff (right before DIAGS_CONFIG_BASE at 0x1000)
+	    with 'br 0xfe000000' instructions.  This matches a PROM-booted
+	    machine and prevents UTekV 3.2d's _uds_bind() from spinning
+	    forever on an all-zero page 0 when autobinding Unix domain
+	    sockets (e.g. X11 DISPLAY=unix:0.0, xdm, runx11).  */
+	for (uint32_t va = 0; va < RW_DIAGS_BASE; va += 4) {
+		uint32_t insn = 0xc0000000U |
+		    ((((uint32_t) RW_ROM_BASE - va) >> 2) & 0x03ffffffU);
+		rw_wr32(d, va, insn);
+	}
+
 	memset(zeros, 0, sizeof(zeros));
 	d->cpu->memory_rw(d->cpu, d->cpu->mem, base, zeros, sizeof(zeros),
 	    MEM_WRITE, CACHE_NONE | PHYSICAL);
