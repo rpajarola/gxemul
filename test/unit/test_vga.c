@@ -291,6 +291,83 @@ static void test_start_address(void)
 }
 
 
+/*  What is sent to the terminal: the position, and the last row it was set to,
+    and how many of a character.  */
+static int term_row, term_max_row, term_n_row, term_n_z;
+static char term_escape[20];
+
+static void term_putchar(void *ctx, int ch)
+{
+	size_t n = strlen(term_escape);
+
+	if (ch == '\033' || n > 0) {
+		if (ch == '\033')
+			n = 0;
+		if (n < sizeof(term_escape) - 1) {
+			term_escape[n] = ch;
+			term_escape[n + 1] = '\0';
+		}
+		if (ch == 'H') {
+			sscanf(term_escape, "\033[%i;", &term_row);
+			term_n_row ++;
+			if (term_row > term_max_row || term_row < 1)
+				term_max_row = term_row;
+		}
+		if (ch == 'H' || ch == 'm')
+			term_escape[0] = '\0';
+	} else if (ch == 'Z')
+		term_n_z ++;
+}
+
+/*
+ *  Without a window, text is sent to the terminal, which can have more than 25
+ *  rows: only what is on the screen may be.
+ */
+static void test_terminal(void)
+{
+	struct console_port_info ports[10];
+	int i, n = console_list_ports(machine, ports, N_ELEM(ports));
+	unsigned char z[2] = { 'Z', 0x07 };
+	void *vga = find("vga_gfx")->extra;
+
+	set_mode(MODE_TEXT);
+	set_start(0);
+	for (i = 0; i < n && i < (int) N_ELEM(ports); i++)
+		if (strcmp(ports[i].name, "vga") == 0)
+			console_set_output_sink(ports[i].handle, term_putchar,
+			    NULL, true);
+
+	/*  The last character on the screen, and the first ones below it:  */
+	CHECK(rw(TEXTMEM + 1999 * 2, z, 2, MEM_WRITE));
+	dev_vga_tick(cpu, vga);
+	CHECK_EQ(term_n_z, 1);
+	CHECK_EQ(term_max_row, 25);
+	CHECK(rw(TEXTMEM + 2000 * 2, z, 2, MEM_WRITE));
+	CHECK(rw(TEXTMEM + 2400 * 2, z, 2, MEM_WRITE));
+	dev_vga_tick(cpu, vga);
+	CHECK_EQ(term_n_z, 1);
+	CHECK_EQ(term_max_row, 25);
+
+	/*  They are shown once the start address says so:  */
+	set_start(80);
+	CHECK_EQ(term_n_z, 3);
+	CHECK_EQ(term_max_row, 25);
+
+	/*  A cursor outside of the screen isn't shown:  */
+	set_start(0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_HIGH, 2000 >> 8);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_LOW, 2000 & 0xff);
+	term_n_row = 0;
+	dev_vga_tick(cpu, vga);
+	CHECK_EQ(term_n_row, 0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_HIGH, 0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_LOW, 80);
+	dev_vga_tick(cpu, vga);
+	CHECK(term_n_row > 0);
+	CHECK_EQ(term_row, 2);
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -341,6 +418,7 @@ int main(void)
 		test_planes(modes[i]);
 	test_graphics_in_text_mode();
 	test_start_address();
+	test_terminal();
 
 	/*  Some of the registers have side effects, or can't be read back.  */
 	test_window("vga_ctrl", CONTROL, 32, MODE_TEXT, false);

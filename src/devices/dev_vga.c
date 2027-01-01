@@ -334,9 +334,13 @@ static void vga_update_textmode(struct machine *machine,
 		printed_last = 1;
 	}
 
-	/*  Restore the terminal's cursor position:  */
-	snprintf(s, sizeof(s), "\033[%i;%iH", d->cursor_y + 1, d->cursor_x + 1);
-	c_putstr(d, s);
+	/*  Restore the terminal's cursor position. (Some guests hide the cursor
+	    by moving it off the screen.)  */
+	if (d->cursor_x >= 0 && d->cursor_y >= 0 && d->cursor_y < d->max_y) {
+		snprintf(s, sizeof(s), "\033[%i;%iH", d->cursor_y + 1,
+		    d->cursor_x + 1);
+		c_putstr(d, s);
+	}
 }
 
 
@@ -404,7 +408,7 @@ static void vga_update_text(struct machine *machine, struct vga_data *d,
 	int x1, int y1, int x2, int y2)
 {
 	int fg, bg, x,y, subx, line, first, last;
-	size_t i, start, end, base;
+	size_t i, start, end, base, visible;
 	int font_size = d->font_height;
 	int font_width = d->font_width;
 	unsigned char *pal = d->fb->rgb_palette;
@@ -427,8 +431,12 @@ static void vga_update_text(struct machine *machine, struct vga_data *d,
 	start &= ~1;
 	end |= 1;
 
-	if (end >= d->charcells_size)
-		end = d->charcells_size - 1;
+	/*  Neither is what follows the last row:  */
+	visible = (size_t) d->max_x * d->max_y * 2;
+	if (visible > d->charcells_size)
+		visible = d->charcells_size;
+	if (end >= visible)
+		end = visible - 1;
 
 	base = ((d->crtc_reg[VGA_CRTC_START_ADDR_HIGH] << 8)
 	    + d->crtc_reg[VGA_CRTC_START_ADDR_LOW]) * 2;
