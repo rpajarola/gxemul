@@ -38,6 +38,7 @@
 #include "dev_rs6000_860.h"
 #include "device.h"
 #include "devices.h"
+#include "diskimage.h"
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
@@ -65,11 +66,24 @@
 #define	DEVICE_BASETYPE			0x10	/*  type, subtype, interface  */
 #define	DEVICE_BUSNR			0x14	/*  PCI: bus, device/function  */
 #define	DEVICE_ALLOCATED_OFFSET		0x18
+#define	DEVICE_POSSIBLE_OFFSET		0x1c
+#define	DEVICE_COMPATIBLE_OFFSET	0x20
+#define	DEVICE_SIZE			0x24
 
+#define	BUSID_ISA			0x01
 #define	BUSID_PROCESSOR			0x80
 #define	DEVID_PNP0A03			0x41d00a03	/*  "PNP0A03", PCI bus  */
+#define	DEVID_PNP0600			0x41d00600	/*  "PNP0600", IDE  */
+#define	DEVID_PNP0B00			0x41d00b00	/*  "PNP0B00", clock  */
 #define	BRIDGE_PCI_INDIRECT		0x06040100
+#define	MASS_STORAGE_IDE		0x01010000
+#define	SYSTEM_RTC_ISA			0x08030100
 
+#define	PNP_IRQ				0x22	/*  followed by 2 bytes  */
+#define	PNP_IO_PORTS			0x47	/*  ... 7 bytes  */
+#define	PNP_CHIP_ID			0x75	/*  ... 5 bytes  */
+#define	PNP_IO_16BIT			1
+#define	CHIP_DALLAS_RTC			0x8f00	/*  "IBM8F00", DS1385  */
 #define	PNP_LARGE_VENDOR		0x84
 #define	PNP_VENDOR_PCI_BRIDGE		3
 #define	PNP_END				0x78
@@ -78,15 +92,116 @@
 #define	INTR_8259			1
 
 
+static uint64_t store_pnp_irq(struct cpu *cpu, uint64_t p, int irq)
+{
+	store_byte(cpu, p++, PNP_IRQ);
+	store_byte(cpu, p++, (1 << irq) & 255);
+	store_byte(cpu, p++, (1 << irq) >> 8);
+	return p;
+}
+
+static uint64_t store_pnp_ports(struct cpu *cpu, uint64_t p, int port, int n)
+{
+	int i;
+
+	store_byte(cpu, p++, PNP_IO_PORTS);
+	store_byte(cpu, p++, PNP_IO_16BIT);
+	for (i = 0; i < 2; i++) {	/*  lowest and highest base address  */
+		store_byte(cpu, p++, port & 255);
+		store_byte(cpu, p++, port >> 8);
+	}
+	store_byte(cpu, p++, 1);	/*  alignment  */
+	store_byte(cpu, p++, n);
+	return p;
+}
+
+static uint64_t store_pnp_end(struct cpu *cpu, uint64_t p)
+{
+	store_byte(cpu, p++, PNP_END);
+	store_byte(cpu, p++, 0);
+	return p;
+}
+
+
+/*
+ *  store_residual_isa_device():
+ *
+ *  Stores ISA device number nr, whose packets start at p. The caller then stores
+ *  these. The packets of possible resources, and of compatible devices, are
+ *  empty.
+ */
+static uint64_t store_residual_isa_device(struct cpu *cpu, uint64_t addr,
+	int nr, uint32_t devid, uint32_t basetype, uint64_t p)
+{
+	uint64_t dev = addr + RESIDUAL_DEVICES + nr * DEVICE_SIZE;
+	uint32_t empty = p - (addr + RESIDUAL_HEAP);
+
+	store_32bit_word(cpu, dev + DEVICE_BUSID, BUSID_ISA);
+	store_32bit_word(cpu, dev + DEVICE_DEVID, devid);
+	store_32bit_word(cpu, dev + DEVICE_BASETYPE, basetype);
+	store_32bit_word(cpu, dev + DEVICE_BUSNR, 0);
+	p = store_pnp_end(cpu, p);
+	store_32bit_word(cpu, dev + DEVICE_ALLOCATED_OFFSET, empty + 2);
+	store_32bit_word(cpu, dev + DEVICE_POSSIBLE_OFFSET, empty);
+	store_32bit_word(cpu, dev + DEVICE_COMPATIBLE_OFFSET, empty);
+	return p;
+}
+
+
+/*
+ *  store_residual_ibm6050_isa():
+ *
+ *  Stores the ISA devices which NetBSD 5 and later find only in the residual
+ *  data: the real-time clock, and the IDE controllers which are there (see
+ *  bus_isa_init()). Returns the number of devices, including those before nr.
+ *
+ *  TODO: The serial ports, the keyboard controller, etc.
+ */
+static int store_residual_ibm6050_isa(struct cpu *cpu, uint64_t addr, int nr,
+	uint64_t p)
+{
+	static const int ide_ports[2] = { 0x1f0, 0x170 };
+	struct machine *machine = cpu->machine;
+	int i;
+
+	/*  XXX guess: that the clock is a Dallas DS1385. NetBSD's driver wants
+	    that chip ID, or the DS1585's.  */
+	p = store_residual_isa_device(cpu, addr, nr++, DEVID_PNP0B00,
+	    SYSTEM_RTC_ISA, p);
+	store_byte(cpu, p++, PNP_CHIP_ID);
+	store_byte(cpu, p++, 1);
+	store_byte(cpu, p++, 0x24);	/*  "IBM"  */
+	store_byte(cpu, p++, 0x4d);
+	store_byte(cpu, p++, CHIP_DALLAS_RTC & 255);
+	store_byte(cpu, p++, CHIP_DALLAS_RTC >> 8);
+	p = store_pnp_ports(cpu, p, 0x70, 2);
+	p = store_pnp_irq(cpu, p, 8);
+	p = store_pnp_end(cpu, p);
+
+	for (i = 0; i < 2; i++) {
+		if (!diskimage_exist(machine, i * 2, DISKIMAGE_IDE) &&
+		    !diskimage_exist(machine, i * 2 + 1, DISKIMAGE_IDE))
+			continue;
+
+		/*  Both use interrupt 13, as in bus_isa_init():  */
+		p = store_residual_isa_device(cpu, addr, nr++, DEVID_PNP0600,
+		    MASS_STORAGE_IDE, p);
+		p = store_pnp_ports(cpu, p, ide_ports[i], 8);
+		p = store_pnp_ports(cpu, p, ide_ports[i] + 0x206, 2);
+		p = store_pnp_irq(cpu, p, 13);
+		p = store_pnp_end(cpu, p);
+	}
+
+	return nr;
+}
+
+
 /*
  *  store_residual():
  *
  *  Stores the residual data at addr: the model name, the amount of memory, and
  *  the PCI host bridge with its interrupt routing, i.e. the ISA interrupts that
- *  the devices' pins are connected to.
- *
- *  TODO: The other devices. NetBSD 5 and later find e.g. the real-time clock
- *  and the IDE controller only here.
+ *  the devices' pins are connected to; and ISA devices, on the IBM 6050.
  */
 static void store_residual(struct cpu *cpu, uint64_t addr,
 	const char *model_name)
@@ -140,8 +255,11 @@ static void store_residual(struct cpu *cpu, uint64_t addr,
 		}
 	}
 
-	store_byte(cpu, p++, PNP_END);
-	store_byte(cpu, p, 0);
+	p = store_pnp_end(cpu, p);
+
+	if (cpu->machine->machine_subtype == MACHINE_PREP_IBM6050)
+		store_32bit_word(cpu, addr + RESIDUAL_ACTUAL_NUM_DEVICES,
+		    store_residual_ibm6050_isa(cpu, addr, 1, p));
 }
 
 
