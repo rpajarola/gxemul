@@ -329,6 +329,55 @@ static void test_ldm_user(void)
 }
 
 
+/*
+ *  blx and bkpt are only in ARMv5 and later (ARM DDI 0100I, A4.1.7 to A4.1.9, and
+ *  table A3-5). Before that, they are undefined; blx to an immediate address is
+ *  UNPREDICTABLE in ARMv4 (A3.2.1).
+ */
+static void test_armv5(const char *name, uint32_t iw, bool is_bkpt)
+{
+	uint32_t *r = cpu->cd.arm.r;
+	size_t i;
+
+	for (i = 0; i < N_CPUS; i++) {
+		int failed = unit_n_failed;
+
+		setup(cpus[i].id);
+		put(CODE, iw, 4);
+		r[3] = TARGET | 1;
+		run(CODE);
+		CHECK(!fatal_error_dropped);
+		if (cpus[i].arch < 5) {
+			CHECK_EQ(cpu->pc, 0x4);
+			CHECK_EQ(cpu->cd.arm.cpsr & (ARM_FLAG_T |
+			    ARM_FLAG_MODE), ARM_MODE_UND32);
+			CHECK_EQ(cpu->cd.arm.spsr_und, USER_CPSR);
+			CHECK_EQ(r[ARM_LR], CODE + 4);
+		} else if (is_bkpt) {
+			CHECK_EQ(cpu->pc, 0xc);
+			CHECK_EQ(cpu->cd.arm.cpsr & (ARM_FLAG_T |
+			    ARM_FLAG_MODE), ARM_MODE_ABT32);
+			CHECK_EQ(cpu->cd.arm.spsr_abt, USER_CPSR);
+			CHECK_EQ(r[ARM_LR], CODE + 4);
+		} else {
+			check_target(1, true);
+			CHECK_EQ(r[ARM_LR], CODE + 4);
+		}
+		if (unit_n_failed != failed)
+			printf("    ^ %s, ARMv%i\n", name, cpus[i].arch);
+	}
+
+	/*  If the condition isn't met, nothing happens:  */
+	if (iw >> 28 == 0xe && !is_bkpt) {
+		setup(CPU_ID_SA110);
+		put(CODE, iw & 0x0fffffff, 4);
+		run(CODE);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.arm.cpsr & ARM_FLAG_MODE, ARM_MODE_USR32);
+	}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -373,6 +422,9 @@ int main(void)
 	test_bx(true, ARM_LR, false);
 	test_bx_pc();
 	test_ldm_user();
+	test_armv5("blx r3", 0xe12fff33, false);
+	test_armv5("blx TARGET", 0xfa0003fe, false);
+	test_armv5("bkpt", 0xe1212374, true);
 
 	return unit_result();
 }

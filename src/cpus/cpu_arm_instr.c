@@ -3216,6 +3216,15 @@ X(to_be_translated)
 		switch (main_opcode) {
 		case 0xa:
 		case 0xb:
+			if (arm_architecture(cpu) < 5) {
+				/*  UNPREDICTABLE in ARMv4 (ARM DDI 0100I,
+				    A3.2.1).  XXX guess: undefined, like the
+				    other blx.  */
+				ic->f = instr(und);
+				ic->arg[0] = addr & 0xfff;
+				break;
+			}
+
 			ic->f = instr(blx_imm);
 
 			/*  arg 1 = offset of current instruction  */
@@ -3318,6 +3327,15 @@ X(to_be_translated)
 			if (!cpu->translation_readahead)
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: q{,d}{add,sub}\n");
 			goto bad;
+		}
+		if (((iword & 0x0ff000f0) == 0x01200030 ||
+		    (iword & 0x0ff000f0) == 0x01200070) &&
+		    arm_architecture(cpu) < 5) {
+			/*  blx and bkpt are undefined before ARMv5 (ARM DDI
+			    0100I, A3.16 and table A3-5).  */
+			ic->f = cond_instr(und);
+			ic->arg[0] = addr & 0xfff;
+			break;
 		}
 		if ((iword & 0x0ff000d0) == 0x01200010) {
 			/*  bx or blx  */
