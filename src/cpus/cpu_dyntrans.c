@@ -1620,7 +1620,8 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 	(void)useraccess;  // shut up compiler warning about unused var
 
 #ifdef DYNTRANS_M88K
-	if (useraccess || !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE))
+	if (useraccess || !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) ||
+	    M88K_OTHER_BYTE_ORDER(cpu))
 		return;
 #endif
 

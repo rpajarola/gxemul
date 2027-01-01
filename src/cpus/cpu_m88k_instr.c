@@ -340,6 +340,32 @@ X(ff1)
 #include "tmp_m88k_bcnd.c"
 
 
+/*
+ *  m88k_swap_data():
+ *
+ *  Helper for loads and stores while BO in the PSR selects the byte order which the
+ *  memory system doesn't have. It converts data between the two.
+ *
+ *  MC88100: A word is the same for both byte orders. Only the addresses of the
+ *  bytes, half-words, and words in it differ, so here, the words of a double word
+ *  are exchanged. (For bytes and half-words, see cpu_m88k_instr_loadstore.c.)
+ *  (User's Manual, 2nd ed., 2.2.3 and figure 2-3.)
+ *
+ *  MC88110: The address stays the same, and the bytes of the data are reversed.
+ *  (User's Manual, 2.3.4.2 and figure 2-11.)
+ *
+ *  Instructions are not affected: the MC88110 always fetches them in the big-endian
+ *  configuration (page 2-16), and for the MC88100, they are words.
+ */
+static uint64_t m88k_swap_data(struct cpu *cpu, uint64_t x, int size)
+{
+	if (cpu->cd.m88k.cpu_type.type != 88110)
+		return size == 8 ? x << 32 | x >> 32 : x;
+
+	return __builtin_bswap64(x) >> (64 - 8 * size);
+}
+
+
 /*  Include all automatically generated load/store instructions:  */
 #include "tmp_m88k_loadstore.c"
 #define M88K_LOADSTORE_STORE            4
