@@ -94,6 +94,46 @@ static int transmit_part(unsigned char *packet, int len)
 }
 
 
+static void test_arp(bool reverse)
+{
+	static const unsigned char arp[8] = { 0, 1, 8, 0, 6, 4, 0, 1 };
+	unsigned char p[1500], r[1500];
+	static const int lens[] = { 42, 60, 74, 75, 200, 1500 };
+	int i;
+
+	/*  A request, with other data as the padding:  */
+	memset(p, 0xee, sizeof(p));
+	memset(p, 0xff, 6);
+	memcpy(p + 6, my_mac, 6);
+	p[12] = reverse? 0x80 : 0x08; p[13] = reverse? 0x35 : 0x06;
+	memcpy(p + 14, arp, 8);
+	p[21] = reverse? 3 : 1;
+	memcpy(p + 22, my_mac, 6);
+	memcpy(p + 28, my_ip, 4);
+	memcpy(p + 32, my_mac, 6);
+	memcpy(p + 38, gw_ip, 4);
+
+	for (i = 0; i < (int) (sizeof(lens) / sizeof(lens[0])); i++) {
+		CHECK_EQ(transmit(p, lens[i], r, sizeof(r)), 74);
+		CHECK(memcmp(r, my_mac, 6) == 0);
+		CHECK(memcmp(r + 6, gw_mac, 6) == 0);
+		CHECK_EQ(r[21], reverse? 4 : 2);
+		CHECK(memcmp(r + 22, gw_mac, 6) == 0);
+		CHECK(memcmp(r + 28, gw_ip, 4) == 0);
+		CHECK(memcmp(r + 32, my_mac, 6) == 0);
+		CHECK(memcmp(r + 38, my_ip, 4) == 0);
+		/*  The padding isn't copied:  */
+		CHECK_EQ(r[42], 0);
+		CHECK_EQ(r[73], 0);
+	}
+
+	for (i = 20; i < 42; i++) {
+		CHECK_EQ(transmit(p, i, r, sizeof(r)), 0);
+		CHECK_EQ(transmit_part(p, i), 0);
+	}
+}
+
+
 /*  An IP packet to the gateway, with data_len bytes after the IP header:  */
 static int make_ip(unsigned char *p, int protocol, int data_len)
 {
@@ -235,6 +275,8 @@ int main(void)
 	memcpy(nic.mac_address, my_mac, 6);
 	net_add_nic(&net, &nic);
 
+	test_arp(false);
+	test_arp(true);
 	test_ip();
 	test_tcp_udp();
 	test_send_udp();
