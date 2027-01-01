@@ -11,6 +11,7 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -64,10 +65,21 @@ static int relay(const unsigned char *buf, int len, unsigned char *result)
 {
 	unsigned char *packet;
 	int packet_len = 0;
+	struct pollfd pfd;
 
 	if (sendto(nameserver, buf, len, 0, (struct sockaddr *) &nat_addr,
 	    sizeof(nat_addr)) != len) {
 		CHECK(!"sendto failed");
+		return 0;
+	}
+
+	/*  On some hosts (macOS) the datagram can be read from the loopback
+	    interface only a moment after sendto() returns:  */
+	pfd.fd = net->udp_connections[0].socket;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, 1000) != 1) {
+		CHECK(!"the datagram did not come");
 		return 0;
 	}
 
