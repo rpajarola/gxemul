@@ -3236,6 +3236,9 @@ static void test_mmi(void)
 		{ 0x28, ".xxx" "xxxx" "..x." "...." "xxx." "xxx." "xxxx" "...." },
 		{ 0x09, "x.xx" "x..." "xxx." "xxx." "xxxx" "xx.." "..xx" "xxxx" },
 		{ 0x29, "x..x" "...." "xxx." "xxx." "..xx" "...." "..xx" "..x." },
+		/*  pmfhl and pmthl (TX79, p. 5-22, B-102, and B-116):  */
+		{ 0x30, "xxxx" "x..." "...." "...." "...." "...." "...." "...." },
+		{ 0x31, "x..." "...." "...." "...." "...." "...." "...." "...." },
 	};
 	uint64_t *gpr = cpu->cd.mips.gpr;
 	int f, sa;

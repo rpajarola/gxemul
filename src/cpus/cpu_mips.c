@@ -2323,6 +2323,10 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *  Helper for mips_has_instruction(), which see.  Only for the R5900 and TX79,
  *  which have MMI instead of SPECIAL2 (EE Core Instruction Set Manual, p. 399 to
  *  403; TX79 Core Architecture User's Manual, p. B-163 to B-165).
+ *
+ *  Undefined formats of pmfhl and pmthl are reserved, too, since the "minor opcode" is
+ *  bits 10..0 (TX79, p. 5-22, B-102, and B-116).  XXX guess: also on the R5900, whose
+ *  manual only lists the defined ones (p. 227 to 233, and 244).
  */
 static int mips_has_mmi_instruction(uint32_t iword)
 {
@@ -2332,6 +2336,8 @@ static int mips_has_mmi_instruction(uint32_t iword)
 	case MMI_MMI1:	return (0x0f7704feU >> ((iword >> 6) & 0x1f)) & 1;
 	case MMI_MMI2:	return (0xfc3f771dU >> ((iword >> 6) & 0x1f)) & 1;
 	case MMI_MMI3:	return (0x4c0c7709U >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_PMFHL:	return ((iword >> 6) & 0x1f) <= 4;
+	case MMI_PMTHL:	return ((iword >> 6) & 0x1f) == 0;
 	}
 
 	/*  The same for bits 5..0:  */
