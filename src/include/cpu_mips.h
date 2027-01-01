@@ -344,6 +344,15 @@ struct mips_cpu {
 #define	VR5432_STATUS_DME	0x01000000
 
 
+/*  The registers of rdhwr (MIPS32/64 rev 2), and the coprocessor 0 register which has
+    a bit for each one that can be read in user mode:  */
+#define	MIPS_HWR_CPUNUM		0
+#define	MIPS_HWR_SYNCI_STEP	1
+#define	MIPS_HWR_CC		2
+#define	MIPS_HWR_CCRES		3
+#define	COP0_HWRENA		COP0_RESERV7
+
+
 /*  cpu_mips.c:  */
 void mips_cpu_interrupt_assert(struct interrupt *interrupt);
 void mips_cpu_interrupt_deassert(struct interrupt *interrupt);
@@ -364,6 +373,7 @@ int mips_is_allegrex(const struct mips_cpu_type_def *type);
 int mips_has_cop1x(const struct mips_cpu_type_def *type);
 int mips_has_pref(const struct mips_cpu_type_def *type);
 int mips_cache_translates(const struct mips_cpu_type_def *type, int op);
+int mips_is_address_error(struct cpu *cpu, uint64_t vaddr);
 int mips_loadstore_coproc(const struct mips_cpu_type_def *type, int opcode);
 int mips_has_mult_rd(const struct mips_cpu_type_def *type);
 const char *mips_vr5432_mult_name(const struct mips_cpu_type_def *type,
