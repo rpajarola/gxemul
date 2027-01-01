@@ -92,6 +92,8 @@ struct mc_data {
 	int		previous_second;
 	int		n_seconds_elapsed;
 	int		uip_threshold;
+	int64_t		uip_read;	/*  guest_time_us() of the last one  */
+	int		uip_polls;	/*  ... and how many in a row without it  */
 
 	int		ugly_netbsd_prep_hack_done;
 	int		ugly_netbsd_prep_hack_sec;
@@ -132,6 +134,19 @@ struct mc_data {
 
 	time_t		last_update;	/*  for the Update-ended flag  */
 };
+
+
+/*
+ *  clock_time():
+ *
+ *  guest_time(), but of the same clock as the UIP bit: time() can be some ms
+ *  behind gettimeofday(), and a guest that reads the time when UIP has just
+ *  been cleared must get the new one.
+ */
+static time_t clock_time(void)
+{
+	return guest_time_us() / 1000000;
+}
 
 
 /*
@@ -224,7 +239,7 @@ static void mc146818_set_guest_time(struct mc_data *d)
 	tm.tm_year = year < 70? year + 100 : year;
 
 	d->guest_base = timegm(&tm);
-	d->time_base = guest_time();
+	d->time_base = clock_time();
 	d->guest_dow = r[MC_DOW] >= 1 && r[MC_DOW] <= 7? r[MC_DOW] : 1;
 	d->guest_time_set = 1;
 	d->last_update = d->time_base;
@@ -412,7 +427,7 @@ DEVICE_TICK(mc146818)
 {
 	struct mc_data *d = (struct mc_data *) extra;
 	int pti;
-	time_t now = guest_time();
+	time_t now = clock_time();
 
 	periodic_catch_up(d);
 	pti = d->pending_timer_interrupts;
@@ -522,7 +537,7 @@ static void mc146818_update_time(struct mc_data *d)
 	if (d->guest_time_set) {
 		int days;
 
-		timet = d->guest_base + (guest_time() - d->time_base);
+		timet = d->guest_base + (clock_time() - d->time_base);
 		tmp = gmtime(&timet);
 		days = timet / 86400 - d->guest_base / 86400;
 
@@ -542,7 +557,7 @@ static void mc146818_update_time(struct mc_data *d)
 		return;
 	}
 
-	timet = guest_time();
+	timet = clock_time();
 	tmp = gmtime(&timet);
 
 	d->reg[4 * MC_SEC]   = tmp->tm_sec;
@@ -661,12 +676,53 @@ static void mc146818_update_time(struct mc_data *d)
 }
 
 
+/*
+ *  update_in_progress():
+ *
+ *  Returns the UIP bit. Once a second, unless the SET bit stops the updates,
+ *  it is set 244 us before the update cycle, which takes 1984 us with a 32 kHz
+ *  time base, and cleared when the registers have the new time (MC146818A
+ *  datasheet, pp. 13 and 14, table 6).
+ *
+ *  Some guests poll it until it is set (NetBSD/prep 2.1, Linux). If the
+ *  emulator didn't run for a moment, and the guest would have seen the bit if
+ *  it had, then the guest's next read still returns it. Otherwise, e.g. Linux
+ *  would measure two seconds instead of one.
+ *
+ *  NetBSD/prep 2.1 gives up after 1000000 reads. They take longer than a second
+ *  on a real ISA bus, but not always here. So the last ones return it, too,
+ *  except for a CPU whose count register the guest compares with the clock.
+ */
+#define	UIP_US		(244 + 1984)
+#define	UIP_MAX_GAP_US	100000
+#define	UIP_MAX_POLLS	900000
+
+static bool update_in_progress(struct mc_data *d, bool limit_polls)
+{
+	int64_t now = guest_time_us(), last_read = d->uip_read;
+	int64_t us = now % 1000000;
+
+	d->uip_read = now;
+
+	if (d->reg[MC_REGB * 4] & MC_REGB_SET)
+		return false;
+	if (us >= 1000000 - UIP_US || (last_read < now - us - UIP_US &&
+	    last_read >= now - UIP_MAX_GAP_US) ||
+	    (++ d->uip_polls >= UIP_MAX_POLLS && limit_polls)) {
+		d->uip_polls = 0;
+		return true;
+	}
+
+	return false;
+}
+
+
 DEVICE_ACCESS(mc146818)
 {
 	struct mc_data *d = (struct mc_data *) extra;
 	struct tm *tmp;
 	time_t timet;
-	int uip_threshold;
+	bool count_is_time;
 #ifdef MC146818_DEBUG
 	size_t i;
 #endif
@@ -748,11 +804,11 @@ DEVICE_ACCESS(mc146818)
 #endif
 
 	/*
-	 *  Linux on at least sgimips and evbmips (Malta) wants the UIP bit
-	 *  in REGA to be updated once a second. It measures the speed of the
-	 *  count register with it. Where count follows the host's clock, as this
-	 *  one does, that must be the right speed, or else the guest's clock is
-	 *  wrong; elsewhere, see the comment about uip_threshold below.
+	 *  Linux on at least sgimips and evbmips (Malta) measures the speed of
+	 *  the MIPS count register from one UIP bit to the next. Where count
+	 *  follows the host's clock, as this one does, that must be the right
+	 *  speed, or else the guest's clock is wrong; elsewhere, see the comment
+	 *  about uip_threshold below. Other CPUs get the real UIP bit, too.
 	 *
 	 *  (UF is not touched here: the tick function sets it once a second.
 	 *  Sprite counts its seconds only on UF, so clearing it on every
@@ -760,15 +816,16 @@ DEVICE_ACCESS(mc146818)
 	 *  made Sprite's clock stand still between them.)
 	 */
 	if (relative_addr == MC_REGA*4 || relative_addr == MC_REGC*4) {
-		timet = guest_time();
+		count_is_time = cpu->cpu_family->arch == ARCH_MIPS &&
+		    mips_count_is_host_time(cpu);
+		timet = clock_time();
 		tmp = gmtime(&timet);
 		if (tmp->tm_sec != d->previous_second) {
 			d->n_seconds_elapsed ++;
 			d->previous_second = tmp->tm_sec;
 		}
-		uip_threshold = cpu->cpu_family->arch == ARCH_MIPS &&
-		    mips_count_is_host_time(cpu)? 0 : d->uip_threshold;
-		if (d->n_seconds_elapsed > uip_threshold) {
+		if (d->n_seconds_elapsed >
+		    (count_is_time? 0 : d->uip_threshold)) {
 			d->n_seconds_elapsed = 0;
 
 			d->reg[MC_REGA * 4] |= MC_REGA_UIP;
@@ -781,6 +838,13 @@ DEVICE_ACCESS(mc146818)
 			d->reg[MC_REGC * 4] |= MC_REGC_PF;
 		} else
 			d->reg[MC_REGA * 4] &= ~MC_REGA_UIP;
+
+		if (relative_addr == MC_REGA*4 &&
+		    (cpu->cpu_family->arch != ARCH_MIPS || count_is_time)) {
+			d->reg[MC_REGA * 4] &= ~MC_REGA_UIP;
+			if (update_in_progress(d, !count_is_time))
+				d->reg[MC_REGA * 4] |= MC_REGA_UIP;
+		}
 	}
 
 	/*  RTC data is in either BCD format or binary:  */
@@ -800,7 +864,7 @@ DEVICE_ACCESS(mc146818)
 		    MC_NVRAM_SIZE) * 4 &&
 		    d->reg[relative_addr] != data[0]) {
 			d->nvram_dirty = true;
-			d->nvram_changed = guest_time();
+			d->nvram_changed = clock_time();
 		}
 
 		switch (relative_addr) {
@@ -1132,12 +1196,12 @@ void dev_mc146818_init(struct machine *machine, struct memory *mem,
 	}
 
 	/*
-	 *  uip_threshold should ideally be 0 (UIP is set once every
-	 *  uip_threshold + 1 seconds), but when Linux polls the UIP bit it
-	 *  looses speed. Where the CPU's count register counts instructions,
-	 *  this hack gives Linux the impression that the cpu is faster than the
-	 *  slow clock it would otherwise detect. It isn't used where count
-	 *  follows the host's clock (see DEVICE_ACCESS above).
+	 *  On MIPS CPUs whose count register counts instructions, UIP is set
+	 *  for one read once every uip_threshold + 1 seconds. It should ideally
+	 *  be set every second, but when Linux polls the UIP bit it looses
+	 *  speed. This hack gives Linux the impression that the cpu is faster
+	 *  than the slow clock it would otherwise detect. Other CPUs have the
+	 *  real UIP bit (see DEVICE_ACCESS above).
 	 */
 	d->uip_threshold = 8;
 
