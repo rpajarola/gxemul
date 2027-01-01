@@ -556,6 +556,37 @@ static struct edit *edit_for(const void *key, const char *value)
 }
 
 
+static void edit_sync(const void *key, const char *value)
+{
+	int i;
+
+	for (i = 0; i < ui.n_edits; i++) {
+		if (ui.edits[i].key == key) {
+			snprintf(ui.edits[i].buf, sizeof(ui.edits[i].buf),
+			    "%s", value != NULL ? value : "");
+			return;
+		}
+	}
+}
+
+
+static void format_drive_model_label(const struct mc_drive_model *m,
+	char *buf, size_t len)
+{
+	if (m->sectors > 0) {
+		double mb = (double) m->sectors * 512.0 / 1000000.0;
+		if (mb >= 1000.0)
+			snprintf(buf, len, "%s (%.1f GB)", m->name,
+			    mb / 1000.0);
+		else
+			snprintf(buf, len, "%s (%i MB)", m->name,
+			    (int) (mb + 0.5));
+	} else {
+		snprintf(buf, len, "%s", m->name);
+	}
+}
+
+
 /*  A text field for a string of the configuration:  */
 static void text_field(char **field)
 {
@@ -1873,6 +1904,7 @@ static void wizard_step_template(void)
 
 	{
 		int nw[2] = { CH(16), -1 };
+		mu_push_id(ctx, "wiz_name", 8);
 		row(2, nw);
 		mu_label(ctx, "Machine name:");
 		{
@@ -1880,13 +1912,17 @@ static void wizard_step_template(void)
 			if (mu_textbox_ex(ctx, e->buf, sizeof(e->buf), 0) &
 			    MU_RES_CHANGE) {
 				vm_wizard_set_name(&ui.wiz, e->buf);
+				if (!ui.wiz.dir_custom)
+					edit_sync(&ui.wiz.dir, ui.wiz.dir);
 			}
 		}
+		mu_pop_id(ctx);
 	}
 
 	{
-		int dw[3] = { CH(16), -CH(12), -1 };
-		row(3, dw);
+		int dw[4] = { CH(16), -CH(22), CH(11), CH(9) };
+		mu_push_id(ctx, "wiz_dir", 7);
+		row(4, dw);
 		mu_label(ctx, "VM folder:");
 		{
 			struct edit *e = edit_for(&ui.wiz.dir, ui.wiz.dir);
@@ -1903,6 +1939,11 @@ static void wizard_step_template(void)
 			if (!display_chooser_open())
 				ui.pick_open = false;
 		}
+		if (mu_button(ctx, "Default")) {
+			vm_wizard_set_dir(&ui.wiz, NULL);
+			edit_sync(&ui.wiz.dir, ui.wiz.dir);
+		}
+		mu_pop_id(ctx);
 	}
 
 	{
@@ -1928,20 +1969,6 @@ static void wizard_step_firmware(void)
 	    "so the virtual machine stays self-contained.");
 	mu_label(ctx, "");
 
-	if (w->can_toggle_prom) {
-		row(1, full);
-		check("Use built-in PROM emulation (no ROM images needed)",
-		    &w->use_prom_emulation);
-		mu_label(ctx, "");
-	}
-
-	if (w->use_prom_emulation) {
-		row(1, full);
-		mu_text(ctx, "Built-in PROM emulation is enabled for this "
-		    "machine.  No firmware ROM files are required.");
-		return;
-	}
-
 	for (i = 0; i < w->n_roms; i++) {
 		struct vm_wizard_rom *r = &w->roms[i];
 		char status[512];
@@ -1959,6 +1986,11 @@ static void wizard_step_firmware(void)
 			    "Missing (required)%s%s",
 			    r->desc->filename[0] ? " — expected " : "",
 			    r->desc->filename);
+		} else if (r->desc->slot == MC_ROM_SLOT_SYSTEM &&
+		    w->supports_prom_emulation) {
+			snprintf(status, sizeof(status),
+			    "Optional (leave empty for built-in PROM "
+			    "emulation)");
 		} else {
 			snprintf(status, sizeof(status), "Optional (not set)");
 		}
@@ -2022,14 +2054,17 @@ static void wizard_step_storage(void)
 			const struct mc_drive_model *models = NULL;
 			int nm = machine_drive_models(t->type, &models);
 			const char *mlabs[32];
+			static char mtext[32][64];
 			int mi[32], nml = 0, msel = 0, i;
 
-			mlabs[nml] = "Generic SCSI/IDE disk";
+			mlabs[nml] = "Generic SCSI/IDE disk (custom size)";
 			mi[nml++] = -1;
 			for (i = 0; i < nm && nml < 32; i++) {
 				if (models[i].kind != MC_DRIVE_DISK)
 					continue;
-				mlabs[nml] = models[i].name;
+				format_drive_model_label(&models[i],
+				    mtext[nml], sizeof(mtext[nml]));
+				mlabs[nml] = mtext[nml];
 				mi[nml] = i;
 				if (w->disk_model[0] &&
 				    strcmp(w->disk_model, models[i].name) == 0)
@@ -2136,15 +2171,90 @@ static void wizard_step_summary(void)
 	row(2, lw);
 	mu_label(ctx, "Template");
 	mu_label(ctx, t->name);
-	mu_label(ctx, "Machine name");
-	mu_label(ctx, w->name);
-	mu_label(ctx, "VM folder");
-	mu_label(ctx, w->dir);
 
+	mu_push_id(ctx, "sum_name", 8);
+	row(2, lw);
+	mu_label(ctx, "Machine name");
+	{
+		struct edit *e = edit_for(&w->name, w->name);
+		if (mu_textbox_ex(ctx, e->buf, sizeof(e->buf), 0) &
+		    MU_RES_CHANGE) {
+			vm_wizard_set_name(w, e->buf);
+			if (!w->dir_custom)
+				edit_sync(&w->dir, w->dir);
+		}
+	}
+	mu_pop_id(ctx);
+
+	{
+		int dw[4] = { CH(22), -CH(22), CH(11), CH(9) };
+		mu_push_id(ctx, "sum_dir", 7);
+		row(4, dw);
+		mu_label(ctx, "VM folder");
+		{
+			struct edit *e = edit_for(&w->dir, w->dir);
+			if (mu_textbox_ex(ctx, e->buf, sizeof(e->buf), 0) &
+			    MU_RES_CHANGE) {
+				vm_wizard_set_dir(w, e->buf);
+			}
+		}
+		if (mu_button(ctx, "Browse...")) {
+			ui.pick_open = true;
+			display_choose_folder(NULL,
+			    "Choose folder for the new virtual machine",
+			    appdirs_machines_dir(), wiz_dir_picked, NULL);
+			if (!display_chooser_open())
+				ui.pick_open = false;
+		}
+		if (mu_button(ctx, "Default")) {
+			vm_wizard_set_dir(w, NULL);
+			edit_sync(&w->dir, w->dir);
+		}
+		mu_pop_id(ctx);
+	}
+
+	row(2, lw);
 	mu_label(ctx, "Memory (MB)");
 	int_field(&w->memory_mb);
 	mu_label(ctx, "CPUs");
 	int_field(&w->ncpus);
+
+	/*  Display & serial console options:  */
+	row(1, full);
+	check("Graphics framebuffer window (display, keyboard and mouse)",
+	    &w->display_enabled);
+	if (w->display_enabled && w->max_gfx_cards > 1) {
+		static const char *card_labels[] = { "1", "2", "3" };
+		int csel = (w->gfx_cards < 1 ? 1 : w->gfx_cards) - 1;
+		row(2, lw);
+		mu_label(ctx, "Graphics cards");
+		if (dropdown("wiz_gfx_cards", card_labels, w->max_gfx_cards,
+		    &csel))
+			w->gfx_cards = csel + 1;
+	}
+	row(1, full);
+	check("Built-in serial terminal window", &w->serial_window);
+	{
+		int np = 0, psel = 0, i;
+		const struct term_personality *const *plist =
+		    term_personalities(&np);
+		const struct term_personality *cur_p =
+		    term_find_personality(w->serial_terminal);
+		const char *plabels[16];
+
+		if (np > 16)
+			np = 16;
+		for (i = 0; i < np; i++) {
+			plabels[i] = plist[i]->label;
+			if (plist[i] == cur_p)
+				psel = i;
+		}
+		row(2, lw);
+		mu_label(ctx, "Serial terminal");
+		if (dropdown("wiz_term_pers", plabels, np, &psel))
+			machine_config_set(&w->serial_terminal,
+			    plist[psel]->name);
+	}
 
 	/*  Network profile dropdown:  */
 	{
@@ -2200,8 +2310,9 @@ static void wizard_step_summary(void)
 	}
 
 	/*  Firmware & storage summary:  */
+	row(2, lw);
 	mu_label(ctx, "Firmware");
-	if (w->use_prom_emulation || w->n_roms == 0)
+	if (vm_wizard_uses_prom_emulation(w) || w->n_roms == 0)
 		mu_label(ctx, "Built-in PROM emulation");
 	else {
 		snprintf(line, sizeof(line), "%s (%s)",
@@ -2443,6 +2554,7 @@ static void screen_clone(void)
 				free(ui.clone_dir);
 				ui.clone_dir = vm_bundle_unique_dir(NULL,
 				    ui.clone_name);
+				edit_sync(&ui.clone_dir, ui.clone_dir);
 			}
 		}
 	}
@@ -3550,13 +3662,8 @@ static void drive_identity(int i)
 	for (k = 0; k < n && nl < 62; k++) {
 		if (models[k].kind != d->kind)
 			continue;
-		if (models[k].sectors > 0)
-			snprintf(names[nl], sizeof(names[nl]), "%s, %lli MB",
-			    models[k].name, (long long) models[k].sectors *
-			    512 / 1000000);
-		else
-			snprintf(names[nl], sizeof(names[nl]), "%s",
-			    models[k].name);
+		format_drive_model_label(&models[k], names[nl],
+		    sizeof(names[nl]));
 		labels[nl] = names[nl];
 		items[nl++] = &models[k];
 	}

@@ -538,10 +538,20 @@ static void test_all_templates(void)
 	}
 
 	CHECK(machine_template_by_id("nonexistent_template_xyz") == NULL);
+	CHECK(machine_template_by_id("testmips") == NULL);
+	CHECK(machine_template_by_id("testalpha") == NULL);
+	CHECK(machine_template_by_id("decstation_3max_prom") == NULL);
 	CHECK(machine_template_by_id("xd88_10") != NULL);
 	CHECK(machine_template_by_id("xd88_01") != NULL);
 	CHECK(machine_template_by_id("sgi_ip6") != NULL);
 	CHECK(machine_template_by_id("mvme187") != NULL);
+
+	/*  Every template type offers curated drive models:  */
+	for (i = 0; i < n; i++) {
+		const struct mc_drive_model *models = NULL;
+		int nm = machine_drive_models(list[i].type, &models);
+		CHECK(nm >= 5 && models != NULL);
+	}
 }
 
 

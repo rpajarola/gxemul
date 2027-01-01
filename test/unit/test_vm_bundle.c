@@ -383,27 +383,65 @@ static void test_wizard_workflow(void)
 	CHECK(vm_wizard_firmware_ready(&w));
 	CHECK_EQ(w.disk_mb, 300);
 
-	/*  2. DECstation 5000/200 supports toggling PROM emulation:  */
+	/*  2. DECstation 5000/200: optional system ROM -> PROM emulation
+	    automatic when empty, real ROM when provided:  */
 	CHECK(vm_wizard_select_template(&w,
 	    machine_template_by_id("decstation_3max")));
 	CHECK(vm_wizard_needs_firmware_step(&w));
-	CHECK(w.can_toggle_prom);
-	CHECK(!vm_wizard_firmware_ready(&w));	/*  KN02 ROM missing  */
-	w.use_prom_emulation = true;
-	CHECK(vm_wizard_firmware_ready(&w));
+	CHECK(w.supports_prom_emulation);
+	CHECK(vm_wizard_firmware_ready(&w));	/*  ROM is optional  */
+	CHECK(vm_wizard_uses_prom_emulation(&w));
+	c = vm_wizard_build_config(&w, new_bytes, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	CHECK(c->prom_emulation);
+	CHECK(c->rom[0] == '\0');
+	CHECK(c->display);
+	machine_config_free(c);
+
+	/*  Picking a real ROM disables PROM emulation automatically; graphics
+	    and serial terminal can be configured right in the wizard:  */
+	{
+		char kn02_rom[600];
+		snprintf(kn02_rom, sizeof(kn02_rom), "%s/kn02.bin",
+		    appdirs_roms_dir());
+		write_dummy_file(kn02_rom, "KN02ROM", 256 * 1024);
+		vm_wizard_set_rom(&w, 0, kn02_rom);
+		CHECK(!vm_wizard_uses_prom_emulation(&w));
+		w.display_enabled = false;
+		w.serial_window = true;
+		machine_config_set(&w.serial_terminal, "dasher");
+		c = vm_wizard_build_config(&w, new_bytes, &err);
+		CHECK(c != NULL && err == NULL);
+		free(err);
+		CHECK(!c->prom_emulation);
+		CHECK(strcmp(c->rom, kn02_rom) == 0);
+		CHECK(!c->display);
+		CHECK(c->serial_window);
+		CHECK(strcmp(c->serial_terminal, "dasher") == 0);
+		machine_config_free(c);
+	}
 
 	/*  3. XD88/01 auto-discovers xd88_v1.4.bin from appdirs_roms_dir():  */
 	CHECK(vm_wizard_select_template(&w,
 	    machine_template_by_id("xd88_01")));
 	CHECK(vm_wizard_needs_firmware_step(&w));
-	CHECK(!w.can_toggle_prom);
+	CHECK(!w.supports_prom_emulation);
 	CHECK_EQ(w.n_roms, 1);
 	CHECK(w.roms[0].found);
 	CHECK(vm_wizard_firmware_ready(&w));
+	CHECK(!vm_wizard_uses_prom_emulation(&w));
 
-	/*  Renaming updates folder automatically until customized:  */
+	/*  Renaming updates folder automatically until customized; explicit
+	    folder edits (including clearing while typing) are preserved:  */
 	vm_wizard_set_name(&w, "Wizard XD88");
 	CHECK(strstr(w.dir, "/Wizard XD88") != NULL);
+	vm_wizard_set_dir(&w, "/tmp/my-custom-dir");
+	CHECK(w.dir_custom && strcmp(w.dir, "/tmp/my-custom-dir") == 0);
+	vm_wizard_set_dir(&w, "");
+	CHECK(w.dir_custom && strcmp(w.dir, "") == 0);
+	vm_wizard_set_dir(&w, NULL);
+	CHECK(!w.dir_custom && strstr(w.dir, "/Wizard XD88") != NULL);
 	w.disk_mb = 2;
 	CHECK(vm_wizard_create(&w, &json_path, &err));
 	CHECK(err == NULL && json_path != NULL);

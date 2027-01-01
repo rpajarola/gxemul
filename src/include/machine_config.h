@@ -349,9 +349,9 @@ struct vm_wizard {
 	char		*dir;
 	bool		dir_custom;
 
-	/*  Step 2: Firmware & ROMs:  */
-	bool		use_prom_emulation;
-	bool		can_toggle_prom;
+	/*  Step 2: Firmware & ROMs (PROM emulation is automatic when an
+	    optional system ROM is left empty):  */
+	bool		supports_prom_emulation;
 	int		n_roms;
 	struct vm_wizard_rom roms[VM_WIZARD_MAX_ROMS];
 	bool		copy_roms;
@@ -364,9 +364,14 @@ struct vm_wizard {
 	char		*install_media;
 	bool		copy_install_media;
 
-	/*  Step 4: Quick hardware & network overrides:  */
+	/*  Step 4: Quick hardware, display/console & network overrides:  */
 	int		memory_mb;
 	int		ncpus;
+	bool		display_enabled;
+	int		gfx_cards;	/*  -1 = default, 1..3 on TC  */
+	int		max_gfx_cards;
+	bool		serial_window;
+	char		*serial_terminal;
 	bool		net_enabled;
 	char		*net_profile;
 };
@@ -381,6 +386,7 @@ void vm_wizard_set_rom(struct vm_wizard *w, int idx, const char *path);
 void vm_wizard_rescan_roms(struct vm_wizard *w);
 bool vm_wizard_needs_firmware_step(const struct vm_wizard *w);
 bool vm_wizard_firmware_ready(const struct vm_wizard *w);
+bool vm_wizard_uses_prom_emulation(const struct vm_wizard *w);
 struct machine_config *vm_wizard_build_config(const struct vm_wizard *w,
 	int64_t new_disk_bytes[VM_BUNDLE_MAX_DRIVES], char **errp);
 bool vm_wizard_create(const struct vm_wizard *w, char **out_json_path,

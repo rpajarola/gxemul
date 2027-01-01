@@ -52,6 +52,7 @@
 #include "misc.h"
 #include "net.h"
 #include "settings.h"
+#include "term.h"
 #include "timer.h"
 #include "display.h"
 

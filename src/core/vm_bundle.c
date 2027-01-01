@@ -897,6 +897,9 @@ void vm_wizard_init(struct vm_wizard *w)
 	w->install_media = vxprintf("");
 	w->copy_install_media = false;
 	w->ncpus = 1;
+	w->gfx_cards = -1;
+	w->max_gfx_cards = 1;
+	w->serial_terminal = vxprintf("vt220");
 	w->net_enabled = true;
 	w->net_profile = vxprintf("default");
 }
@@ -928,6 +931,7 @@ void vm_wizard_free(struct vm_wizard *w)
 	free(w->disk_model);
 	free(w->existing_disk);
 	free(w->install_media);
+	free(w->serial_terminal);
 	free(w->net_profile);
 	memset(w, 0, sizeof(*w));
 }
@@ -1008,7 +1012,7 @@ void vm_wizard_set_dir(struct vm_wizard *w, const char *dir)
 {
 	if (w == NULL)
 		return;
-	if (dir == NULL || dir[0] == '\0') {
+	if (dir == NULL) {
 		w->dir_custom = false;
 		free(w->dir);
 		w->dir = vm_bundle_unique_dir(NULL, w->name);
@@ -1038,9 +1042,7 @@ bool vm_wizard_select_template(struct vm_wizard *w,
 	w->dir_custom = false;
 	vm_wizard_set_name(w, base->name[0] ? base->name : t->name);
 
-	w->use_prom_emulation = base->prom_emulation;
-	w->can_toggle_prom = (t->n_roms > 0 &&
-	    machine_config_has_prom_emulation(base));
+	w->supports_prom_emulation = machine_config_has_prom_emulation(base);
 
 	wizard_clear_roms(w);
 	w->n_roms = t->n_roms < VM_WIZARD_MAX_ROMS ? t->n_roms :
@@ -1063,6 +1065,12 @@ bool vm_wizard_select_template(struct vm_wizard *w,
 
 	w->memory_mb = base->memory_mb;
 	w->ncpus = base->ncpus > 0 ? base->ncpus : 1;
+	w->display_enabled = base->display;
+	w->gfx_cards = base->gfx_cards;
+	w->max_gfx_cards = machine_config_max_gfx_cards(base);
+	w->serial_window = base->serial_window;
+	machine_config_set(&w->serial_terminal,
+	    base->serial_terminal[0] ? base->serial_terminal : "vt220");
 	w->net_enabled = base->net;
 	machine_config_set(&w->net_profile,
 	    base->net ? (base->net_profile[0] ? base->net_profile : "default")
@@ -1079,14 +1087,31 @@ bool vm_wizard_needs_firmware_step(const struct vm_wizard *w)
 }
 
 
+bool vm_wizard_uses_prom_emulation(const struct vm_wizard *w)
+{
+	int i;
+
+	if (w == NULL)
+		return false;
+	for (i = 0; i < w->n_roms; i++) {
+		if (w->roms[i].desc != NULL &&
+		    w->roms[i].desc->slot == MC_ROM_SLOT_SYSTEM) {
+			if (w->roms[i].path != NULL &&
+			    w->roms[i].path[0] != '\0')
+				return false;
+			return w->supports_prom_emulation;
+		}
+	}
+	return w->supports_prom_emulation;
+}
+
+
 bool vm_wizard_firmware_ready(const struct vm_wizard *w)
 {
 	int i;
 
 	if (w == NULL)
 		return false;
-	if (w->use_prom_emulation)
-		return true;
 	for (i = 0; i < w->n_roms; i++) {
 		if (w->roms[i].desc != NULL && w->roms[i].desc->required &&
 		    !w->roms[i].found)
@@ -1145,23 +1170,35 @@ struct machine_config *vm_wizard_build_config(const struct vm_wizard *w,
 		c->memory_mb = w->memory_mb;
 	if (w->ncpus > 0)
 		c->ncpus = w->ncpus;
-	c->prom_emulation = w->use_prom_emulation;
+	c->display = w->display_enabled;
+	c->gfx_cards = w->gfx_cards;
+	c->serial_window = w->serial_window;
+	if (w->serial_terminal != NULL && w->serial_terminal[0] != '\0')
+		machine_config_set(&c->serial_terminal, w->serial_terminal);
 
-	/*  Apply ROM / option ROM / seed NVRAM selections:  */
-	for (i = 0; i < w->n_roms; i++) {
-		const struct mc_template_rom *d = w->roms[i].desc;
-		const char *p = w->roms[i].path;
-		if (d == NULL)
-			continue;
-		if (d->slot == MC_ROM_SLOT_SYSTEM) {
-			if (!w->use_prom_emulation && p != NULL && p[0] != '\0')
-				machine_config_set(&c->rom, p);
-		} else if (d->slot == MC_ROM_SLOT_NVRAM) {
-			if (p != NULL && p[0] != '\0')
-				machine_config_set(&c->nvram, p);
-		} else if (d->slot >= 0 && d->slot < MC_MAX_SLOTS) {
-			if (!w->use_prom_emulation && p != NULL && p[0] != '\0')
-				machine_config_set(&c->slot_rom[d->slot], p);
+	/*  Apply ROM / option ROM / seed NVRAM selections; PROM emulation is
+	    enabled automatically whenever an optional system ROM is empty:  */
+	{
+		bool use_prom = vm_wizard_uses_prom_emulation(w);
+		c->prom_emulation = use_prom;
+		if (use_prom)
+			machine_config_set(&c->rom, "");
+		for (i = 0; i < w->n_roms; i++) {
+			const struct mc_template_rom *d = w->roms[i].desc;
+			const char *p = w->roms[i].path;
+			if (d == NULL)
+				continue;
+			if (d->slot == MC_ROM_SLOT_SYSTEM) {
+				if (!use_prom && p != NULL && p[0] != '\0')
+					machine_config_set(&c->rom, p);
+			} else if (d->slot == MC_ROM_SLOT_NVRAM) {
+				if (p != NULL && p[0] != '\0')
+					machine_config_set(&c->nvram, p);
+			} else if (d->slot >= 0 && d->slot < MC_MAX_SLOTS) {
+				if (!use_prom && p != NULL && p[0] != '\0')
+					machine_config_set(&c->slot_rom[d->slot],
+					    p);
+			}
 		}
 	}
 

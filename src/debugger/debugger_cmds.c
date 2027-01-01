@@ -1711,8 +1711,64 @@ static void debugger_cmd_tty(struct machine *m, char *args)
 		return;
 	}
 
+	if (strcmp(sub, "personality") == 0) {
+		int np = 0, i;
+		const struct term_personality *const *plist =
+		    term_personalities(&np);
+		if (arg1 == NULL || arg1[0] == '\0') {
+			printf("current: %s\navailable:",
+			    m->serial_terminal ? m->serial_terminal : "vt220");
+			for (i = 0; i < np; i++)
+				printf(" %s", plist[i]->name);
+			printf("\n");
+			return;
+		}
+		const struct term_personality *p = term_find_personality(arg1);
+		if (p == NULL) {
+			printf("unknown personality \"%s\" (available:", arg1);
+			for (i = 0; i < np; i++)
+				printf(" %s", plist[i]->name);
+			printf(")\n");
+			return;
+		}
+		free(m->serial_terminal);
+		CHECK_ALLOCATION(m->serial_terminal = strdup(p->name));
+		for (i = 0; i < m->display_md.n_fb_windows; i++) {
+			struct fb_window *w = m->display_md.fb_windows[i];
+			if (w != NULL && w->is_terminal && w->term != NULL)
+				term_fb_set_personality(w->term, p);
+		}
+		console_tcp_generation ++;
+		printf("serial personality set to %s (%s)\n",
+		    p->name, p->label);
+		return;
+	}
+
+	if (strcmp(sub, "vt100") == 0) {
+		int next;
+		if (arg1 == NULL || arg1[0] == '\0') {
+			printf("7-bit VT100 translation: %s\n",
+			    console_get_vt100(m->main_console_handle) ?
+			    "on" : "off");
+			return;
+		}
+		if (strcasecmp(arg1, "on") == 0 || strcmp(arg1, "1") == 0)
+			next = 1;
+		else if (strcasecmp(arg1, "off") == 0 || strcmp(arg1, "0") == 0)
+			next = 0;
+		else {
+			printf("syntax: tty vt100 [on|off]\n");
+			return;
+		}
+		console_set_vt100(m->main_console_handle, next);
+		m->vt100_7bit = next != 0;
+		console_tcp_generation ++;
+		printf("7-bit VT100 translation: %s\n", next ? "on" : "off");
+		return;
+	}
+
 	printf("syntax: tty [list | bind <handle> [port] | unbind <handle> | "
-	    "disconnect <handle>]\n");
+	    "disconnect <handle> | personality [name] | vt100 [on|off]]\n");
 }
 
 
@@ -1832,9 +1888,9 @@ static struct cmd cmds[] = {
 	{ "trace", "[on|off]", 0, debugger_cmd_trace,
 		"toggle show_trace_tree on or off" },
 
-	{ "tty", "[list | bind h [port] | unbind h | disconnect h]", 0,
-		debugger_cmd_tty,
-		"inspect or live-bind serial ports to TCP" },
+	{ "tty", "[list | bind h [p] | unbind h | personality [n] | vt100]",
+		0, debugger_cmd_tty,
+		"inspect or configure serial ports and terminal personality" },
 
 	/*  NOTE: Try to keep 'u' down to only one command. Having 'unassemble'
 	    available as a one-letter command is very convenient.  */

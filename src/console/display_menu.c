@@ -363,12 +363,16 @@ static void menu_term_personality(struct machine *m, struct menu_item *item)
 	const struct term_personality *p =
 	    (const struct term_personality *) item->data;
 
-	if (tf != NULL && p != NULL) {
+	if (p != NULL) {
 		char *err = NULL;
-		term_fb_set_personality(tf, p);
+		free(m->serial_terminal);
+		CHECK_ALLOCATION(m->serial_terminal = strdup(p->name));
+		if (tf != NULL)
+			term_fb_set_personality(tf, p);
 		machine_config_persist_serial_terminal(m, p->name, NULL, NULL,
 		    -1, &err);
 		free(err);
+		console_tcp_generation ++;
 		display_message(m, "Terminal: %s", p->label);
 	}
 }
@@ -745,6 +749,41 @@ static void menu_serial_action(struct machine *m, struct menu_item *item)
 }
 
 
+static void menu_serial_vt100(struct machine *m, struct menu_item *item)
+{
+	int cur = console_get_vt100(m->main_console_handle);
+	int next = !cur;
+
+	(void) item;
+	console_set_vt100(m->main_console_handle, next);
+	m->vt100_7bit = next != 0;
+	console_tcp_generation ++;
+	display_message(m, "7-bit VT100 translation: %s",
+	    next ? "on" : "off");
+}
+
+
+static void menu_serial_open_window(struct machine *m, struct menu_item *item)
+{
+	const char *ptype = m->serial_terminal;
+	const char *theme = m->serial_theme;
+
+	(void) item;
+	if (machine_term_fb(m) != NULL)
+		return;
+	if (ptype == NULL || ptype[0] == '\0')
+		ptype = "vt220";
+	if (term_fb_create(m, m->main_console_handle, ptype, theme,
+	    m->serial_cols, m->serial_rows, m->serial_backspace_del,
+	    true) != NULL) {
+		console_tcp_generation ++;
+		display_message(m, "Opened serial terminal window (%s)", ptype);
+	} else {
+		display_message(m, "Could not open serial terminal window");
+	}
+}
+
+
 static void serial_update(struct machine *m, struct display_menus *menus)
 {
 	static const int quick_ports[] = { 2000, 2001, 4000, 4001 };
@@ -820,6 +859,38 @@ static void serial_update(struct machine *m, struct display_menus *menus)
 		    SERIAL_MENU_PACK(ports[i].handle,
 		    SERIAL_ACTION_DISCONNECT));
 		it->enabled = ports[i].tcp_connected;
+	}
+
+	/*  Runtime serial terminal personality & 7-bit VT100 translation:  */
+	{
+		int np = 0;
+		const struct term_personality *const *plist =
+		    term_personalities(&np);
+		struct term_fb *tf = machine_term_fb(m);
+		const struct term_personality *cur_p = tf != NULL ?
+		    term_fb_get_personality(tf) :
+		    term_find_personality(m->serial_terminal);
+		struct menu_item *pitem, *it;
+
+		menu_append(menus->serial, MENU_ITEM_SEPARATOR, NULL, NULL,
+		    NULL);
+		pitem = menu_append(menus->serial, MENU_ITEM_SUBMENU,
+		    "Terminal Personality", NULL, NULL);
+		for (i = 0; i < np; i++) {
+			it = menu_append(pitem->submenu, MENU_ITEM_CHECK,
+			    plist[i]->label, menu_term_personality,
+			    (void *) plist[i]);
+			it->checked = (plist[i] == cur_p);
+		}
+		it = menu_append(menus->serial, MENU_ITEM_CHECK,
+		    "7-bit VT100 translation", menu_serial_vt100, NULL);
+		it->checked = console_get_vt100(m->main_console_handle) != 0;
+
+		if (tf == NULL && m->main_console_handle > MAIN_CONSOLE) {
+			menu_append(menus->serial, MENU_ITEM_ACTION,
+			    "Open Serial Terminal Window",
+			    menu_serial_open_window, NULL);
+		}
 	}
 
 	menus_changed(menus);

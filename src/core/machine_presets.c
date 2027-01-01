@@ -47,23 +47,23 @@
 /*  ROM / option ROM / seed NVRAM descriptors per template:  */
 
 static const struct mc_template_rom roms_dec_3max[] = {
-	{ "KN02 System ROM", "", MC_ROM_SLOT_SYSTEM, true },
+	{ "KN02 System ROM", "", MC_ROM_SLOT_SYSTEM, false },
 	{ "PMAZ-AA SCSI Option ROM (slot 5)", "", 5, false },
 	{ "PMAD-AA Ethernet Option ROM (slot 6)", "", 6, false },
 };
 
 static const struct mc_template_rom roms_dec_3maxplus[] = {
-	{ "KN03-AA System ROM", "", MC_ROM_SLOT_SYSTEM, true },
+	{ "KN03-AA System ROM", "", MC_ROM_SLOT_SYSTEM, false },
 	{ "PMAG-BA Graphics Option ROM (slot 0)", "", 0, false },
 };
 
 static const struct mc_template_rom roms_dec_3min[] = {
-	{ "KN02-BA System ROM", "", MC_ROM_SLOT_SYSTEM, true },
+	{ "KN02-BA System ROM", "", MC_ROM_SLOT_SYSTEM, false },
 	{ "PMAG-BA Graphics Option ROM (slot 0)", "", 0, false },
 };
 
 static const struct mc_template_rom roms_dec_pmax[] = {
-	{ "KN01 System ROM", "", MC_ROM_SLOT_SYSTEM, true },
+	{ "KN01 System ROM", "", MC_ROM_SLOT_SYSTEM, false },
 };
 
 static const struct mc_template_rom roms_sgi_ip6[] = {
@@ -91,7 +91,7 @@ static const struct mc_template_rom roms_mvme181[] = {
 };
 
 static const struct mc_template_rom roms_mvme187[] = {
-	{ "187Bug Firmware v2.2", "187bug2.2.bin", MC_ROM_SLOT_SYSTEM, true },
+	{ "187Bug Firmware v2.2", "187bug2.2.bin", MC_ROM_SLOT_SYSTEM, false },
 };
 
 static const struct mc_template_rom roms_mvme188[] = {
@@ -104,12 +104,12 @@ static const struct mc_template_rom roms_tp881v[] = {
 
 static const struct mc_template_rom roms_luna88k[] = {
 	{ "OMRON LUNA-88K Monitor EPROM", "luna88k_1.22.bin",
-	  MC_ROM_SLOT_SYSTEM, true },
+	  MC_ROM_SLOT_SYSTEM, false },
 };
 
 static const struct mc_template_rom roms_luna88k2[] = {
 	{ "OMRON LUNA-88K2 Monitor EPROM", "luna88k2_1.37.bin",
-	  MC_ROM_SLOT_SYSTEM, true },
+	  MC_ROM_SLOT_SYSTEM, false },
 };
 
 static const struct mc_template_rom roms_ncd88k[] = {
@@ -144,15 +144,13 @@ static const struct mc_template_rom roms_ibm850[] = {
 static const struct machine_template templates[] = {
 	{
 		"decstation_3max",
-		"DECstation 5000/200 (Real ROM)",
+		"DECstation 5000/200 (3MAX)",
 		"DEC", "MIPS",
 		"decstation", "3max",
-		"Runs the real KN02 system ROM: choose its image under "
-		"Firmware, with the option ROM images of the SCSI (slot 5) "
-		"and Ethernet (slot 6) interfaces, which it needs to boot "
-		"from them. With PROM emulation instead (a checkbox there), "
-		"no ROM image is needed, and NetBSD, OpenBSD, Ultrix, or "
-		"Sprite boot from a disk or CD-ROM image.",
+		"Runs the real KN02 system ROM (with SCSI slot 5 and Ethernet "
+		"slot 6 option ROMs), or leave the system ROM empty to boot "
+		"NetBSD, OpenBSD, Ultrix, or Sprite with built-in PROM "
+		"emulation.",
 		"Ultrix 4.5 / NetBSD / OpenBSD / Sprite",
 		true, 2048, 0, NULL,
 		MC_DRIVE_CDROM, 4, true, "OS installation CD-ROM (.iso)",
@@ -162,27 +160,6 @@ static const struct machine_template templates[] = {
 		"                 \"memory_mb\": 64 },"
 		"  \"boot\": { \"prom_emulation\": false, \"bootarg\": \"-a\","
 		"             \"nvram\": \"nvram.bin\", \"skip_failing_tests\": true },"
-		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
-		"                  \"id\": 0 },"
-		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
-		"  \"display\": { \"enabled\": true } }"
-	},
-	{
-		"decstation_3max_prom",
-		"DECstation 5000/200 (PROM Emulation)",
-		"DEC", "MIPS",
-		"decstation", "3max",
-		"DECstation 5000/200 using GXemul's built-in PROM emulation "
-		"(no ROM images required). Boots NetBSD, OpenBSD, Ultrix, or "
-		"Sprite directly from a disk or CD-ROM image.",
-		"NetBSD / OpenBSD / Ultrix / Sprite",
-		true, 2048, 0, NULL,
-		MC_DRIVE_CDROM, 4, true, "OS installation CD-ROM (.iso)",
-		0, NULL,
-		"{ \"gxemul\": 1, \"name\": \"DECstation 5000/200 (PROM)\","
-		"  \"machine\": { \"type\": \"decstation\", \"model\": \"3max\","
-		"                 \"memory_mb\": 64 },"
-		"  \"boot\": { \"prom_emulation\": true, \"bootarg\": \"-a\" },"
 		"  \"drives\": [ { \"file\": \"disk.img\", \"kind\": \"disk\","
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 4 } ],"
@@ -301,20 +278,6 @@ static const struct machine_template templates[] = {
 		"                  \"id\": 0 },"
 		"                { \"file\": \"\", \"kind\": \"cdrom\", \"id\": 6 } ],"
 		"  \"display\": { \"enabled\": true } }"
-	},
-	{
-		"testmips",
-		"MIPS Test Machine",
-		"Other", "MIPS",
-		"testmips", "",
-		"gxemul's simple MIPS machine, for running a program of your "
-		"own (add it under Firmware, Files to load).",
-		"Standalone ELF/a.out binary",
-		false, 0, 0, NULL,
-		-1, 0, false, NULL,
-		0, NULL,
-		"{ \"gxemul\": 1, \"name\": \"MIPS test machine\","
-		"  \"machine\": { \"type\": \"testmips\" } }"
 	},
 	{
 		"dec3000_400",
@@ -791,20 +754,6 @@ static const struct machine_template templates[] = {
 		"                  \"bus\": \"scsi\", \"id\": 6 } ],"
 		"  \"display\": { \"enabled\": true } }"
 	},
-	{
-		"testalpha",
-		"Alpha Test Machine",
-		"Other", "Alpha",
-		"testalpha", "",
-		"gxemul's simple Alpha machine, for running a program of your "
-		"own (add it under Firmware, Files to load).",
-		"Standalone ELF binary",
-		false, 0, 0, NULL,
-		-1, 0, false, NULL,
-		0, NULL,
-		"{ \"gxemul\": 1, \"name\": \"Alpha test machine\","
-		"  \"machine\": { \"type\": \"testalpha\" } }"
-	},
 };
 
 
@@ -976,23 +925,85 @@ static const struct mc_drive_model motorola_drives[] = {
 
 
 /*
+ *  SGI SCSI drives (IRIX fx / Personal IRIS / O2):
+ */
+static const struct mc_drive_model sgi_drives[] = {
+	{ MC_DRIVE_DISK, "CDC Wren IV 94171",  "CDC",     "94171-9",   "", 649040 },
+	{ MC_DRIVE_DISK, "CDC Wren V 94181",   "CDC",     "94181-15",  "", 1179648 },
+	{ MC_DRIVE_DISK, "Seagate ST11200N",   "SEAGATE", "ST11200N",  "", 2061108 },
+	{ MC_DRIVE_DISK, "Seagate ST32430N",   "SEAGATE", "ST32430N",  "", 4194304 },
+	{ MC_DRIVE_DISK, "IBM DORS-32160",     "IBM",     "DORS-32160","", 4226725 },
+	{ MC_DRIVE_CDROM, "Toshiba XM-3301TA", "TOSHIBA", "CD-ROM XM-3301TA", "", 0 },
+};
+
+/*
+ *  Tektronix XD88 SCSI drives (UTekV 3.2d):
+ */
+static const struct mc_drive_model xd88_drives[] = {
+	{ MC_DRIVE_DISK, "Maxtor XT-4380S",    "MAXTOR",   "XT-4380S", "", 629145 },
+	{ MC_DRIVE_DISK, "Micropolis 1558",    "MICROP",   "1558-15",  "", 660000 },
+	{ MC_DRIVE_DISK, "Fujitsu M2624F",     "FUJITSU",  "M2624F-512", "", 1025390 },
+	{ MC_DRIVE_DISK, "Seagate ST31200N",   "SEAGATE",  "ST31200N", "", 2061108 },
+	{ MC_DRIVE_DISK, "Seagate ST32430N",   "SEAGATE",  "ST32430N", "", 4194304 },
+};
+
+/*
+ *  IBM RS/6000 / PReP SCSI drives (AIX / OS/2 / NT PPC):
+ */
+static const struct mc_drive_model ibm_drives[] = {
+	{ MC_DRIVE_DISK, "IBM DPES-31080",     "IBM",     "DPES-31080", "", 2118144 },
+	{ MC_DRIVE_DISK, "IBM DORS-32160",     "IBM",     "DORS-32160", "", 4226725 },
+	{ MC_DRIVE_DISK, "IBM DCAS-34330",     "IBM",     "DCAS-34330", "", 8467200 },
+	{ MC_DRIVE_DISK, "Seagate ST31200N",   "SEAGATE", "ST31200N",   "", 2061108 },
+	{ MC_DRIVE_DISK, "Seagate ST32430N",   "SEAGATE", "ST32430N",   "", 4194304 },
+	{ MC_DRIVE_CDROM, "IBM CD-ROM",        "IBM",     "CDRM00203",  "", 0 },
+};
+
+/*
+ *  Curated workstation SCSI drives for all other machines (AViiON, LUNA-88K,
+ *  TP881V, TC2000, etc.):
+ */
+static const struct mc_drive_model generic_scsi_drives[] = {
+	{ MC_DRIVE_DISK, "Maxtor XT-4380S",      "MAXTOR",  "XT-4380S",    "", 629145 },
+	{ MC_DRIVE_DISK, "Fujitsu M2624F",       "FUJITSU", "M2624F-512",  "", 1025390 },
+	{ MC_DRIVE_DISK, "Quantum Fireball 1080","QUANTUM", "FIREBALL1080S","", 2134305 },
+	{ MC_DRIVE_DISK, "Seagate ST31200N",     "SEAGATE", "ST31200N",    "", 2061108 },
+	{ MC_DRIVE_DISK, "Seagate ST32430N",     "SEAGATE", "ST32430N",    "", 4194304 },
+	{ MC_DRIVE_DISK, "IBM DCAS-34330",       "IBM",     "DCAS-34330",  "", 8467200 },
+};
+
+
+/*
  *  machine_drive_models():
  *
- *  Returns the real drives known for a machine type, and how many there
- *  are (0 if none).
+ *  Returns curated real SCSI drive models appropriate for a machine type.
  */
 int machine_drive_models(const char *type,
 	const struct mc_drive_model **listp)
 {
 	int t = machine_config_machine_type(type);
+
+	if (t == MACHINE_PMAX || t == MACHINE_DEC3000 || t == MACHINE_JENSEN ||
+	    t == MACHINE_AVANTI) {
+		*listp = dec_drives;
+		return N_ITEMS(dec_drives);
+	}
 	if (t == MACHINE_MVME88K) {
 		*listp = motorola_drives;
-		return (int) (sizeof(motorola_drives) /
-		    sizeof(motorola_drives[0]));
+		return N_ITEMS(motorola_drives);
 	}
-	*listp = dec_drives;
-	if (t == MACHINE_PMAX || t == MACHINE_DEC3000 || t == MACHINE_JENSEN ||
-	    t == MACHINE_AVANTI)
-		return (int) (sizeof(dec_drives) / sizeof(dec_drives[0]));
-	return 0;
+	if (t == MACHINE_SGI) {
+		*listp = sgi_drives;
+		return N_ITEMS(sgi_drives);
+	}
+	if (t == MACHINE_XD88) {
+		*listp = xd88_drives;
+		return N_ITEMS(xd88_drives);
+	}
+	if (t == MACHINE_PREP) {
+		*listp = ibm_drives;
+		return N_ITEMS(ibm_drives);
+	}
+	*listp = generic_scsi_drives;
+	return N_ITEMS(generic_scsi_drives);
 }
