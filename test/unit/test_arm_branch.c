@@ -288,6 +288,47 @@ static void test_bx_pc(void)
 }
 
 
+/*
+ *  ldm with pc and ^ copies the SPSR to the CPSR, but user and system mode don't have
+ *  an SPSR, so it is UNPREDICTABLE there (ARM DDI 0100I, A4.1.22). It must not stop
+ *  the emulator, and should not change the mode or the flags.
+ */
+static void test_ldm_user(void)
+{
+	static const uint32_t modes[] = { ARM_MODE_USR32, ARM_MODE_SYS32 };
+	uint32_t *r = cpu->cd.arm.r;
+	size_t i, m;
+	int low;
+
+	for (i = 0; i < N_CPUS; i++)
+	    for (m = 0; m < 2; m++)
+		for (low = 0; low < 4; low++) {
+			int failed = unit_n_failed;
+
+			setup(cpus[i].id);
+			cpu->cd.arm.cpsr = modes[m];
+			cpu->cd.arm.flags = ARM_F_Z | ARM_F_V;
+			put(CODE, 0xe8fd8002, 4);  /*  ldmia sp!,{r1,pc}^  */
+			put(PAGE, 0x11223344, 4);
+			put(PAGE + 4, TARGET | low, 4);
+			r[ARM_SP] = PAGE;
+			run(CODE);
+			CHECK(!fatal_error_dropped);
+			CHECK(cpu->running);
+			CHECK_EQ(cpu->pc, TARGET + 4);
+			CHECK_EQ(cpu->cd.arm.cpsr & 0xff, modes[m]);
+			CHECK_EQ(cpu->cd.arm.flags, ARM_F_Z | ARM_F_V);
+			CHECK_EQ(r[1], 0x11223344);
+			CHECK_EQ(r[8], 1);
+			CHECK_EQ(r[ARM_SP], PAGE + 8);
+			if (unit_n_failed != failed)
+				printf("    ^ ldmia sp!,{r1,pc}^, ARMv%i, mode "
+				    "0x%x, lowest bits %i\n", cpus[i].arch,
+				    (int) modes[m], low);
+		}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -331,6 +372,7 @@ int main(void)
 	test_bx(true, 3, false);
 	test_bx(true, ARM_LR, false);
 	test_bx_pc();
+	test_ldm_user();
 
 	return unit_result();
 }

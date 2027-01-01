@@ -1542,6 +1542,13 @@ int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int 
 			new_cpsr = cpu->cd.arm.spsr_irq; break;
 		case ARM_MODE_SVC32:
 			new_cpsr = cpu->cd.arm.spsr_svc; break;
+		case ARM_MODE_USR32:
+		case ARM_MODE_SYS32:
+			/*  UNPREDICTABLE, since there is no SPSR (ARM DDI
+			    0100I, A4.1.22).  XXX guess: CPSR doesn't change.  */
+			new_cpsr = (cpu->cd.arm.cpsr & 0x0fffffff) |
+			    (cpu->cd.arm.flags << 28);
+			break;
 		default:fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "bdt_load: unimplemented mode %i",
 			    cpu->cd.arm.cpsr & ARM_FLAG_MODE);
 			cpu->cd.arm.next_ic = &nothing_call;
