@@ -1,7 +1,7 @@
 /*
  *  Unit test of the ISA interrupts of the V3 PCI controller (dev_v3.c), as on
- *  the Algor P5064: ISA interrupts 3 and 4 go to the CPU's interrupt 4, and
- *  the others to its interrupt 2. The P5064's own interrupt registers
+ *  the Algor P5064: ISA interrupts 3, 4, and 8 go to the CPU's interrupt 4,
+ *  and the others to its interrupt 2. The P5064's own interrupt registers
  *  (dev_algor.c) mask them, too.
  */
 
@@ -222,6 +222,29 @@ int main(void)
 	CHECK_EQ(algor_read(P5064_LOCINT), LOCINT_COM2);
 	INTERRUPT_DEASSERT(irq[3]);
 	INTERRUPT_DEASSERT(irq[4]);
+	CHECK_EQ(cpu_irqs, 0);
+
+	/*  The RTC, alone and together with an IDE channel, and it doesn't depend
+	    on the first PIC:  */
+	algor_write(P5064_ISAINT, 0);
+	algor_write(P5064_LOCINT, 0);
+	INTERRUPT_ASSERT(irq[8]);
+	CHECK_EQ(cpu_irqs, 0);
+	algor_write(P5064_LOCINT, LOCINT_RTC);
+	CHECK_EQ(cpu_irqs, LOCAL);
+	CHECK_EQ(algor_read(P5064_LOCINT), LOCINT_RTC);
+	algor_write(P5064_ISAINT, ISAINT_IDE0);
+	INTERRUPT_ASSERT(irq[14]);
+	CHECK_EQ(cpu_irqs, ISA | LOCAL);
+	INTERRUPT_DEASSERT(irq[8]);
+	CHECK_EQ(cpu_irqs, ISA);
+	INTERRUPT_DEASSERT(irq[14]);
+	CHECK_EQ(cpu_irqs, 0);
+	INTERRUPT_ASSERT(irq[8]);
+	CHECK_EQ(cpu_irqs, LOCAL);
+	outb(PIC1 + 1, 0xff);
+	CHECK_EQ(cpu_irqs, LOCAL);
+	INTERRUPT_DEASSERT(irq[8]);
 	CHECK_EQ(cpu_irqs, 0);
 
 	/*  An IDE channel:  */

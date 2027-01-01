@@ -53,7 +53,8 @@
 struct v3_data {
 	struct interrupt	irq_isa;
 	struct interrupt	irq_local;
-	uint8_t			secondary_mask1;
+	uint8_t			secondary_mask1;	/*  to irq_local,  */
+	uint8_t			secondary_mask2;	/*  PIC1 and 2  */
 
 	struct pic8259_data* pic1;
 	struct pic8259_data* pic2;
@@ -72,11 +73,11 @@ struct v3_data {
  */
 static void v3_isa_interrupt_common(struct v3_data *d)
 {
-	int isa_assert;
+	int isa_assert, pic2_assert = pic8259_pending(d->pic2);
 
 	/*  Any interrupt assertions on PIC2 go to irq 2 on PIC1  */
 	/*  (TODO: don't hardcode this here)  */
-	if (pic8259_pending(d->pic2)) {
+	if (pic2_assert) {
 		d->pic1->irr |= 0x04;
 		d->pic1->line |= 0x04;
 	} else {
@@ -86,7 +87,12 @@ static void v3_isa_interrupt_common(struct v3_data *d)
 
 	isa_assert = pic8259_pending(d->pic1);
 
-	if (isa_assert & d->secondary_mask1)
+	/*  The ones on PIC2 which go to irq_local don't go through PIC1:  */
+	if (!(pic2_assert & ~d->secondary_mask2))
+		isa_assert &= ~0x04;
+
+	if (isa_assert & d->secondary_mask1 ||
+	    pic2_assert & d->secondary_mask2)
 		INTERRUPT_ASSERT(d->irq_local);
 	else
 		INTERRUPT_DEASSERT(d->irq_local);
@@ -260,7 +266,13 @@ DEVINIT(v3)
 		    devinit->interrupt_path);
 		INTERRUPT_CONNECT(tmpstr, d->irq_isa);
 
+		/*  The sources in the P5064's LOCINT register go to its
+		    local interrupt: the serial ports, and the RTC (ISA
+		    interrupt 8). Its interrupt crossbar is programmable, and
+		    this is how NetBSD sets it up (algor_p5064_intr.c).
+		    TODO: The keyboard, floppy, and parallel port.  */
 		d->secondary_mask1 = 0x18;
+		d->secondary_mask2 = 0x01;
 		break;
 
 	default:debugmsg(SUBSYS_DEVICE, "v3", VERBOSITY_WARNING, "!\n! WARNING: v3 for non-implemented machine"
