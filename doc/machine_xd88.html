@@ -200,13 +200,31 @@ immediately (taking effect on the next reset) and automatically persist the
 new value back to the machine's <tt>machine.json</tt> when launched from one.
 
 <table border="1" cellpadding="4" cellspacing="0">
-<tr><th>Value</th><th>Bits</th><th>Behavior in Boot EPROM v1.4</th></tr>
+<tr><th>Value</th><th>Mode</th><th>Behavior in Boot EPROM v1.4</th></tr>
 <tr><td><tt>0x9b</tt></td><td>default</td><td>Manual boot (<tt>Select boot device</tt>), verbose POST &amp; SCSI diagnostics (<tt>scsi_try-</tt> messages), CE Port 1 @ 9600 baud</td></tr>
 <tr><td><tt>0x8b</tt></td><td>bit 4 = 0</td><td>Manual boot, <b>quiet</b> (suppresses <tt>Extended DRAM Test</tt>, <tt>bzero</tt>, and <tt>scsi_try-</tt> output)</td></tr>
 <tr><td><tt>0x0b</tt> / <tt>0x1b</tt></td><td>bits 7:6 = 00</td><td><b>Auto-boot from SCSI</b> (quiet / verbose)</td></tr>
 <tr><td><tt>0x2b</tt> / <tt>0x3b</tt></td><td>bit 5 = 1, 7:6 = 00</td><td><b>Auto-boot from LAN</b> (<tt>dinex.xd8801</tt>, quiet / verbose)</td></tr>
-<tr><td><tt>0xdb</tt></td><td>special</td><td>Interactive <tt>POWER_UP MODE SETUP MENU</tt> (<tt>verb</tt>, <tt>scsidbg</tt>, <tt>short</tt>, <tt>run</tt>, &hellip;)</td></tr>
+<tr><td><tt>0x4b</tt> / <tt>0x5b</tt></td><td>bits 7:5 = 010</td><td>Manual tape boot (quiet / verbose)</td></tr>
+<tr><td><tt>0xcb</tt> (<tt>0xc0</tt>&ndash;<tt>0xcf</tt>)</td><td><tt>PEEKLP</tt> monitor</td><td>Interactive hex memory &amp; register monitor: <tt>dump</tt>, <tt>fill b|h|w</tt>, <tt>r</tt>/<tt>w</tt>/<tt>v</tt>/<tt>x</tt>/<tt>l</tt> byte/half/word memory ops &amp; scope loops, <tt>rpsr</tt>/<tt>wpsr</tt> (MC88100 PSR), <tt>ceinit</tt>, <tt>iobinit</tt>, <tt>init</tt>, <tt>cmmucache</tt>, <tt>cemap</tt>, <tt>iobmap</tt>, <tt>fscan</tt>, <tt>vscan</tt>, <tt>vrst</tt>, <tt>cache</tt>, <tt>serialize</tt>, <tt>reset</tt></td></tr>
+<tr><td><tt>0xdb</tt></td><td>Setup menu</td><td>Interactive <tt>POWER_UP MODE SETUP MENU</tt> (<tt>verb</tt>, <tt>scsidbg</tt>, <tt>landbg</tt>, <tt>smidbg</tt>, <tt>short</tt>, <tt>cache</tt>, <tt>vfhd</tt>/<tt>vftc</tt>/<tt>vflan</tt>, <tt>mode</tt>, <tt>run</tt>)</td></tr>
+<tr><td><tt>0xfc</tt> (<tt>0xfd</tt> IOB)</td><td>LAN &amp; NVRAM menu</td><td>Interactive <tt>LAN EXTENDED TESTS MENU</tt>: read/program IOB X2444 NOVRAM via <tt>ea &lt;slot&gt;</tt> (MAC address), <tt>ia &lt;slot&gt;</tt> (IP address), and <tt>sn &lt;slot&gt;</tt> (product/serial #), plus LANCE &amp; NVRAM diagnostics (<tt>nvreg</tt>, <tt>nvcksum</tt>, <tt>reg</tt>, <tt>initpoll</tt>, <tt>initintr</tt>, <tt>intlb</tt>, <tt>extlb</tt>, <tt>crcerr</tt>, <tt>sizes</tt>, <tt>lanstart</tt>, &hellip;)</td></tr>
+<tr><td><tt>0xf6</tt> (<tt>0xf7</tt> IOB)</td><td>DRAM menu</td><td>Interactive <tt>EXTENDED CE DRAM TESTS</tt> (<tt>mrch</tt>, <tt>xmrch</tt>, <tt>m255</tt>, <tt>xm255</tt>, <tt>lxmem</tt>, <tt>bxmem</tt>, <tt>dcache</tt>)</td></tr>
+<tr><td><tt>0xfa</tt> (<tt>0xfb</tt> IOB)</td><td>LANRAM/DMAC menu</td><td>Interactive <tt>LANRAM/DMAC EXTENDED TESTS MENU</tt> (<tt>dmareg</tt>, <tt>dpath</tt>, <tt>lrfill</tt>, <tt>lrmem</tt>, <tt>scfill</tt>, <tt>scmem</tt>, <tt>scchain</tt>, LAN RAM march/mod255)</td></tr>
+<tr><td><tt>0xf8</tt> (<tt>0xf9</tt> IOB)</td><td>VME menu</td><td>Interactive <tt>VME EXTENDED TESTS MENU</tt> (<tt>btxtst</tt>, <tt>btxlp</tt>, <tt>m16adr</tt>, <tt>m16map</tt>, <tt>m16umap</tt>, GEM memory tests)</td></tr>
+<tr><td><tt>0xe5</tt></td><td>IOB SCC menu</td><td>Interactive <tt>IOB EXTENDED SCC TESTS MENU</tt> (<tt>aecho</tt>, <tt>becho</tt>, <tt>bc</tt>, <tt>intrlp</tt>, <tt>rdlp</tt>, <tt>wrlp</tt>)</td></tr>
+<tr><td><tt>0xfe</tt> / <tt>0xff</tt></td><td>Remote DBX</td><td>Remote DBX kernel debugger stub (<tt>SW_DBX_NOCONFIG</tt> / <tt>SW_DBX_CONFIG</tt>)</td></tr>
 </table>
+
+<p>Other high-nibble values (<tt>0xd0</tt>&ndash;<tt>0xde</tt>,
+<tt>0xe0</tt>&ndash;<tt>0xe4</tt>, <tt>0xea</tt>&ndash;<tt>0xeb</tt>,
+<tt>0xf0</tt>&ndash;<tt>0xf5</tt>) enter single-purpose factory scope or
+burn-in loops (bus/LED/ROM/SCC/DRAM tests). Unlike Motorola&rsquo;s
+<tt>187Bug</tt> or DEC SRM, the EPROM has no disassembler, breakpoint
+debugger, arbitrary-address <tt>go</tt> command, or filesystem browser;
+filesystem-aware kernel booting (<tt>run /unix</tt>) and higher-level
+diagnostics are handled by the second-stage loader <tt>DiNEX-2</tt> on
+partition <tt>s7</tt>.
 
 <p>Booting from a UTekV 3.2d FFS SCSI disk with <tt>d</tt> loads
 <tt>boot/dinex2</tt> from partition <tt>s7</tt> into the <tt>DiNEX-2</tt>
@@ -221,6 +239,37 @@ fsstat: root file system okay
 ...
 unix login: <b>root</b>
 </pre>
+
+<p><b>DiNEX-2</b> (Diagnostic Executive 2, <tt>dsh</tt>) is both the
+second-stage FFS boot loader and an interactive hardware diagnostic shell
+(type <tt>help</tt> or <tt>help &lt;cmd&gt;</tt> at <tt>DiNEX-2&gt;</tt>):
+<ul>
+	<li><b>Booting &amp; loading:</b> <tt>boot</tt> (runs power-up
+		self-tests, then boots <tt>KERNEL</tt>, defaulting to
+		<tt>/unix</tt>; set <tt>setenv FAST</tt> or create
+		<tt>/boot/fastdiags</tt> for abbreviated tests),
+		<tt>run &lt;path&gt;</tt> (load and run any M88K COFF binary
+		from the FFS root without self-tests, e.g. <tt>run /unix</tt>
+		or <tt>run /unix.old</tt>), and <tt>load &lt;path&gt;</tt>
+		(load into memory without executing).
+	<li><b>Hardware diagnostics (<tt>/diags</tt> VFS):</b> exposes
+		<tt>/diags/ce</tt>, <tt>/diags/iob</tt>, <tt>/diags/mc</tt>,
+		and <tt>/utils</tt> backed by <tt>/boot/diags/*</tt> on disk
+		(<tt>ce232</tt>, <tt>cemem</tt>, <tt>cmmu</tt>, <tt>dmac</tt>,
+		<tt>lan</tt>, <tt>lanram</tt>, <tt>nvram</tt>, <tt>tod</tt>,
+		<tt>vslave</tt>, &hellip;), navigated with <tt>ls</tt>,
+		<tt>cd</tt>, <tt>pwd</tt>, <tt>pushd</tt>/<tt>popd</tt>, and
+		<tt>dirs</tt>, with command sequences (<tt>makes</tt>,
+		<tt>lss</tt>, <tt>runs</tt>, <tt>loops</tt>, <tt>rms</tt>,
+		<tt>errflush</tt>).
+	<li><b>Hardware &amp; memory tools:</b> <tt>conf</tt> (system
+		hardware/slot table), <tt>peek</tt>/<tt>poke</tt>,
+		<tt>memdump</tt>/<tt>memfill</tt>, <tt>memstat</tt>, and
+		<tt>cacheon</tt>/<tt>cacheoff</tt>.
+	<li><b>Shell &amp; environment:</b> <tt>setenv</tt>,
+		<tt>unsetenv</tt>, <tt>printenv</tt>, <tt>history</tt>
+		(<tt>hi</tt>), and <tt>version</tt>.
+</ul>
 
 
 <p><br>
