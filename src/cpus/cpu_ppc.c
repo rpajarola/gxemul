@@ -479,19 +479,20 @@ static int ppc405_timer_interrupt(struct cpu *cpu)
 
 
 /*
- *  ppc405_watchdog_reset():
+ *  ppc405_reset():
  *
- *  What a reset by the watchdog timer does to the CPU. type is 1 for a core, 2 for a
- *  chip, and 3 for a system reset. All other registers are undefined, or unchanged.
+ *  What a reset by the watchdog timer, or by DBCR0[RST], does to the CPU. type is 1 for
+ *  a core, 2 for a chip, and 3 for a system reset. TSR[WRS] is a copy of TCR[WRC] after
+ *  all of them. All other registers are undefined, or unchanged.
  *  (PPC405 Core User's Manual, 3.1, 3.2, and tables 3-1 and 3-2.)
  *
  *  TODO: A chip or system reset should reset the devices too.
  */
-static void ppc405_watchdog_reset(struct cpu *cpu, int type)
+static void ppc405_reset(struct cpu *cpu, int type)
 {
 	uint64_t *spr = cpu->cd.ppc.spr;
 
-	debugmsg_cpu(cpu, SUBSYS_CPU, "watchdog", VERBOSITY_WARNING,
+	debugmsg_cpu(cpu, SUBSYS_CPU, "reset", VERBOSITY_WARNING,
 	    "%s reset", type == 1? "core" : type == 2? "chip" : "system");
 
 	spr[SPR_CCR0] = 0x00700000;
@@ -502,8 +503,9 @@ static void ppc405_watchdog_reset(struct cpu *cpu, int type)
 	spr[SPR_ESR] = 0;
 	spr[SPR_SGR] = 0xffffffff;
 	spr[SPR_SLER] = spr[SPR_SU0R] = 0;
+	spr[SPR_TSR] = (spr[SPR_TSR] & ~(uint64_t)TSR_WRS_MASK) |
+	    (spr[SPR_TCR] & TCR_WRC_MASK);
 	spr[SPR_TCR] &= ~(uint64_t)(TCR_WRC_MASK | TCR_ARE);
-	spr[SPR_TSR] = (spr[SPR_TSR] & ~(uint64_t)TSR_WRS_MASK) | (type << 28);
 	cpu->cd.ppc.msr = 0;
 	cpu->cd.ppc.ll_bit = 0;
 	cpu->cd.ppc.exception_taken = 1;
@@ -539,7 +541,7 @@ static void ppc405_time_base_events(struct cpu *cpu, int n_fit, int n_watchdog)
 		else if (!(spr[SPR_TSR] & TSR_WIS))
 			spr[SPR_TSR] |= TSR_WIS;
 		else if (type != 0) {
-			ppc405_watchdog_reset(cpu, type);
+			ppc405_reset(cpu, type);
 			break;
 		}
 	}

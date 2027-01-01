@@ -861,6 +861,60 @@ static void test_fit_and_watchdog(void)
 }
 
 
+/*  A reset by writing to DBCR0[RST]. (3.1, tables 3-1 and 3-2, 8.5.1)  */
+static void test_dbcr0_reset(void)
+{
+	int type, wrc, trace;
+
+	for (type = 0; type <= 3; type++)
+	for (wrc = 0; wrc <= 3; wrc++)
+	for (trace = 0; trace <= 1; trace++) {
+		const uint32_t idm = trace ? 0x40080000 : 0; /*  IDM, IA3  */
+		int failed = unit_n_failed;
+
+		spr[SPR_DBCR0] = idm;
+		spr[SPR_IAC3] = 0x1234;
+		spr[SPR_DBSR] = 0x300 ^ type << 8;
+		spr[SPR_DCCR] = 0xffffffff;
+		spr[SPR_TCR] = (uint32_t) wrc << 28;
+		spr[SPR_TSR] = 0;
+		gpr[7] = idm | (uint32_t) type << 28;
+		gpr[8] = 1;
+		put(CODE, MTSPR(SPR_DBCR0, 7));
+		put(CODE + 4, 0x39000002);	/*  li r8,2  */
+		put(CODE + 8, B_SELF);
+		run(CODE, PPC_MSR_ME | DE);
+		if (type == 0) {
+			CHECK_EQ(cpu->pc, CODE + 8);
+			CHECK_EQ(gpr[8], 2);
+			CHECK_EQ(spr[SPR_DCCR], 0xffffffff);
+		} else {
+			/*  There is no memory at the reset vector, so the
+			    next exception is an illegal instruction. (The run
+			    ends after the reset if it was traced.)  */
+			if (trace) {
+				CHECK_EQ(cpu->pc, 0xfffffffc);
+				cpu->run_instr(cpu);
+			}
+			CHECK_EQ(cpu->pc, 0x700);
+			CHECK_EQ(spr[SPR_SRR0], 0xfffffffc);
+			CHECK_EQ(gpr[8], 1);
+			CHECK_EQ(cpu->cd.ppc.msr, 0);
+			CHECK_EQ(spr[SPR_DCCR], 0);
+			CHECK_EQ(spr[SPR_DBCR0] & 0x30000000, 0);
+			CHECK_EQ(spr[SPR_DBSR] & 0x300, (uint32_t) type << 8);
+			CHECK_EQ(spr[SPR_TSR] & 0x30000000,
+			    (uint32_t) wrc << 28);
+			CHECK_EQ(spr[SPR_TCR], 0);
+		}
+		if (unit_n_failed != failed)
+			printf("    ^ DBCR0[RST] = %i, TCR[WRC] = %i, %i\n",
+			    type, wrc, trace);
+	}
+	spr[SPR_DBCR0] = spr[SPR_IAC3] = spr[SPR_TCR] = spr[SPR_DCCR] = 0;
+}
+
+
 int main(void)
 {
 	ppc_init();
@@ -874,6 +928,7 @@ int main(void)
 	test_debug_events();
 	test_pit();
 	test_fit_and_watchdog();
+	test_dbcr0_reset();
 
 	return unit_result();
 }

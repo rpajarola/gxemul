@@ -2612,7 +2612,8 @@ X(wrteei)
 /*
  *  mtspr DBCR0:  (405 only)
  *
- *  This may turn on debug events, so it is similar to mtmsr.
+ *  This may turn on debug events, so it is similar to mtmsr. If the RST field isn't 0,
+ *  it causes a reset. (PPC405 Core User's Manual, 3.1, and p. 10-10.)
  *
  *  arg[0] = pointer to source register
  *  arg[2] = page offset of the next instruction
@@ -2621,6 +2622,12 @@ X(mtspr_dbcr0)
 {
 	CHECK_PRIVILEGE;
 	cpu->cd.ppc.spr[SPR_DBCR0] = (uint32_t)reg(ic->arg[0]);
+
+	if (cpu->cd.ppc.spr[SPR_DBCR0] & DBCR0_RST_MASK) {
+		ppc405_reset(cpu, (cpu->cd.ppc.spr[SPR_DBCR0] &
+		    DBCR0_RST_MASK) >> 28);
+		return;
+	}
 
 	/*  (If it is traced already, then instr(trace) does this.)  */
 	if (ppc_trace_bits(cpu) != 0) {
