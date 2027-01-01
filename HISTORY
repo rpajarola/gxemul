@@ -6532,3 +6532,10 @@ Changelog for GXemul:
 		  goes to CPU interrupt 4 (`dev_v3.c`). SGI IP20/22/24 and the
 		  Personal DECstation 5000 say that they aren't implemented
 		  instead of calling `abort()`.
+		ARM branches and subpages (`cpu_arm*.c`, `memory_arm.c`): `ldr`
+		  with pc can switch to Thumb state on ARMv5; fixed `bx pc` and
+		  `blx lr`; `blx` and `bkpt` are undefined before ARMv5; `bx` to
+		  an address which isn't word-aligned, and `ldm {..pc}^` in user
+		  mode, no longer stop the emulator; code can't run without
+		  permission in the 1 KB subpages of a page any more; the
+		  disassembler shows all Thumb instructions of ARMv5T.
