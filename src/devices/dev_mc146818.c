@@ -506,8 +506,8 @@ DEVICE_ACCESS(mc146818_jazz)
 		debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "[ mc146818_jazz: write to addr=0x%04x: ",
 		    (int)relative_addr);
 		for (i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "mc146818", "%02x ", data[i]);
-		fatal_error(SUBSYS_DEVICE, "mc146818", "]\n");
+			debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "%02x ", data[i]);
+		debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "]\n");
 	} else
 		debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "[ mc146818_jazz: read from addr=0x%04x ]",
 		    (int)relative_addr);
@@ -816,8 +816,8 @@ DEVICE_ACCESS(mc146818)
 		debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "[ mc146818: write to addr=0x%04x (len %i): ",
 		    (int)relative_addr, (int)len);
 		for (i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "mc146818", "0x%02x ", data[i]);
-		fatal_error(SUBSYS_DEVICE, "mc146818", "]\n");
+			debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "0x%02x ", data[i]);
+		debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "]\n");
 	}
 #endif
 
@@ -1080,8 +1080,8 @@ DEVICE_ACCESS(mc146818)
 		debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "[ mc146818: read from addr=0x%04x (len %i): ",
 		    (int)relative_addr, (int)len);
 		for (i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "mc146818", "0x%02x ", data[i]);
-		fatal_error(SUBSYS_DEVICE, "mc146818", "]\n");
+			debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "0x%02x ", data[i]);
+		debugmsg(SUBSYS_DEVICE, "mc146818", VERBOSITY_DEBUG, "]\n");
 	}
 #endif
 

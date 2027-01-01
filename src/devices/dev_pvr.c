@@ -461,13 +461,12 @@ DEVICE_ACCESS(pvr_dma_more)
 	case 0x18:
 		if (writeflag == MEM_WRITE && idata != 0)
 		{
-			fatal_error(SUBSYS_DEVICE, "pvr", "PVR other DMA mode (?):\n");
-			fatal_error(SUBSYS_DEVICE, "pvr", "0x00: %08x", d->dma_more_reg[0x00/4]);
-			fatal_error(SUBSYS_DEVICE, "pvr", "0x04: %08x", d->dma_more_reg[0x04/4]);
-			fatal_error(SUBSYS_DEVICE, "pvr", "0x08: %08x", d->dma_more_reg[0x08/4]);
-			fatal_error(SUBSYS_DEVICE, "pvr", "0x0c: %08x", d->dma_more_reg[0x0c/4]);
-			fatal_error(SUBSYS_DEVICE, "pvr", "0x10: %08x", d->dma_more_reg[0x10/4]);
-			fatal_error(SUBSYS_DEVICE, "pvr", "0x14: %08x", d->dma_more_reg[0x14/4]);
+			debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_WARNING,
+			    "PVR other DMA mode (?): %08x %08x %08x %08x %08x "
+			    "%08x", d->dma_more_reg[0x00/4],
+			    d->dma_more_reg[0x04/4], d->dma_more_reg[0x08/4],
+			    d->dma_more_reg[0x0c/4], d->dma_more_reg[0x10/4],
+			    d->dma_more_reg[0x14/4]);
 		}
 		break;
 
@@ -1401,21 +1400,21 @@ static void pvr_tilebuf_debugdump(struct pvr_data *d)
 	// TODO: endianness
 	uint32_t *p = (uint32_t*) (d->vram + tilebuf);
 
-	fatal_error(SUBSYS_DEVICE, "pvr", "PVR tile buffer debug dump:\n");
+	debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_DEBUG, "PVR tile buffer debug dump:\n");
 	p -= 24;
 	for (int i = 0; i < 24; ++i)
-		fatal_error(SUBSYS_DEVICE, "pvr", "  %08x", *p++);
+		debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_DEBUG, "  %08x", *p++);
 
-	fatal_error(SUBSYS_DEVICE, "pvr", "\n%i x %i tiles:", d->tilebuf_xsize, d->tilebuf_ysize);
+	debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_DEBUG, "\n%i x %i tiles:", d->tilebuf_xsize, d->tilebuf_ysize);
 
 	for (int x = 0; x < d->tilebuf_xsize; ++x)
 	{
 		for (int y = 0; y < d->tilebuf_ysize; ++y)
 		{
-			fatal_error(SUBSYS_DEVICE, "pvr", "  Tile %i,%i:", x, y);
+			debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_DEBUG, "  Tile %i,%i:", x, y);
 			for (int i = 0; i < 6; ++i)
-				fatal_error(SUBSYS_DEVICE, "pvr", " %08x", *p++);
-			fatal_error(SUBSYS_DEVICE, "pvr", "\n");
+				debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_DEBUG, " %08x", *p++);
+			debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_DEBUG, "\n");
 		}
 	}
 }
@@ -2445,7 +2444,8 @@ DEVICE_ACCESS(pvr_vram_alt)
 
 	// Writes are only allowed as 16-bit access or higher.
 	if (len < sizeof(uint16_t))
-		fatal_error(SUBSYS_DEVICE, "pvr", "pvr_vram_alt: write of less than 16 bits attempted?\n");
+		debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_WARNING,
+		    "pvr_vram_alt: write of less than 16 bits attempted?");
 
 	/*
 	 *  Convert writes to alternative VRAM, into normal writes:
@@ -2479,7 +2479,8 @@ DEVICE_ACCESS(pvr_vram)
 
 	// However, writes are only allowed as 16-bit access or higher.
 	if (len < sizeof(uint16_t))
-		fatal_error(SUBSYS_DEVICE, "pvr", "pvr_vram: write of less than 16 bits attempted?\n");
+		debugmsg(SUBSYS_DEVICE, "pvr", VERBOSITY_WARNING,
+		    "pvr_vram: write of less than 16 bits attempted?");
 
 	/*
 	 *  Write to VRAM:

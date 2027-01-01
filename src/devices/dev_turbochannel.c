@@ -473,7 +473,7 @@ void dev_turbochannel_init(struct machine *machine, struct memory *mem,
 		rom_offset = 0;
 		rom_length = 4*1048576;
 	} else {
-		fatal_error(SUBSYS_DEVICE, "turbochannel", "warning: unknown TURBOchannel device name \"%s\"",
+		debugmsg(SUBSYS_DEVICE, "turbochannel", VERBOSITY_WARNING, "unknown TURBOchannel device name \"%s\"",
 		    device_name);
 	}
 

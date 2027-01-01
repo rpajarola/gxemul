@@ -191,7 +191,8 @@ static void rx_enqueue(struct scc_data *d, int portnr, int ch)
 
         if (d->cur_rx_queue_pos_write[portnr] ==
 	    d->cur_rx_queue_pos_read[portnr])
-                fatal_error(SUBSYS_DEVICE, "scc", "warning: add_to_rx_queue(): rx_queue overrun!\n");
+                debugmsg(SUBSYS_DEVICE, "scc", VERBOSITY_WARNING,
+		    "rx_enqueue(): rx_queue overrun!");
 }
 
 

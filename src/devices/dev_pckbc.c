@@ -1179,7 +1179,6 @@ DEVICE_ACCESS(pckbc)
 	struct pckbc_data *d = (struct pckbc_data *) extra;
 	uint64_t idata = 0, odata = 0;
 	int port_nr = 0;
-	size_t i;
 
 	if (writeflag == MEM_WRITE)
 		idata = memory_readmax64(cpu, data, len);
@@ -1272,12 +1271,9 @@ DEVICE_ACCESS(pckbc)
 			/*  debugmsg(SUBSYS_DEVICE, "dev_pckbc", VERBOSITY_DEBUG, "[ pckbc: read from DATA: 0x%02x ]\n",
 			    (int)odata);  */
 		} else {
-			if (port_nr == 1) {
-				debugmsg(SUBSYS_DEVICE, "pckbc", VERBOSITY_DEBUG, "[ pckbc: write to DATA:");
-				for (i=0; i<len; i++)
-					fatal_error(SUBSYS_DEVICE, "pckbc", " %02x", data[i]);
-				fatal_error(SUBSYS_DEVICE, "pckbc", " ]\n");
-			}
+			if (port_nr == 1)
+				debugmsg(SUBSYS_DEVICE, "pckbc", VERBOSITY_DEBUG, "[ pckbc: write to DATA: 0x%02x ]",
+				    (int)idata);
 			
 			switch (d->state[port_nr]) {
 			case STATE_LDCMDBYTE:

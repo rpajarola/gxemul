@@ -295,12 +295,14 @@ DEVICE_ACCESS(lca_ioc)
 		}
 		break;
 
-	default:debugmsg(SUBSYS_DEVICE, "lca", VERBOSITY_DEBUG, "[ lca_ioc: unimplemented %s to offset 0x%x",
-		    writeflag == MEM_WRITE? "write" : "read", (int)
-		    relative_addr);
-		if (writeflag == MEM_WRITE)
-			fatal_error(SUBSYS_DEVICE, "lca", ": 0x%x", (int)idata);
-		fatal_error(SUBSYS_DEVICE, "lca", " ]\n");
+	default:if (writeflag == MEM_WRITE)
+			debugmsg(SUBSYS_DEVICE, "lca", VERBOSITY_WARNING,
+			    "lca_ioc: unimplemented write to offset 0x%x: 0x%x",
+			    (int)relative_addr, (int)idata);
+		else
+			debugmsg(SUBSYS_DEVICE, "lca", VERBOSITY_WARNING,
+			    "lca_ioc: unimplemented read from offset 0x%x",
+			    (int)relative_addr);
 	}
 
 	if (writeflag == MEM_READ)

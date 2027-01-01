@@ -349,8 +349,7 @@ DEVICE_ACCESS(dreamcast_gdrom)
 
 	case GDROM_UNKNOWN_0x88:
 		if (writeflag == MEM_READ) {
-			fatal_error(SUBSYS_DEVICE, "dreamcast_gdrom", "Read from GDROM_UNKNOWN_0x88?\n");
-			// exit(1);
+			debugmsg(SUBSYS_DEVICE, "dreamcast_gdrom", VERBOSITY_WARNING, "read from GDROM_UNKNOWN_0x88?");
 		} else {
 			if (idata != 0xb) {
 				debugmsg(SUBSYS_DEVICE, "dreamcast_gdrom", VERBOSITY_DEBUG, "[ Write to GDROM_UNKNOWN_0x88: TODO ]\n");
@@ -475,11 +474,12 @@ DEVICE_ACCESS(dreamcast_gdrom_dma)
 
 				idata = 0;
 			} else {
-				debugmsg(SUBSYS_DEVICE, "dreamcast_gdrom", VERBOSITY_DEBUG, "Unimplemented GDROM DMA start? TODO\n");
-				fatal_error(SUBSYS_DEVICE, "dreamcast_gdrom", "  %08x", (int) d->dma_reg[4 / sizeof(uint32_t)]);
-				fatal_error(SUBSYS_DEVICE, "dreamcast_gdrom", "  %08x", (int) d->dma_reg[8 / sizeof(uint32_t)]);
-				fatal_error(SUBSYS_DEVICE, "dreamcast_gdrom", "  %08x", (int) d->dma_reg[0xc / sizeof(uint32_t)]);
-				fatal_error(SUBSYS_DEVICE, "dreamcast_gdrom", "  %08x", (int) d->dma_reg[0x14 / sizeof(uint32_t)]);
+				fatal_error(SUBSYS_DEVICE, "dreamcast_gdrom", "unimplemented GDROM DMA start: "
+				    "0x04: %08x, 0x08: %08x, 0x0c: %08x, 0x14: %08x",
+				    (int) d->dma_reg[4 / sizeof(uint32_t)],
+				    (int) d->dma_reg[8 / sizeof(uint32_t)],
+				    (int) d->dma_reg[0xc / sizeof(uint32_t)],
+				    (int) d->dma_reg[0x14 / sizeof(uint32_t)]);
 			}
 		}
 		break;			

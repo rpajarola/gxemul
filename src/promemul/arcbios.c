@@ -250,18 +250,18 @@ static void handle_esc_seq(struct cpu *cpu)
 		return;
 	}
 
-	debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_DEBUG, "{ handle_esc_seq(): unimplemented escape sequence: ");
-	for (i=0; i<len; i++) {
-		int x = cpu->machine->md.arc->escape_sequence[i];
+	int n = 0;
+	char seq[200];
+	for (i=0; i<len && n < (int)sizeof(seq); i++) {
+		int x = (unsigned char) cpu->machine->md.arc->escape_sequence[i];
 		if (i == len-1)
 			x = code;
 
-		if (x >= ' ' && x < 127)
-			fatal_error(SUBSYS_PROMEMUL, "arcbios", "%c", x);
-		else
-			debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_DEBUG, "[0x%02x]", x);
+		n += snprintf(seq + n, sizeof(seq) - n,
+		    x >= ' ' && x < 127? "%c" : "[0x%02x]", x);
 	}
-	fatal_error(SUBSYS_PROMEMUL, "arcbios", " }\n");
+	debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_WARNING,
+	    "handle_esc_seq(): unimplemented escape sequence: %s", seq);
 }
 
 
@@ -1452,7 +1452,7 @@ int arcbios_emul(struct cpu *cpu)
 		    (uint64_t) cpu->cd.mips.gpr[MIPS_GPR_A1]);  */
 		cpu->cd.mips.gpr[MIPS_GPR_V0] = ARCBIOS_EINVAL;
 		for (i=0; i<machine->md.arc->n_configuration_data; i++) {
-			/*  fatal_error(SUBSYS_PROMEMUL, "arcbios", "configuration_data_component[%i] = "
+			/*  debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_DEBUG, "configuration_data_component[%i] = "
 			    "0x%016" PRIx64"", i, (uint64_t) machine->
 			    md.arc->configuration_data_component[i]);  */
 			if (cpu->cd.mips.gpr[MIPS_GPR_A1] ==
@@ -1619,9 +1619,10 @@ int arcbios_emul(struct cpu *cpu)
 	case 0x60:		/*  Close(uint32_t handle)  */
 		debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_DEBUG, "Close(%i)",
 		    (int)cpu->cd.mips.gpr[MIPS_GPR_A0]);
-		if (!machine->md.arc->file_handle_in_use[cpu->cd.mips.gpr[
+		if (cpu->cd.mips.gpr[MIPS_GPR_A0] >= ARC_MAX_HANDLES ||
+		    !machine->md.arc->file_handle_in_use[cpu->cd.mips.gpr[
 		    MIPS_GPR_A0]]) {
-			fatal_error(SUBSYS_PROMEMUL, "arcbios", "ARCBIOS Close(%i): bad handle",
+			debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_WARNING, "ARCBIOS Close(%i): bad handle",
 			    (int)cpu->cd.mips.gpr[MIPS_GPR_A0]);
 			cpu->cd.mips.gpr[MIPS_GPR_V0] = ARCBIOS_EBADF;
 		} else {
@@ -2847,8 +2848,9 @@ void arcbios_init(struct machine *machine, int is64bit, uint64_t sgi_ram_offset,
 				// is in the machine?
 				break;
 			} else {
-				fatal_error(SUBSYS_PROMEMUL, "arcbios", "Ignoring RAM above 256 MB! (Not yet "
-					"implemented for this machine type.)\n");
+				debugmsg(SUBSYS_PROMEMUL, "arcbios", VERBOSITY_WARNING,
+				    "Ignoring RAM above 256 MB! (Not yet "
+				    "implemented for this machine type.)");
 				break;
 			}
 		}

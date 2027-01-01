@@ -62,17 +62,28 @@ struct ram_data {
 };
 
 
+static void trace_access(struct ram_data *d, uint64_t relative_addr,
+	unsigned char *data, size_t len, int writeflag)
+{
+	char s[16 * 3 + 1] = "";
+
+	for (size_t i=0; i<len && i<16; i++)
+		snprintf(s + 3*i, sizeof(s) - 3*i, " %02x", data[i]);
+
+	debugmsg(SUBSYS_DEVICE, "ram", VERBOSITY_DEBUG,
+	    "[ %s: %s %i byte%s %s 0x%x:%s%s ]", d->name,
+	    writeflag == MEM_WRITE? "write" : "read", (int)len,
+	    len==1? "" : "s", writeflag == MEM_WRITE? "to" : "from",
+	    (int)relative_addr, s, len > 16? " .." : "");
+}
+
+
 DEVICE_ACCESS(ram)
 {
 	struct ram_data *d = (struct ram_data *) extra;
 
-	if (cpu->running && d->trace && writeflag == MEM_WRITE) {
-		debugmsg(SUBSYS_DEVICE, "ram", VERBOSITY_DEBUG, "[ %s: write %i byte%s from 0x%x:",
-		    d->name, (int)len, len==1? "":"s", (int)relative_addr);
-		for (size_t i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "ram", " %02x", data[i]);
-		fatal_error(SUBSYS_DEVICE, "ram", " ]\n");
-	}
+	if (cpu->running && d->trace && writeflag == MEM_WRITE)
+		trace_access(d, relative_addr, data, len, writeflag);
 
 	switch (d->mode) {
 
@@ -95,13 +106,8 @@ DEVICE_ACCESS(ram)
 				    INVALIDATE_PADDR);
 			}
 
-			if (cpu->running && d->trace && writeflag == MEM_READ) {
-				debugmsg(SUBSYS_DEVICE, "ram", VERBOSITY_DEBUG, "[ %s: read %i byte%s from 0x%x:",
-				    d->name, (int)len, len==1? "":"s", (int)relative_addr);
-				for (size_t i=0; i<len; i++)
-					fatal_error(SUBSYS_DEVICE, "ram", " %02x", data[i]);
-				fatal_error(SUBSYS_DEVICE, "ram", " ]\n");
-			}
+			if (cpu->running && d->trace && writeflag == MEM_READ)
+				trace_access(d, relative_addr, data, len, writeflag);
 
 			return result;
 		}
@@ -119,13 +125,8 @@ DEVICE_ACCESS(ram)
 		} else {
 			memcpy(data, &d->data[relative_addr], len);
 
-			if (cpu->running && d->trace) {
-				debugmsg(SUBSYS_DEVICE, "ram", VERBOSITY_DEBUG, "[ %s: read %i byte%s from 0x%x:",
-				    d->name, (int)len, len==1? "":"s", (int)relative_addr);
-				for (size_t i=0; i<len; i++)
-					fatal_error(SUBSYS_DEVICE, "ram", " %02x", data[i]);
-				fatal_error(SUBSYS_DEVICE, "ram", " ]\n");
-			}
+			if (cpu->running && d->trace)
+				trace_access(d, relative_addr, data, len, writeflag);
 		}
 		break;
 

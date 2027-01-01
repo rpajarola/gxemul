@@ -586,8 +586,9 @@ int decstation_prom_emul(struct cpu *cpu)
 			slot_size = 0x4000000;		/*  64 MB  */
 			break;
 		default:
-			fatal_error(SUBSYS_PROMEMUL, "dec_prom", "warning: DEC PROM slot_address() "
-			    "unimplemented for this machine type\n");
+			debugmsg(SUBSYS_PROMEMUL, "dec_prom", VERBOSITY_WARNING,
+			    "DEC PROM slot_address() unimplemented for this "
+			    "machine type");
 		}
 		cpu->cd.mips.gpr[MIPS_GPR_V0] = (int64_t)(int32_t)
 		    (0x80000000 + slot_base + slot_size *

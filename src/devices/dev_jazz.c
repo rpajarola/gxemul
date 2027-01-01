@@ -162,12 +162,12 @@ size_t dev_jazz_dma_controller(void *dma_controller_data,
 	debugmsg(SUBSYS_DEVICE, "jazz", VERBOSITY_DEBUG, "[ dev_jazz_dma_controller(): writeflag=%i, len=%i, data =",
 	    writeflag, (int)len);
 	for (i=0; i<len; i++)
-		fatal_error(SUBSYS_DEVICE, "jazz", " %02x", data[i]);
-	fatal_error(SUBSYS_DEVICE, "jazz", " mode=%08x enable=%08x count=%08x addr=%08x",
+		debugmsg(SUBSYS_DEVICE, "jazz", VERBOSITY_DEBUG, " %02x", data[i]);
+	debugmsg(SUBSYS_DEVICE, "jazz", VERBOSITY_DEBUG, " mode=%08x enable=%08x count=%08x addr=%08x",
 	    d->dma0_mode, d->dma0_enable, d->dma0_count, d->dma0_addr);
-	fatal_error(SUBSYS_DEVICE, "jazz", " table=%08x",
+	debugmsg(SUBSYS_DEVICE, "jazz", VERBOSITY_DEBUG, " table=%08x",
 	    d->dma_translation_table_base);
-	fatal_error(SUBSYS_DEVICE, "jazz", " ]\n");
+	debugmsg(SUBSYS_DEVICE, "jazz", VERBOSITY_DEBUG, " ]\n");
 #endif
 
 	if (!(d->dma0_enable & R4030_DMA_ENAB_RUN)) {
@@ -199,7 +199,7 @@ size_t dev_jazz_dma_controller(void *dma_controller_data,
 		phys_addr &= ~0xfff;	/*  just in case  */
 		phys_addr += (dma_addr & 0xfff);
 
-		/*  fatal_error(SUBSYS_DEVICE, "jazz", " !!! dma_addr = %08x, phys_addr = %08x",
+		/*  debugmsg(SUBSYS_DEVICE, "jazz", VERBOSITY_DEBUG, " !!! dma_addr = %08x, phys_addr = %08x",
 		    (int)dma_addr, (int)phys_addr);  */
 
 		/*  Speed up the copying by copying 16 or 256 bytes:  */

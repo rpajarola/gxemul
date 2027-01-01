@@ -253,13 +253,13 @@ DEVICE_ACCESS(ps2_gif)
 			debugmsg(SUBSYS_DEVICE, "ps2_gif", VERBOSITY_DEBUG, "[ gif write to addr 0x%x (len=%i):",
 			    (int)relative_addr, (int)len);
 			for (i=0; i<len; i++) {
-				fatal_error(SUBSYS_DEVICE, "ps2_gif", " %02x", data[i]);
+				debugmsg(SUBSYS_DEVICE, "ps2_gif", VERBOSITY_DEBUG, " %02x", data[i]);
 				if ((i & 7) == 7)
-					fatal_error(SUBSYS_DEVICE, "ps2_gif", ",");
+					debugmsg(SUBSYS_DEVICE, "ps2_gif", VERBOSITY_DEBUG, ",");
 				if ((i & 31) == 31)
-					fatal_error(SUBSYS_DEVICE, "ps2_gif", "\n");
+					debugmsg(SUBSYS_DEVICE, "ps2_gif", VERBOSITY_DEBUG, "\n");
 			}
-			fatal_error(SUBSYS_DEVICE, "ps2_gif", " ]\n");
+			debugmsg(SUBSYS_DEVICE, "ps2_gif", VERBOSITY_DEBUG, " ]\n");
 			*/
 
 			for (y=0; y<ysize; y++) {
@@ -377,14 +377,15 @@ DEVICE_ACCESS(ps2_gif)
 					    MEM_WRITE, d->vfb_data);
 				}
 		} else {		/*  Unknown command:  */
-			debugmsg(SUBSYS_DEVICE, "ps2_gif", VERBOSITY_DEBUG, "[ gif write to addr 0x%x (len=%zu):",
-			    (int)relative_addr, len);
-			for (i=0; i<len; i++)
-				fatal_error(SUBSYS_DEVICE, "ps2_gif", " %02x", data[i]);
-			fatal_error(SUBSYS_DEVICE, "ps2_gif", " ]\n");
-/*			fatal_error(SUBSYS_DEVICE, "ps2_gif", "Unknown gif command.\n");
-			cpu->running = 0;
-*/		}
+			char s[16 * 3 + 1] = "";
+
+			for (i=0; i<len && i<16; i++)
+				snprintf(s + 3*i, sizeof(s) - 3*i, " %02x",
+				    data[i]);
+			debugmsg(SUBSYS_DEVICE, "ps2_gif", VERBOSITY_WARNING,
+			    "unknown command: write to addr 0x%x (len=%zu):%s%s",
+			    (int)relative_addr, len, s, len > 16? " .." : "");
+		}
 	}
 
 	return 1;
