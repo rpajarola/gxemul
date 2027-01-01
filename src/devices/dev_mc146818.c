@@ -572,14 +572,31 @@ static void mc146818_update_time(struct mc_data *d)
 	 *  Special hacks for emulating the behaviour of various machines:
 	 */
 	switch (d->access_style) {
+	case MC146818_MALTA:
+		/*
+		 *  Linux and NetBSD/evbmips disagree about the year on Malta:
+		 *  Linux stores the last two digits (mc146818_decode_year()),
+		 *  but NetBSD counts from 1920, as on the Algor boards (see
+		 *  sys/arch/evbmips/isa/mcclock_isa.c).  The real chip has
+		 *  what the guest wrote the last time.  NetBSD always sets
+		 *  SQWE and binary mode when it finds the chip; Linux never
+		 *  changes SQWE.
+		 */
+		if (!(d->reg[MC_REGB * 4] & MC_REGB_SQWE)) {
+			d->reg[4 * MC_YEAR] %= 100;
+			break;
+		}
+		// fall through
 	case MC146818_ALGOR:
 		/*
-		 *  NetBSD/evbmips sources indicate that the Algor year base
-		 *  is 1920. This makes the time work with NetBSD in Malta
-		 *  emulation. However, for Linux, commenting out this line
-		 *  works better.  (TODO: Find a way to make both work?)
+		 *  Algorithmics' PMON counts from 1920 (NetBSD 1.6 to 3,
+		 *  sys/arch/algor/dev/mcclock.c: ALGOR_YEAR_OFFSET, and
+		 *  NetBSD 6 and later).  NetBSD 4 and 5 count from 1980 on
+		 *  Algor, and show a year that is 60 years too late.
 		 */
-		d->reg[4 * MC_YEAR] += 80;
+		d->reg[4 * MC_YEAR] -= 20;
+		if (d->use_bcd)
+			d->reg[4 * MC_YEAR] %= 100;
 		break;
 	case MC146818_ARC_NEC:
 		d->reg[4 * MC_YEAR] += (0x18 - 104);
@@ -734,6 +751,7 @@ DEVICE_ACCESS(mc146818)
 	/*  Different ways of accessing the registers:  */
 	switch (d->access_style) {
 	case MC146818_ALGOR:
+	case MC146818_MALTA:
 	case MC146818_CATS:
 	case MC146818_PC_CMOS:
 		if ((relative_addr & 1) == 0x00) {

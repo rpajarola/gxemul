@@ -161,7 +161,7 @@ DEVINIT(pccmos)
 		break;
 	case MACHINE_EVBMIPS:
 		/*  Malta etc.  */
-		type = MC146818_ALGOR;
+		type = MC146818_MALTA;
 		break;
 	case MACHINE_COBALT:
 	case MACHINE_PREP:
