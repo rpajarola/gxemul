@@ -1191,13 +1191,9 @@ static bool m88k_fcr_exception(struct cpu *cpu, int fcr)
  *  Accessing one which the MC88110 doesn't have causes an unimplemented opcode
  *  exception. (User's Manual, 2.2.4.1, and pages 2-6, 2-7, and 10-89.)
  *
- *  TODO: Not when cr10 is only read (ldcr), and cr6 is only written (stcr). Those
- *  are DMA0 and SFIP of the MC88100, and opcode-gym's exception handler uses them on
- *  both CPUs. When it doesn't anymore, remove this special case.
- *
  *  Returns true if there was an exception. The PC must be synchronized.
  */
-static bool m88k_cr_exception(struct cpu *cpu, int cr, bool read, bool write)
+static bool m88k_cr_exception(struct cpu *cpu, int cr)
 {
 	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
 		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
@@ -1205,9 +1201,6 @@ static bool m88k_cr_exception(struct cpu *cpu, int cr, bool read, bool write)
 	}
 
 	if (cpu->cd.m88k.cpu_type.type != 88110)
-		return false;
-
-	if ((cr == M88K_CR_DMA0 && !write) || (cr == M88K_CR_SFIP && !read))
 		return false;
 
 	if (cr == M88K_CR_SSBR || cr == M88K_CR_SFIP ||
@@ -1233,7 +1226,7 @@ X(ldcr)
 {
 	SYNCH_PC;
 
-	if (!m88k_cr_exception(cpu, ic->arg[1], true, false)) {
+	if (!m88k_cr_exception(cpu, ic->arg[1])) {
 		m88k_ldcr(cpu, (uint32_t *) (void *) ic->arg[0], ic->arg[1]);
 
 		if (!cpu->running)
@@ -1260,7 +1253,7 @@ X(stcr)
 {
 	SYNCH_PC;
 
-	if (!m88k_cr_exception(cpu, ic->arg[1], false, true)) {
+	if (!m88k_cr_exception(cpu, ic->arg[1])) {
 		m88k_stcr(cpu, reg(ic->arg[0]), ic->arg[1], 0);
 
 		if (!cpu->running) {
@@ -1699,7 +1692,7 @@ X(xcr)
 	uint32_t tmp, tmp2 = 0;
 	SYNCH_PC;
 
-	if (!m88k_cr_exception(cpu, ic->arg[2], true, true)) {
+	if (!m88k_cr_exception(cpu, ic->arg[2])) {
 		tmp = reg(ic->arg[1]);
 		m88k_ldcr(cpu, &tmp2, ic->arg[2]);
 		if (!cpu->running) {

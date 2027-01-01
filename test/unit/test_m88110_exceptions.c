@@ -453,11 +453,6 @@ static void test_unimplemented_registers(void)
 			continue;
 
 		for (i = 0; i < 3; i++) {
-			/*  Exceptions to this, see m88k_cr_exception():  */
-			if ((n == 6 && funcs[i] == STCR) ||
-			    (n == 10 && funcs[i] == LDCR))
-				continue;
-
 			put(CODE, CR(funcs[i] == STCR ? 0 : RD,
 			    funcs[i] == LDCR ? 0 : RONE, funcs[i], n));
 			put(CODE + 4, BR_SELF);
