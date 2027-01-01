@@ -133,9 +133,11 @@ struct machine_config {
 
 	/*  Network.  The machine's NICs are on one network, which has any
 	    of the simulated gateway (NAT), a UDP or an L2TPv3 link, or
-	    else only a host interface or tap device:  */
+	    else only a host interface or tap device — or else references a
+	    named host network profile in settings.json ("default" or ID):  */
 	bool		net;
 	char		*net_mac;	/*  the first NIC's, "" = automatic  */
+	char		*net_profile;	/*  "" = inline, "default" or profile ID  */
 	bool		net_nat;	/*  the simulated gateway  */
 	char		*net_nat_net;	/*  e.g. "10.0.0.0/8"  */
 	char		*net_nat_gateway;	/*  "" = the last address  */
@@ -251,6 +253,145 @@ struct machine_preset {
 };
 int machine_presets(const struct machine_preset **listp);
 
+/*  Curated workstation templates (used by the New Machine Wizard):  */
+#define	MC_ROM_SLOT_SYSTEM	(-1)
+#define	MC_ROM_SLOT_NVRAM	(-2)
+
+struct mc_template_rom {
+	const char	*label;		/*  e.g. "System Boot EPROM v1.4"  */
+	const char	*filename;	/*  expected name in ROM search path  */
+	int		slot;		/*  MC_ROM_SLOT_SYSTEM / NVRAM / 0..7  */
+	bool		required;	/*  needed unless PROM emulation on  */
+};
+
+struct machine_template {
+	const char	*id;		/*  stable ID, e.g. "xd88_10"  */
+	const char	*name;		/*  display name  */
+	const char	*vendor;	/*  "DEC", "SGI", "Tektronix", ...  */
+	const char	*arch;		/*  "MIPS", "Alpha", "Motorola 88K", ...  */
+	const char	*type;		/*  machine type alias  */
+	const char	*model;		/*  machine subtype alias, or ""  */
+	const char	*description;	/*  short summary shown in wizard  */
+	const char	*default_os_hint; /*  e.g. "UTekV 3.2d", "IRIX 4.0.5"  */
+
+	bool		has_primary_disk;
+	int		default_disk_mb;	/*  default blank disk size  */
+	int		default_disk_id;	/*  SCSI ID / IDE unit  */
+	const char	*default_disk_model;	/*  optional mc_drive_model  */
+
+	int		install_media_kind;	/*  MC_DRIVE_* or -1  */
+	int		install_media_id;	/*  target SCSI/floppy ID  */
+	bool		install_media_readonly;	/*  ISO / tape / SGI install  */
+	const char	*install_media_hint;	/*  human hint for wizard  */
+
+	int		n_roms;
+	const struct mc_template_rom *roms;
+
+	const char	*json;		/*  base machine.json  */
+};
+
+int machine_templates(const struct machine_template **listp);
+const struct machine_template *machine_template_by_id(const char *id);
+struct machine_config *machine_template_instantiate(
+	const struct machine_template *t, char **errp);
+
+/*  vm_bundle.c: self-contained VM directory creation, cloning & discovery:  */
+#define	VM_BUNDLE_SMALL_BYTES	((int64_t) 16 * 1024 * 1024)
+#define	VM_BUNDLE_MAX_DRIVES	64
+
+struct vm_bundle_spec {
+	const struct machine_config *cfg;
+	const char	*dir;		/*  target VM directory path  */
+	int64_t		new_disk_bytes[VM_BUNDLE_MAX_DRIVES];
+	bool		copy_roms;	/*  copy system & option ROMs  */
+	bool		copy_nvram;	/*  copy existing seed NVRAM  */
+	bool		copy_existing_disks;	/*  copy existing hard disks  */
+	bool		copy_install_media;	/*  copy CD/tape/RO media  */
+	bool		register_recent;	/*  add to recent.json  */
+};
+
+struct vm_clone_opts {
+	const char	*new_name;	/*  NULL -> "<name> (copy)"  */
+	bool		linked_overlay;	/*  overlay source disks vs copy  */
+	bool		copy_nvram;	/*  copy existing NVRAM  */
+	bool		register_recent;	/*  add clone to recent.json  */
+};
+
+void vm_bundle_spec_init(struct vm_bundle_spec *spec,
+	const struct machine_config *cfg, const char *dir);
+char *vm_bundle_unique_dir(const char *base_dir, const char *name);
+bool vm_bundle_create(const struct vm_bundle_spec *spec,
+	char **out_json_path, char **errp);
+bool vm_bundle_clone(const char *src_json, const char *dst_dir,
+	const struct vm_clone_opts *opts, char **out_json_path, char **errp);
+int vm_bundle_discover(const char *base_dir, char ***listp);
+
+/*  Headless New Machine Wizard state (src/core/vm_bundle.c):  */
+#define	VM_WIZARD_MAX_ROMS	16
+
+enum vm_wizard_disk_mode {
+	VM_DISK_CREATE = 0,
+	VM_DISK_COPY = 1,
+	VM_DISK_OVERLAY = 2,
+	VM_DISK_INPLACE = 3
+};
+
+struct vm_wizard_rom {
+	const struct mc_template_rom *desc;
+	char		*path;		/*  resolved or user-picked path  */
+	bool		found;		/*  exists on disk or inside zip  */
+	char		*zip_source;	/*  non-NULL if extracted from zip  */
+};
+
+struct vm_wizard {
+	const struct machine_template *tmpl;
+	char		*name;
+	char		*dir;
+	bool		dir_custom;
+
+	/*  Step 2: Firmware & ROMs (PROM emulation is automatic when an
+	    optional system ROM is left empty):  */
+	bool		supports_prom_emulation;
+	int		n_roms;
+	struct vm_wizard_rom roms[VM_WIZARD_MAX_ROMS];
+	bool		copy_roms;
+
+	/*  Step 3: Storage & Install Media:  */
+	enum vm_wizard_disk_mode disk_mode;
+	int		disk_mb;
+	char		*disk_model;
+	char		*existing_disk;
+	char		*install_media;
+	bool		copy_install_media;
+
+	/*  Step 4: Quick hardware, display/console & network overrides:  */
+	int		memory_mb;
+	int		ncpus;
+	bool		display_enabled;
+	int		gfx_cards;	/*  -1 = default, 1..3 on TC  */
+	int		max_gfx_cards;
+	bool		serial_window;
+	char		*serial_terminal;
+	bool		net_enabled;
+	char		*net_profile;
+};
+
+void vm_wizard_init(struct vm_wizard *w);
+void vm_wizard_free(struct vm_wizard *w);
+bool vm_wizard_select_template(struct vm_wizard *w,
+	const struct machine_template *t);
+void vm_wizard_set_name(struct vm_wizard *w, const char *name);
+void vm_wizard_set_dir(struct vm_wizard *w, const char *dir);
+void vm_wizard_set_rom(struct vm_wizard *w, int idx, const char *path);
+void vm_wizard_rescan_roms(struct vm_wizard *w);
+bool vm_wizard_needs_firmware_step(const struct vm_wizard *w);
+bool vm_wizard_firmware_ready(const struct vm_wizard *w);
+bool vm_wizard_uses_prom_emulation(const struct vm_wizard *w);
+struct machine_config *vm_wizard_build_config(const struct vm_wizard *w,
+	int64_t new_disk_bytes[VM_BUNDLE_MAX_DRIVES], char **errp);
+bool vm_wizard_create(const struct vm_wizard *w, char **out_json_path,
+	char **errp);
+
 /*  Real drives, which a drive can say it is (with its size, for a disk):  */
 struct mc_drive_model {
 	int		kind;		/*  MC_DRIVE_*  */
@@ -261,9 +402,41 @@ struct mc_drive_model {
 int machine_drive_models(const char *type,
 	const struct mc_drive_model **listp);
 
+/*  Per-host named network profile (settings.json "network_profiles"):  */
+struct host_net_profile {
+	char		*id;		/*  e.g. "nat", "lan-bridge"  */
+	char		*label;		/*  human-readable label  */
+	bool		builtin;	/*  built-in "nat" / "isolated"  */
+	bool		disconnected;	/*  NIC present, host link unplugged  */
+	bool		net_nat;
+	char		*net_nat_net;
+	char		*net_nat_gateway;
+	char		*net_nat_tftp;
+	char		*net_nat_bootfile;
+	bool		net_tap;
+	char		*net_tapdev;
+	struct mc_net_link net_udp;
+	struct mc_net_link net_l2tp;
+	uint32_t	net_l2tp_session;
+	char		*net_l2tp_cookie;
+	bool		net_l2tp_counter;
+};
+
+void host_net_profile_init(struct host_net_profile *p);
+void host_net_profile_free(struct host_net_profile *p);
+void host_net_profile_copy(struct host_net_profile *dst,
+	const struct host_net_profile *src);
+char *host_net_profile_check(const struct host_net_profile *p);
+void machine_config_effective_network(const struct machine_config *c,
+	struct host_net_profile *out, bool *fallback_used,
+	char **requested_profile);
+
 /*  appdirs.c:  */
 const char *appdirs_state_dir(void);
 const char *appdirs_machines_dir(void);
+void appdirs_set_machines_dir(const char *dir);
+const char *appdirs_media_dir(void);
+void appdirs_set_media_dir(const char *dir);
 int appdirs_recent(char ***listp);
 void appdirs_add_recent(const char *path);
 void appdirs_remove_recent(const char *path);
@@ -275,5 +448,27 @@ int appdirs_rom_dirs(char ***listp);
 void appdirs_set_rom_dirs(int n, char **list);
 int appdirs_rom_search_path(char ***listp);
 const char *appdirs_cache_dir(void);
+
+const char *appdirs_default_net_profile(void);
+void appdirs_set_default_net_profile(const char *id);
+int appdirs_net_profiles(struct host_net_profile **listp);
+void appdirs_free_net_profiles(int n, struct host_net_profile *list);
+bool appdirs_save_net_profile(const struct host_net_profile *p);
+bool appdirs_delete_net_profile(const char *id);
+/*  Resolves id ("default", "", NULL, or profile ID) into *out.  Returns true
+    if found; if missing on this host, populates *out with the host default
+    (or built-in "nat") and returns false.  Caller frees with
+    host_net_profile_free(out).  */
+bool appdirs_resolve_net_profile(const char *id, struct host_net_profile *out);
+
+void appdirs_get_terminal_defaults(char **size, char **theme, bool *bs_del);
+void appdirs_set_terminal_defaults(const char *size, const char *theme,
+	bool bs_del);
+
+char *appdirs_vm_override_get(const char *vm_path, const char *key);
+void appdirs_vm_override_set(const char *vm_path, const char *key,
+	const char *value);
+
+void appdirs_reset(void);
 
 #endif	/*  MACHINE_CONFIG_H  */

@@ -1446,7 +1446,7 @@ static void debugger_cmd_media(struct machine *m, char *args)
 			n ++;
 		}
 		if (n == 0)
-			printf("this machine has no CD-ROM or tape drives\n");
+			printf("this machine has no removable drives\n");
 		return;
 	}
 
@@ -1473,7 +1473,7 @@ static void debugger_cmd_media(struct machine *m, char *args)
 	}
 
 	if ((d = media_drive(m, drive)) == NULL) {
-		printf("no CD-ROM or tape drive %s (see \"media\")\n", drive);
+		printf("no removable drive %s (see \"media\")\n", drive);
 		return;
 	}
 
@@ -1493,6 +1493,282 @@ static void debugger_cmd_media(struct machine *m, char *args)
 		printf("%s: loaded %s\n", drive_name, file);
 	else
 		printf("could not load %s: %s\n", file, err);
+}
+
+
+/*
+ *  debugger_cmd_net():
+ *
+ *  Inspect or live-switch the machine's host network backend.
+ */
+static void debugger_cmd_net(struct machine *m, char *args)
+{
+	struct net *net = (m != NULL && m->emul != NULL) ? m->emul->net : NULL;
+	char *end = args + strlen(args), *sub, *arg1, *arg2;
+	char status[160];
+
+	while (end > args && end[-1] == ' ')
+		*--end = '\0';
+
+	if (net == NULL) {
+		printf("this machine has no network\n");
+		return;
+	}
+
+	if (*args == '\0' || strcmp(args, "status") == 0) {
+		int i;
+		net_status_string(net, status, sizeof(status));
+		printf("link: %s", status);
+		if (net->active_profile_id != NULL &&
+		    net->active_profile_id[0] != '\0')
+			printf(" (profile: %s)", net->active_profile_id);
+		printf("\n");
+		for (i = 0; i < net->n_nics; i++) {
+			if (net->nic_data[i] == NULL)
+				continue;
+			const uint8_t *mac = net->nic_data[i]->mac_address;
+			printf("nic %i: %02x:%02x:%02x:%02x:%02x:%02x\n", i,
+			    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+		}
+		return;
+	}
+
+	if (strcmp(args, "profiles") == 0) {
+		struct host_net_profile *profs = NULL;
+		const char *def = appdirs_default_net_profile();
+		int n = appdirs_net_profiles(&profs), i;
+		for (i = 0; i < n; i++)
+			printf("%s%s\t%s\n",
+			    strcmp(profs[i].id, def) == 0 ? "* " : "  ",
+			    profs[i].id, profs[i].label);
+		appdirs_free_net_profiles(n, profs);
+		return;
+	}
+
+	sub = args;
+	arg1 = strchr(sub, ' ');
+	if (arg1 != NULL) {
+		*arg1++ = '\0';
+		while (*arg1 == ' ')
+			arg1++;
+	}
+	arg2 = arg1 == NULL ? NULL : strchr(arg1, ' ');
+	if (arg2 != NULL) {
+		*arg2++ = '\0';
+		while (*arg2 == ' ')
+			arg2++;
+	}
+
+	if (strcmp(sub, "disconnect") == 0) {
+		struct host_net_profile prof;
+		char *err = NULL;
+		host_net_profile_init(&prof);
+		machine_config_set(&prof.id, "isolated");
+		prof.disconnected = true;
+		if (net_switch_backend(net, &prof, &err))
+			printf("network disconnected (isolated)\n");
+		else
+			printf("network error: %s\n", err ? err : "failed");
+		free(err);
+		host_net_profile_free(&prof);
+		return;
+	}
+
+	if (strcmp(sub, "profile") == 0 && arg1 != NULL && arg1[0] != '\0') {
+		struct host_net_profile prof;
+		char *err = NULL;
+		if (!appdirs_resolve_net_profile(arg1, &prof)) {
+			printf("network profile \"%s\" not found\n", arg1);
+			host_net_profile_free(&prof);
+			return;
+		}
+		if (net_switch_backend(net, &prof, &err)) {
+			net_status_string(net, status, sizeof(status));
+			printf("switched to profile \"%s\": %s\n", prof.id,
+			    status);
+		} else {
+			printf("network error: %s\n", err ? err : "failed");
+		}
+		free(err);
+		host_net_profile_free(&prof);
+		return;
+	}
+
+	if (strcmp(sub, "nat") == 0) {
+		struct host_net_profile prof;
+		char *err = NULL;
+		host_net_profile_init(&prof);
+		machine_config_set(&prof.id, "nat");
+		prof.net_nat = true;
+		if (arg1 != NULL && arg1[0] != '\0') {
+			machine_config_set(&prof.net_nat_net, arg1);
+			machine_config_set(&prof.net_nat_gateway,
+			    arg2 != NULL ? arg2 : "");
+		}
+		if (net_switch_backend(net, &prof, &err)) {
+			net_status_string(net, status, sizeof(status));
+			printf("switched to %s\n", status);
+		} else {
+			printf("network error: %s\n", err ? err : "failed");
+		}
+		free(err);
+		host_net_profile_free(&prof);
+		return;
+	}
+
+	if (strcmp(sub, "tap") == 0 && arg1 != NULL && arg1[0] != '\0') {
+		struct host_net_profile prof;
+		char *err = NULL;
+		host_net_profile_init(&prof);
+		prof.net_tap = true;
+		machine_config_set(&prof.net_tapdev, arg1);
+		if (net_switch_backend(net, &prof, &err))
+			printf("switched to Tap (%s)\n", arg1);
+		else
+			printf("tap error: %s\n", err ? err : "failed");
+		free(err);
+		host_net_profile_free(&prof);
+		return;
+	}
+
+	printf("syntax: net [status | profiles | profile <id> | nat [cidr [gw]] | "
+	    "tap <dev> | disconnect]\n");
+}
+
+
+/*
+ *  debugger_cmd_tty():
+ *
+ *  Inspect or live-bind serial console ports to localhost TCP ports.
+ */
+static void debugger_cmd_tty(struct machine *m, char *args)
+{
+	char *end = args + strlen(args), *sub, *arg1, *arg2;
+
+	while (end > args && end[-1] == ' ')
+		*--end = '\0';
+
+	if (*args == '\0' || strcmp(args, "list") == 0) {
+		struct console_port_info ports[32];
+		int n = console_list_ports(m, ports, 32), i;
+		if (n == 0) {
+			printf("this machine has no serial ports\n");
+			return;
+		}
+		for (i = 0; i < n; i++) {
+			printf("handle %i\t%s\t", ports[i].handle,
+			    ports[i].name);
+			if (ports[i].tcp_listening)
+				printf("TCP localhost:%i (%s)\n",
+				    ports[i].tcp_port,
+				    ports[i].tcp_connected ? "connected" :
+				    "listening");
+			else
+				printf("%s\n", ports[i].has_window ?
+				    "built-in window" : "local");
+		}
+		return;
+	}
+
+	sub = args;
+	arg1 = strchr(sub, ' ');
+	if (arg1 != NULL) {
+		*arg1++ = '\0';
+		while (*arg1 == ' ')
+			arg1++;
+	}
+	arg2 = arg1 == NULL ? NULL : strchr(arg1, ' ');
+	if (arg2 != NULL) {
+		*arg2++ = '\0';
+		while (*arg2 == ' ')
+			arg2++;
+	}
+
+	if (strcmp(sub, "bind") == 0 && arg1 != NULL && arg1[0] != '\0') {
+		int handle = atoi(arg1);
+		int port = (arg2 != NULL && arg2[0] != '\0') ? atoi(arg2) : 0;
+		char err[200];
+		int bound = console_tcp_bind(handle, port, err, sizeof(err));
+		if (bound > 0)
+			printf("handle %i listening on localhost:%i\n",
+			    handle, bound);
+		else
+			printf("could not bind handle %i: %s\n", handle, err);
+		return;
+	}
+
+	if (strcmp(sub, "unbind") == 0 && arg1 != NULL && arg1[0] != '\0') {
+		int handle = atoi(arg1);
+		console_tcp_unbind(handle);
+		printf("handle %i unbound\n", handle);
+		return;
+	}
+
+	if (strcmp(sub, "disconnect") == 0 && arg1 != NULL && arg1[0] != '\0') {
+		int handle = atoi(arg1);
+		console_tcp_disconnect_client(handle);
+		printf("handle %i client disconnected\n", handle);
+		return;
+	}
+
+	if (strcmp(sub, "personality") == 0) {
+		int np = 0, i;
+		const struct term_personality *const *plist =
+		    term_personalities(&np);
+		if (arg1 == NULL || arg1[0] == '\0') {
+			printf("current: %s\navailable:",
+			    m->serial_terminal ? m->serial_terminal : "vt220");
+			for (i = 0; i < np; i++)
+				printf(" %s", plist[i]->name);
+			printf("\n");
+			return;
+		}
+		const struct term_personality *p = term_find_personality(arg1);
+		if (p == NULL) {
+			printf("unknown personality \"%s\" (available:", arg1);
+			for (i = 0; i < np; i++)
+				printf(" %s", plist[i]->name);
+			printf(")\n");
+			return;
+		}
+		free(m->serial_terminal);
+		CHECK_ALLOCATION(m->serial_terminal = strdup(p->name));
+		for (i = 0; i < m->display_md.n_fb_windows; i++) {
+			struct fb_window *w = m->display_md.fb_windows[i];
+			if (w != NULL && w->is_terminal && w->term != NULL)
+				term_fb_set_personality(w->term, p);
+		}
+		console_tcp_generation ++;
+		printf("serial personality set to %s (%s)\n",
+		    p->name, p->label);
+		return;
+	}
+
+	if (strcmp(sub, "vt100") == 0) {
+		int next;
+		if (arg1 == NULL || arg1[0] == '\0') {
+			printf("7-bit VT100 translation: %s\n",
+			    console_get_vt100(m->main_console_handle) ?
+			    "on" : "off");
+			return;
+		}
+		if (strcasecmp(arg1, "on") == 0 || strcmp(arg1, "1") == 0)
+			next = 1;
+		else if (strcasecmp(arg1, "off") == 0 || strcmp(arg1, "0") == 0)
+			next = 0;
+		else {
+			printf("syntax: tty vt100 [on|off]\n");
+			return;
+		}
+		console_set_vt100(m->main_console_handle, next);
+		m->vt100_7bit = next != 0;
+		console_tcp_generation ++;
+		printf("7-bit VT100 translation: %s\n", next ? "on" : "off");
+		return;
+	}
+
+	printf("syntax: tty [list | bind <handle> [port] | unbind <handle> | "
+	    "disconnect <handle> | personality [name] | vt100 [on|off]]\n");
 }
 
 
@@ -1570,7 +1846,11 @@ static struct cmd cmds[] = {
 		"Print a summary of the current machine" },
 
 	{ "media", "[eject d | load d file]", 0, debugger_cmd_media,
-		"list, eject or load CD-ROMs and tapes" },
+		"list, eject or load CD-ROMs, tapes and floppies" },
+
+	{ "net", "[status | profiles | profile id | nat | tap dev | disconnect]",
+		0, debugger_cmd_net,
+		"inspect or live-switch host network connection" },
 
 	{ "ninstrs", "[on|off]", 0, debugger_cmd_ninstrs,
 		"toggle (set or unset) show_nr_of_instructions" },
@@ -1607,6 +1887,10 @@ static struct cmd cmds[] = {
 
 	{ "trace", "[on|off]", 0, debugger_cmd_trace,
 		"toggle show_trace_tree on or off" },
+
+	{ "tty", "[list | bind h [p] | unbind h | personality [n] | vt100]",
+		0, debugger_cmd_tty,
+		"inspect or configure serial ports and terminal personality" },
 
 	/*  NOTE: Try to keep 'u' down to only one command. Having 'unassemble'
 	    available as a one-letter command is very convenient.  */

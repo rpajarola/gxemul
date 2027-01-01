@@ -54,9 +54,11 @@
 #include "console.h"
 #include "debugger.h"
 #include "diskimage.h"
+#include "emul.h"
 #include "machine.h"
 #include "machine_config.h"
 #include "misc.h"
+#include "net.h"
 #include "display.h"
 #include "term.h"
 
@@ -361,12 +363,16 @@ static void menu_term_personality(struct machine *m, struct menu_item *item)
 	const struct term_personality *p =
 	    (const struct term_personality *) item->data;
 
-	if (tf != NULL && p != NULL) {
+	if (p != NULL) {
 		char *err = NULL;
-		term_fb_set_personality(tf, p);
+		free(m->serial_terminal);
+		CHECK_ALLOCATION(m->serial_terminal = strdup(p->name));
+		if (tf != NULL)
+			term_fb_set_personality(tf, p);
 		machine_config_persist_serial_terminal(m, p->name, NULL, NULL,
 		    -1, &err);
 		free(err);
+		console_tcp_generation ++;
 		display_message(m, "Terminal: %s", p->label);
 	}
 }
@@ -528,7 +534,7 @@ static void media_update(struct machine *m, struct display_menus *menus)
 
 	if (menus->media->items == NULL) {
 		item = menu_append(menus->media, MENU_ITEM_ACTION,
-		    "No CD-ROM or tape drives", NULL, NULL);
+		    "No removable drives", NULL, NULL);
 		item->enabled = false;
 	}
 
@@ -536,6 +542,358 @@ static void media_update(struct machine *m, struct display_menus *menus)
 	menus->media_status = status;
 	menus_changed(menus);
 	status_changed(menus);
+}
+
+
+static char *net_menu_strdup(struct display_menus *menus, const char *s)
+{
+	char *copy;
+
+	CHECK_ALLOCATION(copy = strdup(s));
+	CHECK_ALLOCATION(menus->net_item_strs = (char **) realloc(
+	    menus->net_item_strs,
+	    (size_t) (menus->n_net_item_strs + 1) * sizeof(char *)));
+	menus->net_item_strs[menus->n_net_item_strs++] = copy;
+	return copy;
+}
+
+
+static void net_menu_free_strs(struct display_menus *menus)
+{
+	int i;
+
+	for (i = 0; i < menus->n_net_item_strs; i++)
+		free(menus->net_item_strs[i]);
+	free(menus->net_item_strs);
+	menus->net_item_strs = NULL;
+	menus->n_net_item_strs = 0;
+}
+
+
+static void menu_net_select_profile(struct machine *m, struct menu_item *item)
+{
+	const char *id = (const char *) item->data;
+	struct host_net_profile prof;
+	char *err = NULL;
+
+	if (m->emul == NULL || m->emul->net == NULL || id == NULL)
+		return;
+
+	appdirs_resolve_net_profile(id, &prof);
+	if (net_switch_backend(m->emul->net, &prof, &err)) {
+		display_message(m, "Network: %s",
+		    prof.label[0] ? prof.label : prof.id);
+		/*  Persist per-host override when VM uses a portable profile:  */
+		if (m->config_path != NULL) {
+			char *cerr = NULL;
+			struct machine_config *c =
+			    machine_config_load(m->config_path, &cerr);
+			free(cerr);
+			if (c != NULL) {
+				if (c->net_profile[0] != '\0')
+					appdirs_vm_override_set(m->config_path,
+					    "network_profile", prof.id);
+				machine_config_free(c);
+			}
+		}
+	} else {
+		display_message(m, "Network error: %s",
+		    err != NULL ? err : "failed");
+		free(err);
+	}
+	host_net_profile_free(&prof);
+}
+
+
+static void menu_net_select_tap(struct machine *m, struct menu_item *item)
+{
+	const char *dev = (const char *) item->data;
+	struct host_net_profile prof;
+	char *err = NULL;
+
+	if (m->emul == NULL || m->emul->net == NULL || dev == NULL)
+		return;
+
+	host_net_profile_init(&prof);
+	prof.net_tap = true;
+	machine_config_set(&prof.net_tapdev, dev);
+	if (net_switch_backend(m->emul->net, &prof, &err)) {
+		display_message(m, "Network: Tap (%s)", dev);
+	} else {
+		display_message(m, "Tap error: %s",
+		    err != NULL ? err : "failed");
+		free(err);
+	}
+	host_net_profile_free(&prof);
+}
+
+
+static void network_update(struct machine *m, struct display_menus *menus)
+{
+	struct net *net;
+	struct menu_item *item;
+	struct host_net_profile *profs = NULL;
+	char status[160], line[200];
+	int n_profs, i;
+
+	if (menus->network == NULL || m->emul == NULL || m->emul->net == NULL)
+		return;
+	if (menus->net_initialized &&
+	    menus->net_generation == net_config_generation)
+		return;
+
+	menus->net_initialized = true;
+	menus->net_generation = net_config_generation;
+	net = m->emul->net;
+
+	menu_clear(menus->network);
+	net_menu_free_strs(menus);
+
+	if (net->n_nics > 0 && net->nic_data[0] != NULL) {
+		const uint8_t *mac = net->nic_data[0]->mac_address;
+		snprintf(line, sizeof(line),
+		    "NIC: %02x:%02x:%02x:%02x:%02x:%02x",
+		    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+		item = menu_append(menus->network, MENU_ITEM_ACTION, line,
+		    NULL, NULL);
+		item->enabled = false;
+	}
+
+	net_status_string(net, status, sizeof(status));
+	snprintf(line, sizeof(line), "Link: %s", status);
+	item = menu_append(menus->network, MENU_ITEM_ACTION, line, NULL, NULL);
+	item->enabled = false;
+	menu_append(menus->network, MENU_ITEM_SEPARATOR, NULL, NULL, NULL);
+
+	n_profs = appdirs_net_profiles(&profs);
+	for (i = 0; i < n_profs; i++) {
+		char *id_copy = net_menu_strdup(menus, profs[i].id);
+		const char *lbl = profs[i].label[0] ? profs[i].label :
+		    profs[i].id;
+		item = menu_append(menus->network, MENU_ITEM_CHECK, lbl,
+		    menu_net_select_profile, id_copy);
+		if (net->active_profile_id != NULL &&
+		    net->active_profile_id[0] != '\0')
+			item->checked =
+			    strcmp(net->active_profile_id, profs[i].id) == 0;
+		else if (strcmp(profs[i].id, "isolated") == 0)
+			item->checked = (!net->gateway && net->tapdev == NULL &&
+			    net->local_port_socket < 0 &&
+			    net->remote_nets == NULL);
+		else if (strcmp(profs[i].id, "nat") == 0)
+			item->checked = (net->gateway && net->tapdev == NULL &&
+			    net->local_port_socket < 0 &&
+			    net->remote_nets == NULL);
+	}
+	appdirs_free_net_profiles(n_profs, profs);
+
+	/*  Direct host interface / Tap submenu:  */
+	{
+		char **names = NULL, **descs = NULL;
+		int n_devs = net_tap_list(&names, &descs);
+		if (n_devs > 0) {
+			menu_append(menus->network, MENU_ITEM_SEPARATOR, NULL,
+			    NULL, NULL);
+			item = menu_append(menus->network, MENU_ITEM_SUBMENU,
+			    "Host Interface / Tap", NULL, NULL);
+			for (i = 0; i < n_devs; i++) {
+				char *dev_copy = net_menu_strdup(menus,
+				    names[i]);
+				struct menu_item *ti = menu_append(
+				    item->submenu, MENU_ITEM_CHECK, descs[i],
+				    menu_net_select_tap, dev_copy);
+				ti->checked = (net->tapdev != NULL &&
+				    (strcasecmp(net->tapdev, names[i]) == 0 ||
+				    strcasecmp(net->tapdev, descs[i]) == 0));
+				free(names[i]);
+				free(descs[i]);
+			}
+		}
+		free(names);
+		free(descs);
+	}
+
+	menus_changed(menus);
+}
+
+
+#define	SERIAL_ACTION_UNBIND		0xffff
+#define	SERIAL_ACTION_DISCONNECT	0xfffe
+#define	SERIAL_MENU_PACK(h, p)		((void *) (uintptr_t) \
+	((((uintptr_t) (h)) << 16) | ((uintptr_t) (p) & 0xffff)))
+
+static void menu_serial_action(struct machine *m, struct menu_item *item)
+{
+	uintptr_t v = (uintptr_t) item->data;
+	int handle = (int) (v >> 16);
+	int port = (int) (v & 0xffff);
+	char err[200];
+
+	if (port == SERIAL_ACTION_UNBIND) {
+		console_tcp_unbind(handle);
+		display_message(m, "Serial handle %i: TCP listener stopped",
+		    handle);
+	} else if (port == SERIAL_ACTION_DISCONNECT) {
+		console_tcp_disconnect_client(handle);
+		display_message(m, "Serial handle %i: TCP client disconnected",
+		    handle);
+	} else {
+		int bound = console_tcp_bind(handle, port, err, sizeof(err));
+		if (bound > 0)
+			display_message(m,
+			    "Serial handle %i listening on localhost:%i",
+			    handle, bound);
+		else
+			display_message(m, "Serial TCP error: %s", err);
+	}
+}
+
+
+static void menu_serial_vt100(struct machine *m, struct menu_item *item)
+{
+	int cur = console_get_vt100(m->main_console_handle);
+	int next = !cur;
+
+	(void) item;
+	console_set_vt100(m->main_console_handle, next);
+	m->vt100_7bit = next != 0;
+	console_tcp_generation ++;
+	display_message(m, "7-bit VT100 translation: %s",
+	    next ? "on" : "off");
+}
+
+
+static void menu_serial_open_window(struct machine *m, struct menu_item *item)
+{
+	const char *ptype = m->serial_terminal;
+	const char *theme = m->serial_theme;
+
+	(void) item;
+	if (machine_term_fb(m) != NULL)
+		return;
+	if (ptype == NULL || ptype[0] == '\0')
+		ptype = "vt220";
+	if (term_fb_create(m, m->main_console_handle, ptype, theme,
+	    m->serial_cols, m->serial_rows, m->serial_backspace_del,
+	    true) != NULL) {
+		console_tcp_generation ++;
+		display_message(m, "Opened serial terminal window (%s)", ptype);
+	} else {
+		display_message(m, "Could not open serial terminal window");
+	}
+}
+
+
+static void serial_update(struct machine *m, struct display_menus *menus)
+{
+	static const int quick_ports[] = { 2000, 2001, 4000, 4001 };
+	struct console_port_info ports[16];
+	int n, i, k;
+
+	if (menus->serial == NULL)
+		return;
+	if (menus->serial_initialized &&
+	    menus->serial_generation == console_tcp_generation)
+		return;
+
+	menus->serial_initialized = true;
+	menus->serial_generation = console_tcp_generation;
+	menu_clear(menus->serial);
+
+	n = console_list_ports(m, ports, 16);
+	if (n == 0) {
+		struct menu_item *it = menu_append(menus->serial,
+		    MENU_ITEM_ACTION, "No serial ports", NULL, NULL);
+		it->enabled = false;
+		menus_changed(menus);
+		return;
+	}
+
+	for (i = 0; i < n; i++) {
+		char label[200], plbl[80];
+		struct menu_item *pitem, *it;
+		struct menu *sub;
+
+		if (ports[i].tcp_listening) {
+			snprintf(label, sizeof(label),
+			    "Port %i (%s): TCP :%i%s",
+			    ports[i].handle, ports[i].name, ports[i].tcp_port,
+			    ports[i].tcp_connected ? " (connected)" :
+			    " (listening)");
+		} else {
+			snprintf(label, sizeof(label), "Port %i (%s): %s",
+			    ports[i].handle, ports[i].name,
+			    ports[i].has_window ? "Built-in Window" : "Local");
+		}
+
+		pitem = menu_append(menus->serial, MENU_ITEM_SUBMENU, label,
+		    NULL, NULL);
+		sub = pitem->submenu;
+
+		it = menu_append(sub, MENU_ITEM_CHECK,
+		    ports[i].has_window ? "Built-in Window only (no TCP)" :
+		    "Local only (no TCP)",
+		    menu_serial_action,
+		    SERIAL_MENU_PACK(ports[i].handle, SERIAL_ACTION_UNBIND));
+		it->checked = !ports[i].tcp_listening;
+
+		it = menu_append(sub, MENU_ITEM_CHECK,
+		    "Listen on TCP (auto port 4000+)",
+		    menu_serial_action,
+		    SERIAL_MENU_PACK(ports[i].handle, 0));
+		it->checked = ports[i].tcp_listening;
+
+		for (k = 0; k < 4; k++) {
+			snprintf(plbl, sizeof(plbl), "Listen on TCP :%i",
+			    quick_ports[k]);
+			it = menu_append(sub, MENU_ITEM_CHECK, plbl,
+			    menu_serial_action,
+			    SERIAL_MENU_PACK(ports[i].handle, quick_ports[k]));
+			it->checked = ports[i].tcp_listening &&
+			    ports[i].tcp_port == quick_ports[k];
+		}
+
+		menu_append(sub, MENU_ITEM_SEPARATOR, NULL, NULL, NULL);
+		it = menu_append(sub, MENU_ITEM_ACTION,
+		    "Disconnect TCP Client", menu_serial_action,
+		    SERIAL_MENU_PACK(ports[i].handle,
+		    SERIAL_ACTION_DISCONNECT));
+		it->enabled = ports[i].tcp_connected;
+	}
+
+	/*  Runtime serial terminal personality & 7-bit VT100 translation:  */
+	{
+		int np = 0;
+		const struct term_personality *const *plist =
+		    term_personalities(&np);
+		struct term_fb *tf = machine_term_fb(m);
+		const struct term_personality *cur_p = tf != NULL ?
+		    term_fb_get_personality(tf) :
+		    term_find_personality(m->serial_terminal);
+		struct menu_item *pitem, *it;
+
+		menu_append(menus->serial, MENU_ITEM_SEPARATOR, NULL, NULL,
+		    NULL);
+		pitem = menu_append(menus->serial, MENU_ITEM_SUBMENU,
+		    "Terminal Personality", NULL, NULL);
+		for (i = 0; i < np; i++) {
+			it = menu_append(pitem->submenu, MENU_ITEM_CHECK,
+			    plist[i]->label, menu_term_personality,
+			    (void *) plist[i]);
+			it->checked = (plist[i] == cur_p);
+		}
+		it = menu_append(menus->serial, MENU_ITEM_CHECK,
+		    "7-bit VT100 translation", menu_serial_vt100, NULL);
+		it->checked = console_get_vt100(m->main_console_handle) != 0;
+
+		if (tf == NULL && m->main_console_handle > MAIN_CONSOLE) {
+			menu_append(menus->serial, MENU_ITEM_ACTION,
+			    "Open Serial Terminal Window",
+			    menu_serial_open_window, NULL);
+		}
+	}
+
+	menus_changed(menus);
 }
 
 
@@ -666,6 +1024,18 @@ struct display_menus *display_menus(struct machine *m)
 	item = menu_append(menus->bar, MENU_ITEM_SUBMENU, "Media", NULL, NULL);
 	menus->media = item->submenu;
 
+	if (m->emul != NULL && m->emul->net != NULL) {
+		item = menu_append(menus->bar, MENU_ITEM_SUBMENU, "Network",
+		    NULL, NULL);
+		menus->network = item->submenu;
+	}
+
+	if (console_list_ports(m, NULL, 0) > 0) {
+		item = menu_append(menus->bar, MENU_ITEM_SUBMENU, "Serial",
+		    NULL, NULL);
+		menus->serial = item->submenu;
+	}
+
 	display_menus_update(m);
 	return menus;
 }
@@ -682,6 +1052,8 @@ void display_menus_update(struct machine *m)
 	struct display_menus *menus = display_menus(m);
 
 	media_update(m, menus);
+	network_update(m, menus);
+	serial_update(m, menus);
 
 	if (menus->record->checked != display_video_recording()) {
 		menus->record->checked = display_video_recording();

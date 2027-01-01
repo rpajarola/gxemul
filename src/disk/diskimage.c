@@ -1136,12 +1136,13 @@ int diskimage_add(struct machine *machine, char *fname)
 	d->read_only = prefix_r;
 	d->temp_overlay = prefix_R;
 
-	/*  A CD-ROM or tape drive without a file name starts empty:  */
-	if (fname[0] == '\0' && (d->is_a_cdrom || d->is_a_tape))
+	/*  A CD-ROM, tape, or floppy drive without a file name starts empty:  */
+	if (fname[0] == '\0' && (d->is_a_cdrom || d->is_a_tape ||
+	    d->type == DISKIMAGE_FLOPPY))
 		d->no_medium = true;
 	else if (fname[0] == '\0') {
 		debugmsg(SUBSYS_DISK, "", VERBOSITY_ERROR,
-		    "only CD-ROM and tape drives (c: and t:) can be empty");
+		    "only CD-ROM, tape, and floppy drives (c:, t:, f:) can be empty");
 		return -1;
 	}
 
@@ -1393,23 +1394,26 @@ unsigned long diskimage_media_generation = 0;
 /*
  *  diskimage_is_removable():
  *
- *  Returns true for CD-ROM and tape drives.
+ *  Returns true for CD-ROM, tape, and floppy drives.
  */
 bool diskimage_is_removable(const struct diskimage *d)
 {
-	return d->is_a_cdrom || d->is_a_tape;
+	return d->is_a_cdrom || d->is_a_tape || d->type == DISKIMAGE_FLOPPY;
 }
 
 
 /*
  *  diskimage_device_name():
  *
- *  Describes a drive for people, e.g. "SCSI 4 CD-ROM".
+ *  Describes a drive for people, e.g. "SCSI 4 CD-ROM" or "Floppy 0".
  */
 void diskimage_device_name(const struct diskimage *d, char *buf, size_t len)
 {
-	snprintf(buf, len, "%s %i %s", diskimage_types[d->type], d->id,
-	    d->is_a_tape? "tape" : (d->is_a_cdrom? "CD-ROM" : "disk"));
+	if (d->type == DISKIMAGE_FLOPPY)
+		snprintf(buf, len, "Floppy %i", d->id);
+	else
+		snprintf(buf, len, "%s %i %s", diskimage_types[d->type], d->id,
+		    d->is_a_tape? "tape" : (d->is_a_cdrom? "CD-ROM" : "disk"));
 }
 
 

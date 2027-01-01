@@ -6430,3 +6430,45 @@ Changelog for GXemul:
 
 
 ==============  RELEASE 1.1.4  ==============
+
+20270101:
+		Host settings & portable network profiles (`appdirs.c`,
+		  `machine_config.c`, `config_ui.c`): extended `settings.json`
+		  with configurable `machines_dir`, `media_dir`, named host
+		  `network_profiles` (NAT, Tap, UDP, L2TPv3, Isolated) with a
+		  `default_network_profile`, `terminal_defaults`, and per-VM
+		  `vm_overrides`. `machine.json` now supports portable
+		  `"network": { "profile": "default" | "<id>" }` references
+		  alongside full backward compatibility with inline network
+		  configs, and the Settings dialog now has Folders, Network
+		  Profiles, and Terminal tabs.
+		Machine templates & VM bundles (`machine_presets.c`,
+		  `vm_bundle.c`): upgraded presets to 24 structured workstation
+		  templates with optional/required ROM descriptors, curated
+		  per-machine SCSI drive models with sizes, and install media
+		  slot hints; added self-contained VM directory bundle creation
+		  (`vm_bundle_create()` with automatic small-asset copying,
+		  sparse disk creation, and path references for large install
+		  media), VM cloning (`vm_bundle_clone()`, full copy or linked
+		  overlay with fresh MAC), and bundle discovery
+		  (`vm_bundle_discover()`).
+		New Machine Wizard & Clone UI (`config_ui.c`, `vm_bundle.c`):
+		  replaced the old `New...` / `Duplicate` flow with a 4-step
+		  guided New Machine Wizard (Template & Name -> Firmware & ROM
+		  auto-discovery with automatic PROM emulation when optional
+		  system ROMs are empty -> Storage & Install Media -> Summary
+		  with editable VM folder, graphics/serial defaults, Customize
+		  in Expert Mode / Create / Create & Start), automatic VM
+		  bundle discovery in the Machine List, and a dedicated Clone
+		  dialog supporting full disk copies or linked overlays.
+		Live runtime menus (`display_menu.c`, `net.c`, `net_tap.c`,
+		  `console.c`, `diskimage.c`, `debugger_cmds.c`): enabled live
+		  floppy Load/Eject in the `Media` menu and `media` command;
+		  added live host network switching (`net_switch_backend()`,
+		  `Network` menu, and `net` debugger command) across profiles,
+		  NAT, Tap/BPF, UDP, L2TPv3, and Isolated without restarting
+		  the guest; added live per-port serial TCP binding and runtime
+		  serial terminal personality / 7-bit VT100 switching
+		  (`console_tcp_bind()` / `console_tcp_unbind()`, `Serial`
+		  menu, and `tty` debugger command) teeing output alongside the
+		  built-in terminal window.

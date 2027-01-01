@@ -47,10 +47,12 @@
 #include "diskimage.h"
 #include "emul.h"
 #include "machine.h"
+#include "machine_config.h"
 #include "memory.h"
 #include "misc.h"
 #include "net.h"
 #include "settings.h"
+#include "term.h"
 #include "timer.h"
 #include "display.h"
 

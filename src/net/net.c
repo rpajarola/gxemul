@@ -45,8 +45,11 @@
 #include <signal.h>
 
 #include "machine.h"
+#include "machine_config.h"
 #include "misc.h"
 #include "net.h"
+
+unsigned long net_config_generation = 0;
 
 
 /*
@@ -693,7 +696,8 @@ static void net_gateway_init(struct net *net)
 	uint32_t x;
 	int xl;
 
-	x = (p[0] << 24) + (p[1] << 16) + (p[2] << 8) + p[3];
+	x = ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) |
+	    ((uint32_t) p[2] << 8) | (uint32_t) p[3];
 	xl = 32 - net->netmask_ipv4_len;
 	if (xl > 8)
 		xl = 8;
@@ -982,5 +986,315 @@ struct net *net_init(struct emul *emul, int init_flags,
 #endif
 
 	return net;
+}
+
+
+/*
+ *  Tears down all active host network transports on net while preserving
+ *  attached guest NICs (net->nic_data[]) and queued guest frames.
+ */
+static void net_teardown_transports(struct net *net)
+{
+	int i;
+	struct remote_net *rnp;
+
+	for (i = 0; i < MAX_TCP_CONNECTIONS; i++) {
+		struct tcp_connection *tc = &net->tcp_connections[i];
+		if (!tc->in_use)
+			continue;
+		if (tc->socket >= 0)
+			socket_close(tc->socket);
+		free(tc->incoming_buf);
+		memset(tc, 0, sizeof(*tc));
+	}
+
+	for (i = 0; i < MAX_UDP_CONNECTIONS; i++) {
+		struct udp_connection *uc = &net->udp_connections[i];
+		if (!uc->in_use)
+			continue;
+		if (uc->socket >= 0)
+			socket_close(uc->socket);
+		memset(uc, 0, sizeof(*uc));
+	}
+
+	for (i = 0; i < N_UDP_REASSEMBLIES; i++) {
+		if (net->udp_reassemblies[i].in_use) {
+			free(net->udp_reassemblies[i].packet);
+			memset(&net->udp_reassemblies[i], 0,
+			    sizeof(net->udp_reassemblies[i]));
+		}
+	}
+
+	for (i = 0; i < net->n_forwards; i++) {
+		if (net->forwards[i].socket >= 0)
+			socket_close(net->forwards[i].socket);
+	}
+	free(net->forwards);
+	net->forwards = NULL;
+	net->n_forwards = 0;
+
+	net_tftp_cleanup(net);
+	net_tap_close(net);
+
+	if (net->local_port_socket >= 0) {
+		socket_close(net->local_port_socket);
+		net->local_port_socket = -1;
+	}
+	net->local_port = 0;
+
+	while ((rnp = net->remote_nets) != NULL) {
+		net->remote_nets = rnp->next;
+		free(rnp->name);
+		free(rnp);
+	}
+
+	net->l2tp = false;
+	net->l2tp_session = 0;
+	net->l2tp_cookie_len = 0;
+	net->l2tp_counter = false;
+	net->l2tp_seq = 0;
+	net->l2tp_warned = false;
+	net->send_errno = 0;
+	net->gateway = false;
+}
+
+
+static void net_set_err(char **errp, const char *msg)
+{
+	if (errp != NULL) {
+		free(*errp);
+		CHECK_ALLOCATION(*errp = strdup(msg));
+	}
+}
+
+
+/*
+ *  net_switch_backend():
+ *
+ *  Live-switches the host-side transport of a running network to *p without
+ *  detaching guest NICs.  Returns true on success, or false with a freshly
+ *  allocated message in *errp on failure.
+ */
+bool net_switch_backend(struct net *net, const struct host_net_profile *p,
+	char **errp)
+{
+	char *check_err;
+
+	if (errp != NULL)
+		*errp = NULL;
+	if (net == NULL || p == NULL) {
+		net_set_err(errp, "no network or profile");
+		return false;
+	}
+
+	/*  Validate profile before tearing down the active transport:  */
+	check_err = host_net_profile_check(p);
+	if (check_err != NULL) {
+		if (errp != NULL)
+			*errp = check_err;
+		else
+			free(check_err);
+		return false;
+	}
+
+	net_teardown_transports(net);
+
+	if (p->disconnected || (!p->net_nat && !p->net_tap &&
+	    !p->net_udp.enabled && !p->net_l2tp.enabled)) {
+		free(net->active_profile_id);
+		CHECK_ALLOCATION(net->active_profile_id = strdup(
+		    p->id != NULL && p->id[0] ? p->id : "isolated"));
+		net_config_generation ++;
+		return true;
+	}
+
+	if (p->net_tap) {
+		if (!net_tap_init(net, p->net_tapdev)) {
+			char *why = net_tap_check(p->net_tapdev);
+			if (why != NULL) {
+				if (errp != NULL)
+					*errp = why;
+				else
+					free(why);
+			} else {
+				char buf[256];
+				snprintf(buf, sizeof(buf),
+				    "could not attach to '%s'", p->net_tapdev);
+				net_set_err(errp, buf);
+			}
+			free(net->active_profile_id);
+			CHECK_ALLOCATION(net->active_profile_id =
+			    strdup("isolated"));
+			net_config_generation ++;
+			return false;
+		}
+		free(net->active_profile_id);
+		CHECK_ALLOCATION(net->active_profile_id = strdup(
+		    p->id != NULL ? p->id : ""));
+		net_config_generation ++;
+		return true;
+	}
+
+	/*  Distributed UDP / L2TPv3 transport:  */
+	if (p->net_udp.enabled || p->net_l2tp.enabled) {
+		const struct mc_net_link *l = p->net_l2tp.enabled ?
+		    &p->net_l2tp : &p->net_udp;
+		struct sockaddr_in si_self;
+		int i;
+
+		net->local_port = l->local_port;
+		net->local_port_socket = socket(AF_INET, SOCK_DGRAM, 0);
+		if (net->local_port_socket < 0) {
+			net_set_err(errp, strerror(errno));
+			net_teardown_transports(net);
+			net_config_generation ++;
+			return false;
+		}
+		memset(&si_self, 0, sizeof(si_self));
+		si_self.sin_family = AF_INET;
+		si_self.sin_port = htons((uint16_t) l->local_port);
+		si_self.sin_addr.s_addr = htonl(INADDR_ANY);
+		if (bind(net->local_port_socket, (struct sockaddr *) &si_self,
+		    sizeof(si_self)) < 0) {
+			char buf[256];
+			snprintf(buf, sizeof(buf), "UDP port %i: %s",
+			    l->local_port, strerror(errno));
+			net_set_err(errp, buf);
+			net_teardown_transports(net);
+			net_config_generation ++;
+			return false;
+		}
+		if (l->local_port == 0) {
+			socklen_t slen = sizeof(si_self);
+			if (getsockname(net->local_port_socket,
+			    (struct sockaddr *) &si_self, &slen) == 0)
+				net->local_port = ntohs(si_self.sin_port);
+		}
+		socket_set_nonblocking(net->local_port_socket);
+		socket_set_cloexec(net->local_port_socket);
+
+		for (i = 0; i < l->n_remotes; i++) {
+			const char *rem = l->remotes[i];
+			const char *colon = strrchr(rem, ':');
+			char *host;
+			struct hostent *hp;
+			struct remote_net *rnp;
+
+			if (colon == NULL || colon == rem) {
+				char buf[256];
+				snprintf(buf, sizeof(buf),
+				    "bad remote '%s'", rem);
+				net_set_err(errp, buf);
+				net_teardown_transports(net);
+				net_config_generation ++;
+				return false;
+			}
+			CHECK_ALLOCATION(host = (char *) malloc(
+			    (size_t) (colon - rem) + 1));
+			memcpy(host, rem, (size_t) (colon - rem));
+			host[colon - rem] = '\0';
+			hp = gethostbyname(host);
+			if (hp == NULL) {
+				char buf[256];
+				snprintf(buf, sizeof(buf),
+				    "could not resolve '%s'", host);
+				free(host);
+				net_set_err(errp, buf);
+				net_teardown_transports(net);
+				net_config_generation ++;
+				return false;
+			}
+			free(host);
+
+			CHECK_ALLOCATION(rnp = (struct remote_net *)
+			    calloc(1, sizeof(*rnp)));
+			memcpy(&rnp->ipv4_addr, hp->h_addr,
+			    (size_t) hp->h_length);
+			CHECK_ALLOCATION(rnp->name = strdup(rem));
+			rnp->portnr = atoi(colon + 1);
+			rnp->next = net->remote_nets;
+			net->remote_nets = rnp;
+		}
+
+		if (p->net_l2tp.enabled && !net_l2tp_init(net,
+		    p->net_l2tp_session, p->net_l2tp_cookie,
+		    p->net_l2tp_counter)) {
+			net_set_err(errp, "invalid L2TPv3 settings");
+			net_teardown_transports(net);
+			net_config_generation ++;
+			return false;
+		}
+	}
+
+	/*  NAT (simulated gateway):  */
+	if (p->net_nat) {
+		uint32_t a = 0x0a000000;
+		int len = NET_DEFAULT_IPV4_LEN;
+		char *perr = machine_config_parse_ipv4_net(p->net_nat_net,
+		    &a, &len);
+		if (perr != NULL) {
+			if (errp != NULL)
+				*errp = perr;
+			else
+				free(perr);
+			net_teardown_transports(net);
+			net_config_generation ++;
+			return false;
+		}
+		net->netmask_ipv4.s_addr = htonl(a);
+		net->netmask_ipv4_len = len;
+		if (!net->nameserver_known)
+			parse_resolvconf(net);
+		net->gateway = true;
+		net_gateway_init(net);
+		if (p->net_nat_gateway != NULL &&
+		    p->net_nat_gateway[0] != '\0')
+			net_set_gateway_ipv4(net, p->net_nat_gateway);
+		if (p->net_nat_tftp != NULL && p->net_nat_tftp[0] != '\0')
+			net_tftp_set_root(net, p->net_nat_tftp,
+			    p->net_nat_bootfile);
+	}
+
+#ifdef SIGPIPE
+	signal(SIGPIPE, SIG_IGN);
+#endif
+
+	free(net->active_profile_id);
+	CHECK_ALLOCATION(net->active_profile_id = strdup(
+	    p->id != NULL ? p->id : ""));
+	net_config_generation ++;
+	return true;
+}
+
+
+/*
+ *  net_status_string():
+ *
+ *  Concise one-line description of a network's active host transport.
+ */
+void net_status_string(const struct net *net, char *buf, size_t len)
+{
+	if (net == NULL) {
+		snprintf(buf, len, "No network");
+		return;
+	}
+	if (net->tapdev != NULL) {
+		snprintf(buf, len, "Tap (%s)", net->tapdev);
+		return;
+	}
+	buf[0] = '\0';
+	if (net->gateway) {
+		const unsigned char *p =
+		    (const unsigned char *) &net->netmask_ipv4;
+		snprintf(buf, len, "NAT (%u.%u.%u.%u/%i)",
+		    p[0], p[1], p[2], p[3], net->netmask_ipv4_len);
+	}
+	if (net->local_port_socket >= 0 || net->remote_nets != NULL) {
+		snprintf(buf + strlen(buf), len - strlen(buf), "%s%s :%i",
+		    buf[0] ? " + " : "",
+		    net->l2tp ? "L2TPv3" : "UDP", net->local_port);
+	}
+	if (buf[0] == '\0')
+		snprintf(buf, len, "Isolated (unplugged)");
 }
 

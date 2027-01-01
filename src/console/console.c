@@ -117,6 +117,8 @@ static int console_mouse_buttons;	/*  left=4, middle=2, right=1  */
 static int allow_slaves = 0;
 static int telnet_port = DEFAULT_TELNET_PORT;	/*  the next port to try  */
 
+unsigned long console_tcp_generation = 0;
+
 /*  Keep what is written to each console, for the control socket:  */
 static bool outlog_enabled = false;
 
@@ -352,8 +354,11 @@ static void telnet_disconnect(int handle)
 {
 	struct console_handle *chp = &console_handles[handle];
 
-	socket_close(chp->client_fd);
-	chp->client_fd = -1;
+	if (chp->client_fd >= 0) {
+		socket_close(chp->client_fd);
+		chp->client_fd = -1;
+		console_tcp_generation ++;
+	}
 }
 
 
@@ -434,6 +439,7 @@ static void telnet_accept(int handle)
 	chp->client_fd = fd;
 	chp->telnet_state = TELNET_DATA;
 	chp->last_input = -1;
+	console_tcp_generation ++;
 
 	telnet_send(fd, negotiate, sizeof(negotiate));
 	telnet_flush_backlog(handle);
@@ -1212,6 +1218,189 @@ bool console_handle_info(int handle, const char **namep,
 int console_n_handles(void)
 {
 	return n_console_handles;
+}
+
+
+/*
+ *  console_list_ports():
+ *
+ *  Lists serial console ports belonging to machine m (or all machines if m is
+ *  NULL), skipping keyboard/mouse input-only handles and MAIN_CONSOLE.
+ */
+int console_list_ports(struct machine *m, struct console_port_info *out,
+	int max)
+{
+	int i, n = 0;
+
+	for (i = MAIN_CONSOLE + 1; i < n_console_handles; i++) {
+		struct console_handle *chp = &console_handles[i];
+		if (!chp->in_use || chp->inputonly)
+			continue;
+		if (m != NULL && chp->machine != m)
+			continue;
+		if (out != NULL && n < max) {
+			out[n].handle = i;
+			out[n].name = chp->name != NULL ? chp->name : "serial";
+			out[n].output_only = chp->outputonly != 0;
+			out[n].has_window = chp->output_sink != NULL;
+			out[n].tcp_listening = chp->using_telnet != 0;
+			out[n].tcp_port = chp->using_telnet ? chp->port : 0;
+			out[n].tcp_connected = chp->using_telnet &&
+			    chp->client_fd >= 0;
+		}
+		n ++;
+	}
+	return n;
+}
+
+
+/*
+ *  console_tcp_disconnect_client():
+ *
+ *  Drops the active TCP client on handle while keeping the listener open.
+ */
+void console_tcp_disconnect_client(int handle)
+{
+	if (handle <= MAIN_CONSOLE || handle >= n_console_handles ||
+	    !console_handles[handle].in_use ||
+	    !console_handles[handle].using_telnet)
+		return;
+	telnet_disconnect(handle);
+}
+
+
+/*
+ *  console_tcp_unbind():
+ *
+ *  Stops TCP listening and closes any connected client on handle.
+ */
+void console_tcp_unbind(int handle)
+{
+	struct console_handle *chp;
+
+	if (handle <= MAIN_CONSOLE || handle >= n_console_handles ||
+	    !console_handles[handle].in_use)
+		return;
+	chp = &console_handles[handle];
+	if (!chp->using_telnet)
+		return;
+
+	if (chp->client_fd >= 0) {
+		socket_close(chp->client_fd);
+		chp->client_fd = -1;
+	}
+	if (chp->listen_fd >= 0) {
+		socket_close(chp->listen_fd);
+		chp->listen_fd = -1;
+	}
+	free(chp->backlog);
+	chp->backlog = NULL;
+	chp->backlog_head = 0;
+	chp->backlog_len = 0;
+	chp->port = 0;
+	chp->using_telnet = 0;
+	console_tcp_generation ++;
+}
+
+
+/*
+ *  console_tcp_bind():
+ *
+ *  Starts listening on localhost TCP port for a console handle at runtime
+ *  (port == 0 picks the next free port from telnet_port and up).  Output is
+ *  teed to both any attached built-in terminal window and the TCP client.
+ *  Returns the bound TCP port (> 0) on success, or -1 with errbuf filled.
+ */
+int console_tcp_bind(int handle, int port, char *errbuf, size_t errlen)
+{
+	struct console_handle *chp;
+	struct sockaddr_in sin;
+	int fd, one = 1, try_port;
+
+	if (errbuf != NULL && errlen > 0)
+		errbuf[0] = '\0';
+
+	if (handle <= MAIN_CONSOLE || handle >= n_console_handles ||
+	    !console_handles[handle].in_use ||
+	    console_handles[handle].inputonly) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "invalid serial port handle %i",
+			    handle);
+		return -1;
+	}
+	if (port < 0 || port > 65535) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "port %i out of range", port);
+		return -1;
+	}
+
+	chp = &console_handles[handle];
+	if (chp->using_telnet && port > 0 && chp->port == port)
+		return port;
+
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "socket(): %s",
+			    strerror(errno));
+		return -1;
+	}
+
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (void *) &one, sizeof(one));
+#ifdef FD_CLOEXEC
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+
+	try_port = (port == 0) ? telnet_port : port;
+	for (;;) {
+		memset(&sin, 0, sizeof(sin));
+		sin.sin_family = AF_INET;
+		sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		sin.sin_port = htons((uint16_t) try_port);
+
+		if (bind(fd, (struct sockaddr *) &sin, sizeof(sin)) == 0)
+			break;
+
+		if (port != 0 || socket_error() != SOCKET_EADDRINUSE ||
+		    try_port >= 65535) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "can't bind 127.0.0.1:%i (error %i)",
+				    try_port, socket_error());
+			socket_close(fd);
+			return -1;
+		}
+		try_port ++;
+	}
+
+	if (listen(fd, 1) < 0) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "listen(): %s",
+			    strerror(errno));
+		socket_close(fd);
+		return -1;
+	}
+
+	socket_set_nonblocking(fd);
+
+	/*  Close any previous listener on this handle now that new one works:  */
+	if (chp->using_telnet)
+		console_tcp_unbind(handle);
+
+	chp->listen_fd = fd;
+	chp->client_fd = -1;
+	chp->port = try_port;
+	if (port == 0 && try_port >= telnet_port)
+		telnet_port = try_port + 1;
+	CHECK_ALLOCATION(chp->backlog = (unsigned char *)
+	    malloc(CONSOLE_BACKLOG_LEN));
+	chp->backlog_head = 0;
+	chp->backlog_len = 0;
+	chp->using_telnet = 1;
+	if (!chp->outputonly)
+		chp->in_use_for_input = 1;
+	console_tcp_generation ++;
+	return try_port;
 }
 
 
