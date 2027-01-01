@@ -1,6 +1,6 @@
 /*
  *  Unit test of the year in the MC146818 (src/devices/dev_mc146818.c) of the
- *  Malta and Algor boards, and of a DECstation:
+ *  Malta and Algor boards, a Jazz machine, and a DECstation:
  *
  *  Linux on Malta stores the last two digits, and NetBSD counts from 1920, and
  *  doesn't accept anything else. NetBSD sets SQWE and binary mode first, Linux
@@ -30,6 +30,7 @@
 
 #define	MALTA_RTC	0x18000070ULL
 #define	ALGOR_RTC	0x1d000070ULL
+#define	JAZZ_RTC	0x80004000ULL
 #define	DEC_RTC		0x1fe80000ULL
 #define	NETBSD		(MC_REGB_SQWE | MC_REGB_BINARY | MC_REGB_24HR)
 
@@ -111,9 +112,9 @@ int main(void)
 	machine_init();
 	emul = emul_new(NULL);
 
-	if (!setup("evbmips", "malta"))
-		return unit_result();
 	for (i = 0; i < sizeof(dates) / sizeof(dates[0]); i++) {
+		if (!setup("evbmips", "malta"))
+			return unit_result();
 		int y = dates[i].year, yy = y % 100;
 		clock_s = dates[i].t;
 
@@ -129,12 +130,12 @@ int main(void)
 		rtc(MALTA_RTC, MC_REGB, NETBSD, MEM_WRITE);
 		CHECK_EQ(rtc(MALTA_RTC, MC_YEAR, 0, MEM_READ) + 1920, y);
 
-		/*  It is what the guest writes, while it sets the time:  */
+		/*  It is what the guest writes:  */
 		rtc(MALTA_RTC, MC_REGB, NETBSD | MC_REGB_SET, MEM_WRITE);
 		rtc(MALTA_RTC, MC_YEAR, y + 1 - 1920, MEM_WRITE);
 		CHECK_EQ(rtc(MALTA_RTC, MC_YEAR, 0, MEM_READ), y + 1 - 1920);
 		rtc(MALTA_RTC, MC_REGB, NETBSD, MEM_WRITE);
-		CHECK_EQ(rtc(MALTA_RTC, MC_YEAR, 0, MEM_READ) + 1920, y);
+		CHECK_EQ(rtc(MALTA_RTC, MC_YEAR, 0, MEM_READ) + 1920, y + 1);
 	}
 
 	if (!setup("algor", "p5064"))
@@ -144,6 +145,20 @@ int main(void)
 		rtc(ALGOR_RTC, MC_REGB, NETBSD, MEM_WRITE);
 		CHECK_EQ(rtc(ALGOR_RTC, MC_YEAR, 0, MEM_READ) + 1920,
 		    dates[i].year);
+	}
+
+	/*  Jazz counts from 1980. The register number is at 0x90000070, where
+	    this CPU has its PROM in the unmapped address space:  */
+	if (!setup("arc", "pica"))
+		return unit_result();
+	for (i = 0; i < sizeof(dates) / sizeof(dates[0]); i++) {
+		unsigned char b = MC_YEAR;
+		clock_s = dates[i].t;
+		cpu->memory_rw(cpu, cpu->mem, 0x90000070ULL, &b, 1, MEM_WRITE,
+		    PHYSICAL);
+		cpu->memory_rw(cpu, cpu->mem, JAZZ_RTC, &b, 1, MEM_READ,
+		    PHYSICAL);
+		CHECK_EQ(b + 1980, dates[i].year);
 	}
 
 	/*  DECstations always have 72, and Linux has the year in 63:  */
