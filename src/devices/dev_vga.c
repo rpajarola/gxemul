@@ -247,6 +247,22 @@ static void reset_palette(struct vga_data *d, int grayscale)
 
 
 /*
+ *  get_charcell():
+ *
+ *  Returns a byte of text mode memory, for drawing. ofs is relative to the start
+ *  of the memory, and includes the display start address, with which the screen
+ *  can reach past the end of the memory.
+ *
+ *  XXX guess: what is shown there is blank. The start address of a real VGA
+ *  covers more memory than the 32 KB window for text.
+ */
+static unsigned char get_charcell(struct vga_data *d, size_t ofs)
+{
+	return ofs < d->charcells_size ? d->charcells[ofs] : 0;
+}
+
+
+/*
  *  vga_update_textmode():
  *
  *  Called from vga_update() when x11 in_use is false. This causes modified
@@ -260,21 +276,22 @@ static void vga_update_textmode(struct machine *machine,
 	int i, oldcolor = -1, printed_last = 0;
 
 	for (i=start; i<=end; i+=2) {
-		unsigned char ch = d->charcells[base+i];
-		int fg = d->charcells[base+i+1] & 15;
-		int bg = (d->charcells[base+i+1] >> 4) & 15;
+		unsigned char ch = get_charcell(d, base+i);
+		unsigned char attr = get_charcell(d, base+i+1);
+		int fg = attr & 15;
+		int bg = (attr >> 4) & 15;
 			/*  top bit of bg = blink  */
 		int x = (i/2) % d->max_x;
 		int y = (i/2) / d->max_x;
 
-		if (d->charcells[base+i] == d->charcells_outputed[i] &&
-		    d->charcells[base+i+1] == d->charcells_outputed[i+1]) {
+		if (ch == d->charcells_outputed[i] &&
+		    attr == d->charcells_outputed[i+1]) {
 			printed_last = 0;
 			continue;
 		}
 
-		d->charcells_outputed[i] = d->charcells[base+i];
-		d->charcells_outputed[i+1] = d->charcells[base+i+1];
+		d->charcells_outputed[i] = ch;
+		d->charcells_outputed[i+1] = attr;
 
 		if (!printed_last || x == 0) {
 			snprintf(s, sizeof(s), "\033[%i;%iH", y + 1, x + 1);
@@ -386,7 +403,7 @@ static void vga_update_graphics(struct machine *machine, struct vga_data *d,
 static void vga_update_text(struct machine *machine, struct vga_data *d,
 	int x1, int y1, int x2, int y2)
 {
-	int fg, bg, x,y, subx, line;
+	int fg, bg, x,y, subx, line, first, last;
 	size_t i, start, end, base;
 	int font_size = d->font_height;
 	int font_width = d->font_width;
@@ -398,8 +415,14 @@ static void vga_update_text(struct machine *machine, struct vga_data *d,
 	}
 
 	/*  Hm... I'm still using the old start..end code:  */
-	start = (d->max_x * y1 + x1) * 2;
-	end   = (d->max_x * y2 + x2) * 2;
+	first = (d->max_x * y1 + x1) * 2;
+	last  = (d->max_x * y2 + x2) * 2;
+
+	/*  Memory before the start of the display isn't shown:  */
+	if (last < 0)
+		return;
+	start = first < 0 ? 0 : first;
+	end = last;
 
 	start &= ~1;
 	end |= 1;
@@ -414,20 +437,21 @@ static void vga_update_text(struct machine *machine, struct vga_data *d,
 		vga_update_textmode(machine, d, base, start, end);
 
 	for (i=start; i<=end; i+=2) {
-		unsigned char ch = d->charcells[i + base];
+		unsigned char ch = get_charcell(d, i + base);
+		unsigned char attr = get_charcell(d, i + base + 1);
 
 		if (!d->palette_modified && d->charcells_drawn[i] == ch &&
-		    d->charcells_drawn[i+1] == d->charcells[i+base+1])
+		    d->charcells_drawn[i+1] == attr)
 			continue;
 
 		d->charcells_drawn[i] = ch;
-		d->charcells_drawn[i+1] = d->charcells[i + base + 1];
+		d->charcells_drawn[i+1] = attr;
 
-		fg = d->charcells[i+base + 1] & 15;
-		bg = (d->charcells[i+base + 1] >> 4) & 7;
+		fg = attr & 15;
+		bg = (attr >> 4) & 7;
 
 		/*  Blink is hard to do :-), but inversion might be ok too:  */
-		if (d->charcells[i+base + 1] & 128) {
+		if (attr & 128) {
 			int tmp = fg; fg = bg; bg = tmp;
 		}
 
@@ -588,6 +612,42 @@ DEVICE_TICK(vga)
 
 
 /*
+ *  read_planes():
+ *
+ *  Returns the byte which the CPU reads from 4 planes, for 8 pixels. In read mode
+ *  0, it is that of one plane, which the Read Map Select register selects. In
+ *  read mode 1, each bit is set if the color of the pixel is that in the Color
+ *  Compare register, in those planes whose bits are set in Color Don't Care.
+ *
+ *  pixel is the number of the first pixel. See DEVICE_ACCESS(vga_graphics) about
+ *  their order in gfx_mem.
+ */
+static unsigned char read_planes(struct vga_data *d, uint32_t pixel)
+{
+	unsigned char *reg = d->graphcontr_reg, result = 0;
+	int j;
+
+	for (j=0; j<8; j++) {
+		uint32_t addr = (pixel + j) / 2;
+		int color = 0, bit;
+
+		if (addr < d->gfx_mem_size)
+			color = (d->gfx_mem[addr] >> (j&1 ? 4 : 0)) & 15;
+
+		if (reg[VGA_GRAPHCONTR_GRAPHICSMODE] & 0x08)
+			bit = ((color ^ reg[VGA_GRAPHCONTR_COLORCMP]) &
+			    reg[VGA_GRAPHCONTR_COLORDONTCARE] & 15) == 0;
+		else
+			bit = (color >> (reg[VGA_GRAPHCONTR_READMAPSELECT]
+			    & 3)) & 1;
+		result |= bit << (7-j);
+	}
+
+	return result;
+}
+
+
+/*
  *  Reads and writes to the VGA video memory (pixels).
  */
 DEVICE_ACCESS(vga_graphics)
@@ -599,8 +659,13 @@ DEVICE_ACCESS(vga_graphics)
 	if (relative_addr + len > GFX_ADDR_WINDOW)
 		return 0;
 
-	if (d->cur_mode != MODE_GRAPHICS)
+	if (d->cur_mode != MODE_GRAPHICS) {
+		/*  XXX guess: only the window for text responds in text mode,
+		    so nothing drives the bus.  */
+		if (writeflag == MEM_READ)
+			memset(data, 0xff, len);
 		return 1;
+	}
 
 	switch (d->graphics_mode) {
 	case GRAPHICS_MODE_8BIT:
@@ -652,10 +717,9 @@ DEVICE_ACCESS(vga_graphics)
 				}
 			modified = 1;
 		} else {
-			debugmsg(SUBSYS_DEVICE, "vga", VERBOSITY_DEBUG, "TODO: 4 bit graphics read, mask=0x%02x",
-			    d->sequencer_reg[VGA_SEQ_MAP_MASK]);
 			for (i=0; i<len; i++)
-				data[i] = random();
+				data[i] = read_planes(d, y * d->max_x + x +
+				    i*8);
 		}
 		break;
 	default:fatal_error_cpu(cpu, SUBSYS_DEVICE, "vga", "dev_vga: Unimplemented graphics mode %i",
@@ -688,7 +752,7 @@ DEVICE_ACCESS(vga)
 {
 	struct vga_data *d = (struct vga_data *) extra;
 	uint64_t idata = 0, odata = 0;
-	int x, y, x2, y2, r, base;
+	int x, y, x2, y2, r, last, base;
 	size_t i;
 
 	if (writeflag == MEM_WRITE)
@@ -699,8 +763,10 @@ DEVICE_ACCESS(vga)
 	r = relative_addr - base;
 	y = r / (d->max_x * 2);
 	x = (r/2) % d->max_x;
-	y2 = (r+len-1) / (d->max_x * 2);
-	x2 = ((r+len-1)/2) % d->max_x;
+	/*  (Before the start of the display, r and last are negative.)  */
+	last = r + (int)len - 1;
+	y2 = last / (d->max_x * 2);
+	x2 = (last/2) % d->max_x;
 
 	if (relative_addr + len - 1 < d->charcells_size) {
 		if (writeflag == MEM_WRITE) {
