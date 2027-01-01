@@ -165,6 +165,9 @@ struct tc2000_sha {
 
 /*  Per-bank registration metadata:  */
 struct tc2000_bank_view {
+	struct tc2000_data *d;
+	uint32_t	node_idx;
+	size_t		base_off;
 	uint8_t		*ptr;
 	size_t		size;
 };
@@ -667,6 +670,53 @@ static void tc2000_node_doorbell_check(struct tc2000_data *d,
  *  NUMA RAM bank access (fast dyntrans, local-self pnode=0, and doorbells)
  */
 
+static void tc2000_invalidate_ram_code(struct tc2000_data *d,
+	uint32_t target_idx, size_t off, size_t len)
+{
+	uint32_t pnode;
+	size_t page_start, page_end, cur;
+
+	if (d == NULL || d->machine == NULL || d->machine->cpus == NULL ||
+	    target_idx >= d->ncpus || len == 0)
+		return;
+
+	pnode = d->nodes[target_idx].pnode;
+	page_start = off & ~(size_t)0xfffU;
+	page_end = (off + len - 1U) & ~(size_t)0xfffU;
+
+	for (cur = page_start; ; cur += 0x1000U) {
+		uint32_t sw_pa = tc2000_memoffset_to_paddr(pnode,
+		    (uint32_t)cur, 0);
+		uint32_t bp_pa = tc2000_memoffset_to_paddr(pnode,
+		    (uint32_t)cur, 1);
+		uint32_t self_sw_pa = tc2000_memoffset_to_paddr(0,
+		    (uint32_t)cur, 0);
+		uint32_t self_bp_pa = tc2000_memoffset_to_paddr(0,
+		    (uint32_t)cur, 1);
+		uint32_t i;
+
+		for (i = 0; i < d->ncpus; i++) {
+			struct cpu *c = d->machine->cpus[i];
+			if (c == NULL ||
+			    c->invalidate_code_translation == NULL)
+				continue;
+			c->invalidate_code_translation(c, sw_pa,
+			    INVALIDATE_PADDR);
+			c->invalidate_code_translation(c, bp_pa,
+			    INVALIDATE_PADDR);
+			if (i == target_idx) {
+				c->invalidate_code_translation(c, self_sw_pa,
+				    INVALIDATE_PADDR);
+				c->invalidate_code_translation(c, self_bp_pa,
+				    INVALIDATE_PADDR);
+			}
+		}
+
+		if (cur >= page_end)
+			break;
+	}
+}
+
 DEVICE_ACCESS(tc2000_ram)
 {
 	struct tc2000_bank_view *v = (struct tc2000_bank_view *)extra;
@@ -675,10 +725,13 @@ DEVICE_ACCESS(tc2000_ram)
 
 	if (relative_addr + len > v->size)
 		return 0;
-	if (writeflag == MEM_WRITE)
+	if (writeflag == MEM_WRITE) {
 		memcpy(v->ptr + relative_addr, data, len);
-	else
+		tc2000_invalidate_ram_code(v->d, v->node_idx,
+		    v->base_off + (size_t)relative_addr, len);
+	} else {
 		memcpy(data, v->ptr + relative_addr, len);
+	}
 	return 1;
 }
 
@@ -697,6 +750,7 @@ DEVICE_ACCESS(tc2000_self_ram)
 		return 0;
 	if (writeflag == MEM_WRITE) {
 		memcpy(node->ram + off, data, len);
+		tc2000_invalidate_ram_code(v->d, node->idx, off, len);
 		if (v->bank == 0)
 			tc2000_node_doorbell_check(v->d, node,
 			    relative_addr, len);
@@ -722,6 +776,7 @@ DEVICE_ACCESS(tc2000_node_ram_db)
 		return 0;
 	if (writeflag == MEM_WRITE) {
 		memcpy(node->ram + off, data, len);
+		tc2000_invalidate_ram_code(v->d, v->node_idx, off, len);
 		if (v->bank == 0)
 			tc2000_node_doorbell_check(v->d, node,
 			    relative_addr, len);
@@ -827,10 +882,12 @@ DEVICE_ACCESS(tc2000_cmram_intercept)
 	    off + len > d->node_ram_bytes)
 		return 0;
 
-	if (writeflag == MEM_WRITE)
+	if (writeflag == MEM_WRITE) {
 		memcpy(d->nodes[target_idx].ram + off, data, len);
-	else
+		tc2000_invalidate_ram_code(d, target_idx, off, len);
+	} else {
 		memcpy(data, d->nodes[target_idx].ram + off, len);
+	}
 	return 1;
 }
 
@@ -941,12 +998,15 @@ int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
 		    mem_off + chunk > d->node_ram_bytes)
 			return 0;
 
-		if (writeflag == MEM_WRITE)
+		if (writeflag == MEM_WRITE) {
 			memcpy(d->nodes[target_idx].ram + mem_off,
 			    buf + done, chunk);
-		else
+			tc2000_invalidate_ram_code(d, target_idx, mem_off,
+			    chunk);
+		} else {
 			memcpy(buf + done,
 			    d->nodes[target_idx].ram + mem_off, chunk);
+		}
 
 		done += chunk;
 	}
@@ -2172,6 +2232,9 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 				    dev_tc2000_node_ram_db_access, nv,
 				    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
 
+				v->d = d;
+				v->node_idx = n;
+				v->base_off = 0x4000U;
 				v->ptr = node->ram + 0x4000U;
 				v->size = bsz - 0x4000U;
 				snprintf(tmpstr, sizeof(tmpstr),
@@ -2197,6 +2260,9 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 			} else {
 				struct tc2000_bank_view *v =
 				    &d->bank_views[d->n_bank_views++];
+				v->d = d;
+				v->node_idx = n;
+				v->base_off = off;
 				v->ptr = node->ram + off;
 				v->size = bsz;
 

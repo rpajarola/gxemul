@@ -6407,3 +6407,15 @@ Changelog for GXemul:
 
 
 ==============  RELEASE 1.1.2  ==============
+
+20270101:
+		BBN Butterfly TC2000 (`dev_tc2000.c`): invalidate dyntrans code
+		  translations across all CPUs and NUMA physical address aliases
+		  (switch, bypass, and local-self `pnode == 0`) on all RAM and
+		  VMEbus Interphase 4210 SCSI DMA writes. Eliminates sporadic
+		  `Memory fault` / `Floating exception` crashes when physical
+		  pages are reused for newly faulted executables.
+
+
+
+==============  RELEASE 1.1.3  ==============
