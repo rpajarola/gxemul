@@ -6472,3 +6472,9 @@ Changelog for GXemul:
 		  (`console_tcp_bind()` / `console_tcp_unbind()`, `Serial`
 		  menu, and `tty` debugger command) teeing output alongside the
 		  built-in terminal window.
+		ARM Thumb state and VGA (`cpu_arm.c`, `dev_vga.c`): added the
+		  missing Thumb instructions of ARMv4T and ARMv5T; undefined
+		  ones cause an exception instead of stopping the emulator;
+		  `bx pc`, and `ldm` with pc, switch between ARM and Thumb
+		  state correctly. Fixed VGA text with a high display start
+		  address, and reads of 16-color graphics memory.
