@@ -1265,6 +1265,32 @@ X(cache)
 
 
 /*
+ *  synci:  Synchronize caches to make instruction writes effective (MIPS32/64 rev 2).
+ *
+ *  Stores invalidate code translations, so nothing has to be done here. But the
+ *  address is translated like that of a load (MIPS32, vol. II-A, rev 3.02, p. 259).
+ *  In user mode, a kernel address "may" cause an Address Error, as it does here.
+ *
+ *  arg[0] = pointer to rs (the base register)
+ *  arg[2] = (int32_t) offset
+ */
+X(synci)
+{
+	MODE_int_t addr = reg(ic->arg[0]) + (int32_t)ic->arg[2];
+	int low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
+	    / sizeof(struct mips_instr_call);
+	uint64_t paddr;
+
+	/*  Synchronize the PC, since this can cause an exception:  */
+	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
+	    << MIPS_INSTR_ALIGNMENT_SHIFT);
+	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
+
+	cpu->translate_v2p(cpu, addr, &paddr, 0);
+}
+
+
+/*
  *  tgei:  Trap if Greater-or-Equal Immediate.
  *  tgeiu:  Trap if Greater-or-Equal Immediate Unsigned.
  *  tlti:  Trap if Less-Than Immediate.
@@ -5224,6 +5250,12 @@ unimplemented_cop0:
 			}
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
 			ic->arg[2] = (int64_t)(int16_t)imm;
+			break;
+
+		case REGIMM_SYNCI:
+			ic->f = instr(synci);
+			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rs];
+			ic->arg[2] = (int32_t)imm;
 			break;
 
 		default:if (!cpu->translation_readahead)

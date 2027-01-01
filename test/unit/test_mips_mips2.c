@@ -23,7 +23,7 @@
  *  o)  Coprocessor 0 instructions which not all CPUs have, and those in user
  *      mode; ei, di, bc0f, and bc0t.
  *  o)  wait, with a code; rfe, eret, and deret.
- *  o)  cache, and its exceptions.
+ *  o)  cache and synci, and their exceptions.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
  *  o)  Undefined SPECIAL3 functions, and rdhwr.
@@ -422,7 +422,6 @@ static const struct {
 	{ REGIMM(0x18), " R5900 TX7901 " },		/*  mtsab  */
 	{ REGIMM(0x19), " R5900 TX7901 " },		/*  mtsah  */
 	{ REGIMM(0x1c), " 24KEc " },			/*  bposge32  */
-	{ REGIMM(0x1f), " 4KEc 24KEc 5KE " },		/*  synci  */
 	{ REGIMM(0x04), "" }, { REGIMM(0x05), "" }, { REGIMM(0x06), "" },
 	{ REGIMM(0x07), "" }, { REGIMM(0x0d), "" }, { REGIMM(0x0f), "" },
 	{ REGIMM(0x14), "" }, { REGIMM(0x15), "" }, { REGIMM(0x16), "" },
@@ -2449,22 +2448,61 @@ static void test_cache(void)
  *  6-101 to 6-103), and on the TX39 none (TX39 Family Core Architecture User's
  *  Manual, p. 133 and 134).
  */
+static const struct address_test {
+	const char	*name;
+	uint64_t	addr;
+	int		mapped, valid, user;
+	int		exccode;
+} address_tests[] = {
+	{ "refill",	USER_DATA, 0, 0, 0, EXCEPTION_TLBL },
+	{ "invalid",	USER_DATA, 1, 0, 0, EXCEPTION_TLBL },
+	{ "not dirty",	USER_DATA, 1, 1, 0, -1 },
+	{ "unaligned",	USER_DATA + 5, 1, 1, 0, -1 },
+	{ "user, ok",	USER_DATA, 1, 1, 1, -1 },
+	{ "user, kseg0", DATA, 1, 1, 1, EXCEPTION_ADEL },
+};
+#define	N_ADDRESS_TESTS	(sizeof(address_tests) / sizeof(address_tests[0]))
+
+/*  Runs an instruction whose offset field is -16, and base register RS:  */
+static void test_address(const char *name, uint32_t iword,
+	const struct address_test *t, int bd, uint32_t user_status, int exccode)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	int failed = unit_n_failed;
+
+	map_user_code();
+	if (t->mapped)
+		map_page(2, USER_DATA, DATA - KSEG0, t->valid, 0);
+
+	cpu->cd.mips.gpr[RS] = t->addr + 16;
+	cop0[COP0_BADVADDR] = 0;
+	if (!t->mapped && exccode >= 0) {
+		/*  This one has a handler of its own:  */
+		put(CODE, bd ? B_3 : iword);
+		put(CODE + 4, bd ? iword : NOP);
+		put_loop(CODE + 8);
+		put_loop(CODE + 16);
+		run(CODE, 0);
+		CHECK(in_loop(KSEG0));
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK) >>
+		    CAUSE_EXCCODE_SHIFT, exccode);
+		CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_BD) != 0, bd);
+		CHECK_EQ(regval(cop0[COP0_EPC]), regval(CODE));
+	} else
+		test_exception_at(name, iword, CODE,
+		    t->user ? USER_CODE : CODE, bd,
+		    t->user ? user_mode() | user_status : 0, exccode);
+
+	CHECK_EQ(regval(cop0[COP0_BADVADDR]),
+	    exccode >= 0 ? regval(t->addr) : 0);
+
+	if (unit_n_failed != failed)
+		printf("    ^ %s: %s 0x%08" PRIx32 ", %s, delay slot: %i\n",
+		    cpu->cd.mips.cpu_type.name, name, iword, t->name, bd);
+}
+
 static void test_cache_exceptions(void)
 {
-	static const struct {
-		const char	*name;
-		uint64_t	addr;
-		int		mapped, valid, user;
-		int		exccode;
-	} tests[] = {
-		{ "refill",	USER_DATA, 0, 0, 0, EXCEPTION_TLBL },
-		{ "invalid",	USER_DATA, 1, 0, 0, EXCEPTION_TLBL },
-		{ "not dirty",	USER_DATA, 1, 1, 0, -1 },
-		{ "unaligned",	USER_DATA + 5, 1, 1, 0, -1 },
-		{ "user, ok",	USER_DATA, 1, 1, 1, -1 },
-		{ "user, kseg0", DATA, 1, 1, 1, EXCEPTION_ADEL },
-	};
-	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
 	int op, bd, none = cpu_in(" R3000 TX3920 R6000 Allegrex ");
 	size_t i;
 
@@ -2472,11 +2510,9 @@ static void test_cache_exceptions(void)
 		return;
 
 	for (op = 0; op < 32; op++)
-	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+	for (i = 0; i < N_ADDRESS_TESTS; i++)
 	for (bd = 0; bd <= 1; bd++) {
-		/*  cache op,-16($4)  */
-		uint32_t iword = 0xbc80fff0 | (op << 16);
-		int failed = unit_n_failed, exccode = tests[i].exccode;
+		int exccode = address_tests[i].exccode;
 
 		if (none || (cpu_in(" R5900 TX7901 ") && op != 0x0b &&
 		    op != 0x0e && op != 0x12 && op != 0x18 && op != 0x1a &&
@@ -2484,40 +2520,51 @@ static void test_cache_exceptions(void)
 		    op != 0x15 && op != 0x19))
 			exccode = -1;
 
-		map_user_code();
-		if (tests[i].mapped)
-			map_page(2, USER_DATA, DATA - KSEG0, tests[i].valid, 0);
-
-		cpu->cd.mips.gpr[RS] = tests[i].addr + 16;
+		/*  cache op,-16($4)  */
 		cpu->cd.mips.rmw = 1;
-		cop0[COP0_BADVADDR] = 0;
-		if (!tests[i].mapped && exccode >= 0) {
-			/*  This one has a handler of its own:  */
-			put(CODE, bd ? B_3 : iword);
-			put(CODE + 4, bd ? iword : NOP);
-			put_loop(CODE + 8);
-			put_loop(CODE + 16);
-			run(CODE, 0);
-			CHECK(in_loop(KSEG0));
-			CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_EXCCODE_MASK) >>
-			    CAUSE_EXCCODE_SHIFT, exccode);
-			CHECK_EQ((cop0[COP0_CAUSE] & CAUSE_BD) != 0, bd);
-			CHECK_EQ(regval(cop0[COP0_EPC]), regval(CODE));
-		} else
-			test_exception_at("cache", iword, CODE,
-			    tests[i].user ? USER_CODE : CODE, bd,
-			    tests[i].user ? user_mode() | CU0 : 0, exccode);
-
-		CHECK_EQ(regval(cop0[COP0_BADVADDR]),
-		    exccode >= 0 ? regval(tests[i].addr) : 0);
+		test_address("cache", 0xbc80fff0 | (op << 16),
+		    &address_tests[i], bd, CU0, exccode);
 		CHECK_EQ(cpu->cd.mips.rmw, exccode >= 0);
-
-		if (unit_n_failed != failed)
-			printf("    ^ %s: cache op 0x%02x, %s, delay slot: "
-			    "%i\n", cpu->cd.mips.cpu_type.name, op,
-			    tests[i].name, bd);
 	}
 	cpu->cd.mips.rmw = 0;
+}
+
+
+/*
+ *  synci, in release 2. It doesn't need coprocessor 0, and its address is that of a
+ *  load (MIPS32, vol. II-A, rev 3.02, p. 259 and 260).
+ */
+static void test_synci(void)
+{
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	size_t i;
+	int bd;
+
+	if (!is_release2()) {
+		test_exceptions("synci", 0x049ffff0, EXCEPTION_RI);
+		return;
+	}
+
+	for (i = 0; i < N_ADDRESS_TESTS; i++)
+		for (bd = 0; bd <= 1; bd++)
+			test_address("synci", 0x049ffff0, &address_tests[i],
+			    bd, 0, address_tests[i].exccode);
+
+	/*  Code which changes itself, after it has been executed:  */
+	put(CODE, 0x24050001);		/*  addiu $5,$0,1  */
+	put(CODE + 4, 0x14c00005);	/*  bne $6,$0,CODE+0x1c  */
+	put(CODE + 8, 0x24060001);	/*  addiu $6,$0,1  */
+	put(CODE + 12, 0xac870000);	/*  sw $7,0($4)  */
+	put(CODE + 16, 0x049f0000);	/*  synci 0($4)  */
+	put(CODE + 20, 0x1000fffa);	/*  b CODE  */
+	put(CODE + 24, NOP);
+	put_loop(CODE + 28);
+	gpr[RS] = CODE;
+	gpr[5] = gpr[6] = 0;
+	gpr[7] = 0x24050002;		/*  addiu $5,$0,2  */
+	run(CODE, 0);
+	CHECK(in_loop(CODE + 28));
+	CHECK_EQ(regval(gpr[5]), 2);
 }
 
 
@@ -3278,6 +3325,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_rfe_eret();
 	test_cache();
 	test_cache_exceptions();
+	test_synci();
 	test_undefined_opcodes();
 	test_special3();
 	test_cop2();
