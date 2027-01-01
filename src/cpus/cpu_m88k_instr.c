@@ -97,6 +97,21 @@ X(illegal)
 	m88k_exception(cpu, M88K_EXCEPTION_UNIMPLEMENTED_OPCODE, 0);
 }
 
+
+/*
+ *  sfu_precise:  MC88100: an instruction for SFU2 to SFU7, which don't exist, causes
+ *                the precise exception of that SFU, not an unimplemented opcode
+ *                exception. (User's Manual, 2nd ed., table 6-1 and 6.5.3.)
+ *
+ *  arg[0] = the number of the SFU
+ */
+X(sfu_precise)
+{
+	SYNCH_PC;
+	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE +
+	    2 * (ic->arg[0] - 1), 0);
+}
+
 X(nop)
 {
 }
@@ -2877,6 +2892,15 @@ X(to_be_translated)
 		break;
 
 	case 0x20:
+		/*  A control register of SFU2 to SFU7? (MC88100 User's Manual,
+		    2nd ed., page 3-5.)  */
+		if (cpu->cd.m88k.cpu_type.type == 88100 &&
+		    (iword & 0xc000) != 0 && ((iword >> 11) & 7) >= 2) {
+			ic->f = instr(sfu_precise);
+			ic->arg[0] = (iword >> 11) & 7;
+			break;
+		}
+
 		if ((iword & 0x001ff81f) == 0x00004000) {
 			ic->f = instr(ldcr);
 			ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
@@ -2930,6 +2954,18 @@ X(to_be_translated)
 	case 0x21:	/*  SFU1: floating point  */
 		ic->f = instr(fpu);
 		ic->arg[0] = iword;
+		break;
+
+	case 0x22:	/*  SFU2: the graphics unit of the MC88110 (TODO)  */
+	case 0x23:	/*  SFU3 to SFU7  */
+	case 0x24:
+	case 0x25:
+	case 0x26:
+	case 0x27:
+		if (cpu->cd.m88k.cpu_type.type != 88100)
+			goto bad;
+		ic->f = instr(sfu_precise);
+		ic->arg[0] = op26 & 7;
 		break;
 
 	case 0x30:	/*  br     */

@@ -97,6 +97,16 @@ static const struct test tests[] = {
 	{ "(unimplemented)", 0xfc000000, USER, 5 },
 	{ "illop1",   0xf400fc01, USER, 5 },
 
+	/*  Instructions for SFU2 to SFU7 don't cause that, but the precise exception
+	    of the SFU (6.5.3, table 6-1, and page 3-5). Those for SFU2 are the
+	    graphics instructions of the MC88110.  */
+	{ "padd (SFU2)", IMM(0x22, RD, RA, 0x2060), USER, 116 },
+	{ "(SFU3)",   IMM(0x23, RD, RA, 0), USER, 118 },
+	{ "(SFU7)",   IMM(0x27, 0, 0, 0), SUPER, 126 },
+	{ "ldcr from SFU2", CR(RD, 0, 0x5000, 0), SUPER, 116 },
+	{ "stcr to SFU6", CR(0, RD, 0xb000, 1), SUPER, 124 },
+	{ "xcr with SFU7", CR(RD, RD, 0xf800, 2), SUPER, 126 },
+
 	/*  6.5.4:  */
 	{ "ld.usr",   REG(RD, RA, 0x1500, 0), USER, 6 },
 	{ "st.usr",   REG(RD, RA, 0x2500, 0), USER, 6 },
