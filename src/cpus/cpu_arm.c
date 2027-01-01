@@ -1670,22 +1670,16 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			break;
 		case 12:
 		case 13:
-			/*  pop, i.e. ldmia sp!, reglist  */
-			cpu->cd.arm.r[ARM_PC] = cpu->pc;
+			/*  pop, i.e. ldmia sp!, reglist. With pc, it has
+			    branched already.  */
 			if (!arm_pop(cpu, &cpu->cd.arm.r[ARM_SP], 0, 1, 0, 1, (iw & 0xff) |
 				(iw & 0x100 ? (1 << ARM_PC) : 0))) {
 				if (thumb_access_failed(cpu))
 					return 1;
 				break;
 			}
-			// Popping pc may change to ARM state, but the lowest bit
-			// is ignored before ARMv5 (ARM DDI 0100I, A7.1.49).
-			tmp = cpu->cd.arm.r[ARM_PC];
-			if (iw & 0x100) {
-				thumb_bx(cpu, arm_architecture(cpu) < 5 ?
-				    tmp | 1 : tmp);
+			if (iw & 0x100)
 				return 1;
-			}
 			break;
 		case 14:
 			/*  bkpt; undefined before ARMv5 (A7.1.16)  */

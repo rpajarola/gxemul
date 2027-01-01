@@ -618,6 +618,93 @@ static void test_branch_and_link(void)
 }
 
 
+/*
+ *  ARM ldm with pc: in ARMv5, the lowest bit of the address selects Thumb or ARM
+ *  state. Before that, the two lowest bits are ignored. (ARM DDI 0100I, A4.1.20;
+ *  with bit 1 set, ARM state is UNPREDICTABLE in ARMv5.) One more instruction
+ *  is executed there.
+ */
+static void test_arm_ldm(uint32_t iw, uint32_t id, bool v5)
+{
+	uint32_t *r = cpu->cd.arm.r, old_id = cpu->cd.arm.cpu_type.cpu_id;
+	const int rn = (iw >> 16) & 15;
+	int low, i, n = 0;
+
+	for (i = 0; i < 16; i++)
+		n += (iw >> i) & 1;
+
+	for (low = 0; low < 4; low++) {
+		bool thumb = v5 && low & 1;
+		uint32_t target = (CODE2 & ~3) | (thumb ? low & 2 : 0);
+		int failed = unit_n_failed;
+
+		setup();
+		cpu->cd.arm.cpu_type.cpu_id = id;
+		put(CODE2 & ~3, 0xe3a08001, 4);	/*  mov r8,#1  */
+		put((CODE2 & ~3) + 4, B_SELF, 4);
+		if (thumb)
+			put(target, 0x46f8, 2);	/*  mov r8,pc  */
+		put(CODE & ~3, iw, 4);
+		for (i = 0; i < n; i++)
+			put(PAGE + 0x80 - 4 * i, 0, 4);
+		/*  ldmia rn!, or ldmdb rn. pc is at the highest address:  */
+		put(iw & 0x00800000 ? PAGE + 4 * (n - 1) : PAGE - 4,
+		    (CODE2 & ~3) | low, 4);
+		cpu->cd.arm.cpsr = USER_CPSR & ~ARM_FLAG_T;
+		cpu->cd.arm.flags = USER_CPSR >> 28;
+		for (i = 0; i < ARM_PC; i++)
+			r[i] = 0x42;
+		r[rn] = PAGE;
+		/*  The page must be in the translation array for the fast
+		    variants:  */
+		for (i = 0; i < 2; i++) {
+			unsigned char buf[4];
+			cpu->memory_rw(cpu, cpu->mem, PAGE - 0x1000 * i, buf,
+			    4, MEM_READ, CACHE_DATA);
+			CHECK(cpu->cd.arm.host_load[(PAGE >> 12) - i] != NULL);
+		}
+		cpu->pc = CODE & ~3;
+		run();
+		if (thumb) {
+			CHECK_EQ(cpu->pc, target | 1);
+			run();
+		}
+		CHECK(!fatal_error_dropped);
+		CHECK_EQ(cpu->pc, thumb ? (target + 2) | 1 : target + 4);
+		CHECK_EQ(cpu->cd.arm.cpsr & ARM_FLAG_T, thumb ? ARM_FLAG_T : 0);
+		CHECK_EQ(r[8], thumb ? target + 4 : 1);
+		if (unit_n_failed != failed)
+			printf("    ^ 0x%08x, ARMv%c, lowest bits %i\n", iw,
+			    v5 ? '5' : '4', low);
+	}
+	cpu->cd.arm.cpu_type.cpu_id = old_id;
+}
+
+
+static void test_arm_ldms(void)
+{
+	static const uint32_t iw[] = {
+		0xe8bd8000,		/*  ldmia sp!,{pc}  */
+		0xe8bd8010,		/*  ldmia sp!,{r4,pc}  */
+		0xe8bd87f0,		/*  ldmia sp!,{r4-r10,pc}  */
+		0x28bd8030,		/*  ldmcsia sp!,{r4,r5,pc}  */
+		0xe91ba830,		/*  ldmdb fp,{r4,r5,fp,sp,pc}  */
+		0xe91baff0,		/*  ldmdb fp,{r4-sp,pc}  */
+		/*  Those without a fast variant:  */
+		0xe8bd8002,		/*  ldmia sp!,{r1,pc}  */
+		0x28bd800a,		/*  ldmcsia sp!,{r1,r3,pc}  */
+		0xe9118006		/*  ldmdb r1,{r1,r2,pc}  */
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(iw) / sizeof(iw[0]); i++) {
+		test_arm_ldm(iw[i], CPU_ID_SA110, false);
+		test_arm_ldm(iw[i], CPU_ID_ARM920T, false);
+		test_arm_ldm(iw[i], CPU_ID_80200, true);
+	}
+}
+
+
 /*  A failed device access causes no exception, but must not stop or hang the
     emulator either.  */
 static void test_bad_device(void)
@@ -696,6 +783,7 @@ int main(void)
 	test_bx(0);
 	test_bx(1);
 	test_branch_and_link();
+	test_arm_ldms();
 
 	return unit_result();
 }
