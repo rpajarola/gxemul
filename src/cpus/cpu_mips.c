@@ -1845,6 +1845,7 @@ void mips_cpu_reset(struct cpu *cpu)
 	reg[COP0_STATUS] = (int32_t)
 	    (((uint32_t)0x3 << STATUS_CU_SHIFT) | STATUS_BEV);
 	reg[COP0_CAUSE] &= CAUSE_IP_MASK;
+	reg[COP0_HWRENA] = 0;
 	cpu->delay_slot = NOT_DELAYED;
 	cpu->pc = (int32_t)0xbfc00000;
 
@@ -1930,7 +1931,8 @@ int mips_has_pref(const struct mips_cpu_type_def *type)
  *  mips_cache_translates():
  *
  *  Returns 1 if a cache operation (bits 20..16 of the instruction) can cause Address
- *  Error, TLB Refill, and TLB Invalid exceptions.
+ *  Error, TLB Refill, and TLB Invalid exceptions, 2 if only Address Errors, and 0 if
+ *  none of them.
  *
  *  Usually, all can, also those which only use the address as an index (R4000
  *  Microprocessor User's Manual, 2nd ed., p. A-43; VR5000/VR10000 Instruction
@@ -1942,9 +1944,8 @@ int mips_has_pref(const struct mips_cpu_type_def *type)
  *  313).  The TX79 has the same ones (TX79 Core Architecture User's Manual, p. C-7,
  *  lists the exceptions for all, but see erratum FLX03, p. 1-9).
  *
- *  On the SB-1, only the hit operations of the data cache cause TLB exceptions
- *  (SB-1 Core User Manual, p. 6-101 to 6-103).
- *  TODO: The others can cause Address Errors.
+ *  On the SB-1, only the hit operations of the data cache cause TLB exceptions, but
+ *  all can cause Address Errors (SB-1 Core User Manual, p. 6-101 to 6-106).
  *
  *  The TX39 only has Coprocessor Unusable (TX39 Family Core Architecture User's
  *  Manual, p. 133 and 134).  XXX guess: the R6000 and the Allegrex, too.
@@ -1960,10 +1961,31 @@ int mips_cache_translates(const struct mips_cpu_type_def *type, int op)
 		return op == 0x0b || op == 0x0e || op == 0x12 || op == 0x18 ||
 		    op == 0x1a || op == 0x1c;
 	case 0x400 + MIPS_SB1:
-		return (op & 3) == 1 && (op >> 2) >= 4 && (op >> 2) <= 6;
+		return (op & 3) == 1 && (op >> 2) >= 4 && (op >> 2) <= 6 ?
+		    1 : 2;
 	}
 
 	return 1;
+}
+
+
+/*
+ *  mips_is_address_error():
+ *
+ *  Returns 1 if a load from this address would cause an Address Error, as in
+ *  translate_v2p_generic().  (Not for unaligned addresses, and not for the R2000 and
+ *  R3000.)
+ */
+int mips_is_address_error(struct cpu *cpu, uint64_t vaddr)
+{
+	uint32_t status = cpu->cd.mips.coproc[0]->reg[COP0_STATUS];
+
+	if (status & (STATUS_EXL | STATUS_ERL) ||
+	    (status & STATUS_KSU_MASK) >> STATUS_KSU_SHIFT != KSU_USER)
+		return 0;
+	if (status & STATUS_UX)
+		return vaddr > (ENTRYHI_VPN2_MASK | 0x1fff);
+	return (int32_t) vaddr < 0;
 }
 
 
@@ -2301,6 +2323,10 @@ static int mips_has_cop0_instruction(const struct mips_cpu_type_def *type,
  *  Helper for mips_has_instruction(), which see.  Only for the R5900 and TX79,
  *  which have MMI instead of SPECIAL2 (EE Core Instruction Set Manual, p. 399 to
  *  403; TX79 Core Architecture User's Manual, p. B-163 to B-165).
+ *
+ *  Undefined formats of pmfhl and pmthl are reserved, too, since the "minor opcode" is
+ *  bits 10..0 (TX79, p. 5-22, B-102, and B-116).  XXX guess: also on the R5900, whose
+ *  manual only lists the defined ones (p. 227 to 233, and 244).
  */
 static int mips_has_mmi_instruction(uint32_t iword)
 {
@@ -2310,6 +2336,8 @@ static int mips_has_mmi_instruction(uint32_t iword)
 	case MMI_MMI1:	return (0x0f7704feU >> ((iword >> 6) & 0x1f)) & 1;
 	case MMI_MMI2:	return (0xfc3f771dU >> ((iword >> 6) & 0x1f)) & 1;
 	case MMI_MMI3:	return (0x4c0c7709U >> ((iword >> 6) & 0x1f)) & 1;
+	case MMI_PMFHL:	return ((iword >> 6) & 0x1f) <= 4;
+	case MMI_PMTHL:	return ((iword >> 6) & 0x1f) == 0;
 	}
 
 	/*  The same for bits 5..0:  */

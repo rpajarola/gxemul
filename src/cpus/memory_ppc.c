@@ -286,6 +286,7 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	int access, key, match, way = -1;
 	uint32_t *pte;
 	int is_603 = cpu->cd.ppc.cpu_type.flags & PPC_603;
+	int is_601 = cpu->cd.ppc.cpu_type.flags & PPC_601;
 	uint32_t vsid = cpu->cd.ppc.sr[srn] & 0x00ffffff;
 	uint64_t sdr1 = cpu->cd.ppc.spr[SPR_SDR1], htaborg;
 	uint32_t hash1, hash2, pteg_select, tmp;
@@ -332,8 +333,10 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	*resp = 0;
 
 	/*  Instructions can't be fetched from a no-execute or direct-store
-	    segment, whether or not there is a page.  */
-	if (instr && cpu->cd.ppc.sr[srn] & (SR_NOEXEC | SR_TYPE)) {
+	    segment, whether or not there is a page. The 601 has no no-execute
+	    bit. (PowerPC 601 User's Manual, table 6-14.)  */
+	if (instr && cpu->cd.ppc.sr[srn] & (is_601? SR_TYPE :
+	    SR_NOEXEC | SR_TYPE)) {
 		*isi_cause = PPC_SRR1_ISI_NOEXEC;
 		return 1;
 	}
@@ -341,7 +344,10 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	if (!match)
 		return 0;
 
-	/*  Guarded page?  */
+	/*  Guarded page?  The 601 has neither that bit, nor guarded memory.
+	    (PowerPC 601 User's Manual, p. 6-1, 6-11, and table 6-16.)  */
+	if (is_601)
+		lower_pte &= ~PTE_G;
 	if (instr && lower_pte & PTE_G) {
 		*isi_cause = PPC_SRR1_ISI_NOEXEC;
 		return 1;
@@ -437,9 +443,13 @@ int ppc405_tlb_lookup(struct cpu *cpu, uint32_t vaddr)
  *
  *  The return value is that of ppc_translate_v2p().
  *
- *  TODO: Instruction fetches from 1 KB pages. dyntrans has only one physical
- *  address for each 4 KB, so this works only if the other 1 KB pages within the
- *  same 4 KB are mapped in the same way.
+ *  Instruction fetches from 1 KB pages: dyntrans has only one physical address for each
+ *  4 KB, and translated instructions can go from one 1 KB page to another without coming
+ *  here. So the low half of *return_paddr, which is what dyntrans uses, is in
+ *  PPC405_SMALL_PAGE, where there is no memory, so that it is never added to the
+ *  translation caches. There, instr(to_be_translated) doesn't keep what it has
+ *  translated. ppc405_memory_rw() reads each instruction from where it really is, which
+ *  is the high half. That's slow, but costs nothing where there are no such pages.
  */
 static int ppc405_translate(struct cpu *cpu, uint32_t vaddr,
 	uint64_t *return_paddr, int flags, int user)
@@ -493,8 +503,14 @@ static int ppc405_translate(struct cpu *cpu, uint32_t vaddr,
 	else if ((lo & PPC405_TLBLO_WIMG) * PTE_G & PTE_G)
 		ok = 0;		/*  Guarded  */
 
+	if (ok > 0 && size == 0) {
+		if (instr)
+			*return_paddr = *return_paddr << 32 |
+			    PPC405_SMALL_PAGE | (vaddr & 0xfff);
+		return ok | MEMORY_NOT_FULL_PAGE;
+	}
 	if (ok > 0)
-		return size == 0? ok | MEMORY_NOT_FULL_PAGE : ok;
+		return ok;
 	if (flags & FLAG_NOEXCEPTIONS)
 		return 0;
 
