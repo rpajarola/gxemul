@@ -18,6 +18,7 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/arm_cputypes.h"
 #include "thirdparty/armreg.h"
 
 #include "unit.h"
@@ -156,8 +157,8 @@ static void check_thumb(uint32_t addr)
 
 
 /*
- *  A load or store of r6, with PAGE + 8 in r4 and sp, and -4 in r5. The page has other
- *  bits the first time, and the instruction is executed again afterwards.
+ *  A load or store of r6, with PAGE + 8 in r4 and sp, and -4 in r5. The page has
+ *  other bits the first time, and the instruction is executed again afterwards.
  *
  *  R14_abt is the address of the instruction + 8, as in ARM state (ARM DDI
  *  0100I, A2.6.6), and registers don't change.
@@ -675,6 +676,7 @@ int main(void)
 	}
 	cpu = m->cpus[0];
 	cpu->byte_order = EMUL_LITTLE_ENDIAN;
+	cpu->cd.arm.cpu_type.cpu_id = CPU_ID_80200;	/*  ARMv5TE  */
 	memory_device_register(m->memory, "bad", BAD_DEVICE, 0x1000,
 	    dev_bad_access, NULL, DM_DEFAULT, NULL);
 

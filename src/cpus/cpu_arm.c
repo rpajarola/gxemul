@@ -1278,6 +1278,25 @@ static void thumb_bx(struct cpu *cpu, uint32_t target)
 
 
 /*
+ *  thumb_undefined():
+ *
+ *  Cause an undefined instruction exception. ARMv6 and later have instructions
+ *  which were undefined before (e.g. ARM DDI 0100I, table A7-1).
+ *
+ *  TODO: Implement them. For now, there is the exception, and a warning.
+ */
+static void thumb_undefined(struct cpu *cpu, uint16_t iw)
+{
+	if (arm_architecture(cpu) >= 6)
+		debugmsg_cpu(cpu, SUBSYS_CPU, "arm", VERBOSITY_WARNING,
+		    "undefined or unimplemented Thumb instruction 0x%04x, "
+		    "pc=0x%08x", iw, (int) cpu->pc & ~1);
+
+	arm_exception(cpu, ARM_EXCEPTION_UND);
+}
+
+
+/*
  *  arm_cpu_interpret_thumb_SLOW():
  *
  *  Slow interpretation of THUMB instructions.
@@ -1539,7 +1558,14 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			tmp = thumb_reg(cpu, r3, addr);
 			if (op11_8 == 7) {
 				// bx or blx. The lowest bits of the instruction
-				// should be zero, and are ignored.
+				// should be zero, and are ignored. blx is
+				// UNPREDICTABLE before ARMv5 (ARM DDI 0100I,
+				// A7.1.19). XXX guess: it is undefined then,
+				// like the other blx.
+				if (hd && arm_architecture(cpu) < 5) {
+					thumb_undefined(cpu, iw);
+					return 1;
+				}
 				if (hd)
 					cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;
 				thumb_bx(cpu, tmp);
@@ -1652,18 +1678,25 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					return 1;
 				break;
 			}
-			cpu->pc = cpu->cd.arm.r[ARM_PC];
-			if (cpu->pc & 1)
-				cpu->cd.arm.cpsr |= ARM_FLAG_T;
-			else
-				cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-			// If not popping pc, make sure to move to the next instruction:
-			if (!(iw & 0x100))
-				cpu->pc += sizeof(uint16_t);
-			return 1;
+			// Popping pc may change to ARM state, but the lowest bit
+			// is ignored before ARMv5 (ARM DDI 0100I, A7.1.49).
+			tmp = cpu->cd.arm.r[ARM_PC];
+			if (iw & 0x100) {
+				thumb_bx(cpu, arm_architecture(cpu) < 5 ?
+				    tmp | 1 : tmp);
+				return 1;
+			}
+			break;
+		case 14:
+			/*  bkpt; undefined before ARMv5 (A7.1.16)  */
+			if (arm_architecture(cpu) >= 5) {
+				arm_exception(cpu, ARM_EXCEPTION_PREF_ABT);
+				return 1;
+			}
+			// fall through
 		default:
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x,%i at pc 0x%08x", main_opcode, op11_8, (int)cpu->pc);
-			return 0;
+			thumb_undefined(cpu, iw);
+			return 1;
 		}
 		break;
 
@@ -1744,8 +1777,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			arm_exception(cpu, ARM_EXCEPTION_SWI);
 			return 1;
 		} else {
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x, non-branch, at pc 0x%08x", main_opcode, (int)cpu->pc);
-			return 0;
+			// This one is always undefined (ARM DDI 0100I, A6.8).
+			thumb_undefined(cpu, iw);
+			return 1;
 		}
 		break;
 
@@ -1754,9 +1788,11 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			// blx; see bl
 			addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) & ~3;
 
-			if (iw & 1) {
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "lowest bit set in thumb blx instruction?\n");
-				return 0;
+			// Undefined before ARMv5, and if the lowest bit is set
+			// (ARM DDI 0100I, A6.2 and A7.1.17).
+			if (iw & 1 || arm_architecture(cpu) < 5) {
+				thumb_undefined(cpu, iw);
+				return 1;
 			}
 
 			cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;

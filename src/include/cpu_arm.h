@@ -331,6 +331,7 @@ int arm_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
 int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
+int arm_architecture(struct cpu *cpu);
 void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr);
 bool arm_multiple_aligned(struct cpu *cpu, uint32_t vaddr);
 int arm_unaligned_rw(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
