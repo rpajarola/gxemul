@@ -99,6 +99,55 @@ static void gather_statistics(struct cpu *cpu)
 }
 
 
+/*
+ *  trace_read_instr():
+ *
+ *  Reads (a part of) an instruction, in order to show it. The instruction may never
+ *  be executed, so this must not cause any exception, or add a translation.
+ *
+ *  Returns false if it can't be read.
+ */
+static bool trace_read_instr(struct cpu *cpu, uint64_t vaddr,
+	unsigned char *buf, size_t len)
+{
+	const uint64_t offset_mask = 0xfff;
+	struct memory *mem = cpu->mem;
+	uint64_t paddr;
+	unsigned char *page;
+
+	memset(buf, 0, len);
+
+	if (cpu->is_32bit)
+#ifdef DYNTRANS_MIPS
+		vaddr = (int32_t) vaddr;
+#else
+		vaddr = (uint32_t) vaddr;
+#endif
+
+	paddr = vaddr;
+	if (cpu->translate_v2p != NULL && !cpu->translate_v2p(cpu, vaddr,
+	    &paddr, FLAG_INSTR | FLAG_NOEXCEPTIONS))
+		return false;
+
+	/*  memory_rw() with NO_EXCEPTIONS would not read from most devices, which
+	    may be ROMs:  */
+	for (int i = 0; i < mem->n_mmapped_devices; i++) {
+		struct memory_device *d = &mem->devices[i];
+		if (paddr >= d->baseaddr && paddr < d->endaddr)
+			return d->f(cpu, mem, paddr - d->baseaddr, buf, len,
+			    MEM_READ, d->extra) > 0;
+	}
+
+	/*  (RAM which has never been written to contains zeroes.)  */
+	page = memory_paddr_to_hostaddr(mem, paddr & ~offset_mask, MEM_READ);
+	if (page == NULL)
+		return paddr < mem->physical_max;
+
+	memcpy(buf, page + (paddr & offset_mask), len);
+	return true;
+}
+
+
 #define S		gather_statistics(cpu)
 
 
@@ -314,10 +363,12 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 				    &instr[ofs], unit, MEM_READ,
 				    CACHE_NONE | NO_EXCEPTIONS);
 
-			if (!cpu->memory_rw(cpu, cpu->mem, cached_pc, &instr[0],
-			    unit, MEM_READ, CACHE_INSTRUCTION)) {
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "XXX_run_instr(): could not read "
-				    "the instruction\n");
+			/*  If the instruction can't be read, then executing it
+			    below causes the exception, if any.  */
+			if (!trace_read_instr(cpu, cpu->pc, instr, unit)) {
+				debugmsg_cpu(cpu, SUBSYS_CPU, "", VERBOSITY_ERROR,
+				    "the instruction at 0x%" PRIx64" can't be "
+				    "read", (uint64_t) cached_pc);
 			} else {
 #ifdef DYNTRANS_DELAYSLOT
 				int len =
@@ -333,14 +384,14 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 				else if (cpu->instruction_has_delayslot(cpu,
 				    instr)) {
 					int saved_delayslot = cpu->delay_slot;
-					cpu->memory_rw(cpu, cpu->mem, cached_pc
-					    + len, &instr[0],
-					    unit, MEM_READ,
-					    CACHE_INSTRUCTION);
+					bool ok = trace_read_instr(cpu,
+					    cpu->pc + len, instr, unit);
 					cpu->delay_slot = DELAYED;
 					cpu->pc += len;
-					cpu_disassemble_instr(cpu->machine,
-					    cpu, instr, 1, cpu->pc);
+					if (ok)
+						cpu_disassemble_instr(
+						    cpu->machine, cpu, instr,
+						    1, cpu->pc);
 					cpu->delay_slot = saved_delayslot;
 					cpu->pc -= len;
 				}
