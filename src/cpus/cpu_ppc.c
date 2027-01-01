@@ -2813,32 +2813,103 @@ void update_cr0(struct cpu *cpu, uint64_t value)
 
 
 /*
- *  ppc_timers():
+ *  ppc_request_dec_interrupt():
  *
- *  Called when n instructions have been executed. DEC and the time base count
- *  instructions. TBL and TBU are 32 bits each, with a carry from TBL to TBU.
- *  (PowerPC Programming Environments Manual, 32-bit edition, 2.2 and 2.3.13.)
- *  Then there are the timers which only some CPUs have.
+ *  Called when the top bit of DEC has changed from 0 to 1. Interrupts are taken
+ *  between runs, so end this one soon (after the 120 instructions which are run at a
+ *  time).
+ */
+void ppc_request_dec_interrupt(struct cpu *cpu)
+{
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC)
+		return;
+	cpu->cd.ppc.dec_intr_pending = 1;
+	if (cpu->dyntrans_chunk > cpu->n_translated_instrs + 120)
+		cpu->dyntrans_chunk = cpu->n_translated_instrs + 120;
+}
+
+
+/*
+ *  ppc_timer_hz():
+ *
+ *  The speed of DEC and the time base, or 0 if they count instructions. They count
+ *  instructions if the machine's speed isn't known (emulated_hz), or if all of its time
+ *  is counted in instructions (realtime_hz). Then the host's speed doesn't matter.
+ *
+ *  601: They always run at 1 GHz, see ppc_timers().
+ *
+ *  On real machines, the speed depends on the bus, not on the CPU, and the guest must
+ *  get the one which it expects: with Open Firmware, that is "timebase-frequency", see
+ *  promemul/of.c, and NetBSD/prep gets emulated_hz in its boot information. Otherwise,
+ *  it is the speed of the bus divided by 4: 33 MHz in the board data of the MVME1600
+ *  (devices/dev_nvram.c), and 66.66 MHz on the PM/PPC (devices/dev_pmppc.c), and in what
+ *  the firmware of the RS/6000 model 860 tells AIX.
+ *
+ *  RS/6000 model 850: They count instructions. OS/2's video server has a race: it asks
+ *  for its adapter, and then waits for the answer, which is lost if a timer interrupt
+ *  comes in between. The emulator runs few instructions per interrupt, compared to the
+ *  real machine. If these come at random times, then up to a third of all boots hang
+ *  there; if they depend only on the number of instructions, then none does.
+ *
+ *  405: XXX They always count instructions, as do its other timers. No machine with a
+ *  known speed has one.
+ */
+static uint32_t ppc_timer_hz(struct cpu *cpu)
+{
+	struct machine *machine = cpu->machine;
+	uint32_t hz = machine->emulated_hz;
+
+	if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP || machine->realtime_hz != 0)
+		return 0;
+
+	switch (machine->machine_type) {
+	case MACHINE_MACPPC:
+		hz /= 4;
+		break;
+	case MACHINE_MVMEPPC:
+		if (machine->machine_subtype == MACHINE_MVMEPPC_1600)
+			hz = 33000000 / 4;
+		break;
+	case MACHINE_PMPPC:
+		hz = 66666666 / 4;
+		break;
+	case MACHINE_PREP:
+		if (machine->machine_subtype == MACHINE_PREP_IBM850)
+			hz = 0;
+		if (machine->machine_subtype == MACHINE_PREP_IBM860)
+			hz = 66666666 / 4;
+		break;
+	}
+
+	return hz != 0 && cpu->cd.ppc.cpu_type.flags & PPC_601 ? 1000000000 : hz;
+}
+
+
+/*
+ *  ppc_timers_advance():
+ *
+ *  DEC and the time base count n ticks. TBL and TBU are 32 bits each, with a carry from
+ *  TBL to TBU. (PowerPC Programming Environments Manual, 32-bit edition, 2.2 and
+ *  2.3.13.) Then there are the timers which only some CPUs have.
  *
  *  601: RTCU counts seconds, and RTCL nanoseconds. DEC runs at the same rate as RTCL.
- *  (PowerPC 601 User's Manual, 2.2.5.3 and 2.3.3.5.) So one instruction, which is one
- *  unit of DEC in the emulator, is one nanosecond. RTCL is kept with its low bits,
- *  which the guest can't see.
+ *  (PowerPC 601 User's Manual, 2.2.5.3 and 2.3.3.5.) So one tick, which is one unit of
+ *  DEC in the emulator, is one nanosecond. RTCL is kept with its low bits, which the
+ *  guest can't see.
  *
  *  XXX guess: if RTCL has been set to a billion or more, then the next second also
  *  starts at once.
  *
  *  405: See above.
  */
-static void ppc_timers(struct cpu *cpu, int n)
+static void ppc_timers_advance(struct cpu *cpu, uint32_t n)
 {
 	uint64_t *spr = cpu->cd.ppc.spr;
 	uint32_t old = spr[SPR_DEC];
 
 	spr[SPR_DEC] = (uint32_t) (old - n);
-	if ((old >> 31) == 0 && (spr[SPR_DEC] >> 31) == 1 &&
-	    !(cpu->cd.ppc.cpu_type.flags & PPC_NO_DEC))
-		cpu->cd.ppc.dec_intr_pending = 1;
+	if ((old >> 31) == 0 && (spr[SPR_DEC] >> 31) == 1)
+		ppc_request_dec_interrupt(cpu);
 
 	old = spr[SPR_TBL];
 	spr[SPR_TBL] = (uint32_t) (old + n);
@@ -2847,12 +2918,79 @@ static void ppc_timers(struct cpu *cpu, int n)
 
 	if (cpu->cd.ppc.cpu_type.flags & PPC_601) {
 		spr[SPR_RTCL_W] += n;
-		if (spr[SPR_RTCL_W] >= 1000000000) {
+		while (spr[SPR_RTCL_W] >= 1000000000) {
 			spr[SPR_RTCL_W] -= 1000000000;
 			spr[SPR_RTCU_W] = (uint32_t) (spr[SPR_RTCU_W] + 1);
 		}
 	} else if (cpu->cd.ppc.cpu_type.flags & PPC_NOFP)
 		ppc405_timers(cpu, n);
+}
+
+
+/*
+ *  ppc_timers_update():
+ *
+ *  Where the speed of the timers is known, they follow the host's clock. This is the
+ *  only place where they get the time from, so DEC, the time base, RTCU, and RTCL always
+ *  agree. It is called after each run of the CPU, and when the guest reads or writes one
+ *  of them. Returns false if the timers count instructions; then this does nothing.
+ *
+ *  The host may be busy, and not run the emulator for some time. The timers stop when DEC
+ *  passes zero then, and catch up at twice their speed afterwards. So the guest doesn't
+ *  see DEC far below zero in the interrupt's handler: if it adds its period to DEC, and
+ *  DEC is still negative after that, then the next interrupt comes only when DEC has
+ *  gone all the way around. And an interrupt doesn't follow the previous one at once. If
+ *  the guest is more than 100 ms behind, then the host is too slow for it, and the
+ *  timers get the rest at once.
+ */
+bool ppc_timers_update(struct cpu *cpu)
+{
+	uint32_t hz = ppc_timer_hz(cpu);
+	uint32_t dec = cpu->cd.ppc.spr[SPR_DEC];
+	int64_t *behind = &cpu->cd.ppc.timers_behind, now, us, n = 0;
+	struct timeval tv;
+
+	if (hz == 0)
+		return false;
+
+	/*  (Not clock_gettime(), which on Windows needs winpthread.)  */
+	gettimeofday(&tv, NULL);
+	now = (int64_t) tv.tv_sec * 1000000 + tv.tv_usec;
+	us = now - cpu->cd.ppc.timers_updated;
+	cpu->cd.ppc.timers_updated = now;
+
+	/*  The CPU runs much more often than once per second. If it didn't, the
+	    emulator was paused, or the host's clock was changed.  */
+	if (us > 0 && us <= 1000000) {
+		uint64_t t = (uint64_t) us * hz + cpu->cd.ppc.timers_remainder;
+		n = t / 1000000;
+		cpu->cd.ppc.timers_remainder = t % 1000000;
+	}
+
+	*behind += n;
+	n *= 2;
+	if (n > *behind || *behind > hz / 10)
+		n = *behind;
+	if ((dec >> 31) == 0 && n > (int64_t) dec + 1)
+		n = (int64_t) dec + 1;
+	if (n > 0x7fffffff)
+		n = 0x7fffffff;
+	*behind -= n;
+
+	ppc_timers_advance(cpu, n);
+	return true;
+}
+
+
+/*
+ *  ppc_timers():
+ *
+ *  Called when n instructions have been executed.
+ */
+static void ppc_timers(struct cpu *cpu, int n)
+{
+	if (!ppc_timers_update(cpu))
+		ppc_timers_advance(cpu, n);
 }
 
 

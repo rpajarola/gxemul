@@ -2265,6 +2265,7 @@ X(mfspr_rtcl) {
 	    can be read in user mode, and SPR 21 can't.  */
 	if (ic->arg[2])
 		CHECK_PRIVILEGE;
+	ppc_timers_update(cpu);
 	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_RTCL_W] & PPC601_RTCL_BITS;
 }
 X(mfspr_dec_601) {
@@ -2272,16 +2273,27 @@ X(mfspr_dec_601) {
 	    Manual, 2.3.3.5.2.)  */
 	if (ic->arg[2])
 		CHECK_PRIVILEGE;
+	ppc_timers_update(cpu);
 	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_DEC] & ~PPC601_NO_DEC_BITS;
 }
+X(mfspr_timer) {
+	/*  DEC, or the 601's RTCU:  */
+	if (ic->arg[2])
+		CHECK_PRIVILEGE;
+	ppc_timers_update(cpu);
+	reg(ic->arg[0]) = reg(ic->arg[1]);
+}
 X(mftb) {
-	/*  NOTE/TODO: This increments the time base (slowly) if it
-	    is being polled.  */
 	uint64_t *spr = cpu->cd.ppc.spr;
 
-	spr[SPR_TBL] = (uint32_t) (spr[SPR_TBL] + 1);
-	if (spr[SPR_TBL] == 0)
-		spr[SPR_TBU] = (uint32_t) (spr[SPR_TBU] + 1);
+	/*  Where the time base counts instructions, it is otherwise only
+	    updated after each run of the CPU, so this increments it (slowly)
+	    if it is being polled.  */
+	if (!ppc_timers_update(cpu)) {
+		spr[SPR_TBL] = (uint32_t) (spr[SPR_TBL] + 1);
+		if (spr[SPR_TBL] == 0)
+			spr[SPR_TBU] = (uint32_t) (spr[SPR_TBU] + 1);
+	}
 
 	/*  A 64-bit CPU reads the whole time base. (PowerPC Programming
 	    Environments Manual, 64-bit edition, 2.2.1.1.)  */
@@ -2290,6 +2302,7 @@ X(mftb) {
 		reg(ic->arg[0]) = spr[SPR_TBU] << 32 | spr[SPR_TBL];
 }
 X(mftbu) {
+	ppc_timers_update(cpu);
 	reg(ic->arg[0]) = cpu->cd.ppc.spr[SPR_TBU];
 }
 
@@ -2310,6 +2323,7 @@ X(mtspr_supervisor) {
 X(mtspr_rtcl) {
 	/*  601: The other bits are ignored. (Its manual, 2.2.5.3.1.)  */
 	CHECK_PRIVILEGE;
+	ppc_timers_update(cpu);
 	cpu->cd.ppc.spr[SPR_RTCL_W] = reg(ic->arg[0]) & PPC601_RTCL_BITS;
 }
 X(mtspr_dec) {
@@ -2327,20 +2341,22 @@ X(mtspr_dec) {
 	uint32_t old, value;
 
 	CHECK_PRIVILEGE;
+	ppc_timers_update(cpu);
 	old = cpu->cd.ppc.spr[SPR_DEC];
 	value = reg(ic->arg[0]);
 	if (cpu->cd.ppc.cpu_type.flags & PPC_601)
 		value |= PPC601_NO_DEC_BITS;
 	cpu->cd.ppc.spr[SPR_DEC] = value;
 
-	if (!(old >> 31) && value >> 31) {
-		cpu->cd.ppc.dec_intr_pending = 1;
-
-		/*  Interrupts are taken between runs, so end this one soon
-		    (after the 120 instructions which are run at a time):  */
-		if (cpu->dyntrans_chunk > cpu->n_translated_instrs + 120)
-			cpu->dyntrans_chunk = cpu->n_translated_instrs + 120;
-	}
+	if (!(old >> 31) && value >> 31)
+		ppc_request_dec_interrupt(cpu);
+}
+X(mtspr_timer) {
+	/*  TBL, TBU, or the 601's RTCU, which have 32 bits. The time until now
+	    must not be added to the new value later:  */
+	CHECK_PRIVILEGE;
+	ppc_timers_update(cpu);
+	reg(ic->arg[1]) = (uint32_t) reg(ic->arg[0]);
 }
 X(mtspr_translation) {
 	/*  A register which is used by the address translation:  */
@@ -2355,11 +2371,6 @@ X(mtspr_clear_bits) {
 	    Core User's Manual, 5.18 and 8.5.2.)  */
 	CHECK_PRIVILEGE;
 	reg(ic->arg[1]) &= ~reg(ic->arg[0]);
-}
-X(mtspr_32) {
-	/*  A register with 32 bits, also on a 64-bit CPU:  */
-	CHECK_PRIVILEGE;
-	reg(ic->arg[1]) = (uint32_t) reg(ic->arg[0]);
 }
 X(mtspr_tbl_405) {
 	CHECK_PRIVILEGE;
@@ -5113,11 +5124,16 @@ mfspr:
 				ic->arg[2] = spr & PPC_SPR_SUPERVISOR;
 				ic->f = instr(mfspr_rtcl);
 				break;
+			case SPR_RTCU_R:
+			case SPR_RTCU_W:
+				ic->arg[2] = spr & PPC_SPR_SUPERVISOR;
+				ic->f = instr(mfspr_timer);
+				break;
 			case 6:	/*  DEC, for user mode  */
 			case SPR_DEC:
 				ic->arg[2] = spr & PPC_SPR_SUPERVISOR;
-				if (cpu->cd.ppc.cpu_type.flags & PPC_601)
-					ic->f = instr(mfspr_dec_601);
+				ic->f = is_601? instr(mfspr_dec_601) :
+				    instr(mfspr_timer);
 				break;
 			// Reuse SPR_TB* for TBR_TB*:
 			case TBR_TBL: ic->f = instr(mftb); break;
@@ -5157,7 +5173,8 @@ mfspr:
 			case TBR_TBU:
 				/*  Only the supervisor may write these. (MPC750
 				    manual, table 2-48.)  */
-				ic->f = instr(mtspr_32);
+			case SPR_RTCU_W:
+				ic->f = instr(mtspr_timer);
 				break;
 			case SPR_RTCL_W:
 				ic->f = instr(mtspr_rtcl);
@@ -5180,10 +5197,10 @@ mfspr:
 				break;
 			case SPR_TBL:
 				ic->f = is_405? instr(mtspr_tbl_405) :
-				    instr(mtspr_32);
+				    instr(mtspr_timer);
 				break;
 			case SPR_TBU:
-				ic->f = instr(mtspr_32);
+				ic->f = instr(mtspr_timer);
 				break;
 			case SPR_TCR:
 				if (is_405)

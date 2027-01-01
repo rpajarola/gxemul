@@ -159,6 +159,12 @@ struct ppc_cpu {
 
 	int		irq_asserted;	/*  External Interrupt flag  */
 	int		dec_intr_pending;/* Decrementer interrupt pending  */
+
+	/*  For ppc_timers_update():  */
+	int64_t		timers_updated;	/*  Host time in microseconds  */
+	uint32_t	timers_remainder;/* Millionths of a tick  */
+	int64_t		timers_behind;	/*  Ticks still to be counted  */
+
 	int		exception_taken;/*  Set by ppc_exception()  */
 	uint64_t	zero;		/*  A zero register  */
 
@@ -375,6 +381,8 @@ void ppc32_invalidate_code_translation(struct cpu *cpu, uint64_t, int);
 void ppc_init_64bit_dummy_tables(struct cpu *cpu);
 int ppc_memory_rw(struct cpu *cpu, struct memory *mem, uint64_t vaddr,
 	unsigned char *data, size_t len, int writeflag, int cache_flags);
+void ppc_request_dec_interrupt(struct cpu *cpu);
+bool ppc_timers_update(struct cpu *cpu);
 void ppc_cpu_family_init(struct cpu_family *);
 void ppc_prep_swap_ram_doublewords(struct cpu *cpu);
 
