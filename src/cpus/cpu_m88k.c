@@ -1321,16 +1321,13 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 
 
 /*
- *  m88k_cpu_reset():
+ *  m88k_cpu_reset_registers():
  *
- *  A hardware reset: the CPU starts at address 0 in supervisor mode with
- *  interrupts disabled, and the CMMUs are back to their reset state
- *  (translation off; the hardwired BATC entries remain).
+ *  Set the control registers to their state after a hardware reset: the CPU is in
+ *  supervisor mode with interrupts, the FPU, and exceptions disabled.
  */
-void m88k_cpu_reset(struct cpu *cpu)
+void m88k_cpu_reset_registers(struct cpu *cpu)
 {
-	int i, j;
-
 	m88k_reset_control_registers(cpu);
 
 	/*  (MC88100 User's Manual, 2nd ed., table 6-8 on page 6-47, and MC88110
@@ -1345,6 +1342,21 @@ void m88k_cpu_reset(struct cpu *cpu)
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
 	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 	cpu->delay_slot = NOT_DELAYED;
+}
+
+
+/*
+ *  m88k_cpu_reset():
+ *
+ *  A hardware reset: the CPU starts at address 0 in supervisor mode with
+ *  interrupts disabled, and the CMMUs are back to their reset state
+ *  (translation off; the hardwired BATC entries remain).
+ */
+void m88k_cpu_reset(struct cpu *cpu)
+{
+	int i, j;
+
+	m88k_cpu_reset_registers(cpu);
 
 	for (i = 0; i < MAX_M8820X_CMMUS; i++) {
 		struct m8820x_cmmu *cmmu = cpu->cd.m88k.cmmu[i];
