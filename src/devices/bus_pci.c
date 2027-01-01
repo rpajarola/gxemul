@@ -1667,6 +1667,9 @@ PCIINIT(dec21143)
 	allocate_device_space(pd, 0x80, 0x80, &port, &memaddr);
 
 	snprintf(irqstr, sizeof(irqstr), "%s.%i", pd->pcibus->irq_path_pci, irq);
+	if (machine->machine_type == MACHINE_MVMEPPC)
+		snprintf(irqstr, sizeof(irqstr), "%s.isa.%i",
+		    pd->pcibus->irq_path_isa, irq);
 
 	snprintf(tmpstr, sizeof(tmpstr), "dec21143 addr=0x%llx addr2=0x%llx "
 	    "irq=%s pci_little_endian=1", (long long)port,
