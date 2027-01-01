@@ -1139,6 +1139,39 @@ static uint32_t thumb_add_sub(struct cpu *cpu, uint32_t a, uint32_t b, int sub)
 
 
 /*
+ *  thumb_reg():
+ *
+ *  Returns a register, when it is an operand of the Thumb instruction at addr:
+ *  pc is read as the address of the instruction + 4 (ARM DDI 0100I, A2.4.3).
+ */
+static uint32_t thumb_reg(struct cpu *cpu, int r, uint32_t addr)
+{
+	return r == ARM_PC ? addr + 4 : cpu->cd.arm.r[r];
+}
+
+
+/*
+ *  thumb_bx():
+ *
+ *  Branch to an address, whose lowest bit selects Thumb or ARM state.
+ *
+ *  ARM code at an address with bit 1 set is UNPREDICTABLE, e.g. after a bx pc
+ *  which isn't word-aligned (ARM DDI 0100I, A7.1.19).
+ *  XXX guess: the bit is ignored.
+ */
+static void thumb_bx(struct cpu *cpu, uint32_t target)
+{
+	if (target & 1) {
+		cpu->cd.arm.cpsr |= ARM_FLAG_T;
+		cpu->pc = target;
+	} else {
+		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
+		cpu->pc = target & ~3;
+	}
+}
+
+
+/*
  *  arm_cpu_interpret_thumb_SLOW():
  *
  *  Slow interpretation of THUMB instructions.
@@ -1370,9 +1403,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 					rd += 8;
 				if (hm)
 					r3 += 8;
-				// pc is read as the address of the instruction + 4
-				// (ARM DDI 0100I, A2.4.3).
-				tmp = r3 == ARM_PC ? addr + 4 : cpu->cd.arm.r[r3];
+				tmp = thumb_reg(cpu, r3, addr);
 				if (rd == ARM_PC) {
 					// This doesn't change to ARM state, even if
 					// the lowest bit is clear (A7.1.44).
@@ -1385,12 +1416,10 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 				if ((iw & 0xff87) == 0x4700) {
 					//  bx
 					int rm = (iw >> 3) & 15;
-					//  Note: pc will be increased by 2 further down!
-					cpu->pc = cpu->cd.arm.r[rm] - sizeof(uint16_t);
-					if (!(cpu->pc & 1))
-						cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
+					thumb_bx(cpu, thumb_reg(cpu, rm, addr));
 					if (rm == ARM_LR && cpu->machine->show_trace_tree)
 						cpu_functioncall_trace_return(cpu);
+					return 1;
 				} else {
 					fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x,%i at pc 0x%08x", main_opcode, op11_8, (int)cpu->pc);
 					return 0;

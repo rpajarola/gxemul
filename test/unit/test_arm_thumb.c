@@ -1,7 +1,7 @@
 /*
  *  Unit test of exceptions in Thumb state (src/cpus/cpu_arm.c): the return
  *  address, the registers after a memory fault, and the return to Thumb state.
- *  Also bl and blx, whose two halves can be separated by an exception.
+ *  Also bx, and bl and blx, whose two halves can be separated by an exception.
  */
 
 #include <stdio.h>
@@ -353,6 +353,51 @@ static void test_swi_irq(void)
 }
 
 
+/*
+ *  bx: the lowest bit of the register selects Thumb or ARM state. pc is read as
+ *  the address of the instruction + 4, so bx pc continues in ARM state at the
+ *  next word, if it is word-aligned. (ARM DDI 0100I, A7.1.19)
+ */
+static void test_bx(void)
+{
+	uint32_t *r = cpu->cd.arm.r;
+	int rm, t;
+
+	for (rm = 0; rm <= ARM_PC; rm++)
+		for (t = 0; t < 2; t++) {
+			const uint32_t code = CODE + 2;
+			uint32_t target = rm == ARM_PC ? code + 4 : CODE2 + 2;
+			int failed = unit_n_failed;
+
+			if (rm == ARM_PC && t)
+				continue;
+			setup();
+			put(code, 0x4700 | rm << 3, 2);
+			put(target, 0xe3a06001, 4);	/*  mov r6,#1  */
+			put(target + 4, B_SELF, 4);
+			cpu->cd.arm.cpsr = USER_CPSR;
+			r[6] = 0x42;
+			r[ARM_PC] = 0x1234;	/*  not the program counter  */
+			if (rm != ARM_PC)
+				r[rm] = target | t;
+			run_thumb(code);
+			if (t)
+				check_thumb(target);
+			else {
+				CHECK(!fatal_error_dropped);
+				CHECK_EQ(cpu->pc, target);
+				CHECK_EQ(cpu->cd.arm.cpsr & (ARM_FLAG_T |
+				    ARM_FLAG_MODE), ARM_MODE_USR32);
+				run();
+				CHECK_EQ(r[6], 1);
+			}
+			if (unit_n_failed != failed)
+				printf("    ^ bx r%i to %s state\n", rm,
+				    t ? "Thumb" : "ARM");
+		}
+}
+
+
 /*  bl and blx, both halves:  */
 static void test_bl(uint32_t addr, int32_t offset, int blx)
 {
@@ -520,6 +565,7 @@ int main(void)
 	test_prefetch_abort();
 	test_swi_irq();
 	test_bad_device();
+	test_bx();
 	test_branch_and_link();
 
 	return unit_result();
