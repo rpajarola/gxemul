@@ -6324,12 +6324,32 @@ Changelog for GXemul:
 		  network layer, plus `prep`/`ibm850` Configuration UI preset
 		  and headless boot test. Crediting Art Yerkes
 		  (`prozacchiwawa/gxemul-rs6000-860`) and Anders Gavare.
-		Tektronix XD88/10 (`dev_xd88_10.c`): fixed severe keyboard
-		  auto-repeat (~20x per tap in UTekV) by emitting immediate
-		  TNT make+break scancodes via `console_charavail()` /
-		  `console_readchar()` instead of holding make until host
-		  `SDL_KEYUP` across instruction-counted DP8571A clock ticks
-		  (also fixes lone Escape stalling on `CONSOLE_KEY_UP`).
+		Tektronix XD88/01 (`dev_xd88.c`): added CE hardware reset/
+		  power-off trigger on shutdown (`ce_ctl` bit 6 + `0xfff18000`)
+		  and exposed rear-panel DIP switches in `machine.json`,
+		  runtime menu, and Configuration UI with persistence.
+		Tektronix XD88/10 ("Redwing", `dev_xd88_10.c`, `machine_xd88.c`):
+		  new machine (`-E xd88 -e xd88_10`) with MC88100, split I/D
+		  MC88200 CMMUs, Intel 82C59A poll-mode PIC, Z85C30 SCC,
+		  DP8571A RTC/Timer, X2444 NOVRAM, Am7990 LANCE, WE32104 DMAC
+		  + NCR 53C90/ESP SCSI, direct Tektronix VTOC + FFS `/unix`
+		  boot, 1280x1024 8-bit graphics (Color Display Processor with
+		  one-shot and persistent `MSKREG`, Packed-Pixel / Two-Color /
+		  One-Color VRAM, 32-pixel VRAM latch block-copy, Brooktree
+		  Bt458 RAMDAC, dual Brooktree Bt431 64x64 hardware cursors
+		  with `-0x164`/`-0x1a` origin offset), and SCN2681 TNT
+		  keyboard/mouse. Fixed keyboard auto-repeat (~20x per tap in
+		  UTekV) by emitting immediate TNT make+break scancodes via
+		  `console_charavail()` / `console_readchar()` instead of
+		  holding make until host `SDL_KEYUP` across instruction-counted
+		  DP8571A clock ticks (also fixes lone Escape stalling on
+		  `CONSOLE_KEY_UP`), added `display_flush()` for live SDL2
+		  presentation, and populated the PROM exception vector table
+		  at `0x0000..0x0fff` so UTekV `_uds_bind()` succeeds for Unix
+		  domain sockets (`DISPLAY=unix:0.0`, `runx11`, and graphical
+		  `xdm` login). See `doc/machine_xd88.html`.
+		Configuration UI (`config_ui.c`): wired RS/6000 Model 860/850
+		  SCSI bus default, NVRAM browse, and ROM-only switch.
 		Built-in GUI serial terminal emulator (`docs/arch/terminal.md`):
 		  renders serial consoles into standard SDL2/VNC framebuffer
 		  windows with the menu bar (`Terminal` menu: Paste with paced
@@ -6356,3 +6376,7 @@ Changelog for GXemul:
 		  inter-processor interrupt diagnostics) and TP-IX/88K Release
 		  1.07 Beta 2 SMP (`Found 4 processor(s)`, `Processor 0..3
 		  running`).
+
+
+
+==============  RELEASE 1.1.1  ==============
