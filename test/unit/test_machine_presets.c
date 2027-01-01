@@ -504,6 +504,47 @@ static void test_rs6000_860_capabilities(void)
 }
 
 
+static void test_all_templates(void)
+{
+	const struct machine_template *list = NULL;
+	int n = machine_templates(&list);
+	int i, j;
+
+	CHECK(n >= 20);
+	for (i = 0; i < n; i++) {
+		const struct machine_template *t = &list[i];
+		char *err = NULL;
+		struct machine_config *c;
+
+		CHECK(t->id != NULL && t->id[0] != '\0');
+		CHECK(t->name != NULL && t->name[0] != '\0');
+		CHECK(t->vendor != NULL && t->vendor[0] != '\0');
+		CHECK(t->arch != NULL && t->arch[0] != '\0');
+		CHECK(machine_template_by_id(t->id) == t);
+
+		/*  Unique IDs across all templates:  */
+		for (j = 0; j < i; j++)
+			CHECK(strcmp(list[j].id, t->id) != 0);
+
+		/*  Instantiation succeeds and sets portable network profile:  */
+		c = machine_template_instantiate(t, &err);
+		CHECK(c != NULL && err == NULL);
+		free(err);
+		if (c != NULL) {
+			if (c->net)
+				CHECK(strcmp(c->net_profile, "default") == 0);
+			machine_config_free(c);
+		}
+	}
+
+	CHECK(machine_template_by_id("nonexistent_template_xyz") == NULL);
+	CHECK(machine_template_by_id("xd88_10") != NULL);
+	CHECK(machine_template_by_id("xd88_01") != NULL);
+	CHECK(machine_template_by_id("sgi_ip6") != NULL);
+	CHECK(machine_template_by_id("mvme187") != NULL);
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -516,6 +557,7 @@ int main(void)
 	timer_init();
 
 	test_all_presets_parse_and_match();
+	test_all_templates();
 	test_m88k_ui_capabilities_and_cpus();
 	test_rs6000_860_capabilities();
 	test_vendor_macs_and_tftp_export();

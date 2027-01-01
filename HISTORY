@@ -6399,6 +6399,15 @@ Changelog for GXemul:
 		  alongside full backward compatibility with inline network
 		  configs, and the Settings dialog now has Folders, Network
 		  Profiles, and Terminal tabs.
+		Machine templates & VM bundles (`machine_presets.c`,
+		  `vm_bundle.c`): upgraded presets to 27 structured workstation
+		  templates with ROM/option-ROM/NVRAM descriptors, default disk
+		  sizes/models, and install media slot hints; added self-
+		  contained VM directory bundle creation (`vm_bundle_create()`
+		  with automatic small-asset copying, sparse disk creation, and
+		  path references for large install media), VM cloning
+		  (`vm_bundle_clone()`, full copy or linked overlay with fresh
+		  MAC), and bundle discovery (`vm_bundle_discover()`).
 
 
 

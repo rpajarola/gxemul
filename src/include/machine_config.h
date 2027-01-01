@@ -253,6 +253,79 @@ struct machine_preset {
 };
 int machine_presets(const struct machine_preset **listp);
 
+/*  Curated workstation templates (used by the New Machine Wizard):  */
+#define	MC_ROM_SLOT_SYSTEM	(-1)
+#define	MC_ROM_SLOT_NVRAM	(-2)
+
+struct mc_template_rom {
+	const char	*label;		/*  e.g. "System Boot EPROM v1.4"  */
+	const char	*filename;	/*  expected name in ROM search path  */
+	int		slot;		/*  MC_ROM_SLOT_SYSTEM / NVRAM / 0..7  */
+	bool		required;	/*  needed unless PROM emulation on  */
+};
+
+struct machine_template {
+	const char	*id;		/*  stable ID, e.g. "xd88_10"  */
+	const char	*name;		/*  display name  */
+	const char	*vendor;	/*  "DEC", "SGI", "Tektronix", ...  */
+	const char	*arch;		/*  "MIPS", "Alpha", "Motorola 88K", ...  */
+	const char	*type;		/*  machine type alias  */
+	const char	*model;		/*  machine subtype alias, or ""  */
+	const char	*description;	/*  short summary shown in wizard  */
+	const char	*default_os_hint; /*  e.g. "UTekV 3.2d", "IRIX 4.0.5"  */
+
+	bool		has_primary_disk;
+	int		default_disk_mb;	/*  default blank disk size  */
+	int		default_disk_id;	/*  SCSI ID / IDE unit  */
+	const char	*default_disk_model;	/*  optional mc_drive_model  */
+
+	int		install_media_kind;	/*  MC_DRIVE_* or -1  */
+	int		install_media_id;	/*  target SCSI/floppy ID  */
+	bool		install_media_readonly;	/*  ISO / tape / SGI install  */
+	const char	*install_media_hint;	/*  human hint for wizard  */
+
+	int		n_roms;
+	const struct mc_template_rom *roms;
+
+	const char	*json;		/*  base machine.json  */
+};
+
+int machine_templates(const struct machine_template **listp);
+const struct machine_template *machine_template_by_id(const char *id);
+struct machine_config *machine_template_instantiate(
+	const struct machine_template *t, char **errp);
+
+/*  vm_bundle.c: self-contained VM directory creation, cloning & discovery:  */
+#define	VM_BUNDLE_SMALL_BYTES	((int64_t) 16 * 1024 * 1024)
+#define	VM_BUNDLE_MAX_DRIVES	64
+
+struct vm_bundle_spec {
+	const struct machine_config *cfg;
+	const char	*dir;		/*  target VM directory path  */
+	int64_t		new_disk_bytes[VM_BUNDLE_MAX_DRIVES];
+	bool		copy_roms;	/*  copy system & option ROMs  */
+	bool		copy_nvram;	/*  copy existing seed NVRAM  */
+	bool		copy_existing_disks;	/*  copy existing hard disks  */
+	bool		copy_install_media;	/*  copy CD/tape/RO media  */
+	bool		register_recent;	/*  add to recent.json  */
+};
+
+struct vm_clone_opts {
+	const char	*new_name;	/*  NULL -> "<name> (copy)"  */
+	bool		linked_overlay;	/*  overlay source disks vs copy  */
+	bool		copy_nvram;	/*  copy existing NVRAM  */
+	bool		register_recent;	/*  add clone to recent.json  */
+};
+
+void vm_bundle_spec_init(struct vm_bundle_spec *spec,
+	const struct machine_config *cfg, const char *dir);
+char *vm_bundle_unique_dir(const char *base_dir, const char *name);
+bool vm_bundle_create(const struct vm_bundle_spec *spec,
+	char **out_json_path, char **errp);
+bool vm_bundle_clone(const char *src_json, const char *dst_dir,
+	const struct vm_clone_opts *opts, char **out_json_path, char **errp);
+int vm_bundle_discover(const char *base_dir, char ***listp);
+
 /*  Real drives, which a drive can say it is (with its size, for a disk):  */
 struct mc_drive_model {
 	int		kind;		/*  MC_DRIVE_*  */
