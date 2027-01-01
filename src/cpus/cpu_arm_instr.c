@@ -3133,8 +3133,7 @@ X(to_be_translated)
 		memcpy(ib, page + (addr & 0xfff), sizeof(ib));
 	} else {
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS! 0x%08x", addr);  */
-		if (!cpu->memory_rw(cpu, cpu->mem, addr, &ib[0],
-		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+		if (!arm_fetch_instr(cpu, addr, ib, sizeof(ib))) {
 			/*  If there was a prefetch abort, continue in its
 			    handler:  */
 			if (cpu->pc != addr)
@@ -3988,6 +3987,14 @@ X(to_be_translated)
 	}
 
 okay:
+	/*  In a page with 1 KB subpages, execute the instruction only once, as
+	    after a breakpoint, since the next time, there may be something else.
+	    See arm_translate_v2p_mmu().  */
+	if (((struct DYNTRANS_TC_PHYSPAGE *) cpu->cd.arm.cur_ic_page)->physaddr
+	    == ARM_SUBPAGE_CODE) {
+		single_step_breakpoint = 1;
+		cpu->cd.arm.combination_check = NULL;
+	}
 
 #define	DYNTRANS_TO_BE_TRANSLATED_TAIL
 #include "cpu_dyntrans.c" 

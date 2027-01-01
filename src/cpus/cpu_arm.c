@@ -1321,8 +1321,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 		return 0;
 	}
 
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, &ib[0],
-			sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+	if (!arm_fetch_instr(cpu, addr, ib, sizeof(ib))) {
 		/*  A prefetch abort? Then continue in its handler.  */
 		if (!(cpu->cd.arm.cpsr & ARM_FLAG_T))
 			return 1;
