@@ -1419,10 +1419,10 @@ static bool arm_check_multiple(struct cpu *cpu, uint32_t addr, int p_bit,
 /*
  *  arm_load_pc():
  *
- *  Branch to an address which ldm or the Thumb pop has loaded into pc. In ARMv5
+ *  Branch to an address which ldr, ldm or the Thumb pop has loaded into pc. In ARMv5
  *  and later, the lowest bit selects Thumb or ARM state. Before that, the state
  *  doesn't change, and with restored_cpsr, it was already set from the SPSR. (ARM
- *  DDI 0100I, A4.1.20, A4.1.22 and A7.1.49.)
+ *  DDI 0100I, A4.1.20, A4.1.22, A4.1.23 and A7.1.49.)
  *
  *  ARM code at an address with bit 1 set is UNPREDICTABLE in ARMv5.
  *  XXX guess: the bit is ignored, as in older versions.
