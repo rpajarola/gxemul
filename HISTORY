@@ -6376,20 +6376,34 @@ Changelog for GXemul:
 		  inter-processor interrupt diagnostics) and TP-IX/88K Release
 		  1.07 Beta 2 SMP (`Found 4 processor(s)`, `Processor 0..3
 		  running`).
+
+
+
+==============  RELEASE 1.1.1  ==============
+
+20261231..20270101:
 		Tektronix XD88/01 (`dev_xd88.c`, `doc/machine_xd88.html`,
 		  `experiments/xd88_make_miniroot.py`): split `xd88_dma_rw()`
 		  at 4096-byte page boundaries so large SCSI tape/disk DMA
 		  transfers crossing 256 KB memblock boundaries do not abort
 		  (`cpio` UTekV tape installs now complete cleanly); added
-		  miniroot tape generator script and documented tape booting
-		  and UTekV 3.2d installation from tape.
+		  miniroot tape generator script and documented Boot EPROM
+		  v1.4 DIP-switch menus, DiNEX-2 commands, tape booting, and
+		  UTekV 3.2d installation for XD88/01 and XD88/10.
 		Networking (`net_ip.c`): recognize old-style 4.2BSD all-zeros
 		  IPv4 broadcast addresses (subnet base and `0.0.0.0`) in
 		  `net_ip_broadcast()` and downgrade unhandled gateway
 		  broadcasts from `VERBOSITY_ERROR` to `VERBOSITY_DEBUG` (while
 		  continuing to forward all broadcasts to local NICs and
 		  UDP/L2TPv3 remote peers).
+		BBN Butterfly TC2000 (`dev_tc2000.c`, `doc/machine_tc2000.html`):
+		  fixed Interphase 4210 SCSI writes (set `data_out_offset`
+		  before dispatching write commands), allowed booting UFS1
+		  `/vmunix` from disk images larger than 64 MB, normalized
+		  per-node RAM sizes (`-M 8` -> 16 MB so nX #191 does not
+		  panic with missing VMEbus), and documented tape-to-disk
+		  installation and 1-63 node scaling.
 
 
 
-==============  RELEASE 1.1.1  ==============
+==============  RELEASE 1.1.2  ==============
