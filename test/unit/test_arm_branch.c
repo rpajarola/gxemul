@@ -226,6 +226,43 @@ static void test_ldrs(void)
 }
 
 
+/*
+ *  bx and blx: the lowest bit of the register selects Thumb or ARM state, also in
+ *  ARMv4T. Without it, bit 1 is ignored, which is UNPREDICTABLE. blx also sets LR,
+ *  after the register was read. (ARM DDI 0100I, A4.1.9 and A4.1.10.)
+ */
+static void test_bx(bool blx, int rm, bool trace)
+{
+	uint32_t *r = cpu->cd.arm.r;
+	size_t i;
+	int low;
+
+	for (i = 0; i < N_CPUS; i++)
+	    for (low = 0; low < 4; low++) {
+		int failed = unit_n_failed;
+
+		if (cpus[i].id != CPU_ID_ARM920T && cpus[i].arch < 5)
+			continue;
+		if (blx && cpus[i].arch < 5)
+			continue;
+
+		setup(cpus[i].id);
+		put(CODE, 0xe12fff10 | (blx ? 0x20 : 0) | rm, 4);
+		r[rm] = TARGET | low;
+		cpu->machine->show_trace_tree = trace;
+		run(CODE);
+		cpu->machine->show_trace_tree = false;
+		check_target(low, low & 1);
+		CHECK_EQ(r[ARM_LR], blx ? CODE + 4 : rm == ARM_LR ?
+		    (uint32_t) TARGET | low : 0x42);
+		if (unit_n_failed != failed)
+			printf("    ^ %s r%i, ARMv%i, lowest bits %i%s\n",
+			    blx ? "blx" : "bx", rm, cpus[i].arch, low,
+			    trace ? ", with trace" : "");
+	    }
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -263,6 +300,10 @@ int main(void)
 	emul_executing = true;
 
 	test_ldrs();
+	test_bx(false, 3, false);
+	test_bx(false, ARM_LR, false);
+	test_bx(false, ARM_LR, true);
+	test_bx(true, 3, false);
 
 	return unit_result();
 }

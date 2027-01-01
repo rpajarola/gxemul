@@ -351,22 +351,7 @@ void (*arm_cond_instr_b_samepage[16])(struct cpu *,
  */
 X(bx)
 {
-	uint32_t old_cpsr = cpu->cd.arm.cpsr;
-	cpu->pc = reg(ic->arg[0]);
-	if (cpu->pc & 1)
-		cpu->cd.arm.cpsr |= ARM_FLAG_T;
-	else
-		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-
-	if (cpu->cd.arm.cpsr != old_cpsr)
-		cpu->cd.arm.next_ic = &nothing_call;
-
-	if (cpu->pc & 2 && ((cpu->pc & 1) == 0)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "ARM pc misaligned? 0x%08x", (int)cpu->pc);
-		cpu->n_translated_instrs --;
-		cpu->cd.arm.next_ic = &nothing_call;
-		return;
-	}
+	arm_bx(cpu, reg(ic->arg[0]));
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers_arm(cpu);
@@ -381,22 +366,7 @@ Y(bx)
  */
 X(bx_trace)
 {
-	uint32_t old_cpsr = cpu->cd.arm.cpsr;
-	cpu->pc = cpu->cd.arm.r[ARM_LR];
-	if (cpu->pc & 1)
-		cpu->cd.arm.cpsr |= ARM_FLAG_T;
-	else
-		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-
-	if (cpu->cd.arm.cpsr != old_cpsr)
-		cpu->cd.arm.next_ic = &nothing_call;
-
-	if (cpu->pc & 2 && ((cpu->pc & 1) == 0)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "ARM pc misaligned? 0x%08x", (int)cpu->pc);
-		cpu->n_translated_instrs --;
-		cpu->cd.arm.next_ic = &nothing_call;
-		return;
-	}
+	arm_bx(cpu, cpu->cd.arm.r[ARM_LR]);
 
 	cpu_functioncall_trace_return(cpu);
 
@@ -478,23 +448,7 @@ X(blx_reg)
 {
 	uint32_t lr = ((uint32_t)cpu->pc & 0xfffff000) + (int32_t)ic->arg[2];
 	cpu->cd.arm.r[ARM_LR] = lr;
-	cpu->pc = reg(ic->arg[0]);
-
-	uint32_t old_cpsr = cpu->cd.arm.cpsr;
-	if (cpu->pc & 1)
-		cpu->cd.arm.cpsr |= ARM_FLAG_T;
-	else
-		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-
-	if (cpu->cd.arm.cpsr != old_cpsr)
-		cpu->cd.arm.next_ic = &nothing_call;
-
-	if (cpu->pc & 2 && ((cpu->pc & 1) == 0)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "ARM pc misaligned? 0x%08x", (int)cpu->pc);
-		cpu->n_translated_instrs --;
-		cpu->cd.arm.next_ic = &nothing_call;
-		return;
-	}
+	arm_bx(cpu, reg(ic->arg[0]));
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers_arm(cpu);

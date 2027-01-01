@@ -1260,15 +1260,16 @@ static uint32_t thumb_reg(struct cpu *cpu, int r, uint32_t addr)
 
 
 /*
- *  thumb_bx():
+ *  arm_bx():
  *
- *  Branch to an address, whose lowest bit selects Thumb or ARM state.
+ *  Branch to an address, whose lowest bit selects Thumb or ARM state. The caller
+ *  has to update the translation pointers, if it is an ARM instruction.
  *
- *  ARM code at an address with bit 1 set is UNPREDICTABLE, e.g. after a bx pc
- *  which isn't word-aligned (ARM DDI 0100I, A7.1.19).
+ *  ARM code at an address with bit 1 set is UNPREDICTABLE, e.g. after a Thumb
+ *  bx pc which isn't word-aligned (ARM DDI 0100I, A4.1.9, A4.1.10 and A7.1.19).
  *  XXX guess: the bit is ignored.
  */
-static void thumb_bx(struct cpu *cpu, uint32_t target)
+static void arm_bx(struct cpu *cpu, uint32_t target)
 {
 	if (target & 1) {
 		cpu->cd.arm.cpsr |= ARM_FLAG_T;
@@ -1571,7 +1572,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 				}
 				if (hd)
 					cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;
-				thumb_bx(cpu, tmp);
+				arm_bx(cpu, tmp);
 				if (cpu->machine->show_trace_tree) {
 					if (hd)
 						cpu_functioncall_trace(cpu, cpu->pc);
