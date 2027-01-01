@@ -193,7 +193,11 @@ void generate_opcode(uint32_t opcode)
 		    r, u? "+=" : "-=", 4*n_regs);
 
 	if (load && opcode & 0x8000) {
-		printf("\t\tquick_pc_to_pointers(cpu);\n");
+		/*  The lowest bits can select Thumb state.  */
+		printf("\t\tif (cpu->pc & 3)\n"
+		    "\t\t\tarm_load_pc(cpu, cpu->pc, false);\n"
+		    "\t\telse\n"
+		    "\t\t\tquick_pc_to_pointers(cpu);\n");
 	}
 
 	printf("\t} else\n");

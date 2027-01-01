@@ -137,6 +137,10 @@ struct ppc405_tlb_entry {
 #define	PPC405_TLBLO_ZSEL_SHIFT	4
 #define	PPC405_TLBLO_WIMG	0x0000000f
 
+/*  The page which dyntrans sees instead of 1 KB pages with code, see
+    ppc405_translate().  XXX guess: no machine has memory there.  */
+#define	PPC405_SMALL_PAGE	0xef5ff000U
+
 struct ppc603_tlb_entry {
 	uint32_t	vsid;
 	uint32_t	vpage;		/*  Bits 4-19 of the address  */

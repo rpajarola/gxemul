@@ -793,7 +793,10 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 	case 0x0:
 	case 0x1:
 		if (op11 <= 2) {
-			// Move shifted register.
+			// Move shifted register. lsr and asr by 32 are encoded
+			// as 0 (ARM DDI 0100I, A7.1.40 and A7.1.11).
+			if (op11 != 0 && offset5 == 0)
+				offset5 = 32;
 			printf("%ss\tr%i,r%i,#%i\n",
 				op11 & 1 ? "lsr" : (op11 & 2 ? "asr" : "lsl"),
 				rd,
@@ -1112,29 +1115,187 @@ static int thumb_rw(struct cpu *cpu, uint32_t addr, unsigned char *data,
 
 
 /*
- *  thumb_add_sub():
+ *  thumb_load_store():
  *
- *  Returns a + b, or a - b, and sets the N, Z, C, and V flags. C is the carry of
- *  an addition, but NOT borrow of a subtraction, i.e. it is set when 0 is
- *  subtracted. (ARM DDI 0100I, e.g. A7.1.3 and A7.1.65.)
+ *  Load or store register rd. With sign_extend, a loaded byte or halfword is
+ *  sign-extended.
+ *
+ *  Returns false if the next instruction should not be executed; see
+ *  thumb_access_failed().
  */
-static uint32_t thumb_add_sub(struct cpu *cpu, uint32_t a, uint32_t b, int sub)
+static bool thumb_load_store(struct cpu *cpu, uint32_t addr, int rd, int len,
+	bool load, bool sign_extend)
 {
-	uint32_t result = sub ? a - b : a + b;
+	uint8_t data[sizeof(uint32_t)];
+	uint32_t x = cpu->cd.arm.r[rd];
+	int i;
 
-	cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N | ARM_F_C | ARM_F_V);
+	/*  i counts from the lowest byte of the value:  */
+	for (i = 0; !load && i < len; i++)
+		data[cpu->byte_order == EMUL_LITTLE_ENDIAN ? i : len - 1 - i] =
+		    x >> (8 * i);
+
+	if (!thumb_rw(cpu, addr, data, len, load ? MEM_READ : MEM_WRITE))
+		return !thumb_access_failed(cpu);
+
+	if (!load)
+		return true;
+
+	x = 0;
+	for (i = 0; i < len; i++)
+		x |= (uint32_t) data[cpu->byte_order == EMUL_LITTLE_ENDIAN ?
+		    i : len - 1 - i] << (8 * i);
+	if (sign_extend)
+		x = len == 1 ? (int32_t)(int8_t) x : (int32_t)(int16_t) x;
+	cpu->cd.arm.r[rd] = x;
+	return true;
+}
+
+
+/*
+ *  thumb_set_nz():
+ *
+ *  Set the N and Z flags according to a result.
+ */
+static void thumb_set_nz(struct cpu *cpu, uint32_t result)
+{
+	cpu->cd.arm.flags &= ~(ARM_F_Z | ARM_F_N);
 	if (result == 0)
 		cpu->cd.arm.flags |= ARM_F_Z;
 	if (result & 0x80000000)
 		cpu->cd.arm.flags |= ARM_F_N;
-	if (sub ? a >= b : result < a)
+}
+
+
+/*
+ *  thumb_add_carry():
+ *
+ *  Returns a + b + carry, and sets the N, Z, C, and V flags.
+ */
+static uint32_t thumb_add_carry(struct cpu *cpu, uint32_t a, uint32_t b,
+	int carry)
+{
+	uint64_t sum = (uint64_t) a + b + carry;
+	uint32_t result = sum;
+
+	thumb_set_nz(cpu, result);
+	cpu->cd.arm.flags &= ~(ARM_F_C | ARM_F_V);
+	if (sum >> 32)
 		cpu->cd.arm.flags |= ARM_F_C;
-	/*  Overflow: both operands have the same sign (after negating b, for a
-	    subtraction), and the result has another one.  */
-	if ((a ^ result) & (sub ? a ^ b : ~(a ^ b)) & 0x80000000)
+	/*  Overflow: both operands have the same sign, and the result has
+	    another one.  */
+	if ((a ^ result) & (b ^ result) & 0x80000000)
 		cpu->cd.arm.flags |= ARM_F_V;
 
 	return result;
+}
+
+
+/*
+ *  thumb_add_sub():
+ *
+ *  Returns a + b, or a - b, and sets the N, Z, C, and V flags. C is the carry of
+ *  an addition, but NOT borrow of a subtraction, i.e. it is set when 0 is
+ *  subtracted. (ARM DDI 0100I, e.g. A7.1.3 and A7.1.65.) That is the carry of
+ *  a + NOT b + 1.
+ */
+static uint32_t thumb_add_sub(struct cpu *cpu, uint32_t a, uint32_t b, int sub)
+{
+	return sub ? thumb_add_carry(cpu, a, ~b, 1) :
+	    thumb_add_carry(cpu, a, b, 0);
+}
+
+
+/*
+ *  thumb_shift():
+ *
+ *  Shift register rd by an amount in a register, of which only the low 8 bits
+ *  are used. The opcode is that of the instruction: 2 is lsls, 3 is lsrs, and 4
+ *  is asrs. C is the last bit which was shifted out; it doesn't change if the
+ *  amount is 0. (ARM DDI 0100I, A7.1.39, A7.1.41 and A7.1.12.)
+ */
+static void thumb_shift(struct cpu *cpu, int opcode, int rd, uint32_t amount)
+{
+	uint32_t x = cpu->cd.arm.r[rd], last = 0;
+
+	amount &= 0xff;
+	if (amount != 0) {
+		/*  More than 33 bits give the same result as 33:  */
+		if (amount > 33)
+			amount = 33;
+
+		/*  With 32 bits below or above x, nothing is lost:  */
+		if (opcode == 2) {
+			uint64_t y = (uint64_t) x << amount;
+			x = y;
+			last = (y >> 32) & 1;
+		} else {
+			int64_t y = (int64_t) ((uint64_t) x << 32);
+			y = opcode == 4 ? y >> amount :
+			    (int64_t) ((uint64_t) y >> amount);
+			x = (uint64_t) y >> 32;
+			last = ((uint64_t) y >> 31) & 1;
+		}
+
+		cpu->cd.arm.flags &= ~ARM_F_C;
+		if (last)
+			cpu->cd.arm.flags |= ARM_F_C;
+	}
+
+	cpu->cd.arm.r[rd] = x;
+	thumb_set_nz(cpu, x);
+}
+
+
+/*
+ *  thumb_reg():
+ *
+ *  Returns a register, when it is an operand of the Thumb instruction at addr:
+ *  pc is read as the address of the instruction + 4 (ARM DDI 0100I, A2.4.3).
+ */
+static uint32_t thumb_reg(struct cpu *cpu, int r, uint32_t addr)
+{
+	return r == ARM_PC ? addr + 4 : cpu->cd.arm.r[r];
+}
+
+
+/*
+ *  thumb_bx():
+ *
+ *  Branch to an address, whose lowest bit selects Thumb or ARM state.
+ *
+ *  ARM code at an address with bit 1 set is UNPREDICTABLE, e.g. after a bx pc
+ *  which isn't word-aligned (ARM DDI 0100I, A7.1.19).
+ *  XXX guess: the bit is ignored.
+ */
+static void thumb_bx(struct cpu *cpu, uint32_t target)
+{
+	if (target & 1) {
+		cpu->cd.arm.cpsr |= ARM_FLAG_T;
+		cpu->pc = target;
+	} else {
+		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
+		cpu->pc = target & ~3;
+	}
+}
+
+
+/*
+ *  thumb_undefined():
+ *
+ *  Cause an undefined instruction exception. ARMv6 and later have instructions
+ *  which were undefined before (e.g. ARM DDI 0100I, table A7-1).
+ *
+ *  TODO: Implement them. For now, there is the exception, and a warning.
+ */
+static void thumb_undefined(struct cpu *cpu, uint16_t iw)
+{
+	if (arm_architecture(cpu) >= 6)
+		debugmsg_cpu(cpu, SUBSYS_CPU, "arm", VERBOSITY_WARNING,
+		    "undefined or unimplemented Thumb instruction 0x%04x, "
+		    "pc=0x%08x", iw, (int) cpu->pc & ~1);
+
+	arm_exception(cpu, ARM_EXCEPTION_UND);
 }
 
 
@@ -1201,9 +1362,8 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	int hd = (iw >> 7) & 1;
 	int hm = (iw >> 6) & 1;
 	int imm6 = (iw >> 6) & 31;
-	uint8_t word[sizeof(uint32_t)];
 	uint32_t tmp;
-	int t, len, isLoad;
+	int t, len;
 
 	switch (main_opcode)
 	{
@@ -1301,6 +1461,22 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 				if ((int32_t)cpu->cd.arm.r[rd] < 0)
 					cpu->cd.arm.flags |= ARM_F_N;
 				break;
+			case 2:// lsls
+			case 3:// lsrs
+			case 4:// asrs
+				thumb_shift(cpu, (iw >> 6) & 15, rd,
+				    cpu->cd.arm.r[r3]);
+				break;
+			case 5:// adcs
+				cpu->cd.arm.r[rd] = thumb_add_carry(cpu,
+				    cpu->cd.arm.r[rd], cpu->cd.arm.r[r3],
+				    cpu->cd.arm.flags & ARM_F_C ? 1 : 0);
+				break;
+			case 6:// sbcs: rd - rm - NOT carry
+				cpu->cd.arm.r[rd] = thumb_add_carry(cpu,
+				    cpu->cd.arm.r[rd], ~cpu->cd.arm.r[r3],
+				    cpu->cd.arm.flags & ARM_F_C ? 1 : 0);
+				break;
 			case 7:// rors
 				{
 					int amount = cpu->cd.arm.r[r3] & 0xff;
@@ -1338,9 +1514,17 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 				if ((int32_t)tmp < 0)
 					cpu->cd.arm.flags |= ARM_F_N;
 				break;
+			case 9:// negs
+				cpu->cd.arm.r[rd] = thumb_add_sub(cpu, 0,
+				    cpu->cd.arm.r[r3], 1);
+				break;
 			case 10:	// cmp
 				thumb_add_sub(cpu, cpu->cd.arm.r[rd],
 				    cpu->cd.arm.r[r3], 1);
+				break;
+			case 11:// cmn
+				thumb_add_sub(cpu, cpu->cd.arm.r[rd],
+				    cpu->cd.arm.r[r3], 0);
 				break;
 			case 12:// orrs
 				cpu->cd.arm.r[rd] |= cpu->cd.arm.r[r3];
@@ -1358,48 +1542,62 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 				if ((int32_t)cpu->cd.arm.r[rd] < 0)
 					cpu->cd.arm.flags |= ARM_F_N;
 				break;
-			default:
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented DPI %i at pc 0x%08x", (iw >> 6) & 15, (int)cpu->pc);
-				return 0;
+			case 14:// bics
+				cpu->cd.arm.r[rd] &= ~cpu->cd.arm.r[r3];
+				thumb_set_nz(cpu, cpu->cd.arm.r[rd]);
+				break;
+			case 15:// mvns
+				cpu->cd.arm.r[rd] = ~cpu->cd.arm.r[r3];
+				thumb_set_nz(cpu, cpu->cd.arm.r[rd]);
+				break;
 			}
 			break;
 		case 1:
-			switch (op11_8) {
-			case 6:
-				if (hd)
-					rd += 8;
-				if (hm)
-					r3 += 8;
-				// pc is read as the address of the instruction + 4
-				// (ARM DDI 0100I, A2.4.3).
-				tmp = r3 == ARM_PC ? addr + 4 : cpu->cd.arm.r[r3];
-				if (rd == ARM_PC) {
-					// This doesn't change to ARM state, even if
-					// the lowest bit is clear (A7.1.44).
-					cpu->pc = tmp | 1;
+			// Two of r0 to r15. Only cmp changes the flags. With two
+			// low registers, add, cmp, and (before ARMv6) mov are
+			// UNPREDICTABLE. XXX guess: they work like the others.
+			if (hm)
+				r3 += 8;
+			tmp = thumb_reg(cpu, r3, addr);
+			if (op11_8 == 7) {
+				// bx or blx. The lowest bits of the instruction
+				// should be zero, and are ignored. blx is
+				// UNPREDICTABLE before ARMv5 (ARM DDI 0100I,
+				// A7.1.19). XXX guess: it is undefined then,
+				// like the other blx.
+				if (hd && arm_architecture(cpu) < 5) {
+					thumb_undefined(cpu, iw);
 					return 1;
 				}
-				cpu->cd.arm.r[rd] = tmp;
-				break;
-			case 7:
-				if ((iw & 0xff87) == 0x4700) {
-					//  bx
-					int rm = (iw >> 3) & 15;
-					//  Note: pc will be increased by 2 further down!
-					cpu->pc = cpu->cd.arm.r[rm] - sizeof(uint16_t);
-					if (!(cpu->pc & 1))
-						cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-					if (rm == ARM_LR && cpu->machine->show_trace_tree)
+				if (hd)
+					cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;
+				thumb_bx(cpu, tmp);
+				if (cpu->machine->show_trace_tree) {
+					if (hd)
+						cpu_functioncall_trace(cpu, cpu->pc);
+					else if (r3 == ARM_LR)
 						cpu_functioncall_trace_return(cpu);
-				} else {
-					fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x,%i at pc 0x%08x", main_opcode, op11_8, (int)cpu->pc);
-					return 0;
 				}
-				break;
-			default:
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x,%i at pc 0x%08x", main_opcode, op11_8, (int)cpu->pc);
-				return 0;
+				return 1;
 			}
+			if (hd)
+				rd += 8;
+			if (op11_8 == 5) {
+				// cmp
+				thumb_add_sub(cpu, thumb_reg(cpu, rd, addr),
+				    tmp, 1);
+				break;
+			}
+			// add, otherwise mov
+			if (op11_8 == 4)
+				tmp += thumb_reg(cpu, rd, addr);
+			if (rd == ARM_PC) {
+				// This doesn't change to ARM state, even if the
+				// lowest bit is clear (A7.1.44 and A7.1.6).
+				cpu->pc = tmp | 1;
+				return 1;
+			}
+			cpu->cd.arm.r[rd] = tmp;
 			break;
 
 		case 2:
@@ -1410,24 +1608,23 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			// http://engold.ui.ac.ir/~nikmehr/Appendix_B2.pdf
 			tmp = (addr & ~3) + 4 + (iw & 0xff) * 4;
 
-			if (!cpu->memory_rw(cpu, cpu->mem, tmp, &word[0],
-					sizeof(word), MEM_READ, CACHE_DATA)) {
-				if (thumb_access_failed(cpu))
-					return 1;
-				break;
-			}
-
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-				tmp = word[0] + (word[1]<<8) + (word[2]<<16) + ((uint32_t)word[3] << 24);
-			else
-				tmp = word[3] + (word[2]<<8) + (word[1]<<16) + ((uint32_t)word[0] << 24);
-
-			cpu->cd.arm.r[rd8] = tmp;
+			if (!thumb_load_store(cpu, tmp, rd8, 4, true, false))
+				return 1;
 			break;
+		}
+		break;
 
-		default:
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x,%i at pc 0x%08x", main_opcode, op10, (int)cpu->pc);
-			return 0;
+	case 0x5:
+		// Load/Store with register offset: str, strh, strb, ldrsb, ldr,
+		// ldrh, ldrb, ldrsh.
+		{
+			static const int lens[8] = { 4, 2, 1, 1, 4, 2, 1, 2 };
+			int op = (iw >> 9) & 7;
+
+			addr = cpu->cd.arm.r[r3] + cpu->cd.arm.r[r6];
+			if (!thumb_load_store(cpu, addr, rd, lens[op],
+			    op >= 3, op == 3 || op == 7))
+				return 1;
 		}
 		break;
 
@@ -1436,82 +1633,26 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 	case 0x8:
 		// Load/Store with immediate offset.
 		len = main_opcode == 6 ? 4 : (main_opcode == 7 ? 1 : 2);
-		isLoad = iw & 0x0800;
 		addr = cpu->cd.arm.r[r3] + imm6 * len;
-		tmp = 0;
-
-		if (!isLoad) {
-			tmp = cpu->cd.arm.r[rd];
-
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
-				for (int i = 0; i < len; ++i)
-					word[i] = (tmp >> (8*i));
-			} else {
-				for (int i = 0; i < len; ++i)
-					word[len - 1 - i] = (tmp >> (8*i));
-			}
-		}
-
-		if (!thumb_rw(cpu, addr, &word[0], len,
-				isLoad ? MEM_READ : MEM_WRITE)) {
-			if (thumb_access_failed(cpu))
-				return 1;
-			break;
-		}
-
-		if (isLoad) {
-			tmp = 0;
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
-				for (int i = 0; i < len; ++i) {
-					tmp <<= 8;
-					tmp |= word[len - 1 - i];
-				}
-			} else {
-				for (int i = 0; i < len; ++i) {
-					tmp <<= 8;
-					tmp |= word[i];
-				}
-			}
-
-			cpu->cd.arm.r[rd] = tmp;
-		}
+		if (!thumb_load_store(cpu, addr, rd, len, iw & 0x0800, false))
+			return 1;
 		break;
 
 	case 0x9:
 		// sp-relative load or store
-		if (iw & 0x0800) {
-			addr = cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4;
-			if (!thumb_rw(cpu, addr, &word[0], sizeof(word),
-					MEM_READ)) {
-				if (thumb_access_failed(cpu))
-					return 1;
-				break;
-			}
+		addr = cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4;
+		if (!thumb_load_store(cpu, addr, rd8, 4, iw & 0x0800, false))
+			return 1;
+		break;
 
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-				tmp = word[0] + (word[1]<<8) + (word[2]<<16) + ((uint32_t)word[3] << 24);
-			else
-				tmp = word[3] + (word[2]<<8) + (word[1]<<16) + ((uint32_t)word[0] << 24);
-
-			cpu->cd.arm.r[rd8] = tmp;
-		} else {
-			tmp = cpu->cd.arm.r[rd8];
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
-				for (size_t i = 0; i < sizeof(word); ++i)
-					word[i] = (tmp >> (8*i));
-			} else {
-				for (size_t i = 0; i < sizeof(word); ++i)
-					word[sizeof(word) - 1 - i] = (tmp >> (8*i));
-			}
-
-			addr = cpu->cd.arm.r[ARM_SP] + (iw & 0xff) * 4;
-			if (!thumb_rw(cpu, addr, &word[0], sizeof(word),
-					MEM_WRITE)) {
-				if (thumb_access_failed(cpu))
-					return 1;
-				break;
-			}
-		}
+	case 0xa:
+		// add rd,pc,#imm or add rd,sp,#imm. Bit 1 of pc is ignored
+		// (ARM DDI 0100I, A7.1.7).
+		if (iw & 0x0800)
+			tmp = cpu->cd.arm.r[ARM_SP];
+		else
+			tmp = (addr + 4) & ~3;
+		cpu->cd.arm.r[rd8] = tmp + (iw & 0xff) * 4;
 		break;
 
 	case 0xb:
@@ -1532,26 +1673,43 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			break;
 		case 12:
 		case 13:
-			/*  pop, i.e. ldmia sp!, reglist  */
-			cpu->cd.arm.r[ARM_PC] = cpu->pc;
+			/*  pop, i.e. ldmia sp!, reglist. With pc, it has
+			    branched already.  */
 			if (!arm_pop(cpu, &cpu->cd.arm.r[ARM_SP], 0, 1, 0, 1, (iw & 0xff) |
 				(iw & 0x100 ? (1 << ARM_PC) : 0))) {
 				if (thumb_access_failed(cpu))
 					return 1;
 				break;
 			}
-			cpu->pc = cpu->cd.arm.r[ARM_PC];
-			if (cpu->pc & 1)
-				cpu->cd.arm.cpsr |= ARM_FLAG_T;
-			else
-				cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-			// If not popping pc, make sure to move to the next instruction:
-			if (!(iw & 0x100))
-				cpu->pc += sizeof(uint16_t);
-			return 1;
+			if (iw & 0x100)
+				return 1;
+			break;
+		case 14:
+			/*  bkpt; undefined before ARMv5 (A7.1.16)  */
+			if (arm_architecture(cpu) >= 5) {
+				arm_exception(cpu, ARM_EXCEPTION_PREF_ABT);
+				return 1;
+			}
+			// fall through
 		default:
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x,%i at pc 0x%08x", main_opcode, op11_8, (int)cpu->pc);
-			return 0;
+			thumb_undefined(cpu, iw);
+			return 1;
+		}
+		break;
+
+	case 0xc:
+		// ldmia or stmia rn!,reglist. If rn is in the list of ldmia, it
+		// isn't written back (ARM DDI 0100I, A7.1.27). Without any
+		// registers, they are UNPREDICTABLE. XXX guess: nothing happens.
+		if (iw & 0x0800) {
+			if (!arm_pop(cpu, &cpu->cd.arm.r[rd8], 0, 1, 0,
+			    !(iw & (1 << rd8)), iw & 0xff) &&
+			    thumb_access_failed(cpu))
+				return 1;
+		} else {
+			if (!arm_push(cpu, &cpu->cd.arm.r[rd8], 0, 1, 0, 1,
+			    iw & 0xff) && thumb_access_failed(cpu))
+				return 1;
 		}
 		break;
 
@@ -1616,8 +1774,9 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			arm_exception(cpu, ARM_EXCEPTION_SWI);
 			return 1;
 		} else {
-			fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x, non-branch, at pc 0x%08x", main_opcode, (int)cpu->pc);
-			return 0;
+			// This one is always undefined (ARM DDI 0100I, A6.8).
+			thumb_undefined(cpu, iw);
+			return 1;
 		}
 		break;
 
@@ -1626,9 +1785,11 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			// blx; see bl
 			addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) & ~3;
 
-			if (iw & 1) {
-				fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "lowest bit set in thumb blx instruction?\n");
-				return 0;
+			// Undefined before ARMv5, and if the lowest bit is set
+			// (ARM DDI 0100I, A6.2 and A7.1.17).
+			if (iw & 1 || arm_architecture(cpu) < 5) {
+				thumb_undefined(cpu, iw);
+				return 1;
 			}
 
 			cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;
@@ -1642,7 +1803,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			tmp = (iw & 0x7ff) << 1;
 			if (tmp & 0x800)
 				tmp |= 0xfffff000;
-			cpu->pc = (int32_t)(cpu->pc + 4 + tmp);
+			cpu->pc = (uint32_t)(cpu->pc + 4 + tmp);
 			return 1;
 		}
 		break;
@@ -1667,10 +1828,6 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 			cpu->cd.arm.r[ARM_LR] = addr + 4 + tmp32;
 		}
 		break;
-
-	default:
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu_arm", "TODO: unimplemented opcode 0x%x at pc 0x%08x", main_opcode, (int)cpu->pc);
-		return 0;
 	}
 
 	cpu->pc += sizeof(uint16_t);

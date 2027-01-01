@@ -1417,6 +1417,34 @@ static bool arm_check_multiple(struct cpu *cpu, uint32_t addr, int p_bit,
 
 
 /*
+ *  arm_load_pc():
+ *
+ *  Branch to an address which ldm or the Thumb pop has loaded into pc. In ARMv5
+ *  and later, the lowest bit selects Thumb or ARM state. Before that, the state
+ *  doesn't change, and with restored_cpsr, it was already set from the SPSR. (ARM
+ *  DDI 0100I, A4.1.20, A4.1.22 and A7.1.49.)
+ *
+ *  ARM code at an address with bit 1 set is UNPREDICTABLE in ARMv5.
+ *  XXX guess: the bit is ignored, as in older versions.
+ */
+void arm_load_pc(struct cpu *cpu, uint32_t addr, bool restored_cpsr)
+{
+	if (!restored_cpsr && arm_architecture(cpu) >= 5) {
+		if (addr & 1)
+			cpu->cd.arm.cpsr |= ARM_FLAG_T;
+		else
+			cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
+	}
+
+	/*  (In Thumb state, the lowest bit of pc is set.)  */
+	cpu->pc = cpu->cd.arm.cpsr & ARM_FLAG_T ? addr | 1 : addr & ~3;
+
+	/*  Find the new physical page and update the translation pointers:  */
+	quick_pc_to_pointers_arm(cpu);
+}
+
+
+/*
  *  Shared between regular ARM and the THUMB encoded 'pop'.
  *
  *  Returns 1 on success, 0 if a load failed; no register is changed then.
@@ -1579,18 +1607,12 @@ int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int 
 
 	/*  NOTE: Special case: Loading the PC  */
 	if (iw & 0x8000) {
-		cpu->pc = cpu->cd.arm.r[ARM_PC] & 0xfffffffc;
-		/*  Return to Thumb state? (The lowest bit of pc is set then.)  */
-		if (return_flag && cpu->cd.arm.cpsr & ARM_FLAG_T)
-			cpu->pc = cpu->cd.arm.r[ARM_PC] | 1;
 		if (cpu->machine->show_trace_tree)
 			cpu_functioncall_trace_return(cpu);
 		/*  TODO: There is no need to update the
 		    pointers if this is a return to the
 		    same page!  */
-		/*  Find the new physical page and update the
-		    translation pointers:  */
-		quick_pc_to_pointers_arm(cpu);
+		arm_load_pc(cpu, cpu->cd.arm.r[ARM_PC], return_flag);
 	}
 
 	return 1;

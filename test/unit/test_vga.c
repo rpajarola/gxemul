@@ -1,6 +1,7 @@
 /*
  *  Unit test of the address windows of the VGA device (src/devices/dev_vga.c):
- *  all accesses from the first to the last byte must work, in all modes.
+ *  all accesses from the first to the last byte must work, in all modes. Also
+ *  reading with 4 bits per pixel, and the display start address in text mode.
  */
 
 #include <stdio.h>
@@ -23,6 +24,9 @@
 
 #define	VIDEOMEM	0x100a0000	/*  physical addresses  */
 #define	CONTROL		0x110003c0
+#define	TEXTMEM		(VIDEOMEM + 0x18000)
+#define	TEXTSIZE	0x8000
+#define	FRAMEBUFFER	0x1c00000000ULL
 
 #define	MODE_TEXT	0x03
 #define	MODE_8BIT	0x13		/*  320 x 200  */
@@ -51,6 +55,16 @@ static void set_mode(int mode)
 
 	CHECK(rw(CONTROL + VGA_CRTC_ADDR, &reg, 1, MEM_WRITE));
 	CHECK(rw(CONTROL + VGA_CRTC_DATA, &m, 1, MEM_WRITE));
+}
+
+
+static void set_reg(int addr_reg, int reg, int value)
+{
+	unsigned char r = reg, v = value;
+
+	/*  (The data register is always the next one.)  */
+	CHECK(rw(CONTROL + addr_reg, &r, 1, MEM_WRITE));
+	CHECK(rw(CONTROL + addr_reg + 1, &v, 1, MEM_WRITE));
 }
 
 
@@ -132,6 +146,151 @@ static void test_invisible(int mode, uint32_t size)
 }
 
 
+/*
+ *  4 bits per pixel: each address has 8 pixels, one bit of each in every plane. A
+ *  write changes those planes which are set in Map Mask. In read mode 0, Read Map
+ *  Select selects one plane; in read mode 1, Color Compare is compared with the
+ *  planes which are set in Color Don't Care.
+ */
+static void test_planes(int mode)
+{
+	static const unsigned char planes[4] = { 0x5a, 0x33, 0x0f, 0xc1 };
+	static const uint32_t addrs[] = { 0, 1, 81, 900 };
+	int i, j, p, failed = unit_n_failed;
+	size_t a;
+
+	set_mode(mode);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, 0);
+	for (a = 0; a < N_ELEM(addrs); a++) {
+		unsigned char in[4], out[4];
+
+		for (p = 0; p < 4; p++) {
+			for (i = 0; i < 4; i++)
+				out[i] = planes[(p + a) & 3] + i;
+			set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 1 << p);
+			CHECK(rw(VIDEOMEM + addrs[a] * 4, out, 4, MEM_WRITE));
+		}
+		for (p = 0; p < 4; p++) {
+			set_reg(VGA_GRAPHCONTR_ADDR,
+			    VGA_GRAPHCONTR_READMAPSELECT, p);
+			CHECK(rw(VIDEOMEM + addrs[a] * 4, in, 4, MEM_READ));
+			for (i = 0; i < 4; i++)
+				CHECK_EQ(in[i], (planes[(p + a) & 3] + i) &
+				    0xff);
+		}
+	}
+
+	/*  Read mode 1, of the first byte:  */
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, 8);
+	for (i = 0; i < 256; i++) {
+		unsigned char in, expected = 0xff;
+
+		set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_COLORCMP, i & 15);
+		set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_COLORDONTCARE,
+		    i >> 4);
+		for (p = 0; p < 4; p++)
+			for (j = 0; j < 8; j++)
+				if (i >> 4 & 1 << p && (planes[p] >> j & 1) !=
+				    (i >> p & 1))
+					expected &= ~(1 << j);
+		CHECK(rw(VIDEOMEM, &in, 1, MEM_READ));
+		CHECK_EQ(in, expected);
+	}
+
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, 0);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x0f);
+	if (unit_n_failed != failed)
+		printf("    ^ planes, mode 0x%02x\n", mode);
+}
+
+
+/*  The window for graphics isn't decoded in text mode, so nothing may be left
+    as it was in the caller's buffer.  */
+static void test_graphics_in_text_mode(void)
+{
+	unsigned char a[4] = { 1, 2, 3, 4 };
+	int i;
+
+	set_mode(MODE_TEXT);
+	CHECK(rw(VIDEOMEM + 0x100, a, 4, MEM_READ));
+	for (i = 0; i < 4; i++)
+		CHECK_EQ(a[i], 0xff);
+}
+
+
+/*  Set the number of the first character which is shown, and draw:  */
+static void set_start(int start)
+{
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_START_ADDR_HIGH, start >> 8);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_START_ADDR_LOW, start & 0xff);
+	dev_vga_tick(cpu, find("vga_gfx")->extra);
+}
+
+
+/*  The color of the first pixel of a character on the 80 x 25 screen:  */
+static uint32_t pixel(int x, int y)
+{
+	unsigned char rgb[3] = { 1, 2, 3 };
+
+	CHECK(rw(FRAMEBUFFER + (y * 16 * 640 + x * 8) * 3, rgb, 3, MEM_READ));
+	return rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+}
+
+
+/*
+ *  In text mode, the screen can reach past the end of the memory; what is there
+ *  is blank. Writes before the start of the screen don't change it, and don't
+ *  prevent others from being drawn.
+ */
+static void test_start_address(void)
+{
+	static const unsigned char blue[2] = { ' ', 0x10 };
+	static const unsigned char red[2] = { ' ', 0x40 };
+	unsigned char buf[2];
+	const int end = TEXTSIZE / 2;
+	int i;
+
+	set_mode(MODE_TEXT);
+	set_start(0);
+	for (i = 0; i < end; i++) {
+		memcpy(buf, blue, 2);
+		CHECK(rw(TEXTMEM + i * 2, buf, 2, MEM_WRITE));
+	}
+	set_start(0);
+	CHECK_EQ(pixel(0, 0), 0x0000aa);
+	CHECK_EQ(pixel(79, 24), 0x0000aa);
+
+	/*  Two and a half rows at the top are in the memory:  */
+	set_start(end - 200);
+	CHECK_EQ(pixel(0, 0), 0x0000aa);
+	CHECK_EQ(pixel(39, 2), 0x0000aa);
+	CHECK_EQ(pixel(40, 2), 0);
+	CHECK_EQ(pixel(0, 3), 0);
+	CHECK_EQ(pixel(79, 24), 0);
+
+	/*  Nothing at all:  */
+	set_start(0xffff);
+	CHECK_EQ(pixel(0, 0), 0);
+	CHECK_EQ(pixel(79, 24), 0);
+
+	set_start(1000);
+	CHECK_EQ(pixel(5, 0), 0x0000aa);
+	memcpy(buf, red, 2);
+	CHECK(rw(TEXTMEM, buf, 2, MEM_WRITE));
+	dev_vga_tick(cpu, find("vga_gfx")->extra);
+	CHECK_EQ(pixel(0, 0), 0x0000aa);
+	CHECK(rw(TEXTMEM + 2, buf, 2, MEM_WRITE));
+	CHECK(rw(TEXTMEM + 1005 * 2, buf, 2, MEM_WRITE));
+	dev_vga_tick(cpu, find("vga_gfx")->extra);
+	CHECK_EQ(pixel(4, 0), 0x0000aa);
+	CHECK_EQ(pixel(5, 0), 0xaa0000);
+	CHECK_EQ(pixel(6, 0), 0x0000aa);
+	set_start(0);
+	CHECK_EQ(pixel(0, 0), 0xaa0000);
+	CHECK_EQ(pixel(2, 0), 0x0000aa);
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -178,8 +337,13 @@ int main(void)
 		    modes[i], true);
 	}
 
+	for (i = 2; i < N_ELEM(modes) - 1; i++)
+		test_planes(modes[i]);
+	test_graphics_in_text_mode();
+	test_start_address();
+
 	/*  Some of the registers have side effects, or can't be read back.  */
-	test_window("vga_ctrl", CONTROL, 32, modes[i - 1], false);
+	test_window("vga_ctrl", CONTROL, 32, MODE_TEXT, false);
 
 	return unit_result();
 }

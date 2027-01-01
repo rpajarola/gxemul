@@ -224,6 +224,149 @@ static void test_page_sizes(void)
 }
 
 
+/*
+ *  Code in 1 KB pages, which is executed again and again, while what is next to it is
+ *  mapped in different ways. (7.2 and 7.3)
+ */
+#define	ADDI(r, n)	((14U << 26) | ((r) << 21) | ((r) << 16) | (n))
+#define	B(from, to)	(0x48000000 | (((to) - (from)) & 0x3fffffc))
+
+/*  Runs the code at pc until it loops at the address which is then returned:  */
+static uint32_t run_small(uint32_t pc, uint64_t msr)
+{
+	gpr[8] = gpr[9] = gpr[10] = 0;
+	spr[SPR_SRR0] = 0x5555;
+	run(pc, msr);
+	CHECK(cpu->running);
+	return cpu->pc;
+}
+
+static void test_small_code_pages(void)
+{
+	const uint32_t v = VIRT_PAGE, code = SIZE(0) | V;
+	int i;
+
+	init_tlb();
+
+	/*  A (at v) goes on to B (at v + 0x400) and returns from there, or comes
+	    there with a branch. The physical pages have other offsets in
+	    their 4 KB. C takes the place of B later:  */
+	put(0x400bf8, ADDI(8, 1));
+	put(0x400bfc, ADDI(8, 1));
+	put(0x400800, B(0, 0x3f8));
+	put(0x400804, B(0x4, 0x408));
+	put(0x410000, ADDI(9, 1));
+	put(0x410004, B_SELF);
+	put(0x410008, ADDI(10, 1));
+	put(0x41000c, B_SELF);
+	put(0x420c00, ADDI(9, 5));
+	put(0x420c04, B_SELF);
+	put(0x420c08, ADDI(10, 5));
+	put(0x420c0c, B_SELF);
+	/*  What is next to A in physical memory, and shouldn't be executed:  */
+	put(0x400c00, B_SELF);
+	put(0x400c08, B_SELF);
+
+	for (i = 0; i < 2; i++) {
+		write_tlb_405(1, v | code, 0x400800 | EX, 1);
+
+		/*  B isn't there:  */
+		write_tlb_405(2, 0, 0, 0);
+		CHECK_EQ(run_small(v, IR), 0x1200);
+		CHECK_EQ(spr[SPR_SRR0], v + 0x400);
+		CHECK_EQ(gpr[8], 2);
+		CHECK_EQ(run_small(v + 4, IR), 0x1200);
+		CHECK_EQ(spr[SPR_SRR0], v + 0x408);
+
+		/*  B is there:  */
+		write_tlb_405(2, (v + 0x400) | code, 0x410000 | EX, 1);
+		CHECK_EQ(run_small(v, IR), v + 0x404);
+		CHECK_EQ(gpr[8], 2);
+		CHECK_EQ(gpr[9], 1);
+		CHECK_EQ(run_small(v + 4, IR), v + 0x40c);
+		CHECK_EQ(gpr[10], 1);
+
+		/*  C is there instead:  */
+		write_tlb_405(2, (v + 0x400) | code, 0x420c00 | EX, 1);
+		CHECK_EQ(run_small(v, IR), v + 0x404);
+		CHECK_EQ(gpr[9], 5);
+		CHECK_EQ(run_small(v + 4, IR), v + 0x40c);
+		CHECK_EQ(gpr[10], 5);
+
+		/*  It isn't executable, or guarded:  */
+		write_tlb_405(2, (v + 0x400) | code, 0x410000, 1);
+		CHECK_EQ(run_small(v, IR), 0x400);
+		CHECK_EQ(spr[SPR_SRR0], v + 0x400);
+		write_tlb_405(2, (v + 0x400) | code, 0x410000 | EX | G, 1);
+		CHECK_EQ(run_small(v + 4, IR), 0x400);
+		CHECK_EQ(spr[SPR_SRR0], v + 0x408);
+
+		/*  Instructions in A don't make data elsewhere accessible:  */
+		write_tlb_405(2, 0, 0, 0);
+		put(0x400900, 0x81440000);		/*  lwz r10,0(r4)  */
+		put(0x400904, B_SELF);
+		gpr[RA] = v;
+		CHECK_EQ(run_small(v + 0x100, IR | DR), v + 0x104);
+		CHECK_EQ(gpr[10], B(0, 0x3f8));
+		gpr[RA] = v + 0x400;
+		CHECK_EQ(run_small(v + 0x100, IR | DR), 0x1100);
+		CHECK_EQ(spr[SPR_DEAR], v + 0x400);
+	}
+
+	/*  The same code, if a page of 4 KB maps it:  */
+	write_tlb_405(1, v | SIZE(1) | V, 0x400000 | EX, 1);
+	CHECK_EQ(run_small(v + 0xbf8, IR), v + 0xc00);
+	CHECK_EQ(gpr[8], 2);
+
+	/*  From a page to the next one, with other sizes, and back:  */
+	put(0x400ff8, 0x429f0005);	/*  bcl 20,31,.+4  */
+	put(0x400ffc, ADDI(8, 1));
+	put(0x430000, ADDI(9, 1));
+	put(0x430004, 0x4e800021);	/*  blrl  */
+	put(0x430008, B_SELF);
+	for (i = 0; i <= 1; i++) {
+		write_tlb_405(1, (v + 0xc00) | SIZE(0) | V, 0x400c00 | EX, 1);
+		write_tlb_405(2, (v + 0x1000) | SIZE(i) | V, 0x430000 | EX, 1);
+		CHECK_EQ(run_small(v + 0xff8, IR), v + 0x1008);
+		CHECK_EQ(gpr[8], 2);
+		CHECK_EQ(gpr[9], 2);
+		CHECK_EQ(spr[SPR_LR], v + 0x1008);
+	}
+
+	/*  Code which changes itself, after it has been executed:  */
+	write_tlb_405(1, v | code, 0x400000 | EX | WR, 1);
+	put(0x400000, ADDI(9, 1));
+	put(0x400004, 0x2c080000);	/*  cmpwi r8,0  */
+	put(0x400008, 0x40820010);	/*  bne .+16  */
+	put(0x40000c, ADDI(8, 1));
+	put(0x400010, 0x90e40000);	/*  stw r7,0(r4)  */
+	put(0x400014, B(0x14, 0));
+	put(0x400018, B_SELF);
+	gpr[RA] = v;
+	gpr[7] = ADDI(9, 8);
+	CHECK_EQ(run_small(v, IR | DR), v + 0x18);
+	CHECK_EQ(gpr[9], 9);
+
+	/*  A loop, for several runs:  */
+	put(0x400000, ADDI(8, 1));
+	put(0x400004, 0x2c084e20);	/*  cmpwi r8,20000  */
+	put(0x400008, 0x4082fff8);	/*  bne .-8  */
+	put(0x40000c, B_SELF);
+	run_small(v, IR);
+	for (i = 0; i < 20 && cpu->pc != v + 0xc; i++)
+		cpu->run_instr(cpu);
+	CHECK_EQ(cpu->pc, v + 0xc);
+	CHECK_EQ(gpr[8], 20000);
+
+	/*  Traced: "instruction complete" after one of them  */
+	spr[SPR_DBCR0] = 0x48000000;
+	CHECK_EQ(run_small(v, IR | DE), 0x2000);
+	CHECK_EQ(spr[SPR_SRR2], v + 4);
+	CHECK_EQ(gpr[8], 1);
+	spr[SPR_DBCR0] = 0;
+}
+
+
 /*  Access rights: EX, WR, and G in the entry, and the field of the zone in ZPR.
     (5.8, 5.9, 7.7.1, and tables 5-7 and 5-8.)  */
 static void test_access_rights(void)
@@ -861,6 +1004,213 @@ static void test_fit_and_watchdog(void)
 }
 
 
+/*  A reset by writing to DBCR0[RST]. (3.1, tables 3-1 and 3-2, 8.5.1)  */
+static void test_dbcr0_reset(void)
+{
+	int type, wrc, trace;
+
+	for (type = 0; type <= 3; type++)
+	for (wrc = 0; wrc <= 3; wrc++)
+	for (trace = 0; trace <= 1; trace++) {
+		const uint32_t idm = trace ? 0x40080000 : 0; /*  IDM, IA3  */
+		int failed = unit_n_failed;
+
+		spr[SPR_DBCR0] = idm;
+		spr[SPR_IAC3] = 0x1234;
+		spr[SPR_DBSR] = 0x300 ^ type << 8;
+		spr[SPR_DCCR] = 0xffffffff;
+		spr[SPR_TCR] = (uint32_t) wrc << 28;
+		spr[SPR_TSR] = 0;
+		gpr[7] = idm | (uint32_t) type << 28;
+		gpr[8] = 1;
+		put(CODE, MTSPR(SPR_DBCR0, 7));
+		put(CODE + 4, 0x39000002);	/*  li r8,2  */
+		put(CODE + 8, B_SELF);
+		run(CODE, PPC_MSR_ME | DE);
+		if (type == 0) {
+			CHECK_EQ(cpu->pc, CODE + 8);
+			CHECK_EQ(gpr[8], 2);
+			CHECK_EQ(spr[SPR_DCCR], 0xffffffff);
+		} else {
+			/*  There is no memory at the reset vector, so the
+			    next exception is an illegal instruction. (The run
+			    ends after the reset if it was traced.)  */
+			if (trace) {
+				CHECK_EQ(cpu->pc, 0xfffffffc);
+				cpu->run_instr(cpu);
+			}
+			CHECK_EQ(cpu->pc, 0x700);
+			CHECK_EQ(spr[SPR_SRR0], 0xfffffffc);
+			CHECK_EQ(gpr[8], 1);
+			CHECK_EQ(cpu->cd.ppc.msr, 0);
+			CHECK_EQ(spr[SPR_DCCR], 0);
+			CHECK_EQ(spr[SPR_DBCR0] & 0x30000000, 0);
+			CHECK_EQ(spr[SPR_DBSR] & 0x300, (uint32_t) type << 8);
+			CHECK_EQ(spr[SPR_TSR] & 0x30000000,
+			    (uint32_t) wrc << 28);
+			CHECK_EQ(spr[SPR_TCR], 0);
+		}
+		if (unit_n_failed != failed)
+			printf("    ^ DBCR0[RST] = %i, TCR[WRC] = %i, %i\n",
+			    type, wrc, trace);
+	}
+	spr[SPR_DBCR0] = spr[SPR_IAC3] = spr[SPR_TCR] = spr[SPR_DCCR] = 0;
+}
+
+
+/*
+ *  The wait state: MSR[WE]. (P. 2-14.) Nothing is executed until there is an interrupt,
+ *  whose SRR1 has the address after the instruction that has set WE, or a reset.
+ */
+#define	WE	0x00040000
+#define	MTMSR	0x7ce00124	/*  mtmsr r7  */
+#define	EE	PPC_MSR_EE
+
+/*  Runs until the PC isn't pc, and returns the number of instructions:  */
+static uint64_t run_from(uint32_t pc, int max)
+{
+	uint64_t start = cpu->ninstrs;
+
+	while (max-- > 0 && cpu->pc == pc)
+		cpu->run_instr(cpu);
+	return cpu->ninstrs - start;
+}
+
+static void start_waiting(int how, uint32_t msr, uint32_t dbcr0)
+{
+	static const uint32_t iwords[] = { MTMSR, RFI, RFCI };
+
+	put(CODE, iwords[how]);
+	put(CODE + 4, 0x39000002);	/*  li r8,2  */
+	put(CODE + 8, B_SELF);
+	gpr[7] = spr[SPR_SRR1] = spr[SPR_SRR3] = WE | msr;
+	gpr[8] = 1;
+	spr[SPR_SRR0] = spr[SPR_SRR2] = CODE + 4;
+	spr[SPR_DBCR0] = dbcr0;
+	spr[SPR_IAC3] = 0x1234;
+	run(CODE, PPC_MSR_ME | (msr & DE));
+}
+
+static void test_wait_state(void)
+{
+	const uint32_t dbcr0s[] = { 0, 0x40080000 };	/*  IDM, IA3  */
+	int how, i, trace;
+
+	write_timer(SPR_TCR, 0, 0);
+	for (how = 0; how < 3; how++)
+	for (trace = 0; trace <= 1; trace++) {
+		const uint32_t msr = PPC_MSR_ME | (trace ? DE : 0);
+		const uint32_t dbcr0 = dbcr0s[trace];
+		int failed = unit_n_failed;
+		uint64_t n, tbl;
+
+		/*  Without interrupts, time passes, but nothing else:  */
+		cpu->cd.ppc.irq_asserted = 1;
+		start_waiting(how, msr, dbcr0);
+		tbl = spr[SPR_TBL];
+		n = run_from(CODE + 4, 10);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.msr, WE | msr);
+		CHECK_EQ(gpr[8], 1);
+		CHECK(n >= 10);
+		CHECK_EQ((uint32_t) (spr[SPR_TBL] - tbl), n);
+		CHECK(cpu->wants_to_idle);
+		cpu->cd.ppc.irq_asserted = 0;
+
+		/*  An external interrupt. The handler returns to the same
+		    state, or clears WE:  */
+		for (i = 0; i <= 1; i++) {
+			start_waiting(how, msr | EE, dbcr0);
+			run_from(CODE + 4, 10);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			cpu->cd.ppc.irq_asserted = 1;
+			run_from(CODE + 4, 1);
+			cpu->cd.ppc.irq_asserted = 0;
+			CHECK_EQ(cpu->pc, 0x500);
+			CHECK(!cpu->wants_to_idle);
+			CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+			CHECK_EQ(spr[SPR_SRR1], WE | EE | msr);
+			CHECK_EQ(cpu->cd.ppc.msr, msr);
+			if (i)
+				spr[SPR_SRR1] &= ~(uint64_t) WE;
+			put(0x500, RFI);
+			cpu->invalidate_code_translation(cpu, 0,
+			    INVALIDATE_ALL);
+			cpu->run_instr(cpu);
+			cpu->run_instr(cpu);
+			CHECK_EQ(cpu->pc, i ? CODE + 8 : CODE + 4);
+			CHECK_EQ(gpr[8], i ? 2 : 1);
+			put(0x500, B_SELF);
+		}
+
+		/*  The timers: PIT (it stops), FIT, and the watchdog  */
+		write_timer(SPR_TCR, PIE, 0);
+		write_timer(SPR_PIT, 1000000, ALL_TSR);
+		start_waiting(how, msr | EE, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0x1000);
+		CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+		CHECK(n > 1000000 - 30000 && n < 1000000 + 10000);
+
+		write_timer(SPR_TCR, FIE | 0x02000000, 0);
+		write_timer(SPR_TBL, 0, ALL_TSR);
+		start_waiting(how, msr | EE, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0x1010);
+		CHECK(n > 0x10000 - 30000 && n < 0x10000 + 10000);
+
+		write_timer(SPR_TCR, WIE, 0);
+		write_timer(SPR_TBL, 0, ALL_TSR);
+		start_waiting(how, msr | CE, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0x1020);
+		CHECK_EQ(spr[SPR_SRR2], CODE + 4);
+		CHECK_EQ(spr[SPR_SRR3], WE | CE | msr);
+		CHECK_EQ(cpu->cd.ppc.msr, PPC_MSR_ME);
+		CHECK(n > 0x30000 - 30000 && n < 0x30000 + 10000);
+
+		/*  ... and its reset:  */
+		write_timer(SPR_TCR, 0x20000000, 0);
+		write_timer(SPR_TBL, 0, ALL_TSR);
+		start_waiting(how, msr, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0xfffffffc);
+		CHECK_EQ(cpu->cd.ppc.msr, 0);
+		CHECK_EQ(spr[SPR_TSR] & 0x30000000, 0x20000000);
+		CHECK(n > 0x50000 - 30000 && n < 0x50000 + 10000);
+		spr[SPR_TCR] = spr[SPR_TSR] = 0;
+
+		if (unit_n_failed != failed)
+			printf("    ^ wait state, %i, traced: %i\n", how, trace);
+	}
+
+	/*  With an interrupt pending, mtmsr causes it immediately:  */
+	cpu->cd.ppc.irq_asserted = 1;
+	start_waiting(0, EE, 0);
+	cpu->cd.ppc.irq_asserted = 0;
+	CHECK_EQ(cpu->pc, 0x500);
+	CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+	CHECK_EQ(spr[SPR_SRR1], WE | EE);
+
+	/*  "Instruction complete" of the mtmsr also ends it:  */
+	start_waiting(0, DE, 0x48000000);
+	CHECK_EQ(cpu->pc, 0x2000);
+	CHECK_EQ(spr[SPR_SRR2], CODE + 4);
+	CHECK_EQ(spr[SPR_SRR3], WE | DE);
+
+	spr[SPR_DBCR0] = spr[SPR_IAC3] = 0;
+}
+
+
+/*  On other CPUs, the bit is POW, and the program continues:  */
+static void test_no_wait_state(void)
+{
+	start_waiting(0, 0, 0);
+	CHECK_EQ(cpu->pc, CODE + 8);
+	CHECK_EQ(gpr[8], 2);
+}
+
+
 int main(void)
 {
 	ppc_init();
@@ -868,12 +1218,18 @@ int main(void)
 
 	test_tlb_instructions();
 	test_page_sizes();
+	test_small_code_pages();
 	test_access_rights();
 	test_misses();
 	test_other_instructions();
 	test_debug_events();
 	test_pit();
 	test_fit_and_watchdog();
+	test_dbcr0_reset();
+	test_wait_state();
+
+	new_cpu("PPC604");
+	test_no_wait_state();
 
 	return unit_result();
 }

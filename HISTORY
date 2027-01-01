@@ -6498,6 +6498,20 @@ Changelog for GXemul:
 ==============  RELEASE 1.1.6  ==============
 
 20270101:
+		MIPS and PowerPC 405 details (`cpu_mips*.c`, `cpu_ppc*.c`,
+		  `memory_ppc.c`): MIPS release 2 CPUs have `synci`, all
+		  registers of `rdhwr`, and HWREna; `wait` is a nop on the
+		  SB-1, where all `cache` operations can cause Address Errors;
+		  COP2 instructions are nops on the R4400 if CU2 is set. The
+		  PPC405's wait state (MSR[WE]) and resets by DBCR0 work, and
+		  code can be in 1 KB pages; the PPC601 ignores the guarded and
+		  no-execute bits, which it doesn't have.
+		ARM Thumb state and VGA (`cpu_arm.c`, `dev_vga.c`): added the
+		  missing Thumb instructions of ARMv4T and ARMv5T; undefined
+		  ones cause an exception instead of stopping the emulator;
+		  `bx pc`, and `ldm` with pc, switch between ARM and Thumb
+		  state correctly. Fixed VGA text with a high display start
+		  address, and reads of 16-color graphics memory.
 		M88K CPUs (`cpu_m88k.c`, `cpu_m88k_instr.c`,
 		  `cpu_m88k_instr_loadstore.c`): the guest may now change the
 		  byte order of data accesses, with BO in the PSR, instead of

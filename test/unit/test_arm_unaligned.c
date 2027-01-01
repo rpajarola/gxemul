@@ -696,6 +696,7 @@ int main(void)
 		{ "ARM1136 with U", CPU_ID_ARM1136JS, U, UNALIGNED, 1 },
 		{ "ARM1136 with A", CPU_ID_ARM1136JS, A, FAULT, 0 },
 		{ "ARM1136 with U and A", CPU_ID_ARM1136JS, U | A, FAULT, 1 },
+		{ "Snapdragon S2", 0x511f00f2, 0, UNALIGNED, 1 },
 		{ "Cortex-A5", CPU_ID_CORTEXA5R0, 0, UNALIGNED, 1 },
 		{ "Cortex-A5 with A", CPU_ID_CORTEXA5R0, A, FAULT, 1 }
 	};

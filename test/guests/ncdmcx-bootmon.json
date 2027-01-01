@@ -5,5 +5,6 @@
 	"boot": {
 		"prom_emulation": false,
 		"rom": "roms/m88k_ncd88k/ncd88k_2.7.3.bin"
-	}
+	},
+	"network": { "mac": "00:00:a7:1c:00:01" }
 }
