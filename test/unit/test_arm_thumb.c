@@ -1,7 +1,8 @@
 /*
  *  Unit test of exceptions in Thumb state (src/cpus/cpu_arm.c): the return
  *  address, the registers after a memory fault, and the return to Thumb state.
- *  Also bl and blx, whose two halves can be separated by an exception.
+ *  Also branches, and bl and blx, whose two halves can be separated by an
+ *  exception.
  */
 
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/arm_cputypes.h"
 #include "thirdparty/armreg.h"
 
 #include "unit.h"
@@ -155,14 +157,14 @@ static void check_thumb(uint32_t addr)
 
 
 /*
- *  A load or store of r6 (and r7), with PAGE + 8 in r4 and sp. The page has other
- *  bits the first time, and the instruction is executed again afterwards.
+ *  A load or store of r6, with PAGE + 8 in r4 and sp, and -4 in r5. The page has
+ *  other bits the first time, and the instruction is executed again afterwards.
  *
  *  R14_abt is the address of the instruction + 8, as in ARM state (ARM DDI
  *  0100I, A2.6.6), and registers don't change.
  */
 static void test_data_abort(const char *name, uint32_t iw, uint32_t bits,
-	uint32_t far, uint32_t r6, uint32_t sp, uint32_t stored)
+	uint32_t far, uint32_t r6, uint32_t base, uint32_t stored)
 {
 	uint32_t *r = cpu->cd.arm.r;
 	int failed = unit_n_failed;
@@ -176,6 +178,7 @@ static void test_data_abort(const char *name, uint32_t iw, uint32_t bits,
 
 	cpu->cd.arm.cpsr = USER_CPSR;
 	r[4] = r[ARM_SP] = PAGE + 8;
+	r[5] = -4;
 	r[6] = 0x89abcdef;
 	r[7] = 0x42;
 	cpu->cd.arm.fsr = cpu->cd.arm.far_reg = 0x42;
@@ -198,7 +201,9 @@ static void test_data_abort(const char *name, uint32_t iw, uint32_t bits,
 	run();
 	check_thumb(CODE + 2);
 	CHECK_EQ(r[6], r6);
-	CHECK_EQ(r[ARM_SP], sp);
+	/*  base is the final value of the base register:  */
+	CHECK_EQ(r[4], iw >> 12 == 0xc ? base : PAGE + 8);
+	CHECK_EQ(r[ARM_SP], iw >> 12 == 0xb ? base : PAGE + 8);
 	CHECK_EQ(get(far), stored);
 
 	if (unit_n_failed != failed)
@@ -217,10 +222,79 @@ static void test_data_aborts(void)
 	test_data_abort("strb r6,[r4]", 0x7026, 0, a, reg, a, 0x112233ef);
 	test_data_abort("strh r6,[r4]", 0x8026, 0, a, reg, a, 0x1122cdef);
 	test_data_abort("str r6,[r4]", 0x6026, READONLY, a, reg, a, reg);
+	test_data_abort("ldr r6,[r4,r5]", 0x5966, 0, a - 4, 0x99aabbcc, a,
+	    0x99aabbcc);
+	test_data_abort("ldrb r6,[r4,r5]", 0x5d66, 0, a - 4, 0xcc, a,
+	    0x99aabbcc);
+	test_data_abort("ldrh r6,[r4,r5]", 0x5b66, 0, a - 4, 0xbbcc, a,
+	    0x99aabbcc);
+	test_data_abort("ldrsb r6,[r4,r5]", 0x5766, 0, a - 4, 0xffffffcc, a,
+	    0x99aabbcc);
+	test_data_abort("ldrsh r6,[r4,r5]", 0x5f66, 0, a - 4, 0xffffbbcc, a,
+	    0x99aabbcc);
+	test_data_abort("str r6,[r4,r5]", 0x5166, 0, a - 4, reg, a, reg);
+	test_data_abort("strb r6,[r4,r5]", 0x5566, 0, a - 4, reg, a,
+	    0x99aabbef);
+	test_data_abort("strh r6,[r4,r5]", 0x5366, 0, a - 4, reg, a,
+	    0x99aacdef);
+	test_data_abort("str r6,[r4,r5]", 0x5166, READONLY, a - 4, reg, a,
+	    reg);
+	test_data_abort("ldmia r4!,{r6}", 0xcc40, 0, a, old, a + 4, old);
+	test_data_abort("stmia r4!,{r6}", 0xc440, 0, a, reg, a + 4, reg);
+	test_data_abort("stmia r4!,{r6}", 0xc440, READONLY, a, reg, a + 4, reg);
 	test_data_abort("ldr r6,[sp]", 0x9e00, 0, a, old, a, old);
 	test_data_abort("str r6,[sp]", 0x9600, 0, a, reg, a, reg);
 	test_data_abort("pop {r6}", 0xbc40, 0, a, old, a + 4, old);
 	test_data_abort("push {r6}", 0xb440, 0, a - 4, reg, a - 4, reg);
+}
+
+
+/*
+ *  ldmia and stmia of several registers, where only the second page isn't mapped.
+ *  No register changes, not even those from the first page, and the base register
+ *  (r0 or r4) is still the old one.
+ */
+static void test_multiple_abort(uint32_t iw)
+{
+	uint32_t *r = cpu->cd.arm.r;
+	const int rn = (iw >> 8) & 7, load = iw & 0x800;
+	int i, failed = unit_n_failed;
+
+	setup();
+	put(CODE, iw, 2);		/*  6 registers: r0, r1, r4 to r7  */
+	for (i = 0; i < 6; i++)
+		put(PAGE - 8 + 4 * i, 0x11111111 * (i + 1), 4);
+	map(PAGE, PAGE, 0);
+	for (i = 0; i < 8; i++)
+		r[i] = 0x42 + i;
+	r[rn] = PAGE - 8;
+	run_thumb(CODE);
+	check_exception(0x10, ARM_MODE_ABT32, cpu->cd.arm.spsr_abt, CODE + 8);
+	CHECK_EQ(cpu->cd.arm.far_reg, PAGE);
+	for (i = 0; i < 8; i++)
+		CHECK_EQ(r[i], i == rn ? PAGE - 8 : 0x42U + i);
+
+	map(PAGE, PAGE, MAPPED);
+	handler(0x10, RETRY);
+	cpu->pc = 0x10;
+	run();
+	run();
+	check_thumb(CODE + 2);
+	for (i = 0; i < 6; i++) {
+		int reg = i < 2 ? i : i + 2;
+		uint32_t x = load ? 0x11111111U * (i + 1) :
+		    reg == rn ? PAGE - 8 : 0x42U + reg;
+
+		CHECK_EQ(get(PAGE - 8 + 4 * i), x);
+		if (reg != rn)
+			CHECK_EQ(r[reg], x);
+		else
+			CHECK_EQ(r[reg], load ? x : PAGE + 16);
+	}
+	CHECK_EQ(r[2], 0x44);
+	CHECK_EQ(r[3], 0x45);
+	if (unit_n_failed != failed)
+		printf("    ^ %s over two pages\n", load ? "ldmia" : "stmia");
 }
 
 
@@ -353,6 +427,100 @@ static void test_swi_irq(void)
 }
 
 
+/*
+ *  b, and b with all conditions and flags (ARM DDI 0100I, A3.2.1 and A7.1.13).
+ *  The code is at a high address, where pc has the top bit set.
+ */
+static void test_b(void)
+{
+	static const int32_t offsets[] = { 0, 2, 0x42, 0xfe, -2, -0x42, -0x100,
+	    0x7fe, -0x800 };
+	const uint32_t code = 0xc0000000 + CODE;
+	int cond, f, failed = unit_n_failed;
+	size_t i;
+
+	setup();
+	put(L1TABLE + 0xc00 * 4, L2TABLE | (DOMAIN << 5) | 0x11, 4);
+	for (cond = 0; cond < 0xf; cond++)
+	    for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++)
+		for (f = 0; f < 16; f++) {
+			bool n = f & ARM_F_N, z = f & ARM_F_Z, c = f & ARM_F_C,
+			    v = f & ARM_F_V;
+			const bool t[15] = { z, !z, c, !c, n, !n, v, !v,
+			    c && !z, !c || z, n == v, n != v, !z && n == v,
+			    z || n != v, true };
+
+			if (unit_n_failed != failed)
+				return;
+			/*  (b without a condition has a longer offset.)  */
+			if (cond < 0xe && i >= 7)
+				continue;
+			put(CODE, cond < 0xe ? 0xd000 | cond << 8 |
+			    ((offsets[i] >> 1) & 0xff) : 0xe000 |
+			    ((offsets[i] >> 1) & 0x7ff), 2);
+			cpu->cd.arm.cpsr = USER_CPSR;
+			cpu->cd.arm.flags = f;
+			cpu->pc = code | 1;
+			run();
+			check_thumb(t[cond] ? code + 4 + offsets[i] : code + 2);
+			CHECK_EQ(cpu->cd.arm.flags, f);
+			if (unit_n_failed != failed)
+				printf("    ^ condition %i, offset %i, flags "
+				    "0x%x\n", cond, (int) offsets[i], f);
+		}
+}
+
+
+/*
+ *  bx: the lowest bit of the register selects Thumb or ARM state. pc is read as
+ *  the address of the instruction + 4, so bx pc continues in ARM state at the
+ *  next word, if it is word-aligned. blx also sets LR, after the register was
+ *  read; it can't be used with pc. (ARM DDI 0100I, A7.1.18 and A7.1.19)
+ */
+static void test_bx(int blx)
+{
+	uint32_t *r = cpu->cd.arm.r;
+	int rm, t;
+
+	for (rm = 0; rm <= ARM_PC; rm++)
+		for (t = 0; t < 2; t++) {
+			const uint32_t code = CODE + 2;
+			uint32_t target = rm == ARM_PC ? code + 4 : CODE2 + 2;
+			uint32_t lr;
+			int failed = unit_n_failed;
+
+			if (rm == ARM_PC && (t || blx))
+				continue;
+			setup();
+			put(code, 0x4700 | blx << 7 | rm << 3, 2);
+			put(target, 0xe3a06001, 4);	/*  mov r6,#1  */
+			put(target + 4, B_SELF, 4);
+			cpu->cd.arm.cpsr = USER_CPSR;
+			r[6] = 0x42;
+			r[ARM_PC] = 0x1234;	/*  not the program counter  */
+			if (rm != ARM_PC)
+				r[rm] = target | t;
+			lr = blx ? (code + 2) | 1 : r[ARM_LR];
+			run_thumb(code);
+			CHECK_EQ(r[ARM_LR], lr);
+			if (t)
+				check_thumb(target);
+			else {
+				CHECK(!fatal_error_dropped);
+				CHECK_EQ(cpu->pc, target);
+				CHECK_EQ(cpu->cd.arm.cpsr & (ARM_FLAG_T |
+				    ARM_FLAG_MODE), ARM_MODE_USR32);
+				run();
+				CHECK_EQ(r[6], 1);
+			}
+			if (unit_n_failed != failed)
+				printf("    ^ %s r%i to %s state\n",
+				    blx ? "blx" : "bx", rm,
+				    t ? "Thumb" : "ARM");
+		}
+}
+
+
 /*  bl and blx, both halves:  */
 static void test_bl(uint32_t addr, int32_t offset, int blx)
 {
@@ -450,6 +618,93 @@ static void test_branch_and_link(void)
 }
 
 
+/*
+ *  ARM ldm with pc: in ARMv5, the lowest bit of the address selects Thumb or ARM
+ *  state. Before that, the two lowest bits are ignored. (ARM DDI 0100I, A4.1.20;
+ *  with bit 1 set, ARM state is UNPREDICTABLE in ARMv5.) One more instruction
+ *  is executed there.
+ */
+static void test_arm_ldm(uint32_t iw, uint32_t id, bool v5)
+{
+	uint32_t *r = cpu->cd.arm.r, old_id = cpu->cd.arm.cpu_type.cpu_id;
+	const int rn = (iw >> 16) & 15;
+	int low, i, n = 0;
+
+	for (i = 0; i < 16; i++)
+		n += (iw >> i) & 1;
+
+	for (low = 0; low < 4; low++) {
+		bool thumb = v5 && low & 1;
+		uint32_t target = (CODE2 & ~3) | (thumb ? low & 2 : 0);
+		int failed = unit_n_failed;
+
+		setup();
+		cpu->cd.arm.cpu_type.cpu_id = id;
+		put(CODE2 & ~3, 0xe3a08001, 4);	/*  mov r8,#1  */
+		put((CODE2 & ~3) + 4, B_SELF, 4);
+		if (thumb)
+			put(target, 0x46f8, 2);	/*  mov r8,pc  */
+		put(CODE & ~3, iw, 4);
+		for (i = 0; i < n; i++)
+			put(PAGE + 0x80 - 4 * i, 0, 4);
+		/*  ldmia rn!, or ldmdb rn. pc is at the highest address:  */
+		put(iw & 0x00800000 ? PAGE + 4 * (n - 1) : PAGE - 4,
+		    (CODE2 & ~3) | low, 4);
+		cpu->cd.arm.cpsr = USER_CPSR & ~ARM_FLAG_T;
+		cpu->cd.arm.flags = USER_CPSR >> 28;
+		for (i = 0; i < ARM_PC; i++)
+			r[i] = 0x42;
+		r[rn] = PAGE;
+		/*  The page must be in the translation array for the fast
+		    variants:  */
+		for (i = 0; i < 2; i++) {
+			unsigned char buf[4];
+			cpu->memory_rw(cpu, cpu->mem, PAGE - 0x1000 * i, buf,
+			    4, MEM_READ, CACHE_DATA);
+			CHECK(cpu->cd.arm.host_load[(PAGE >> 12) - i] != NULL);
+		}
+		cpu->pc = CODE & ~3;
+		run();
+		if (thumb) {
+			CHECK_EQ(cpu->pc, target | 1);
+			run();
+		}
+		CHECK(!fatal_error_dropped);
+		CHECK_EQ(cpu->pc, thumb ? (target + 2) | 1 : target + 4);
+		CHECK_EQ(cpu->cd.arm.cpsr & ARM_FLAG_T, thumb ? ARM_FLAG_T : 0);
+		CHECK_EQ(r[8], thumb ? target + 4 : 1);
+		if (unit_n_failed != failed)
+			printf("    ^ 0x%08x, ARMv%c, lowest bits %i\n", iw,
+			    v5 ? '5' : '4', low);
+	}
+	cpu->cd.arm.cpu_type.cpu_id = old_id;
+}
+
+
+static void test_arm_ldms(void)
+{
+	static const uint32_t iw[] = {
+		0xe8bd8000,		/*  ldmia sp!,{pc}  */
+		0xe8bd8010,		/*  ldmia sp!,{r4,pc}  */
+		0xe8bd87f0,		/*  ldmia sp!,{r4-r10,pc}  */
+		0x28bd8030,		/*  ldmcsia sp!,{r4,r5,pc}  */
+		0xe91ba830,		/*  ldmdb fp,{r4,r5,fp,sp,pc}  */
+		0xe91baff0,		/*  ldmdb fp,{r4-sp,pc}  */
+		/*  Those without a fast variant:  */
+		0xe8bd8002,		/*  ldmia sp!,{r1,pc}  */
+		0x28bd800a,		/*  ldmcsia sp!,{r1,r3,pc}  */
+		0xe9118006		/*  ldmdb r1,{r1,r2,pc}  */
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(iw) / sizeof(iw[0]); i++) {
+		test_arm_ldm(iw[i], CPU_ID_SA110, false);
+		test_arm_ldm(iw[i], CPU_ID_ARM920T, false);
+		test_arm_ldm(iw[i], CPU_ID_80200, true);
+	}
+}
+
+
 /*  A failed device access causes no exception, but must not stop or hang the
     emulator either.  */
 static void test_bad_device(void)
@@ -508,6 +763,7 @@ int main(void)
 	}
 	cpu = m->cpus[0];
 	cpu->byte_order = EMUL_LITTLE_ENDIAN;
+	cpu->cd.arm.cpu_type.cpu_id = CPU_ID_80200;	/*  ARMv5TE  */
 	memory_device_register(m->memory, "bad", BAD_DEVICE, 0x1000,
 	    dev_bad_access, NULL, DM_DEFAULT, NULL);
 
@@ -515,12 +771,19 @@ int main(void)
 	emul_executing = true;
 
 	test_data_aborts();
+	test_multiple_abort(0xc8f3);	/*  ldmia r0!,{r0,r1,r4-r7}  */
+	test_multiple_abort(0xccf3);	/*  ldmia r4!,...  */
+	test_multiple_abort(0xc0f3);	/*  stmia r0!,...  */
 	test_pop_pc();
 	test_pc_relative();
 	test_prefetch_abort();
 	test_swi_irq();
 	test_bad_device();
+	test_b();
+	test_bx(0);
+	test_bx(1);
 	test_branch_and_link();
+	test_arm_ldms();
 
 	return unit_result();
 }

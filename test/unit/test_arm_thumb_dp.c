@@ -84,6 +84,25 @@ static struct result sub(uint32_t a, uint32_t b)
 }
 
 
+/*  With a carry in: a + b + c, and a - b - NOT c.  */
+static struct result adc(uint32_t a, uint32_t b, int c)
+{
+	int64_t s = (int64_t) (int32_t) a + (int32_t) b + c;
+
+	return nz(a + b + c, ((uint64_t) a + b + c) >> 32,
+	    s < -0x80000000LL || s > 0x7fffffffLL);
+}
+
+
+static struct result sbc(uint32_t a, uint32_t b, int c)
+{
+	int64_t s = (int64_t) (int32_t) a - (int32_t) b - !c;
+
+	return nz(a - b - !c, a >= (uint64_t) b + !c,
+	    s < -0x80000000LL || s > 0x7fffffffLL);
+}
+
+
 enum shift { LSL, LSR, ASR, ROR };
 
 /*  Shift x n times by one bit. C is the last bit which was shifted out, and
@@ -108,9 +127,10 @@ static struct result shift(enum shift type, uint32_t x, int n, int flags)
 
 /*
  *  Execute an instruction, which writes to register rd (-1 if none), and check
- *  the registers and flags after it. Returns false if something was wrong.
+ *  the registers, flags, and pc after it. Returns false if something was wrong.
  */
-static bool test(const char *name, uint32_t iw, int rd, struct result x)
+static bool test_to(const char *name, uint32_t iw, int rd, struct result x,
+	uint32_t next_pc)
 {
 	uint32_t old[N_ARM_REGS], *r = cpu->cd.arm.r;
 	uint32_t flags = (x.n ? ARM_F_N : 0) | (x.z ? ARM_F_Z : 0) |
@@ -128,7 +148,7 @@ static bool test(const char *name, uint32_t iw, int rd, struct result x)
 	cpu->run_instr(cpu);
 
 	CHECK(!fatal_error_dropped);
-	CHECK_EQ(cpu->pc, (CODE + 2) | 1);
+	CHECK_EQ(cpu->pc, next_pc);
 	CHECK_EQ(cpu->cd.arm.cpsr, ARM_FLAG_I | ARM_FLAG_F | ARM_FLAG_T |
 	    ARM_MODE_SVC32);
 	CHECK_EQ(cpu->cd.arm.flags, flags);
@@ -141,6 +161,12 @@ static bool test(const char *name, uint32_t iw, int rd, struct result x)
 	    "flags 0x%x\n", name, iw, RD, old[RD], RM, old[RM], RN, old[RN],
 	    old_flags);
 	return false;
+}
+
+
+static bool test(const char *name, uint32_t iw, int rd, struct result x)
+{
+	return test_to(name, iw, rd, x, (CODE + 2) | 1);
 }
 
 
@@ -227,8 +253,9 @@ static void test_registers(void)
 		const char	*name;
 		int		op;
 	} t[] = {
-		{ "ands", 0 }, { "eors", 1 }, { "tst", 8 }, { "cmp", 10 },
-		{ "orrs", 12 }, { "muls", 13 }
+		{ "ands", 0 }, { "eors", 1 }, { "adcs", 5 }, { "sbcs", 6 },
+		{ "tst", 8 }, { "negs", 9 }, { "cmp", 10 }, { "cmn", 11 },
+		{ "orrs", 12 }, { "muls", 13 }, { "bics", 14 }, { "mvns", 15 }
 	};
 	size_t i, j, k;
 	int f, same;
@@ -257,13 +284,26 @@ static void test_registers(void)
 						break;
 					case 1:	x = nz(a ^ b, c, v);
 						break;
+					case 5:	x = adc(a, b, c != 0);
+						break;
+					case 6:	x = sbc(a, b, c != 0);
+						break;
 					case 8:	x = nz(a & b, c, v);
 						rd = -1;
+						break;
+					case 9:	x = sub(0, b);
 						break;
 					case 10:x = sub(a, b);
 						rd = -1;
 						break;
+					case 11:x = add(a, b);
+						rd = -1;
+						break;
 					case 12:x = nz(a | b, c, v);
+						break;
+					case 14:x = nz(a & ~b, c, v);
+						break;
+					case 15:x = nz(~b, c, v);
 						break;
 					default:x = nz((uint64_t) a * b, c, v);
 					}
@@ -283,7 +323,8 @@ static void test_shift_register(void)
 		int		op;
 		enum shift	type;
 	} t[] = {
-		{ "rors rd,rs", 7, ROR }
+		{ "lsls rd,rs", 2, LSL }, { "lsrs rd,rs", 3, LSR },
+		{ "asrs rd,rs", 4, ASR }, { "rors rd,rs", 7, ROR }
 	};
 	size_t i, k;
 	int n, f;
@@ -301,6 +342,49 @@ static void test_shift_register(void)
 					    n & 0xff, f));
 				}
 	}
+}
+
+
+/*
+ *  add and cmp of any registers, of which at least one must be a high one. Only
+ *  cmp changes the flags. pc is read as the address + 4 (A2.4.3); when add writes
+ *  to it, execution continues there, always in Thumb state (A7.1.6). For cmp, the
+ *  first register can't be pc (A7.1.23).
+ */
+static void test_high_registers(void)
+{
+	size_t i, j;
+	int f, rd, rm;
+	bool ok[2] = { true, true };
+
+	for (rd = 0; rd < 16; rd++)
+	    for (rm = rd < 8 ? 8 : 0; rm < 16; rm++)
+		for (i = 0; i < N_ELEM(values); i++)
+		    for (j = 0; j < N_ELEM(values); j++) {
+			uint32_t a = rd == ARM_PC ? CODE + 4 : values[i];
+			uint32_t b = rm == ARM_PC ? CODE + 4 : values[j];
+			uint32_t iw = (rd & 8) << 4 | rm << 3 | (rd & 7);
+			struct result r;
+
+			if (rd == rm)
+				a = b;
+			f = (i + j) & 15;
+			r.value = a + b;
+			r.n = f & ARM_F_N;
+			r.z = f & ARM_F_Z;
+			r.c = f & ARM_F_C;
+			r.v = f & ARM_F_V;
+			/*  (r[ARM_PC] isn't the program counter.)  */
+			set(rd, rd == ARM_PC ? 0x42 : a, rm,
+			    rm == ARM_PC ? 0x42 : b, f);
+			ok[0] = ok[0] && test_to("add rd,rm", 0x4400 | iw, rd,
+			    r, rd == ARM_PC ? (a + b) | 1 : (CODE + 2) | 1);
+			if (rd == ARM_PC)
+				continue;
+			set(rd, a, rm, rm == ARM_PC ? 0x42 : b, f);
+			ok[1] = ok[1] && test("cmp rn,rm", 0x4500 | iw, -1,
+			    sub(a, b));
+		    }
 }
 
 
@@ -436,6 +520,7 @@ int main(void)
 	test_add_sub_3();
 	test_imm8();
 	test_registers();
+	test_high_registers();
 	test_shift_register();
 	test_shift_constant();
 	test_mov();

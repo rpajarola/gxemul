@@ -308,6 +308,32 @@ void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr)
 
 
 /*
+ *  arm_architecture():
+ *
+ *  Returns the version of the CPU's architecture, from 3 to 7.
+ */
+int arm_architecture(struct cpu *cpu)
+{
+	uint32_t id = cpu->cd.arm.cpu_type.cpu_id;
+	int arch = (id >> 16) & 15;
+
+	/*
+	 *  ARM7 and older CPUs have something else in the bits of the
+	 *  architecture code: for ARM7, bit 23 is set for ARMv4T. Later CPUs than
+	 *  ARMv6 have code 15. (ARM DDI 0100I, B3.3.1.)
+	 */
+	if (arch == 15)
+		return 7;
+	if ((arch & 8) == 0 && (id & 0xf000) == 0)
+		return 3;
+	if ((arch & 8) == 0 && (id & 0xf000) == 0x7000)
+		return id & 0x00800000 ? 4 : 3;
+
+	return arch <= 2 ? 4 : (arch <= 6 ? 5 : 6);
+}
+
+
+/*
  *  arm_unaligned_ok():
  *
  *  Returns true if the CPU can access unaligned halfwords and words: always in
@@ -315,18 +341,10 @@ void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr)
  */
 static bool arm_unaligned_ok(struct cpu *cpu)
 {
-	uint32_t id = cpu->cd.arm.cpu_type.cpu_id;
-	int arch = (id >> 16) & 15;
+	int arch = arm_architecture(cpu);
 
-	/*
-	 *  The architecture code is 7 for ARMv6, and 15 for later CPUs. ARM7 and
-	 *  older CPUs have something else in those bits. (ARM DDI 0100I, B3.3.1.)
-	 */
-	if ((id & 0xf000) == 0 || (id & 0xf000) == 0x7000)
-		arch = 0;
-
-	return arch == 15 ||
-	    (arch == 7 && cpu->cd.arm.control & ARM_CONTROL_U);
+	return arch >= 7 ||
+	    (arch == 6 && cpu->cd.arm.control & ARM_CONTROL_U);
 }
 
 
