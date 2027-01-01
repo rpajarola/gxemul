@@ -61,6 +61,9 @@ void ppc_irq_interrupt_assert(struct interrupt *interrupt);
 void ppc_irq_interrupt_deassert(struct interrupt *interrupt);
 static int ppc_run_or_trace(struct cpu *cpu);
 static int ppc32_run_or_trace(struct cpu *cpu);
+static int ppc405_memory_rw(struct cpu *cpu, struct memory *mem,
+	uint64_t vaddr, unsigned char *data, size_t len, int writeflag,
+	int cache_flags);
 
 
 /*
@@ -90,7 +93,8 @@ int ppc_cpu_new(struct cpu *cpu, struct memory *mem, struct machine *machine,
 	if (found == -1)
 		return 0;
 
-	cpu->memory_rw = ppc_memory_rw;
+	cpu->memory_rw = cpu_type_defs[found].flags & PPC_NOFP?
+	    ppc405_memory_rw : ppc_memory_rw;
 
 	cpu->cd.ppc.cpu_type = cpu_type_defs[found];
 	cpu->name            = strdup(cpu->cd.ppc.cpu_type.name);
@@ -625,6 +629,35 @@ static void ppc405_timers(struct cpu *cpu, uint32_t n)
 	}
 
 	ppc405_time_base_changed(cpu);
+}
+
+
+/*
+ *  ppc405_memory_rw():
+ *
+ *  Like ppc_memory_rw(), but it can also read instructions from 1 KB pages, see
+ *  ppc405_translate().
+ */
+static int ppc405_memory_rw(struct cpu *cpu, struct memory *mem,
+	uint64_t vaddr, unsigned char *data, size_t len, int writeflag,
+	int cache_flags)
+{
+	uint64_t paddr;
+	int ok;
+
+	if ((cache_flags & CACHE_FLAGS_MASK) == CACHE_INSTRUCTION &&
+	    !(cache_flags & PHYSICAL)) {
+		ok = cpu->translate_v2p(cpu, vaddr, &paddr, FLAG_INSTR |
+		    (cache_flags & NO_EXCEPTIONS? FLAG_NOEXCEPTIONS : 0));
+		if (!ok)
+			return MEMORY_ACCESS_FAILED;
+		if (ok & MEMORY_NOT_FULL_PAGE) {
+			vaddr = paddr >> 32;
+			cache_flags |= PHYSICAL;
+		}
+	}
+	return ppc_memory_rw(cpu, mem, vaddr, data, len, writeflag,
+	    cache_flags);
 }
 
 

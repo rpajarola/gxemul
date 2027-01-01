@@ -6295,6 +6295,13 @@ unknown:
 		ic->arg[0] = iword;
 	}
 
+	/*  In a 1 KB page of the 405, execute the instruction only once, as after
+	    a breakpoint, since the next time, there may be something else. See
+	    ppc405_translate().  */
+	if (is_405 && ((struct DYNTRANS_TC_PHYSPAGE *)
+	    cpu->cd.ppc.cur_ic_page)->physaddr == PPC405_SMALL_PAGE)
+		single_step_breakpoint = 1;
+
 
 #define	DYNTRANS_TO_BE_TRANSLATED_TAIL
 #include "cpu_dyntrans.c"
