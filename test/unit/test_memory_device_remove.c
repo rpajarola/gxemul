@@ -17,6 +17,15 @@
 #define	N_TIMES		2000
 #define	NAME_LENGTH	100000
 
+/*  gcc and clang tell in different ways that the address sanitizer is used:  */
+#ifdef __SANITIZE_ADDRESS__
+#define	ADDRESS_SANITIZER
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define	ADDRESS_SANITIZER
+#endif
+#endif
+
 static struct cpu the_cpu;
 static struct memory *the_mem;
 
@@ -72,9 +81,10 @@ static void test_names(void)
 /*  (The address sanitizer keeps freed memory for a while.)  */
 static void test_leak(void)
 {
-#ifndef __SANITIZE_ADDRESS__
+#ifndef ADDRESS_SANITIZER
 	static char name[NAME_LENGTH + 1];
 	struct rusage before, after;
+	long grown;
 	int i;
 
 	memset(name, 'x', NAME_LENGTH);
@@ -85,9 +95,12 @@ static void test_leak(void)
 	}
 	getrusage(RUSAGE_SELF, &after);
 
-	/*  In KB (or bytes, on some systems):  */
-	CHECK(after.ru_maxrss - before.ru_maxrss <
-	    (long) N_TIMES * NAME_LENGTH / 1024 / 4);
+	/*  In KB, except on macOS:  */
+	grown = after.ru_maxrss - before.ru_maxrss;
+#ifdef __APPLE__
+	grown /= 1024;
+#endif
+	CHECK(grown < (long) N_TIMES * NAME_LENGTH / 1024 / 4);
 #endif
 }
 
