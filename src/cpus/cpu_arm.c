@@ -793,7 +793,10 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 	case 0x0:
 	case 0x1:
 		if (op11 <= 2) {
-			// Move shifted register.
+			// Move shifted register. lsr and asr by 32 are encoded
+			// as 0 (ARM DDI 0100I, A7.1.40 and A7.1.11).
+			if (op11 != 0 && offset5 == 0)
+				offset5 = 32;
 			printf("%ss\tr%i,r%i,#%i\n",
 				op11 & 1 ? "lsr" : (op11 & 2 ? "asr" : "lsl"),
 				rd,
