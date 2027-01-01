@@ -509,6 +509,7 @@ int memory_device_dispatch(struct cpu *cpu, struct memory *mem,
  */
 void memory_device_remove(struct memory *mem, int i)
 {
+	static char removed_name[] = "(removed)";
 	int j;
 
 	if (i < 0 || i >= mem->n_mmapped_devices) {
@@ -516,12 +517,18 @@ void memory_device_remove(struct memory *mem, int i)
 		    "invalid device number %i", i);
 	}
 
+	free((char *) mem->devices[i].name);
+
 	mem->n_mmapped_devices --;
 
 	if (i < mem->n_mmapped_devices)
 		memmove(&mem->devices[i], &mem->devices[i+1],
 		    sizeof(struct memory_device) *
 		    (mem->n_mmapped_devices - i));
+
+	/*  A device can remove itself in its access function, and the caller
+	    still uses its entry then, which may be this unused one:  */
+	mem->devices[mem->n_mmapped_devices].name = removed_name;
 
 	if (i <= mem->last_accessed_device)
 		mem->last_accessed_device --;

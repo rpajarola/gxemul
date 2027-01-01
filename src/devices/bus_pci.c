@@ -204,6 +204,7 @@ static void pci_add_window(struct pci_device *pd, int bar, uint32_t space,
 	w->offset = offset;
 	w->mapped = 1;
 	w->dev = mem->devices[i];
+	CHECK_ALLOCATION(w->dev.name = strdup(w->dev.name));
 
 	w->next = pd->windows;
 	pd->windows = w;
@@ -286,7 +287,10 @@ static void pci_update_windows(struct pci_data *d)
 			w->mapped = 0;
 			if (i == mem->n_mmapped_devices)
 				continue;
+			/*  (Removing the device frees its name.)  */
+			free((char *) w->dev.name);
 			w->dev = mem->devices[i];
+			CHECK_ALLOCATION(w->dev.name = strdup(w->dev.name));
 			memory_device_remove(mem, i);
 			changed |= w->dev.flags;
 		}
