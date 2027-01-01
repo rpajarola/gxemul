@@ -462,6 +462,13 @@ static void test_multinode_tcs_and_dma(void)
 	CHECK_EQ(dev_tc2000_hi_pending(d, 2), 1);
 	CHECK_EQ(rd32(ram2 + TC2000_HI_DOORBELL_OFFSET), 0U);
 
+	/*  Verify slave nodes have their own local TCS node table & my_node:  */
+	CHECK_EQ(ram2[TC2000_TCS_NODE_TABLE + 1U], 'C');
+	CHECK_EQ(ram2[TC2000_TCS_NODE_TABLE + 3U], 'C');
+	CHECK_EQ(ram2[TC2000_TCS_NODE_TABLE + 5U], 0xffU);
+	CHECK_EQ(((uint16_t)ram2[TC2000_TCS_MY_NODE] << 8) |
+	    ram2[TC2000_TCS_MY_NODE + 1U], 3U);
+
 	/*  Verify VME Slave DMA straddling 8 KB page from pnode 3 to pnode 4: */
 	dev_tc2000_smram_write(d, 512U + 0U, (3U << 25) | 0x00100000U | 0x10cU);
 	dev_tc2000_smram_write(d, 512U + 1U, (4U << 25) | 0x00200000U | 0x10cU);

@@ -1595,8 +1595,10 @@ DEVICE_ACCESS(tc2000_node_io)
  *  TCS shared-memory mailbox & console ring buffers
  */
 
-static void tc2000_tcs_handle_cmd(struct tc2000_data *d, uint8_t *ram)
+static void tc2000_tcs_handle_cmd(struct tc2000_data *d,
+	struct tc2000_node *node)
 {
+	uint8_t *ram = node->ram;
 	uint8_t cmd = ram[TC2000_TCS_OFFSET];
 	uint32_t to_off = rd_be32(ram + TC2000_TCS_ARGS_TO) &
 	    TC2000_OFFSET_MASK;
@@ -1604,8 +1606,8 @@ static void tc2000_tcs_handle_cmd(struct tc2000_data *d, uint8_t *ram)
 	    TC2000_OFFSET_MASK;
 	uint8_t status = TCS_STAT_DONE;
 
-	if (to_off + 64U > d->nodes[0].ram_bytes ||
-	    from_off + 64U > d->nodes[0].ram_bytes) {
+	if (to_off + 64U > node->ram_bytes ||
+	    from_off + 64U > node->ram_bytes) {
 		ram[TC2000_TCS_OFFSET] = 0;
 		ram[TC2000_TCS_STATUS] = TCS_STAT_ERROR;
 		return;
@@ -1692,8 +1694,8 @@ static void tc2000_tcs_handle_cmd(struct tc2000_data *d, uint8_t *ram)
 	ram[TC2000_TCS_OFFSET] = 0;
 	ram[TC2000_TCS_STATUS] = status;
 	/*  Wake interrupt-driven TCS callers (_tcs_int_wait / _tcs_intr):  */
-	d->nodes[0].hi_pending = 1;
-	tc2000_update_irq(d, &d->nodes[0]);
+	node->hi_pending = 1;
+	tc2000_update_irq(d, node);
 }
 
 void dev_tc2000_tcs_poll(struct tc2000_data *d)
@@ -1738,16 +1740,14 @@ void dev_tc2000_tcs_poll(struct tc2000_data *d)
 		}
 	}
 
-	/*  Process pending TCS mailbox command:  */
-	if (ram[TC2000_TCS_OFFSET] != 0)
-		tc2000_tcs_handle_cmd(d, ram);
-
-	/*  Poll Host/Soft Interrupt doorbell for all nodes (fallback if
-	    written via unit tests or dyntrans):  */
+	/*  Process pending TCS mailbox commands and HI doorbells on all nodes:  */
 	for (uint32_t n = 0; n < d->ncpus; n++) {
 		uint8_t *nram = d->nodes[n].ram;
-		if (nram != NULL &&
-		    rd_be32(nram + TC2000_HI_DOORBELL_OFFSET) != 0) {
+		if (nram == NULL)
+			continue;
+		if (nram[TC2000_TCS_OFFSET] != 0)
+			tc2000_tcs_handle_cmd(d, &d->nodes[n]);
+		if (rd_be32(nram + TC2000_HI_DOORBELL_OFFSET) != 0) {
 			wr_be32(nram + TC2000_HI_DOORBELL_OFFSET, 0);
 			d->nodes[n].hi_pending = 1;
 			tc2000_update_irq(d, &d->nodes[n]);
@@ -1801,18 +1801,24 @@ static void tc2000_write_pt_range(uint8_t *ram, uint32_t segtab_off,
 
 static void tc2000_init_tcs_table(struct tc2000_data *d)
 {
-	uint8_t *ram = d->nodes[0].ram;
-	uint32_t i;
+	uint32_t n, i;
 
 	/*  Empty slots in the 512-byte node table at 0x191c..0x1b1b MUST be
 	 *  0xff (signed < 0 = absent); active nodes are 1-based (pnode = 1..N)
-	 *  because pnode 0 is reserved by hardware for "local / self node".  */
-	memset(ram + TC2000_TCS_OFFSET, 0, 0x800U);
-	memset(ram + TC2000_TCS_NODE_TABLE, 0xff, 512U);
-	wr_be16(ram + TC2000_TCS_MY_NODE, (uint16_t)d->nodes[0].pnode);
-	for (i = 0; i < d->ncpus; i++)
-		ram[TC2000_TCS_NODE_TABLE + d->nodes[i].pnode] =
-		    d->nodes[i].sig;
+	 *  because pnode 0 is reserved by hardware for "local / self node".
+	 *  Populate every node's local TCS area so slave nodes see a valid
+	 *  node table and their own pnode ID (e.g. when running totalview).  */
+	for (n = 0; n < d->ncpus; n++) {
+		uint8_t *ram = d->nodes[n].ram;
+		if (ram == NULL)
+			continue;
+		memset(ram + TC2000_TCS_OFFSET, 0, 0x800U);
+		memset(ram + TC2000_TCS_NODE_TABLE, 0xff, 512U);
+		wr_be16(ram + TC2000_TCS_MY_NODE, (uint16_t)d->nodes[n].pnode);
+		for (i = 0; i < d->ncpus; i++)
+			ram[TC2000_TCS_NODE_TABLE + d->nodes[i].pnode] =
+			    d->nodes[i].sig;
+	}
 }
 
 static void tc2000_setup_boot_env(struct tc2000_data *d, uint32_t data_pa,
