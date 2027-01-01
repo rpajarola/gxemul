@@ -1812,14 +1812,16 @@ static void rw_cursor_update(struct xd88_10_data *d)
 	if (win == NULL)
 		return;
 
-	/*  Bt431: regs[0]=CMD (bit 6 = cursor enable), regs[1..2]=X (offset 0x145),
-	    regs[3..4]=Y (offset -5 -> +5? _loc_init_A_CursorChip uses x+0x145, y-5).  */
+	/*  Bt431: regs[0]=CMD (bit 6 = cursor enable).  In UTekV's
+	    _v_localUpdateCursorPosition(), the kernel adds +0x1f + 0x145
+	    (= 0x164) to X and +0x1f - 5 (= 0x1a) to Y before writing
+	    regs[1..4] (matching Bt431 Window Start X=0x165, Y=0x1a).  */
 	int on = ((d->cursor[0].regs[0] & 0x40U) != 0) ||
 	    ((d->cursor[1].regs[0] & 0x40U) != 0);
 	int x = (int) (d->cursor[0].regs[1] |
-	    ((unsigned int) (d->cursor[0].regs[2] & 0x0fU) << 8)) - 0x145;
+	    ((unsigned int) (d->cursor[0].regs[2] & 0x0fU) << 8)) - 0x164;
 	int y = (int) (d->cursor[0].regs[3] |
-	    ((unsigned int) (d->cursor[0].regs[4] & 0x0fU) << 8)) + 5;
+	    ((unsigned int) (d->cursor[0].regs[4] & 0x0fU) << 8)) - 0x1a;
 
 	/*  Toggle non-zero cursor_on value so bitmap-only updates also redraw:  */
 	win->cursor_on = on ? (win->shown_cursor_on == 1 ? 2 : 1) : 0;
