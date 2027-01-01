@@ -915,6 +915,159 @@ static void test_dbcr0_reset(void)
 }
 
 
+/*
+ *  The wait state: MSR[WE]. (P. 2-14.) Nothing is executed until there is an interrupt,
+ *  whose SRR1 has the address after the instruction that has set WE, or a reset.
+ */
+#define	WE	0x00040000
+#define	MTMSR	0x7ce00124	/*  mtmsr r7  */
+#define	EE	PPC_MSR_EE
+
+/*  Runs until the PC isn't pc, and returns the number of instructions:  */
+static uint64_t run_from(uint32_t pc, int max)
+{
+	uint64_t start = cpu->ninstrs;
+
+	while (max-- > 0 && cpu->pc == pc)
+		cpu->run_instr(cpu);
+	return cpu->ninstrs - start;
+}
+
+static void start_waiting(int how, uint32_t msr, uint32_t dbcr0)
+{
+	static const uint32_t iwords[] = { MTMSR, RFI, RFCI };
+
+	put(CODE, iwords[how]);
+	put(CODE + 4, 0x39000002);	/*  li r8,2  */
+	put(CODE + 8, B_SELF);
+	gpr[7] = spr[SPR_SRR1] = spr[SPR_SRR3] = WE | msr;
+	gpr[8] = 1;
+	spr[SPR_SRR0] = spr[SPR_SRR2] = CODE + 4;
+	spr[SPR_DBCR0] = dbcr0;
+	spr[SPR_IAC3] = 0x1234;
+	run(CODE, PPC_MSR_ME | (msr & DE));
+}
+
+static void test_wait_state(void)
+{
+	const uint32_t dbcr0s[] = { 0, 0x40080000 };	/*  IDM, IA3  */
+	int how, i, trace;
+
+	write_timer(SPR_TCR, 0, 0);
+	for (how = 0; how < 3; how++)
+	for (trace = 0; trace <= 1; trace++) {
+		const uint32_t msr = PPC_MSR_ME | (trace ? DE : 0);
+		const uint32_t dbcr0 = dbcr0s[trace];
+		int failed = unit_n_failed;
+		uint64_t n, tbl;
+
+		/*  Without interrupts, time passes, but nothing else:  */
+		cpu->cd.ppc.irq_asserted = 1;
+		start_waiting(how, msr, dbcr0);
+		tbl = spr[SPR_TBL];
+		n = run_from(CODE + 4, 10);
+		CHECK_EQ(cpu->pc, CODE + 4);
+		CHECK_EQ(cpu->cd.ppc.msr, WE | msr);
+		CHECK_EQ(gpr[8], 1);
+		CHECK(n >= 10);
+		CHECK_EQ((uint32_t) (spr[SPR_TBL] - tbl), n);
+		CHECK(cpu->wants_to_idle);
+		cpu->cd.ppc.irq_asserted = 0;
+
+		/*  An external interrupt. The handler returns to the same
+		    state, or clears WE:  */
+		for (i = 0; i <= 1; i++) {
+			start_waiting(how, msr | EE, dbcr0);
+			run_from(CODE + 4, 10);
+			CHECK_EQ(cpu->pc, CODE + 4);
+			cpu->cd.ppc.irq_asserted = 1;
+			run_from(CODE + 4, 1);
+			cpu->cd.ppc.irq_asserted = 0;
+			CHECK_EQ(cpu->pc, 0x500);
+			CHECK(!cpu->wants_to_idle);
+			CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+			CHECK_EQ(spr[SPR_SRR1], WE | EE | msr);
+			CHECK_EQ(cpu->cd.ppc.msr, msr);
+			if (i)
+				spr[SPR_SRR1] &= ~(uint64_t) WE;
+			put(0x500, RFI);
+			cpu->invalidate_code_translation(cpu, 0,
+			    INVALIDATE_ALL);
+			cpu->run_instr(cpu);
+			cpu->run_instr(cpu);
+			CHECK_EQ(cpu->pc, i ? CODE + 8 : CODE + 4);
+			CHECK_EQ(gpr[8], i ? 2 : 1);
+			put(0x500, B_SELF);
+		}
+
+		/*  The timers: PIT (it stops), FIT, and the watchdog  */
+		write_timer(SPR_TCR, PIE, 0);
+		write_timer(SPR_PIT, 1000000, ALL_TSR);
+		start_waiting(how, msr | EE, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0x1000);
+		CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+		CHECK(n > 1000000 - 30000 && n < 1000000 + 10000);
+
+		write_timer(SPR_TCR, FIE | 0x02000000, 0);
+		write_timer(SPR_TBL, 0, ALL_TSR);
+		start_waiting(how, msr | EE, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0x1010);
+		CHECK(n > 0x10000 - 30000 && n < 0x10000 + 10000);
+
+		write_timer(SPR_TCR, WIE, 0);
+		write_timer(SPR_TBL, 0, ALL_TSR);
+		start_waiting(how, msr | CE, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0x1020);
+		CHECK_EQ(spr[SPR_SRR2], CODE + 4);
+		CHECK_EQ(spr[SPR_SRR3], WE | CE | msr);
+		CHECK_EQ(cpu->cd.ppc.msr, PPC_MSR_ME);
+		CHECK(n > 0x30000 - 30000 && n < 0x30000 + 10000);
+
+		/*  ... and its reset:  */
+		write_timer(SPR_TCR, 0x20000000, 0);
+		write_timer(SPR_TBL, 0, ALL_TSR);
+		start_waiting(how, msr, dbcr0);
+		n = run_from(CODE + 4, 1000);
+		CHECK_EQ(cpu->pc, 0xfffffffc);
+		CHECK_EQ(cpu->cd.ppc.msr, 0);
+		CHECK_EQ(spr[SPR_TSR] & 0x30000000, 0x20000000);
+		CHECK(n > 0x50000 - 30000 && n < 0x50000 + 10000);
+		spr[SPR_TCR] = spr[SPR_TSR] = 0;
+
+		if (unit_n_failed != failed)
+			printf("    ^ wait state, %i, traced: %i\n", how, trace);
+	}
+
+	/*  With an interrupt pending, mtmsr causes it immediately:  */
+	cpu->cd.ppc.irq_asserted = 1;
+	start_waiting(0, EE, 0);
+	cpu->cd.ppc.irq_asserted = 0;
+	CHECK_EQ(cpu->pc, 0x500);
+	CHECK_EQ(spr[SPR_SRR0], CODE + 4);
+	CHECK_EQ(spr[SPR_SRR1], WE | EE);
+
+	/*  "Instruction complete" of the mtmsr also ends it:  */
+	start_waiting(0, DE, 0x48000000);
+	CHECK_EQ(cpu->pc, 0x2000);
+	CHECK_EQ(spr[SPR_SRR2], CODE + 4);
+	CHECK_EQ(spr[SPR_SRR3], WE | DE);
+
+	spr[SPR_DBCR0] = spr[SPR_IAC3] = 0;
+}
+
+
+/*  On other CPUs, the bit is POW, and the program continues:  */
+static void test_no_wait_state(void)
+{
+	start_waiting(0, 0, 0);
+	CHECK_EQ(cpu->pc, CODE + 8);
+	CHECK_EQ(gpr[8], 2);
+}
+
+
 int main(void)
 {
 	ppc_init();
@@ -929,6 +1082,10 @@ int main(void)
 	test_pit();
 	test_fit_and_watchdog();
 	test_dbcr0_reset();
+	test_wait_state();
+
+	new_cpu("PPC604");
+	test_no_wait_state();
 
 	return unit_result();
 }

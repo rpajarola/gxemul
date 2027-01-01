@@ -238,9 +238,10 @@ static uint64_t all_msr_bits(void)
 
 	bits |= PPC_MSR_BE;	/*  DE on the 405  */
 
-	/*  405 (5.5.1 in its manual): AP, APE, WE, CE  */
+	/*  405 (5.5.1 in its manual): AP, APE, and CE. With WE, nothing is
+	    executed, see test_ppc_405.c.  */
 	if (strcmp(cpu->name, "PPC405GP") == 0)
-		return bits | 0x020e0000;
+		return bits | 0x020a0000;
 
 	bits |= 0x40000 /*  POW  */ | PPC_MSR_ILE | PPC_MSR_RI;
 	if (cpu->cd.ppc.cpu_type.altivec)

@@ -629,6 +629,86 @@ static void ppc405_timers(struct cpu *cpu, uint32_t n)
 
 
 /*
+ *  ppc405_is_waiting():
+ *
+ *  While MSR[WE] is set, the CPU doesn't execute anything. An interrupt clears it, but
+ *  it stays set in SRR1 or SRR3, so the handler has to clear it there if the CPU
+ *  shouldn't wait again. (PPC405 Core User's Manual, p. 2-14.)
+ */
+static inline int ppc405_is_waiting(struct cpu *cpu)
+{
+	return cpu->cd.ppc.msr & PPC405_MSR_WE &&
+	    cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
+}
+
+
+/*
+ *  ppc405_ticks_till_bit():
+ *
+ *  Returns the number of ticks until a bit of TBL changes from 0 to 1.
+ */
+static uint32_t ppc405_ticks_till_bit(struct cpu *cpu, int bit)
+{
+	uint32_t half = 1U << bit, period = 2 * half;	/*  (bit is at most 28)  */
+
+	return period - ((uint32_t) cpu->cd.ppc.spr[SPR_TBL] + half) % period;
+}
+
+
+/*
+ *  ppc405_wait():
+ *
+ *  Called instead of running instructions while the CPU is waiting, and no interrupt
+ *  is pending. Returns the number of instructions which could have been executed,
+ *  since time is counted in instructions.
+ *
+ *  This is up to half a millisecond (at emulated_hz), which is how long emul_run()
+ *  then sleeps, but not past the next interrupt of a timer, or device event.
+ */
+static int ppc405_wait(struct cpu *cpu)
+{
+	uint32_t tcr = cpu->cd.ppc.spr[SPR_TCR], pit = cpu->cd.ppc.spr[SPR_PIT];
+	int ee = cpu->cd.ppc.msr & PPC_MSR_EE, ce = cpu->cd.ppc.msr & PPC405_MSR_CE;
+	int64_t max = cpu->machine->emulated_hz / 2000, n, left;
+
+	if (max < N_SAFE_DYNTRANS_LIMIT)
+		max = N_SAFE_DYNTRANS_LIMIT;
+	if (max > 1 << 20)
+		max = 1 << 20;
+	n = max;
+
+	if (ee && tcr & TCR_PIE && pit != 0 && pit < n)
+		n = pit;
+	if (ee && tcr & TCR_FIE) {
+		left = ppc405_ticks_till_bit(cpu, ppc405_fit_bit(cpu));
+		if (left < n)
+			n = left;
+	}
+	if ((ce && tcr & TCR_WIE) || tcr & TCR_WRC_MASK) {
+		left = ppc405_ticks_till_bit(cpu, ppc405_watchdog_bit(cpu));
+		if (left < n)
+			n = left;
+	}
+	if (cpu->machine->events.n > 0) {
+		left = (int64_t) (cpu->machine->events.next - cpu->ninstrs);
+		if (left < n)
+			n = left < 1 ? 1 : left;
+	}
+	if (single_step)
+		n = 1;
+
+	cpu->wants_to_idle = n == max;
+	cpu->has_been_idling = true;
+
+	/*  (For the ticks in machine_run:)  */
+	cpu->dyntrans_chunk = n;
+	cpu->n_translated_instrs = 0;
+	cpu->ninstrs += n;
+	return n;
+}
+
+
+/*
  *  ppc405_iac_match():
  *
  *  Instruction address compare: returns the DBSR bits for one pair of registers.
@@ -2761,6 +2841,17 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 	if (!single_step)
 		ppc405_timer_interrupt(cpu);
 
+	cpu->wants_to_idle = false;
+	if (ppc405_is_waiting(cpu)) {
+		if (single_step || !cpu->cd.ppc.irq_asserted ||
+		    !(cpu->cd.ppc.msr & PPC_MSR_EE)) {
+			n = ppc405_wait(cpu);
+			ppc_timers(cpu, n);
+			return n;
+		}
+		ppc_exception(cpu, PPC_EXCEPTION_EI);
+	}
+
 	trace_bits = ppc_trace_bits(cpu);
 	if (trace_bits == 0) {
 		n = run(cpu);
@@ -2804,7 +2895,7 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 		trace(cpu, NULL);
 		n ++;
 	} while (n < cpu->dyntrans_chunk && cpu->running &&
-	    ppc_trace_bits(cpu) != 0);
+	    ppc_trace_bits(cpu) != 0 && !ppc405_is_waiting(cpu));
 
 	ppc_timers(cpu, n);
 	cpu->ninstrs += n;
