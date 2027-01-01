@@ -140,17 +140,12 @@ static void dev_igsfb_op3_written(struct dev_igsfb_data *d)
 		return;
 	}
 
-	fatal_error(SUBSYS_DEVICE, "igsfb", "\nUnimplemented igsfb accelerated framebuffer command:\n");
-	fatal_error(SUBSYS_DEVICE, "igsfb", "pixel_op_0 = 0x%02x", d->pixel_op_0);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "pixel_op_1 = 0x%02x", d->pixel_op_1);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "pixel_op_2 = 0x%02x", d->pixel_op_2);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "pixel_op_3 = 0x%02x", d->pixel_op_3);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "fg_mix     = 0x%02x", d->fg_mix);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "ctl        = 0x%02x", d->ctl);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "src_start  = 0x%x", d->src_start);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "dst_start  = 0x%x", d->dst_start);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "width      = %i", d->width);
-	fatal_error(SUBSYS_DEVICE, "igsfb", "height     = %i", d->height);
+	debugmsg(SUBSYS_DEVICE, "igsfb", VERBOSITY_WARNING,
+	    "unimplemented accelerated framebuffer command: pixel_op = "
+	    "%02x %02x %02x %02x, fg_mix = 0x%02x, ctl = 0x%02x, src_start = "
+	    "0x%x, dst_start = 0x%x, width = %i, height = %i",
+	    d->pixel_op_0, d->pixel_op_1, d->pixel_op_2, d->pixel_op_3,
+	    d->fg_mix, d->ctl, d->src_start, d->dst_start, d->width, d->height);
 }
 
 

@@ -519,6 +519,7 @@ void dev_de422_init(struct machine *machine, struct memory *mem,
 #define	MC146818_CATS		5
 #define	MC146818_ALGOR		6
 #define	MC146818_PMPPC		7
+#define	MC146818_MALTA		8
 /*  see mc146818reg.h for more info  */
 void dev_mc146818_tick(struct cpu *cpu, void *);
 int dev_mc146818_access(struct cpu *cpu, struct memory *mem,

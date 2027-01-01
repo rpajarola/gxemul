@@ -6522,3 +6522,13 @@ Changelog for GXemul:
 		Instruction tracing (`cpu_dyntrans.c`): `-i` and
 		  single-stepping no longer cause exceptions of their own, or
 		  stop at an instruction which can't be read.
+		Devices and machines: the MC146818's update-in-progress flag
+		  is set as in its datasheet (NetBSD/prep 2.1 reads the clock),
+		  and NetBSD and Linux on Malta see the right year. Harmless
+		  device and PROM events give a message instead of stopping the
+		  guest. The MVME1600 starts again (new device `dev_nvram.c`),
+		  NetBSD 5 and later find the clock and the disks on the IBM
+		  6050 (`machine_prep.c`), and the Algor P5064's RTC interrupt
+		  goes to CPU interrupt 4 (`dev_v3.c`). SGI IP20/22/24 and the
+		  Personal DECstation 5000 say that they aren't implemented
+		  instead of calling `abort()`.

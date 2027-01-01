@@ -64,7 +64,7 @@ MACHINE_SETUP(mvmeppc)
 
 		snprintf(tmpstr, sizeof(tmpstr), "eagle irq=%s.cpu[%i]",
 		    machine->path, machine->bootstrap_cpu);
-		device_add(machine, tmpstr);
+		pci_data = (struct pci_data *) device_add(machine, tmpstr);
 
 		bus_pci_add(machine, pci_data, machine->memory,
 		    0, 14, 0, "dec21143");

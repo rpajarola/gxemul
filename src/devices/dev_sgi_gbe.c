@@ -433,7 +433,7 @@ DEVICE_ACCESS(sgi_gbe)
 		if (writeflag == MEM_WRITE) {
 			//if (!(d->i2c & CRMFB_I2C_SCL) &&
 			//    (idata & CRMFB_I2C_SCL)) {
-			//	fatal_error(SUBSYS_DEVICE, "sgi_gbe", "vga i2c data: %i", idata & CRMFB_I2C_SDA);
+			//	debugmsg(SUBSYS_DEVICE, "sgi_gbe", VERBOSITY_DEBUG, "vga i2c data: %i", idata & CRMFB_I2C_SDA);
 			//}
 
 			d->i2c = idata;
@@ -447,7 +447,7 @@ DEVICE_ACCESS(sgi_gbe)
 		if (writeflag == MEM_WRITE) {
 			//if (d->i2c & CRMFB_I2C_SCL &&
 			//    !(idata & CRMFB_I2C_SCL)) {
-			//	fatal_error(SUBSYS_DEVICE, "sgi_gbe", "fp i2c data: %i", idata & CRMFB_I2C_SDA);
+			//	debugmsg(SUBSYS_DEVICE, "sgi_gbe", VERBOSITY_DEBUG, "fp i2c data: %i", idata & CRMFB_I2C_SDA);
 			//}
 
 			d->i2cfp = idata;

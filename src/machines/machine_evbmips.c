@@ -98,9 +98,9 @@ MACHINE_SETUP(evbmips)
 
 		if (machine->display_md.in_use) {
 			if (strlen(machine->boot_string_argument) < 3) {
-				fatal_error(SUBSYS_MACHINE, "machine", "WARNING: remember to use  -o 'console="
-				    "tty0'  if you are emulating Linux. (Not"
-				    " needed for NetBSD.)\n");
+				debugmsg(SUBSYS_MACHINE, "evbmips", VERBOSITY_WARNING,
+				    "remember to use  -o 'console=tty0'  if you "
+				    "are emulating Linux. (Not needed for NetBSD.)");
 			}
 			bus_pci_add(machine, pci_data, machine->memory,
 			    0, 8, 0, "s3_virge");

@@ -202,9 +202,13 @@ MACHINE_SETUP(sgi)
 		 *  dpclock0 at hpc0 offset 0xe00
 		 */
 
+		fatal_error(SUBSYS_MACHINE, "sgi",
+		    "SGI IP20 (Indigo) isn't implemented: its interrupt "
+		    "controller must be rewritten first");
+		break;
+
 		/*  int0 at mainbus0 addr 0x1fb801c0  */
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: SGI legacy interrupt system rewrite!");
-abort();
+		/*  TODO: SGI legacy interrupt system rewrite!  */
 //		machine->md_int.sgi_ip20_data = dev_sgi_ip20_init(cpu, mem,
 //		    DEV_SGI_IP20_BASE);
 
@@ -247,20 +251,23 @@ abort();
 
 	case 22:
 	case 24:
+		fatal_error(SUBSYS_MACHINE, "sgi",
+		    "SGI IP22 and IP24 (Indy, Indigo2) aren't implemented: "
+		    "their interrupt controller must be rewritten first");
+		break;
+
 		if (machine->machine_subtype == 22) {
 			strlcat(machineName,
 			    " (Indy, Indigo2, Challenge S; Full-house)",
 			    MACHINE_NAME_MAXBUF);
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: SGI legacy interrupt system rewrite!");
-abort();
+		/*  TODO: SGI legacy interrupt system rewrite!  */
 //			machine->md_int.sgi_ip22_data =
 //			    dev_sgi_ip22_init(machine, mem, 0x1fbd9000, 0);
 		} else {
 			strlcat(machineName,
 			    " (Indy, Indigo2, Challenge S; Guiness)",
 			    MACHINE_NAME_MAXBUF);
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: SGI legacy interrupt system rewrite!");
-abort();
+		/*  TODO: SGI legacy interrupt system rewrite!  */
 //			machine->md_int.sgi_ip22_data =
 //			    dev_sgi_ip22_init(machine, mem, 0x1fbd9880, 1);
 		}
@@ -271,8 +278,7 @@ Why is this here? TODO
 		    128 * 1048576, DEV_RAM_MIRROR, 0x08000000, NULL);
 */
 
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: Legacy rewrite");
-abort();
+		/*  TODO: Legacy rewrite  */
 //		machine->md_interrupt = sgi_ip22_interrupt;
 
 		/*
@@ -307,8 +313,7 @@ abort();
 		    "z8530 addr=0x1fbd9830 irq=363 addr_mult=4");
 
 		/*  Not supported by NetBSD 1.6.2, but by 2.0_BETA:  */
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: legacy rewrite");
-abort();
+		/*  TODO: legacy rewrite  */
 //		j = dev_pckbc_init(machine, mem, 0x1fbd9840, PCKBC_8242,
 //		    0, 0, machine->display_md.in_use, 0);  /*  TODO: irq numbers  */
 j = 0;

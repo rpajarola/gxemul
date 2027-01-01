@@ -77,7 +77,8 @@ DEVICE_ACCESS(ohci)
 	case OHCI_COMMAND_STATUS:
 		name = "COMMAND_STATUS";
 		if (idata == 0x2) {
-			fatal_error(SUBSYS_DEVICE, "ohci", "Hm... OHCI COMMAND STATUS\n");
+			debugmsg(SUBSYS_DEVICE, "ohci", VERBOSITY_DEBUG,
+			    "control list filled (COMMAND_STATUS = 0x2)");
 			INTERRUPT_ASSERT(d->irq);
 		}
 		break;

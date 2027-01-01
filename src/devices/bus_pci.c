@@ -204,6 +204,7 @@ static void pci_add_window(struct pci_device *pd, int bar, uint32_t space,
 	w->offset = offset;
 	w->mapped = 1;
 	w->dev = mem->devices[i];
+	CHECK_ALLOCATION(w->dev.name = strdup(w->dev.name));
 
 	w->next = pd->windows;
 	pd->windows = w;
@@ -286,7 +287,10 @@ static void pci_update_windows(struct pci_data *d)
 			w->mapped = 0;
 			if (i == mem->n_mmapped_devices)
 				continue;
+			/*  (Removing the device frees its name.)  */
+			free((char *) w->dev.name);
 			w->dev = mem->devices[i];
+			CHECK_ALLOCATION(w->dev.name = strdup(w->dev.name));
 			memory_device_remove(mem, i);
 			changed |= w->dev.flags;
 		}
@@ -1667,6 +1671,9 @@ PCIINIT(dec21143)
 	allocate_device_space(pd, 0x80, 0x80, &port, &memaddr);
 
 	snprintf(irqstr, sizeof(irqstr), "%s.%i", pd->pcibus->irq_path_pci, irq);
+	if (machine->machine_type == MACHINE_MVMEPPC)
+		snprintf(irqstr, sizeof(irqstr), "%s.isa.%i",
+		    pd->pcibus->irq_path_isa, irq);
 
 	snprintf(tmpstr, sizeof(tmpstr), "dec21143 addr=0x%llx addr2=0x%llx "
 	    "irq=%s pci_little_endian=1", (long long)port,

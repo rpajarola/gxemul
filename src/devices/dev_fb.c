@@ -478,14 +478,14 @@ DEVICE_ACCESS(fb)
 		debugmsg(SUBSYS_DEVICE, "fb", VERBOSITY_DEBUG, "[ dev_fb: write  to addr=%08lx, data = ",
 		    (long)relative_addr);
 		for (i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "fb", "%02x ", data[i]);
-		fatal_error(SUBSYS_DEVICE, "fb", "]\n");
+			debugmsg(SUBSYS_DEVICE, "fb", VERBOSITY_DEBUG, "%02x ", data[i]);
+		debugmsg(SUBSYS_DEVICE, "fb", VERBOSITY_DEBUG, "]\n");
 	} else {
 		debugmsg(SUBSYS_DEVICE, "fb", VERBOSITY_DEBUG, "[ dev_fb: read from addr=%08lx, data = ",
 		    (long)relative_addr);
 		for (i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "fb", "%02x ", d->framebuffer[relative_addr + i]);
-		fatal_error(SUBSYS_DEVICE, "fb", "]\n");
+			debugmsg(SUBSYS_DEVICE, "fb", VERBOSITY_DEBUG, "%02x ", d->framebuffer[relative_addr + i]);
+		debugmsg(SUBSYS_DEVICE, "fb", VERBOSITY_DEBUG, "]\n");
 	}
 #endif
 

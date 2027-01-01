@@ -966,7 +966,7 @@ struct of_data *of_emul_init(struct machine *machine, struct vfb_data *vfb_data,
 	devstdout = of_add_device(ofd, "stdout", "/io");
 
 	if (machine->display_md.in_use) {
-		fatal_error(SUBSYS_PROMEMUL, "of", "!\n!  TODO: keyboard + framebuffer for MacPPC\n!\n");
+		debugmsg(SUBSYS_PROMEMUL, "of", VERBOSITY_WARNING, "TODO: keyboard + framebuffer for MacPPC");
 
 		of_add_prop_str(machine, ofd, "/io/stdin", "name",
 		    "keyboard");
@@ -1117,7 +1117,7 @@ int of_emul(struct cpu *cpu)
 		if (i > 0)
 			debugmsg(SUBSYS_PROMEMUL, "of", VERBOSITY_DEBUG, ", ");
 		if (i >= OF_N_MAX_ARGS) {
-			fatal_error(SUBSYS_PROMEMUL, "of", "TOO MANY ARGS!");
+			debugmsg(SUBSYS_PROMEMUL, "of", VERBOSITY_WARNING, "too many arguments!");
 			continue;
 		}
 
