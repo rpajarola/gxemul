@@ -304,7 +304,7 @@ int m88k_cpu_instruction_has_delayslot(struct cpu *cpu, unsigned char *ib)
 {
 	uint32_t iword = *((uint32_t *)&ib[0]);
 
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+	if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 		iword = LE32_TO_HOST(iword);
 	else
 		iword = BE32_TO_HOST(iword);
@@ -1488,7 +1488,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 	    cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE? 's' : 'u',
 	    (uint32_t) dumpaddr);
 
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+	if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t)ib[3]<<24);
 	else
 		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t)ib[0]<<24);
@@ -1588,7 +1588,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 			    dumpaddr - sizeof(uint32_t), (unsigned char *)&iw2,
 			    sizeof(iw2), MEM_READ, CACHE_INSTRUCTION
 			    | NO_EXCEPTIONS);
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+			if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 				 iw2 = LE32_TO_HOST(iw2);
 			else
 				 iw2 = BE32_TO_HOST(iw2);
@@ -1651,7 +1651,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 			    dumpaddr - sizeof(uint32_t), (unsigned char *)&iw2,
 			    sizeof(iw2), MEM_READ, CACHE_INSTRUCTION
 			    | NO_EXCEPTIONS);
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+			if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 				 iw2 = LE32_TO_HOST(iw2);
 			else
 				 iw2 = BE32_TO_HOST(iw2);
