@@ -280,12 +280,13 @@ static const struct machine_preset presets[] = {
 	},
 	{
 		"tp881v", "tp881v",
-		"Tadpole Technology TP881V, an MC88100 VMEbus single-board "
-		"computer with dual MC88200 CMMUs, dual NCR 53C90A SCSI "
-		"controllers, Intel 82596 Ethernet, and Z8030 serial console. "
-		"Runs the real TPROM V5.04 EPROM (choose its image under "
-		"Firmware; there is no PROM emulation) and TP-IX/88K Release "
-		"1.07 Beta 2; see doc/machine_tp881v.html.",
+		"Tadpole Technology TP881V, a VMEbus single-board computer "
+		"(1, 2, or 4 MC88100 CPUs on a Motorola HyperMODULE with 2 "
+		"MC88200 CMMUs each, dual NCR 53C90A SCSI controllers, Intel "
+		"82596 Ethernet, and Z8030 serial console). Runs the real "
+		"TPROM V5.04 EPROM (choose its image under Firmware; there is "
+		"no PROM emulation) and TP-IX/88K Release 1.07 Beta 2; see "
+		"doc/machine_tp881v.html.",
 		"{ \"gxemul\": 1, \"name\": \"Tadpole TP881V\","
 		"  \"machine\": { \"type\": \"tp881v\", \"model\": \"tp881v\","
 		"                 \"memory_mb\": 32 },"

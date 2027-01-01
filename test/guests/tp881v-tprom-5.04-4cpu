@@ -1,0 +1,62 @@
+# Guest definition: Tadpole TP881V (4-CPU HyperMODULE) with real TPROM V5.04
+#
+# Verifies TPROM V5.04 multiprocessor diagnostics:
+#  - detects 32 MB DRAM, 4 CPUs, and 8 CMMUs (Code CMMU 0..3 + Data CMMU 8..11)
+#  - identifies all 4 CPUs and 8 CMMUs in Silicon Revisions ('R')
+#  - passes Ethernet, SCSI, SCC, and 4-CPU Inter-processor interrupt tests ('I')
+NAME="Tadpole TP881V - TPROM V5.04 (4-CPU)"
+MACHINE_JSON="tp881v-tprom-5.04-4cpu.json"
+
+expect "TP881 Multiprocessor Monitor V5.04" 30
+expect "CPU0 board      32 Mbytes" 30
+expect "4 CPUs" 30
+expect "8 CMMUs" 30
+expect "> " 30
+
+# Enter Test Menu and verify 4 CPUs + 8 split I/D CMMUs
+send "2\r"
+expect "# " 30
+send "R\r"
+expect "CPU 3 is present" 30
+expect "CMMU 0 is a code CMMU for CPU 0" 30
+expect "CMMU 3 is a code CMMU for CPU 3" 30
+expect "CMMU 8 is a data CMMU for CPU 0" 30
+expect "CMMU 11 is a data CMMU for CPU 3" 30
+expect "Data CMMU 11" 30
+expect "# " 30
+
+# Run SCC, SCSI, Ethernet, and 4-CPU Inter-processor interrupt tests
+send "V\r"
+expect "Hit Q to exit" 30
+send "0\r"
+expect "Hit Q to exit" 30
+send "I\r"
+expect "Hit Q to exit" 30
+send "C\r"
+expect "Hit Q to exit" 30
+send "S\r"
+expect "Hit Q to exit" 30
+send "E\r"
+expect "Hit Q to exit" 30
+send "Q\r"
+expect "# " 30
+send "I\r"
+expect "Ethernet interrupt test...PASSES" 30
+expect "SCSI 0" 30
+expect "PASSES" 30
+expect "SCSI 1" 30
+expect "PASSES" 30
+expect "SCC 0" 30
+expect "PASSES" 30
+expect "SCC 1" 30
+expect "PASSES" 30
+expect "Inter-processor interrupt test" 30
+expect "CPU 0  :" 30
+expect "PASSES" 30
+expect "CPU 1  :" 30
+expect "PASSES" 30
+expect "CPU 2  :" 30
+expect "PASSES" 30
+expect "CPU 3  :" 30
+expect "PASSES" 30
+expect "# " 30

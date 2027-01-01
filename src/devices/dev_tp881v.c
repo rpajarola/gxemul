@@ -30,7 +30,7 @@
  *  Memory map (from TPROM-88K V5.04 EPROM and MAME BSD-3 tp881v.cpp):
  *    0x00000000 - 0x0003ffff  256 KB EPROM
  *    0x40000000 - 0x7fffffff  DRAM (default 32 MB at 0x40000000)
- *    0xfff00000 - 0xfff1ffff  MC88200 CMMU control space (code=0x00, data=0x08)
+ *    0xfff00000 - 0xfff1ffff  MC88200 CMMU control space (code=0x00..0x03, data=0x08..0x0b)
  *    0xfff30000 - 0xfff3003f  NCR 53C90A SCSI 0 (stride 4)
  *    0xfff30080 - 0xfff300ff  SCSI 0 DMAC
  *    0xfff38000 - 0xfff3803f  NCR 53C90A SCSI 1 (stride 4)
@@ -43,9 +43,9 @@
  *    0xfff5e000 - 0xfff5ffff  MK48T02 Timekeeper RTC/NVRAM (2 KB, stride 4)
  *    0xfff70000 - 0xfff700ff  MC68440 SCC DMAC
  *    0xfff78000 - 0xfff7ffff  Intel 82596CA/DX Ethernet (PORT / CA)
- *    0xfff80000 - 0xfff800bf  Z8036 CIO 0 (CPU 0 IRQ controller & timers)
- *    0xfff80400 - 0xfff80cbf  Z8036 CIO 1..3
- *    0xfff90000 - 0xfff90cbf  Z8036 CIO 4..7
+ *    0xfff80000 - 0xfff800bf  Z8036 CIO 0 (CPU 0 IRQ controller, IPI & timers)
+ *    0xfff80400 - 0xfff80cbf  Z8036 CIO 1..3 (CPUs 1..3 IRQ controllers & IPIs)
+ *    0xfff90000 - 0xfff90cbf  Z8036 CIO 4..7 (expansion CPU1 board)
  */
 
 #include <stdio.h>
@@ -71,6 +71,7 @@
 #include "thirdparty/mk48txxreg.h"
 
 
+#define	TP881V_MAX_CPUS		4
 #define	TP881V_CPU_HZ		20000000U	/*  40 MHz XTAL / 2  */
 #define	TP881V_CIO_PCLK_HZ	4000000U	/*  4 MHz CIO PCLK  */
 
@@ -81,8 +82,6 @@
 
 #define	TP881V_CMMU_BASE	0xfff00000ULL
 #define	TP881V_CMMU_SIZE	0x00020000ULL
-#define	TP881V_CMMU_I_ADDR	0xfff00000ULL	/*  ID 0x00  */
-#define	TP881V_CMMU_D_ADDR	0xfff08000ULL	/*  ID 0x08  */
 
 #define	TP881V_M48T02_SIZE	2048
 #define	TP881V_M48T02_CLK	(TP881V_M48T02_SIZE - 8)
@@ -119,22 +118,30 @@ struct tp881v_scsi_dmac {
 	int			latch_bytes;
 };
 
+struct tp881v_cio_ctx {
+	struct tp881v_data	*tp;
+	int			idx;
+};
+
 struct tp881v_data {
 	struct machine		*machine;
 	struct cpu		*cpu;
-	struct interrupt	cpu_irq;
+	int			ncpus;
+	struct interrupt	cpu_irq[TP881V_MAX_CPUS];
 
 	uint8_t			*rom;
 	uint64_t		ram_size;
 
+	struct m8820x_data	*cmmu_dev[TP881V_MAX_CPUS * 2];
 	struct z8036_data	*cio[8];
+	struct tp881v_cio_ctx	cio_ctx[TP881V_MAX_CPUS];
 	struct z8036_data	*gcs[2];
 	struct z8036_data	*vcs;
 	struct z8030_data	*scc[2];
 	void			*asc[2];
 	struct tp881v_scsi_dmac	scsi_dmac[2];
 
-	uint8_t			cio0_pa;	/*  active-low IRQ lines  */
+	uint8_t			cio_pa;		/*  active-low shared IRQ lines  */
 	int			scc_irq[2];
 	uint8_t			gcs0_pb;
 
@@ -410,34 +417,42 @@ static int dev_tp881v_m48t02_access(struct cpu *cpu, struct memory *mem,
  *  CIO & SCC Interrupt Wiring
  *----------------------------------------------------------------------*/
 
-static void tp881v_cio0_irq(void *extra, int asserted)
+static void tp881v_cio_irq(void *extra, int asserted)
 {
-	struct tp881v_data *d = (struct tp881v_data *) extra;
+	struct tp881v_cio_ctx *ctx = (struct tp881v_cio_ctx *) extra;
+	struct tp881v_data *d = ctx->tp;
 
 	if (asserted)
-		INTERRUPT_ASSERT(d->cpu_irq);
+		INTERRUPT_ASSERT(d->cpu_irq[ctx->idx]);
 	else
-		INTERRUPT_DEASSERT(d->cpu_irq);
+		INTERRUPT_DEASSERT(d->cpu_irq[ctx->idx]);
 }
 
-static void tp881v_cio0_set_irq_line(struct tp881v_data *d, int bit, int active)
+static void tp881v_cio_set_irq_line(struct tp881v_data *d, int bit, int active)
 {
-	/*  CIO0 Port A IRQ inputs are active-low:  */
+	int i;
+
+	/*  CIO Port A shared peripheral IRQ inputs are active-low and bused
+	    to all active CPU CIOs (each CPU masks them via its own PA_PM):  */
 	if (active)
-		d->cio0_pa &= (uint8_t) ~(1U << bit);
+		d->cio_pa &= (uint8_t) ~(1U << bit);
 	else
-		d->cio0_pa |= (uint8_t) (1U << bit);
+		d->cio_pa |= (uint8_t) (1U << bit);
 
-	if (d->cio[0] != NULL)
-		dev_z8036_set_port_bit(d->cio[0], Z8036_PORT_A, bit, !active);
+	for (i = 0; i < d->ncpus; i++) {
+		if (d->cio[i] != NULL)
+			dev_z8036_set_port_bit(d->cio[i], Z8036_PORT_A, bit,
+			    !active);
+	}
 }
 
-static uint8_t tp881v_cio0_port_read(void *extra, int port)
+static uint8_t tp881v_cio_port_read(void *extra, int port)
 {
-	struct tp881v_data *d = (struct tp881v_data *) extra;
+	struct tp881v_cio_ctx *ctx = (struct tp881v_cio_ctx *) extra;
+	struct tp881v_data *d = ctx->tp;
 
 	switch (port) {
-	case Z8036_PORT_A: return d->cio0_pa;
+	case Z8036_PORT_A: return d->cio_pa;
 	case Z8036_PORT_B: return 0xff;
 	case Z8036_PORT_C: return 0x0f;
 	}
@@ -480,7 +495,7 @@ static void tp881v_scc0_irq(void *extra, int asserted)
 	struct tp881v_data *d = (struct tp881v_data *) extra;
 
 	d->scc_irq[0] = asserted ? 1 : 0;
-	tp881v_cio0_set_irq_line(d, 5, d->scc_irq[0] || d->scc_irq[1]);
+	tp881v_cio_set_irq_line(d, 5, d->scc_irq[0] || d->scc_irq[1]);
 }
 
 static void tp881v_scc1_irq(void *extra, int asserted)
@@ -488,7 +503,7 @@ static void tp881v_scc1_irq(void *extra, int asserted)
 	struct tp881v_data *d = (struct tp881v_data *) extra;
 
 	d->scc_irq[1] = asserted ? 1 : 0;
-	tp881v_cio0_set_irq_line(d, 5, d->scc_irq[0] || d->scc_irq[1]);
+	tp881v_cio_set_irq_line(d, 5, d->scc_irq[0] || d->scc_irq[1]);
 }
 
 
@@ -506,28 +521,28 @@ static void tp881v_scsi_irq_assert(struct interrupt *interrupt)
 {
 	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
 
-	tp881v_cio0_set_irq_line(d, 3 + (int) interrupt->line, 1);
+	tp881v_cio_set_irq_line(d, 3 + (int) interrupt->line, 1);
 }
 
 static void tp881v_scsi_irq_deassert(struct interrupt *interrupt)
 {
 	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
 
-	tp881v_cio0_set_irq_line(d, 3 + (int) interrupt->line, 0);
+	tp881v_cio_set_irq_line(d, 3 + (int) interrupt->line, 0);
 }
 
 static void tp881v_net_irq_assert(struct interrupt *interrupt)
 {
 	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
 
-	tp881v_cio0_set_irq_line(d, 1, 1);
+	tp881v_cio_set_irq_line(d, 1, 1);
 }
 
 static void tp881v_net_irq_deassert(struct interrupt *interrupt)
 {
 	struct tp881v_data *d = (struct tp881v_data *) interrupt->extra;
 
-	tp881v_cio0_set_irq_line(d, 1, 0);
+	tp881v_cio_set_irq_line(d, 1, 0);
 }
 
 static int dev_tp881v_scsi_dmac_access(struct cpu *cpu, struct memory *mem,
@@ -682,6 +697,29 @@ static int dev_tp881v_nodev_access(struct cpu *cpu, struct memory *mem,
 	return 0;	/*  bus error (TEA)  */
 }
 
+static int dev_tp881v_cmmus_access(struct cpu *cpu, struct memory *mem,
+	uint64_t relative_addr, unsigned char *data, size_t len,
+	int writeflag, void *extra)
+{
+	struct tp881v_data *d = (struct tp881v_data *) extra;
+	int slot = (int) (relative_addr >> 12);
+	uint64_t off = relative_addr & 0xfffULL;
+
+	if (slot < d->ncpus) {
+		return dev_m8820x_access_reg(cpu, mem, off, data, len,
+		    writeflag, d->cmmu_dev[slot * 2 + 0]);
+	}
+	if (slot >= 8 && slot < 8 + d->ncpus) {
+		return dev_m8820x_access_reg(cpu, mem, off, data, len,
+		    writeflag, d->cmmu_dev[(slot - 8) * 2 + 1]);
+	}
+
+	/*  Absent CMMU slots read as 0 and ignore writes:  */
+	if (writeflag == MEM_READ)
+		memset(data, 0, len);
+	return 1;
+}
+
 static int dev_tp881v_nop_access(struct cpu *cpu, struct memory *mem,
 	uint64_t relative_addr, unsigned char *data, size_t len,
 	int writeflag, void *extra)
@@ -720,20 +758,31 @@ struct tp881v_data *dev_tp881v_init(struct machine *machine)
 	struct z8036_callbacks cb;
 	char tmpstr[200];
 	uint64_t ram_mb;
-	int i, console_handle = -1;
+	int i, j, console_handle = -1;
 	static const uint64_t cio_addrs[8] = {
 		0xfff80000ULL, 0xfff80400ULL, 0xfff80800ULL, 0xfff80c00ULL,
 		0xfff90000ULL, 0xfff90400ULL, 0xfff90800ULL, 0xfff90c00ULL
 	};
 
+	if (machine->ncpus != 1 && machine->ncpus != 2 && machine->ncpus != 4)
+		fatal_error(SUBSYS_MACHINE, "tp881v",
+		    "TP881V supports 1, 2, or 4 CPUs (got %i)",
+		    machine->ncpus);
+
 	CHECK_ALLOCATION(d = (struct tp881v_data *) calloc(1, sizeof(*d)));
 	d->machine = machine;
 	d->cpu = machine->cpus[machine->bootstrap_cpu];
-	d->cio0_pa = 0xfe;	/*  bit 0 = 0 (CPU 0 present), IRQ lines high  */
+	d->ncpus = machine->ncpus;
+	d->cio_pa = 0xfe;	/*  bit 0 = 0, active-low IRQ lines high  */
 
-	snprintf(tmpstr, sizeof(tmpstr), "%s.cpu[%i]",
-	    machine->path, machine->bootstrap_cpu);
-	INTERRUPT_CONNECT(tmpstr, d->cpu_irq);
+	/*  Connect each CPU's INT pin and enable synchronous M-bus IRQ
+	    delivery (needed for TPROM's 16-iteration CIO WHOAMI probe):  */
+	for (i = 0; i < d->ncpus; i++) {
+		snprintf(tmpstr, sizeof(tmpstr), "%s.cpu[%i]",
+		    machine->path, i);
+		INTERRUPT_CONNECT(tmpstr, d->cpu_irq[i]);
+		machine->cpus[i]->cd.m88k.immediate_irq = true;
+	}
 
 	/*  256 KB EPROM at 0x00000000:  */
 	CHECK_ALLOCATION(d->rom = (uint8_t *) malloc(TP881V_ROM_SIZE));
@@ -764,25 +813,26 @@ struct tp881v_data *dev_tp881v_init(struct machine *machine)
 		    dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
 	}
 
-	/*  CMMU control space: code CMMU at 0xfff00000 (ID 0x00),
-	    data CMMU at 0xfff08000 (ID 0x08). Absent slots read as 0.  */
-	for (i = 0; i < 2; i++) {
-		uint64_t addr = (i == 0) ? TP881V_CMMU_I_ADDR : TP881V_CMMU_D_ADDR;
-		uint32_t id   = (i == 0) ? 0x00 : 0x08;
+	/*  HYPERmodule MC88200 CMMU control space (0xfff00000..0xfff1ffff):
+	    CPU i has Code CMMU at slot i (0xfff00000 + i*0x1000, ID i) and
+	    Data CMMU at slot 8+i (0xfff08000 + i*0x1000, ID 8+i). Absent
+	    slots read as 0.  */
+	for (i = 0; i < d->ncpus; i++) {
+		for (j = 0; j < 2; j++) {
+			uint32_t id = (uint32_t) (j == 0 ? i : (8 + i));
 
-		CHECK_ALLOCATION(cmmu = (struct m8820x_cmmu *) calloc(1, sizeof(*cmmu)));
-		d->cpu->cd.m88k.cmmu[i] = cmmu;
-		cmmu->reg[CMMU_IDR] = (id << 24) | (M88200_ID << 21) | (9 << 16);
-		cmmu->batc[8] = BATC8;
-		cmmu->batc[9] = BATC9;
-		snprintf(tmpstr, sizeof(tmpstr), "m8820x addr=0x%llx addr2=%i",
-		    (unsigned long long) addr, i);
-		device_add(machine, tmpstr);
+			CHECK_ALLOCATION(cmmu = (struct m8820x_cmmu *)
+			    calloc(1, sizeof(*cmmu)));
+			machine->cpus[i]->cd.m88k.cmmu[j] = cmmu;
+			cmmu->reg[CMMU_IDR] = (id << 24) |
+			    (M88200_ID << 21) | (9 << 16);
+			cmmu->batc[8] = BATC8;
+			cmmu->batc[9] = BATC9;
+			d->cmmu_dev[i * 2 + j] = dev_m8820x_create(i, j);
+		}
 	}
-	memory_device_register(mem, "tp881v_cmmu_gap0", 0xfff01000ULL,
-	    0x7000ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
-	memory_device_register(mem, "tp881v_cmmu_gap1", 0xfff09000ULL,
-	    0x17000ULL, dev_tp881v_nop_access, d, DM_DEFAULT, NULL);
+	memory_device_register(mem, "tp881v_cmmus", TP881V_CMMU_BASE,
+	    TP881V_CMMU_SIZE, dev_tp881v_cmmus_access, d, DM_DEFAULT, NULL);
 
 	/*  93C06 serial EEPROM & MK48T02 RTC/NVRAM:  */
 	eeprom93c06_init(&d->eeprom);
@@ -809,11 +859,14 @@ struct tp881v_data *dev_tp881v_init(struct machine *machine)
 	/*  Per-CPU Z8036 CIOs (CIO 0..7):  */
 	for (i = 0; i < 8; i++) {
 		memset(&cb, 0, sizeof(cb));
-		cb.extra = d;
-		if (i == 0) {
-			cb.irq_cb = tp881v_cio0_irq;
-			cb.port_read = tp881v_cio0_port_read;
+		if (i < d->ncpus) {
+			d->cio_ctx[i].tp = d;
+			d->cio_ctx[i].idx = i;
+			cb.extra = &d->cio_ctx[i];
+			cb.irq_cb = tp881v_cio_irq;
+			cb.port_read = tp881v_cio_port_read;
 		} else {
+			cb.extra = d;
 			cb.port_read = tp881v_absent_cio_port_read;
 		}
 		snprintf(tmpstr, sizeof(tmpstr), "tp881v_cio%i", i);

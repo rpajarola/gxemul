@@ -2696,7 +2696,7 @@ char *machine_config_check_ex(const struct machine_config *c,
 	if (c->ncpus > 0) {
 		if ((t == MACHINE_MVME88K && (st == MACHINE_MVME88K_181 ||
 		    st == MACHINE_MVME88K_187)) ||
-		    t == MACHINE_TP881V || t == MACHINE_NCD88K ||
+		    t == MACHINE_NCD88K ||
 		    t == MACHINE_XD88 ||
 		    (t == MACHINE_PREP && (st == MACHINE_PREP_IBM860 ||
 		    st == MACHINE_PREP_IBM850))) {
@@ -2705,6 +2705,10 @@ char *machine_config_check_ex(const struct machine_config *c,
 		} else if (t == MACHINE_MVME88K && st == MACHINE_MVME88K_188) {
 			if (c->ncpus != 1 && c->ncpus != 2 && c->ncpus != 4)
 				return xstrdup("MVME188 supports 1, 2, or 4 "
+				    "CPUs");
+		} else if (t == MACHINE_TP881V) {
+			if (c->ncpus != 1 && c->ncpus != 2 && c->ncpus != 4)
+				return xstrdup("TP881V supports 1, 2, or 4 "
 				    "CPUs");
 		} else if (t == MACHINE_LUNA88K) {
 			if (c->ncpus > 4)

@@ -40,11 +40,18 @@
 
 MACHINE_SETUP(tp881v)
 {
+	int i;
+
 	(void) cpu;
 
 	machine->machine_name = strdup("Tadpole TP881V");
 	machine->prom_emulation = 0;
 	machine->md.tp881v = dev_tp881v_init(machine);
+
+	/*  All HyperMODULE CPUs start from reset simultaneously at 0x00000000
+	    and arbitrate master/slave roles in TPROM via xmem at 0x41f00000.  */
+	for (i = 0; i < machine->ncpus; i++)
+		machine->cpus[i]->running = true;
 }
 
 

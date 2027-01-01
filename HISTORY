@@ -6347,3 +6347,12 @@ Changelog for GXemul:
 		  "backspace_del" }` in `machine.json` and the Configuration UI
 		  (`Display` tab; runtime `Terminal` menu changes also persist
 		  to `machine.json`).
+		Tadpole TP881V (`dev_tp881v.c`, `machine_tp881v.c`): added
+		  1-, 2-, and 4-CPU Motorola HyperMODULE SMP support with
+		  per-CPU split I/D MC88200 CMMUs (slots 0..3 / 8..11),
+		  per-CPU Z8036 CIO0..3 interrupt and IPI wiring, synchronous
+		  M-bus IRQ delivery (`immediate_irq`), and multi-CPU reset
+		  arbitration. Verified with TPROM V5.04 (4 CPUs / 8 CMMUs /
+		  inter-processor interrupt diagnostics) and TP-IX/88K Release
+		  1.07 Beta 2 SMP (`Found 4 processor(s)`, `Processor 0..3
+		  running`).

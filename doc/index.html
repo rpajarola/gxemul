@@ -218,10 +218,10 @@ as if they were running on real physical hardware. It executes original firmware
   <!-- Tadpole TP881V (M88K) -->
   <div class="card">
     <h3><span class="tested-ok">Works</span><a href="machine_tp881v.html">Tadpole TP881V (M88K)</a></h3>
-    <p><b>Architecture:</b> 32-bit Motorola MC88100 CPU with split I/D MC88200 CMMUs, Z8036 CIOs &amp; NMC9306 EEPROM, dual Z8030 Z-SCC serial, dual NCR 53C90A SCSI, Intel 82596 Ethernet, MK48T02 RTC/NVRAM.</p>
+    <p><b>Architecture:</b> 1-, 2-, or 4-CPU Motorola MC88100 HyperMODULE with split I/D MC88200 CMMUs, per-CPU Z8036 CIOs &amp; NMC9306 EEPROM, dual Z8030 Z-SCC serial, dual NCR 53C90A SCSI, Intel 82596 Ethernet, MK48T02 RTC/NVRAM.</p>
     <ul>
-      <li><span class="tested-ok">Works</span> <a href="machine_tp881v.html#tprom">Genuine TPROM V5.04 Firmware</a> (CPU/CMMU, CIO interrupts, SCSI registers, EPROM checksum, and 82596 LAN loopback pass)</li>
-      <li><span class="tested-ok">Works</span> <a href="machine_tp881v.html#tpix">TP-IX/88K Release 1.07 Beta 2</a> (System V.3.2; SCSI disk boot, tape DMA, and TCP/IP networking on <code>oben0</code>)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_tp881v.html#tprom">Genuine TPROM V5.04 Firmware</a> (1–4 CPU / 2–8 CMMU, CIO/IPI interrupts, SCSI registers, EPROM checksum, and 82596 LAN loopback pass)</li>
+      <li><span class="tested-ok">Works</span> <a href="machine_tp881v.html#tpix">TP-IX/88K Release 1.07 Beta 2</a> (System V.3.2 SMP up to 4 CPUs; SCSI disk boot, tape DMA, and TCP/IP networking on <code>oben0</code>)</li>
     </ul>
     <p>&rarr; <b><a href="machine_tp881v.html">Open TP881V Guide</a></b></p>
   </div>

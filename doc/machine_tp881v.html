@@ -55,15 +55,17 @@ SCSI disk, SCSI tape, and TCP/IP networking. The machine type is
 
 <p>Emulated hardware:
 <ul>
-	<li>Motorola MC88100 CPU with split instruction and data MC88200
-		CMMUs (Code CMMU 0 and Data CMMU 8).
+	<li>1, 2, or 4 Motorola MC88100 CPUs (Motorola HyperMODULE
+		configurations, selectable via <tt>"cpus"</tt> in
+		<tt>machine.json</tt> or <tt>-n</tt>) with split instruction
+		and data MC88200 CMMUs (Code CMMUs 0..3 and Data CMMUs 8..11).
 	<li>32 MB of RAM (configurable via <tt>memory_mb</tt>).
-	<li>256 KB TPROM EPROM (mapped at <tt>0xffe00000</tt> and aliased at
-		<tt>0x00000000</tt> at power-on until DRAM is enabled).
-	<li>Zilog Z8036 CIOs: CIO0 (interrupt controller and bit-banged
-		National Semiconductor NMC9306 serial EEPROM storing the
-		Tadpole <tt>00:00:83:xx:xx:xx</tt> Ethernet MAC address),
-		GCS, and VCS.
+	<li>256 KB TPROM EPROM (mapped at <tt>0x00000000</tt>).
+	<li>Zilog Z8036 CIOs: per-CPU CIO0..CIO3 (interrupt controllers,
+		inter-processor interrupts, and timers), GCS0/GCS1 (including
+		the bit-banged National Semiconductor NMC9306 serial EEPROM
+		storing the Tadpole <tt>00:00:83:xx:xx:xx</tt> Ethernet MAC
+		address), and VCS.
 	<li>Dual Zilog Z8030 Z-SCC serial controllers (serial console on
 		SCC0 channel A).
 	<li>SGS-Thomson MK48T02 real-time clock and 2 KB battery-backed
@@ -74,10 +76,10 @@ SCSI disk, SCSI tape, and TCP/IP networking. The machine type is
 		TP-IX/88K).
 </ul>
 
-<p>Not emulated: VMEbus expansion slots, multi-CPU configurations (the
-board runs single-CPU), and the MC68440 SCC DMA controller (TP-IX/88K
-drives the Z8030 SCCs via interrupt-driven PIO). There is no PROM
-emulation for this machine: it requires a TPROM EPROM image.
+<p>Not emulated: VMEbus expansion slots (including a second CPU1 board)
+and the MC68440 SCC DMA controller (TP-IX/88K drives the Z8030 SCCs via
+interrupt-driven PIO). There is no PROM emulation for this machine: it
+requires a TPROM EPROM image.
 
 <p>This page has instructions for:
 <ul>
@@ -155,12 +157,13 @@ from a root disk image on SCSI bus 0 ID 0 (e.g. the distribution's
 on SCSI bus 0 ID 2 (<tt>/dev/rmt/0</tt>).
 
 <p>Example <tt>machine.json</tt> (using <tt>"overlay": true</tt> to keep
-the base disk image untouched while experimenting):
+the base disk image untouched while experimenting; set <tt>"cpus": 2</tt>
+or <tt>"cpus": 4</tt> to install a 2-CPU or 4-CPU HyperMODULE):
 <pre>
 {
   "gxemul": 1,
   "name": "Tadpole TP881V - TP-IX/88K",
-  "machine": { "type": "tp881v", "model": "tp881v", "memory_mb": 32 },
+  "machine": { "type": "tp881v", "model": "tp881v", "cpus": 4, "memory_mb": 32 },
   "boot": { "prom_emulation": false, "rom": "tp881v_5.04.bin",
             "nvram": "nvram.bin" },
   "drives": [
