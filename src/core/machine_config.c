@@ -223,6 +223,7 @@ struct machine_config *machine_config_new(void)
 	c->serial_size = xstrdup("");
 	c->net = true;
 	c->net_mac = xstrdup("");
+	c->net_profile = xstrdup("");
 	c->net_nat = true;
 	c->net_nat_net = xstrdup(NET_DEFAULT_IPV4_MASK "/8");
 	c->net_nat_gateway = xstrdup("10.0.0.254");
@@ -290,6 +291,7 @@ void machine_config_free(struct machine_config *c)
 	free_link(&c->net_udp);
 	free_link(&c->net_l2tp);
 	free(c->net_tapdev); free(c->net_l2tp_cookie); free(c->net_mac);
+	free(c->net_profile);
 	for (i = 0; i < c->n_devices; i++)
 		free(c->devices[i]);
 	free(c->devices);
@@ -353,6 +355,7 @@ struct machine_config *machine_config_copy(const struct machine_config *src)
 	copy_link(&c->net_l2tp, &src->net_l2tp);
 	c->net_tapdev = xstrdup(src->net_tapdev);
 	c->net_mac = xstrdup(src->net_mac);
+	c->net_profile = xstrdup(src->net_profile);
 	c->net_l2tp_cookie = xstrdup(src->net_l2tp_cookie);
 
 	c->n_devices = 0; c->devices = NULL;
@@ -1286,7 +1289,7 @@ static const struct key_alias serial_aliases[] = {
 };
 
 static const char *network_keys[] = {
-	"enabled", "l2tpv3", "mac", "nat", "tap", "udp",
+	"enabled", "l2tpv3", "mac", "nat", "profile", "tap", "udp",
 	/*  Older files':  */
 	"forwards", "gateway", "ipv4", "ipv4len", "l2tp", "local_port",
 	"remotes", "tapdev", "type"
@@ -1298,7 +1301,8 @@ static const struct key_alias network_aliases[] = {
 	{ "bridge", "tap" },
 	{ "pcap", "tap" },
 	{ "ethernet", "mac" },
-	{ "mac_address", "mac" }
+	{ "mac_address", "mac" },
+	{ "net_profile", "profile" }
 };
 
 static const char *nat_keys[] = {
@@ -1500,6 +1504,7 @@ static void parse_network(cJSON *o, struct machine_config *c, char **errp)
 	    network_aliases, N_KEYS(network_aliases), errp);
 	get_bool(o, "network", "enabled", &c->net, errp);
 	get_str(o, "network", "mac", &c->net_mac, errp);
+	get_str(o, "network", "profile", &c->net_profile, errp);
 	/*  (Older files have the gateway's port forwards here.)  */
 	get_list(o, "network", "forwards", &c->n_net_forwards,
 	    &c->net_forwards, errp);
@@ -1507,15 +1512,23 @@ static void parse_network(cJSON *o, struct machine_config *c, char **errp)
 	for (i = 0; i < N_KEYS(old_keys); i++)
 		if (cJSON_GetObjectItemCaseSensitive(o, old_keys[i]) != NULL)
 			old = true;
-	if (old)
+	if (old) {
+		machine_config_set(&c->net_profile, "");
 		parse_old_network(o, c, errp);
+	}
 
-	/*  Only what the sections name, or else NAT:  */
+	/*  Only what the sections name, or a host profile, or else NAT:  */
 	if (cJSON_GetObjectItemCaseSensitive(o, "nat") == NULL &&
 	    cJSON_GetObjectItemCaseSensitive(o, "udp") == NULL &&
 	    cJSON_GetObjectItemCaseSensitive(o, "l2tpv3") == NULL &&
-	    cJSON_GetObjectItemCaseSensitive(o, "tap") == NULL)
+	    cJSON_GetObjectItemCaseSensitive(o, "tap") == NULL) {
+		if (c->net_profile[0] != '\0')
+			c->net_nat = c->net_udp.enabled =
+			    c->net_l2tp.enabled = c->net_tap = false;
 		return;
+	}
+	/*  Explicit inline transport sections take precedence over profile:  */
+	machine_config_set(&c->net_profile, "");
 	c->net_nat = c->net_udp.enabled = c->net_l2tp.enabled =
 	    c->net_tap = false;
 
@@ -2089,49 +2102,63 @@ bool machine_config_save(struct machine_config *c, const char *path,
 			cJSON_AddStringToObject(o, key, c->slot_rom[i]);
 		}
 
-	/*  The network, with only the parts that are used:  */
+	/*  The network, with either a host profile or only the parts used:  */
 	o = cJSON_AddObjectToObject(root, "network");
 	if (!c->net)
 		cJSON_AddBoolToObject(o, "enabled", false);
 	cJSON_AddStringToObject(o, "mac", c->net_mac);
-	if (c->net_nat) {
-		n = cJSON_AddObjectToObject(o, "nat");
-		cJSON_AddBoolToObject(n, "enabled", true);
-		cJSON_AddStringToObject(n, "net", c->net_nat_net);
-		cJSON_AddStringToObject(n, "gateway", c->net_nat_gateway);
-		if (c->net_nat_tftp[0] != '\0')
-			cJSON_AddStringToObject(n, "tftp", c->net_nat_tftp);
-		if (c->net_nat_bootfile[0] != '\0')
-			cJSON_AddStringToObject(n, "bootfile",
-			    c->net_nat_bootfile);
+	if (c->net_profile != NULL && c->net_profile[0] != '\0') {
+		cJSON_AddStringToObject(o, "profile", c->net_profile);
 		if (c->n_net_forwards > 0)
-			add_list(n, "forwards", c->n_net_forwards,
+			add_list(o, "forwards", c->n_net_forwards,
 			    c->net_forwards);
+	} else {
+		if (c->net_nat) {
+			n = cJSON_AddObjectToObject(o, "nat");
+			cJSON_AddBoolToObject(n, "enabled", true);
+			cJSON_AddStringToObject(n, "net", c->net_nat_net);
+			cJSON_AddStringToObject(n, "gateway",
+			    c->net_nat_gateway);
+			if (c->net_nat_tftp[0] != '\0')
+				cJSON_AddStringToObject(n, "tftp",
+				    c->net_nat_tftp);
+			if (c->net_nat_bootfile[0] != '\0')
+				cJSON_AddStringToObject(n, "bootfile",
+				    c->net_nat_bootfile);
+			if (c->n_net_forwards > 0)
+				add_list(n, "forwards", c->n_net_forwards,
+				    c->net_forwards);
+		}
+		if (c->net_udp.enabled) {
+			n = cJSON_AddObjectToObject(o, "udp");
+			cJSON_AddBoolToObject(n, "enabled", true);
+			cJSON_AddNumberToObject(n, "local_port",
+			    c->net_udp.local_port);
+			add_remotes(n, &c->net_udp);
+		}
+		if (c->net_l2tp.enabled) {
+			n = cJSON_AddObjectToObject(o, "l2tpv3");
+			cJSON_AddBoolToObject(n, "enabled", true);
+			cJSON_AddNumberToObject(n, "session",
+			    c->net_l2tp_session);
+			cJSON_AddStringToObject(n, "cookie",
+			    c->net_l2tp_cookie);
+			cJSON_AddBoolToObject(n, "counter",
+			    c->net_l2tp_counter);
+			cJSON_AddNumberToObject(n, "local_port",
+			    c->net_l2tp.local_port);
+			add_remotes(n, &c->net_l2tp);
+		}
+		if (c->net_tap) {
+			n = cJSON_AddObjectToObject(o, "tap");
+			cJSON_AddBoolToObject(n, "enabled", true);
+			cJSON_AddStringToObject(n, "tapdev", c->net_tapdev);
+		}
+		/*  (Without any of them, a network would have NAT.)  */
+		if (!c->net_nat && !c->net_udp.enabled &&
+		    !c->net_l2tp.enabled && !c->net_tap)
+			cJSON_AddBoolToObject(o, "nat", false);
 	}
-	if (c->net_udp.enabled) {
-		n = cJSON_AddObjectToObject(o, "udp");
-		cJSON_AddBoolToObject(n, "enabled", true);
-		cJSON_AddNumberToObject(n, "local_port", c->net_udp.local_port);
-		add_remotes(n, &c->net_udp);
-	}
-	if (c->net_l2tp.enabled) {
-		n = cJSON_AddObjectToObject(o, "l2tpv3");
-		cJSON_AddBoolToObject(n, "enabled", true);
-		cJSON_AddNumberToObject(n, "session", c->net_l2tp_session);
-		cJSON_AddStringToObject(n, "cookie", c->net_l2tp_cookie);
-		cJSON_AddBoolToObject(n, "counter", c->net_l2tp_counter);
-		cJSON_AddNumberToObject(n, "local_port", c->net_l2tp.local_port);
-		add_remotes(n, &c->net_l2tp);
-	}
-	if (c->net_tap) {
-		n = cJSON_AddObjectToObject(o, "tap");
-		cJSON_AddBoolToObject(n, "enabled", true);
-		cJSON_AddStringToObject(n, "tapdev", c->net_tapdev);
-	}
-	/*  (Without any of them, a network would have NAT.)  */
-	if (!c->net_nat && !c->net_udp.enabled && !c->net_l2tp.enabled &&
-	    !c->net_tap)
-		cJSON_AddBoolToObject(o, "nat", false);
 
 	add_list(root, "devices", c->n_devices, c->devices);
 
@@ -2567,40 +2594,116 @@ static char *check_link(const struct mc_net_link *l, const char *what)
 }
 
 
-static char *check_network(const struct machine_config *c)
+char *host_net_profile_check(const struct host_net_profile *p)
 {
 	char *err;
-	int i;
 
-	if (c->net_tap && (c->net_nat || c->net_udp.enabled ||
-	    c->net_l2tp.enabled))
+	if (p->disconnected)
+		return NULL;
+
+	if (p->net_tap && (p->net_nat || p->net_udp.enabled ||
+	    p->net_l2tp.enabled))
 		return xstrdup("a tap device or host interface can't be used "
 		    "with NAT, UDP or L2TPv3 (the machine is on that network "
 		    "itself)");
-	if (c->net_udp.enabled && c->net_l2tp.enabled)
+	if (p->net_udp.enabled && p->net_l2tp.enabled)
 		return xstrdup("UDP and L2TPv3 can't both be used (they share "
 		    "one UDP port)");
-	if (c->net_tap && c->net_tapdev[0] == '\0')
+	if (p->net_tap && (p->net_tapdev == NULL || p->net_tapdev[0] == '\0'))
 		return xstrdup("a tap network needs a host interface or a "
 		    "tap device");
 
-	if (c->net_nat) {
+	if (p->net_nat) {
 		uint32_t net, gw, mask;
 		int len;
-		if ((err = machine_config_parse_ipv4_net(c->net_nat_net, &net,
+		if ((err = machine_config_parse_ipv4_net(p->net_nat_net, &net,
 		    &len)) != NULL)
 			return err;
 		mask = 0xffffffffU << (32 - len);
-		if (c->net_nat_gateway[0] != '\0') {
-			if (!machine_config_parse_ipv4(c->net_nat_gateway, &gw))
+		if (p->net_nat_gateway != NULL && p->net_nat_gateway[0] != '\0') {
+			if (!machine_config_parse_ipv4(p->net_nat_gateway, &gw))
 				return xprintf("the gateway \"%s\" isn't an "
-				    "IPv4 address", c->net_nat_gateway);
+				    "IPv4 address", p->net_nat_gateway);
 			if ((gw & mask) != net || gw == net ||
 			    gw == (net | ~mask))
 				return xprintf("the gateway %s isn't an address "
-				    "on %s", c->net_nat_gateway,
-				    c->net_nat_net);
+				    "on %s", p->net_nat_gateway,
+				    p->net_nat_net);
 		}
+	}
+
+	if (p->net_udp.enabled && (err = check_link(&p->net_udp, "UDP")) != NULL)
+		return err;
+	if (p->net_l2tp.enabled) {
+		size_t n = strlen(p->net_l2tp_cookie != NULL ?
+		    p->net_l2tp_cookie : "");
+		if ((err = check_link(&p->net_l2tp, "L2TPv3")) != NULL)
+			return err;
+		if (p->net_l2tp_session == 0)
+			return xstrdup("the L2TPv3 session ID can't be 0");
+		if (n >= 2 && p->net_l2tp_cookie[0] == '0' &&
+		    (p->net_l2tp_cookie[1] == 'x' || p->net_l2tp_cookie[1] == 'X'))
+			n -= 2;
+		if (n != 0 && n != 8 && n != 16)
+			return xstrdup("the L2TPv3 cookie must be 8 or 16 hex "
+			    "digits, or empty");
+	}
+	return NULL;
+}
+
+
+void machine_config_effective_network(const struct machine_config *c,
+	struct host_net_profile *out, bool *fallback_used,
+	char **requested_profile)
+{
+	if (fallback_used != NULL)
+		*fallback_used = false;
+	if (requested_profile != NULL)
+		*requested_profile = NULL;
+
+	if (c->net_profile != NULL && c->net_profile[0] != '\0') {
+		char *ov = c->path != NULL ?
+		    appdirs_vm_override_get(c->path, "network_profile") : NULL;
+		const char *pid = (ov != NULL && ov[0] != '\0') ? ov :
+		    c->net_profile;
+		if (requested_profile != NULL)
+			*requested_profile = xstrdup(pid);
+		if (!appdirs_resolve_net_profile(pid, out) &&
+		    fallback_used != NULL)
+			*fallback_used = true;
+		free(ov);
+		return;
+	}
+
+	host_net_profile_init(out);
+	out->net_nat = c->net_nat;
+	machine_config_set(&out->net_nat_net, c->net_nat_net);
+	machine_config_set(&out->net_nat_gateway, c->net_nat_gateway);
+	machine_config_set(&out->net_nat_tftp, c->net_nat_tftp);
+	machine_config_set(&out->net_nat_bootfile, c->net_nat_bootfile);
+	out->net_tap = c->net_tap;
+	machine_config_set(&out->net_tapdev, c->net_tapdev);
+	copy_link(&out->net_udp, &c->net_udp);
+	copy_link(&out->net_l2tp, &c->net_l2tp);
+	out->net_l2tp_session = c->net_l2tp_session;
+	machine_config_set(&out->net_l2tp_cookie, c->net_l2tp_cookie);
+	out->net_l2tp_counter = c->net_l2tp_counter;
+	out->disconnected = (!c->net_nat && !c->net_tap &&
+	    !c->net_udp.enabled && !c->net_l2tp.enabled);
+}
+
+
+static char *check_network(const struct machine_config *c)
+{
+	struct host_net_profile eff;
+	char *err;
+	int i;
+
+	machine_config_effective_network(c, &eff, NULL, NULL);
+	err = host_net_profile_check(&eff);
+	if (err != NULL) {
+		host_net_profile_free(&eff);
+		return err;
 	}
 
 	for (i = 0; i < c->n_net_forwards; i++) {
@@ -2610,29 +2713,19 @@ static char *check_network(const struct machine_config *c)
 		int guest_port;
 		const char *problem = net_forward_parse(c->net_forwards[i],
 		    &host, &guest, &guest_given, &guest_port);
-		if (problem != NULL)
+		if (problem != NULL) {
+			host_net_profile_free(&eff);
 			return xprintf("the port forward \"%s\" %s",
 			    c->net_forwards[i], problem);
-		if (!c->net_nat)
+		}
+		if (!eff.net_nat || eff.disconnected) {
+			host_net_profile_free(&eff);
 			return xstrdup("only the simulated gateway (NAT) can "
 			    "forward ports");
+		}
 	}
 
-	if (c->net_udp.enabled && (err = check_link(&c->net_udp, "UDP")) != NULL)
-		return err;
-	if (c->net_l2tp.enabled) {
-		size_t n = strlen(c->net_l2tp_cookie);
-		if ((err = check_link(&c->net_l2tp, "L2TPv3")) != NULL)
-			return err;
-		if (c->net_l2tp_session == 0)
-			return xstrdup("the L2TPv3 session ID can't be 0");
-		if (n >= 2 && c->net_l2tp_cookie[0] == '0' &&
-		    (c->net_l2tp_cookie[1] == 'x' || c->net_l2tp_cookie[1] == 'X'))
-			n -= 2;
-		if (n != 0 && n != 8 && n != 16)
-			return xstrdup("the L2TPv3 cookie must be 8 or 16 hex "
-			    "digits, or empty");
-	}
+	host_net_profile_free(&eff);
 	return NULL;
 }
 
@@ -3086,7 +3179,8 @@ int machine_config_files(const struct machine_config *c,
 		    label);
 	}
 	add_file(&n, listp, c, FIELD_NVRAM, 0, c->nvram, "NVRAM");
-	if (c->net && c->net_nat && c->net_nat_tftp[0] != '\0') {
+	if (c->net && (c->net_profile == NULL || c->net_profile[0] == '\0') &&
+	    c->net_nat && c->net_nat_tftp[0] != '\0') {
 		char *tftp = machine_config_resolve(c, c->net_nat_tftp);
 		if (!is_dir(tftp))
 			add_file(&n, listp, c, FIELD_TFTP, 0, c->net_nat_tftp,
@@ -3887,50 +3981,79 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		m->nic_mac_set = true;
 
 	if (c->net) {
-		const struct mc_net_link *l = c->net_l2tp.enabled ?
-		    &c->net_l2tp : c->net_udp.enabled ? &c->net_udp : NULL;
+		struct host_net_profile eff;
+		bool fallback = false;
+		char *req_profile = NULL;
+		const struct mc_net_link *l;
 		char addr[20];
 		uint32_t a = 0x0a000000;
 		int len = NET_DEFAULT_IPV4_LEN;
 		char *net_err;
 
-		if (c->net_nat && (net_err = machine_config_parse_ipv4_net(
-		    c->net_nat_net, &a, &len)) != NULL) {
+		machine_config_effective_network(c, &eff, &fallback,
+		    &req_profile);
+		if (fallback && req_profile != NULL) {
+			fprintf(stderr, "warning: network profile \"%s\" not "
+			    "found on this host; falling back to \"%s\"\n",
+			    req_profile, eff.id);
+		}
+		free(req_profile);
+
+		l = (!eff.disconnected && eff.net_l2tp.enabled) ?
+		    &eff.net_l2tp :
+		    (!eff.disconnected && eff.net_udp.enabled) ?
+		    &eff.net_udp : NULL;
+
+		if (!eff.disconnected && eff.net_nat &&
+		    (net_err = machine_config_parse_ipv4_net(eff.net_nat_net,
+		    &a, &len)) != NULL) {
 			fprintf(stderr, "%s\n", net_err);
 			free(net_err);
+			host_net_profile_free(&eff);
 			return false;
 		}
 		snprintf(addr, sizeof(addr), "%u.%u.%u.%u", a >> 24,
 		    (a >> 16) & 255, (a >> 8) & 255, a & 255);
-		emul->net = net_init(emul, c->net_nat ? NET_INIT_FLAG_GATEWAY
-		    : 0, c->net_tap ? c->net_tapdev : NULL, addr, len,
-		    c->net_nat_gateway, l != NULL ? l->remotes : NULL, l != NULL ? l->n_remotes : 0,
+		emul->net = net_init(emul,
+		    (!eff.disconnected && eff.net_nat) ?
+		    NET_INIT_FLAG_GATEWAY : 0,
+		    (!eff.disconnected && eff.net_tap) ? eff.net_tapdev : NULL,
+		    addr, len, eff.net_nat_gateway,
+		    l != NULL ? l->remotes : NULL,
+		    l != NULL ? l->n_remotes : 0,
 		    l != NULL ? l->local_port : 0, NULL);
 		if (emul->net == NULL) {
 			fprintf(stderr, "Could not set up the network.\n");
+			host_net_profile_free(&eff);
 			return false;
 		}
-		if (c->net_l2tp.enabled && !net_l2tp_init(emul->net,
-		    c->net_l2tp_session, c->net_l2tp_cookie,
-		    c->net_l2tp_counter)) {
+		if (!eff.disconnected && eff.net_l2tp.enabled &&
+		    !net_l2tp_init(emul->net, eff.net_l2tp_session,
+		    eff.net_l2tp_cookie, eff.net_l2tp_counter)) {
 			fprintf(stderr, "Bad L2TPv3 settings.\n");
+			host_net_profile_free(&eff);
 			return false;
 		}
 		for (i = 0; i < c->n_net_forwards; i++)
-			if (!net_add_forward(emul->net, c->net_forwards[i]))
+			if (!net_add_forward(emul->net, c->net_forwards[i])) {
+				host_net_profile_free(&eff);
 				return false;
-		if (c->net_nat && c->net_nat_tftp[0] != '\0') {
+			}
+		if (!eff.disconnected && eff.net_nat &&
+		    eff.net_nat_tftp[0] != '\0') {
 			char *tftp_path = machine_config_resolve(c,
-			    c->net_nat_tftp);
+			    eff.net_nat_tftp);
 			bool ok_tftp = net_tftp_set_root(emul->net, tftp_path,
-			    c->net_nat_bootfile);
+			    eff.net_nat_bootfile);
 			free(tftp_path);
 			if (!ok_tftp) {
 				fprintf(stderr, "Could not set up TFTP root "
-				    "'%s'.\n", c->net_nat_tftp);
+				    "'%s'.\n", eff.net_nat_tftp);
+				host_net_profile_free(&eff);
 				return false;
 			}
 		}
+		host_net_profile_free(&eff);
 	}
 
 	/*  Files to load: the system ROM, or the others (with PROM

@@ -133,9 +133,11 @@ struct machine_config {
 
 	/*  Network.  The machine's NICs are on one network, which has any
 	    of the simulated gateway (NAT), a UDP or an L2TPv3 link, or
-	    else only a host interface or tap device:  */
+	    else only a host interface or tap device — or else references a
+	    named host network profile in settings.json ("default" or ID):  */
 	bool		net;
 	char		*net_mac;	/*  the first NIC's, "" = automatic  */
+	char		*net_profile;	/*  "" = inline, "default" or profile ID  */
 	bool		net_nat;	/*  the simulated gateway  */
 	char		*net_nat_net;	/*  e.g. "10.0.0.0/8"  */
 	char		*net_nat_gateway;	/*  "" = the last address  */
@@ -261,9 +263,41 @@ struct mc_drive_model {
 int machine_drive_models(const char *type,
 	const struct mc_drive_model **listp);
 
+/*  Per-host named network profile (settings.json "network_profiles"):  */
+struct host_net_profile {
+	char		*id;		/*  e.g. "nat", "lan-bridge"  */
+	char		*label;		/*  human-readable label  */
+	bool		builtin;	/*  built-in "nat" / "isolated"  */
+	bool		disconnected;	/*  NIC present, host link unplugged  */
+	bool		net_nat;
+	char		*net_nat_net;
+	char		*net_nat_gateway;
+	char		*net_nat_tftp;
+	char		*net_nat_bootfile;
+	bool		net_tap;
+	char		*net_tapdev;
+	struct mc_net_link net_udp;
+	struct mc_net_link net_l2tp;
+	uint32_t	net_l2tp_session;
+	char		*net_l2tp_cookie;
+	bool		net_l2tp_counter;
+};
+
+void host_net_profile_init(struct host_net_profile *p);
+void host_net_profile_free(struct host_net_profile *p);
+void host_net_profile_copy(struct host_net_profile *dst,
+	const struct host_net_profile *src);
+char *host_net_profile_check(const struct host_net_profile *p);
+void machine_config_effective_network(const struct machine_config *c,
+	struct host_net_profile *out, bool *fallback_used,
+	char **requested_profile);
+
 /*  appdirs.c:  */
 const char *appdirs_state_dir(void);
 const char *appdirs_machines_dir(void);
+void appdirs_set_machines_dir(const char *dir);
+const char *appdirs_media_dir(void);
+void appdirs_set_media_dir(const char *dir);
 int appdirs_recent(char ***listp);
 void appdirs_add_recent(const char *path);
 void appdirs_remove_recent(const char *path);
@@ -275,5 +309,27 @@ int appdirs_rom_dirs(char ***listp);
 void appdirs_set_rom_dirs(int n, char **list);
 int appdirs_rom_search_path(char ***listp);
 const char *appdirs_cache_dir(void);
+
+const char *appdirs_default_net_profile(void);
+void appdirs_set_default_net_profile(const char *id);
+int appdirs_net_profiles(struct host_net_profile **listp);
+void appdirs_free_net_profiles(int n, struct host_net_profile *list);
+bool appdirs_save_net_profile(const struct host_net_profile *p);
+bool appdirs_delete_net_profile(const char *id);
+/*  Resolves id ("default", "", NULL, or profile ID) into *out.  Returns true
+    if found; if missing on this host, populates *out with the host default
+    (or built-in "nat") and returns false.  Caller frees with
+    host_net_profile_free(out).  */
+bool appdirs_resolve_net_profile(const char *id, struct host_net_profile *out);
+
+void appdirs_get_terminal_defaults(char **size, char **theme, bool *bs_del);
+void appdirs_set_terminal_defaults(const char *size, const char *theme,
+	bool bs_del);
+
+char *appdirs_vm_override_get(const char *vm_path, const char *key);
+void appdirs_vm_override_set(const char *vm_path, const char *key,
+	const char *value);
+
+void appdirs_reset(void);
 
 #endif	/*  MACHINE_CONFIG_H  */

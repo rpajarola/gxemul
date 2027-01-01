@@ -111,9 +111,13 @@ extern struct machine_entry *first_machine_entry;
 enum screen { SCREEN_LIST, SCREEN_EDITOR, SCREEN_SETTINGS, SCREEN_EXPORT };
 enum page { PAGE_GENERAL, PAGE_FIRMWARE, PAGE_DRIVES, PAGE_DISPLAY,
 	PAGE_NETWORK, PAGE_ADVANCED, N_PAGES };
+enum settings_tab { SETTINGS_FOLDERS, SETTINGS_NETWORK, SETTINGS_TERMINAL,
+	N_SETTINGS_TABS };
 
 static const char *page_names[N_PAGES] = { "General", "Firmware", "Drives",
 	"Display", "Network", "Advanced" };
+static const char *settings_tab_names[N_SETTINGS_TABS] = { "Folders",
+	"Network Profiles", "Terminal" };
 
 static const char *kind_labels[] = { "Disk", "CD-ROM", "Tape", "Floppy" };
 static const char *bus_labels[] = { "Default bus", "SCSI", "IDE" };
@@ -181,9 +185,21 @@ static struct {
 	/*  The open drop-down list, if any:  */
 	mu_Container	*open_list;
 
-	/*  The settings: the ROM folders besides the common one:  */
+	/*  The settings: folders, network profiles, terminal defaults:  */
+	enum settings_tab settings_tab;
+	enum screen	settings_from;
 	int		n_rom_dirs;
 	char		**rom_dirs;
+	int		n_net_profiles;
+	struct host_net_profile *net_profiles;
+	int		sel_profile;
+	struct host_net_profile edit_profile;
+	bool		edit_profile_valid;
+	bool		edit_profile_is_new;
+	bool		edit_profile_custom_tap;
+	char		*term_def_size;
+	char		*term_def_theme;
+	bool		term_def_bs_del;
 
 	/*  Editing the configuration of a running machine (only that):  */
 	bool		running;
@@ -860,7 +876,7 @@ static void start(struct machine_config *c)
 
 
 static void new_machine(const char *path);
-static void open_settings(void);
+static void open_settings(enum settings_tab tab, enum screen return_to);
 static void open_export(const struct machine_config *c);
 
 static void screen_list(void)
@@ -943,7 +959,7 @@ static void screen_list(void)
 		    "still there)");
 	}
 	if (mu_button(ctx, "Settings..."))
-		open_settings();
+		open_settings(SETTINGS_FOLDERS, SCREEN_LIST);
 	mu_label(ctx, "");
 	if (mu_button(ctx, "Start") && sel != NULL)
 		start(sel);
@@ -953,8 +969,10 @@ static void screen_list(void)
 /****************************************************************************/
 
 /*
- *  The settings: where ROM images are looked for
+ *  The settings: folders, per-host network profiles, and terminal defaults
  */
+
+static void bridge_field_for(char **tapdev, bool *custom_tap);
 
 static void rom_dirs_free(void)
 {
@@ -967,12 +985,66 @@ static void rom_dirs_free(void)
 	ui.n_rom_dirs = 0;
 }
 
+static void settings_profiles_free(void)
+{
+	appdirs_free_net_profiles(ui.n_net_profiles, ui.net_profiles);
+	ui.net_profiles = NULL;
+	ui.n_net_profiles = 0;
+	if (ui.edit_profile_valid) {
+		host_net_profile_free(&ui.edit_profile);
+		ui.edit_profile_valid = false;
+	}
+}
+
+static void settings_state_free(void)
+{
+	rom_dirs_free();
+	settings_profiles_free();
+	free(ui.term_def_size);
+	ui.term_def_size = NULL;
+	free(ui.term_def_theme);
+	ui.term_def_theme = NULL;
+}
+
+static void settings_load_edit_profile(int idx)
+{
+	if (ui.edit_profile_valid) {
+		host_net_profile_free(&ui.edit_profile);
+		ui.edit_profile_valid = false;
+	}
+	if (idx >= 0 && idx < ui.n_net_profiles) {
+		host_net_profile_copy(&ui.edit_profile, &ui.net_profiles[idx]);
+		ui.edit_profile_valid = true;
+		ui.edit_profile_is_new = false;
+		ui.edit_profile_custom_tap = false;
+		ui.sel_profile = idx;
+	}
+	edits_clear();
+}
+
+static void settings_reload_profiles(const char *select_id)
+{
+	int i, sel = 0;
+
+	settings_profiles_free();
+	ui.n_net_profiles = appdirs_net_profiles(&ui.net_profiles);
+	if (select_id != NULL) {
+		for (i = 0; i < ui.n_net_profiles; i++) {
+			if (strcmp(ui.net_profiles[i].id, select_id) == 0) {
+				sel = i;
+				break;
+			}
+		}
+	}
+	settings_load_edit_profile(sel);
+}
+
 static void rom_dirs_save(void)
 {
 	appdirs_set_rom_dirs(ui.n_rom_dirs, ui.rom_dirs);
 }
 
-static void open_settings(void)
+static void open_settings(enum settings_tab tab, enum screen return_to)
 {
 	char **dirs;
 	int n = appdirs_rom_dirs(&dirs), i;
@@ -986,14 +1058,27 @@ static void open_settings(void)
 		free(dirs[i]);
 	}
 	free(dirs);
+
+	settings_reload_profiles(appdirs_default_net_profile());
+
+	free(ui.term_def_size);
+	free(ui.term_def_theme);
+	ui.term_def_size = NULL;
+	ui.term_def_theme = NULL;
+	appdirs_get_terminal_defaults(&ui.term_def_size, &ui.term_def_theme,
+	    &ui.term_def_bs_del);
+
 	edits_clear();
 	free(ui.message);
 	ui.message = NULL;
+	ui.settings_tab = tab;
+	ui.settings_from = return_to;
 	ui.screen = SCREEN_SETTINGS;
 }
 
-/*  A ROM folder was chosen: for ROM folder data - 1, a new one (data 0),
-    or the common one (data -1):  */
+/*  A folder was chosen in Settings:
+ *    -4: machines_dir, -3: media_dir, -2: roms_dir, -1: new rom_dir, >=0: rom_dirs[i]
+ */
 static void rom_dir_picked(struct machine *m, const char *path, void *data)
 {
 	int i = (int) (intptr_t) data - 1;
@@ -1002,6 +1087,14 @@ static void rom_dir_picked(struct machine *m, const char *path, void *data)
 	ui.pick_open = false;
 	if (path == NULL)
 		return;
+	if (i == -4) {
+		appdirs_set_machines_dir(path);
+		return;
+	}
+	if (i == -3) {
+		appdirs_set_media_dir(path);
+		return;
+	}
 	if (i == -2) {
 		appdirs_set_roms_dir(path);
 		return;
@@ -1014,33 +1107,118 @@ static void rom_dir_picked(struct machine *m, const char *path, void *data)
 	rom_dirs_save();
 }
 
-static void pick_rom_dir(int i)
+static void pick_settings_dir(int i, const char *title)
 {
 	ui.pick_open = true;
-	display_choose_folder(NULL, "Choose a folder with ROM images",
-	    NULL, rom_dir_picked, (void *) (intptr_t) (i + 1));
+	display_choose_folder(NULL, title, NULL, rom_dir_picked,
+	    (void *) (intptr_t) (i + 1));
 	if (!display_chooser_open())
 		ui.pick_open = false;
 }
 
-static void screen_settings(void)
+static void pick_rom_dir(int i)
+{
+	pick_settings_dir(i, "Choose a folder with ROM images");
+}
+
+static void profile_summary_text(const struct host_net_profile *p,
+	char *buf, size_t len)
+{
+	if (p->disconnected || (!p->net_nat && !p->net_tap &&
+	    !p->net_udp.enabled && !p->net_l2tp.enabled)) {
+		snprintf(buf, len, "Isolated (disconnected)");
+		return;
+	}
+	if (p->net_tap) {
+		snprintf(buf, len, "Tap: %s",
+		    p->net_tapdev[0] ? p->net_tapdev : "(unset)");
+		return;
+	}
+	buf[0] = '\0';
+	if (p->net_nat)
+		snprintf(buf, len, "NAT %s", p->net_nat_net);
+	if (p->net_udp.enabled)
+		snprintf(buf + strlen(buf), len - strlen(buf), "%sUDP :%i",
+		    buf[0] ? " + " : "", p->net_udp.local_port);
+	if (p->net_l2tp.enabled)
+		snprintf(buf + strlen(buf), len - strlen(buf), "%sL2TPv3 :%i",
+		    buf[0] ? " + " : "", p->net_l2tp.local_port);
+}
+
+static int profile_mode_index(const struct host_net_profile *p)
+{
+	if (p->disconnected || (!p->net_nat && !p->net_tap &&
+	    !p->net_udp.enabled && !p->net_l2tp.enabled))
+		return 6;
+	if (p->net_tap)
+		return 1;
+	if (p->net_nat && p->net_udp.enabled)
+		return 4;
+	if (p->net_nat && p->net_l2tp.enabled)
+		return 5;
+	if (p->net_udp.enabled)
+		return 2;
+	if (p->net_l2tp.enabled)
+		return 3;
+	return 0;
+}
+
+static void profile_set_mode(struct host_net_profile *p, int mode)
+{
+	p->disconnected = (mode == 6);
+	p->net_nat = (mode == 0 || mode == 4 || mode == 5);
+	p->net_tap = (mode == 1);
+	p->net_udp.enabled = (mode == 2 || mode == 4);
+	p->net_l2tp.enabled = (mode == 3 || mode == 5);
+	if (p->net_udp.enabled && p->net_udp.local_port == 0 &&
+	    p->net_udp.n_remotes == 0)
+		machine_config_add_string(&p->net_udp.n_remotes,
+		    &p->net_udp.remotes, "localhost:15001");
+	if (p->net_l2tp.enabled && p->net_l2tp.local_port == 0 &&
+	    p->net_l2tp.n_remotes == 0)
+		machine_config_add_string(&p->net_l2tp.n_remotes,
+		    &p->net_l2tp.remotes, "localhost:1701");
+}
+
+static void settings_folders(void)
 {
 	mu_Context *ctx = ui.ctx;
 	int full[1] = { -1 };
+	int cw[4] = { CH(18), -CH(22), CH(11), CH(9) };
 	int i;
 
-	mu_layout_row(ctx, 1, full, -row_height() * 2 - ctx->style->padding);
-	mu_begin_panel(ctx, "settings");
 	row(1, full);
+	mu_label(ctx, "Machine & media folders");
+	row(4, cw);
+	mu_label(ctx, "Machines folder:");
+	mu_label(ctx, appdirs_machines_dir());
+	if (mu_button(ctx, "Browse..."))
+		pick_settings_dir(-4, "Choose default folder for new machines");
+	if (mu_button(ctx, "Default"))
+		appdirs_set_machines_dir(NULL);
+
+	mu_push_id(ctx, "media_dir", 9);
+	row(4, cw);
+	mu_label(ctx, "Install media:");
+	mu_label(ctx, appdirs_media_dir() != NULL ? appdirs_media_dir() :
+	    "(not set)");
+	if (mu_button(ctx, "Browse..."))
+		pick_settings_dir(-3, "Choose default folder for install media");
+	if (mu_button(ctx, "Clear"))
+		appdirs_set_media_dir(NULL);
+	mu_pop_id(ctx);
+
+	row(1, full);
+	mu_label(ctx, "");
 	mu_label(ctx, "ROM images");
 	mu_text(ctx, "A ROM image given by name (e.g. a system ROM, or an "
 	    "option ROM) is looked for in the machine's folder, then in the "
 	    "common ROM folder, the other folders listed here, and the "
-	    "installed and MAME ROM folders.  A ROM image chosen in one of "
-	    "these folders is kept by its name, so machines can share them.  "
-	    "\"set/file\" is also found in set.zip, as in MAME's ROM sets.");
+	    "installed and MAME ROM folders.  \"set/file\" is also found in "
+	    "set.zip, as in MAME's ROM sets.");
 	mu_label(ctx, "");
-	int cw[4] = { CH(16), -CH(22), CH(11), CH(9) };
+
+	mu_push_id(ctx, "roms_dir", 8);
 	row(4, cw);
 	mu_label(ctx, "Common folder:");
 	mu_label(ctx, appdirs_roms_dir());
@@ -1048,9 +1226,10 @@ static void screen_settings(void)
 		pick_rom_dir(-2);
 	if (mu_button(ctx, "Default"))
 		appdirs_set_roms_dir(NULL);
+	mu_pop_id(ctx);
 
 	for (i = 0; i < ui.n_rom_dirs; i++) {
-		int w[4] = { CH(16), -CH(22), CH(11), CH(9) };
+		int w[4] = { CH(18), -CH(22), CH(11), CH(9) };
 		mu_push_id(ctx, &i, sizeof(i));
 		row(4, w);
 		mu_label(ctx, i == 0 ? "Other folders:" : "");
@@ -1075,7 +1254,7 @@ static void screen_settings(void)
 		}
 		mu_pop_id(ctx);
 	}
-	int aw[2] = { CH(16), CH(14) };
+	int aw[2] = { CH(18), CH(14) };
 	row(2, aw);
 	mu_label(ctx, "");
 	if (mu_button(ctx, "Add folder..."))
@@ -1085,7 +1264,7 @@ static void screen_settings(void)
 	{
 		char **dirs;
 		int n = appdirs_rom_search_path(&dirs), j, shown = 0;
-		int ow[2] = { CH(16), -1 };
+		int ow[2] = { CH(18), -1 };
 
 		row(2, ow);
 		for (i = 0; i < n; i++) {
@@ -1107,13 +1286,311 @@ static void screen_settings(void)
 		}
 		free(dirs);
 	}
+}
+
+static void settings_network(void)
+{
+	mu_Context *ctx = ui.ctx;
+	static const char *mode_labels[] = {
+		"NAT (Simulated Gateway)",
+		"Tap / Host Interface",
+		"UDP (Raw Ethernet)",
+		"L2TPv3 over UDP",
+		"NAT + UDP",
+		"NAT + L2TPv3",
+		"Isolated (Disconnected)"
+	};
+	const char *def_id = appdirs_default_net_profile();
+	int full[1] = { -1 };
+	int lw[2] = { CH(20), -1 };
+	int i;
+
+	row(1, full);
+	mu_text(ctx, "Named host network profiles let virtual machines stay "
+	    "portable across hosts.  A machine using \"default\" picks the "
+	    "host default profile below.");
+
+	/*  Profile list:  */
+	mu_layout_row(ctx, 1, full, row_height() * 5);
+	mu_begin_panel(ctx, "net_profile_list");
+	for (i = 0; i < ui.n_net_profiles; i++) {
+		char line[300], sum[120];
+		bool is_def = strcmp(ui.net_profiles[i].id, def_id) == 0;
+
+		profile_summary_text(&ui.net_profiles[i], sum, sizeof(sum));
+		snprintf(line, sizeof(line), "%s%s [%s]  --  %s",
+		    is_def ? "* " : "  ",
+		    ui.net_profiles[i].label[0] ? ui.net_profiles[i].label :
+		    ui.net_profiles[i].id,
+		    ui.net_profiles[i].id, sum);
+		row(1, full);
+		if (list_item(&ui.net_profiles[i], sizeof(ui.net_profiles[i]),
+		    line, !ui.edit_profile_is_new && ui.sel_profile == i))
+			settings_load_edit_profile(i);
+	}
+	mu_end_panel(ctx);
+
+	{
+		int bw[4] = { CH(15), CH(17), CH(14), -1 };
+		row(4, bw);
+		if (mu_button(ctx, "New Profile")) {
+			if (ui.edit_profile_valid)
+				host_net_profile_free(&ui.edit_profile);
+			host_net_profile_init(&ui.edit_profile);
+			machine_config_set(&ui.edit_profile.id, "custom");
+			machine_config_set(&ui.edit_profile.label,
+			    "Custom Network");
+			ui.edit_profile.net_nat = true;
+			ui.edit_profile_valid = true;
+			ui.edit_profile_is_new = true;
+			ui.edit_profile_custom_tap = false;
+			edits_clear();
+		}
+		if (mu_button(ctx, "Set as Default") &&
+		    !ui.edit_profile_is_new &&
+		    ui.sel_profile >= 0 &&
+		    ui.sel_profile < ui.n_net_profiles) {
+			appdirs_set_default_net_profile(
+			    ui.net_profiles[ui.sel_profile].id);
+			set_message(false, "Default network profile set to "
+			    "\"%s\"", ui.net_profiles[ui.sel_profile].id);
+		}
+		if (mu_button(ctx, "Delete") && !ui.edit_profile_is_new &&
+		    ui.sel_profile >= 0 &&
+		    ui.sel_profile < ui.n_net_profiles) {
+			const char *id = ui.net_profiles[ui.sel_profile].id;
+			bool was_builtin =
+			    ui.net_profiles[ui.sel_profile].builtin;
+			if (appdirs_delete_net_profile(id)) {
+				set_message(false, was_builtin ?
+				    "Reset \"%s\" to built-in default" :
+				    "Deleted profile \"%s\"", id);
+				settings_reload_profiles(NULL);
+			} else if (was_builtin) {
+				set_message(false,
+				    "Built-in profile \"%s\" cannot be deleted",
+				    id);
+			}
+		}
+		mu_label(ctx, "");
+	}
+
+	if (!ui.edit_profile_valid)
+		return;
+
+	row(1, full);
+	mu_label(ctx, "");
+
+	{
+		struct host_net_profile *p = &ui.edit_profile;
+		int mode = profile_mode_index(p);
+
+		row(2, lw);
+		mu_label(ctx, "Profile ID");
+		if (ui.edit_profile_is_new)
+			text_field(&p->id);
+		else
+			mu_label(ctx, p->id);
+
+		mu_label(ctx, "Label");
+		text_field(&p->label);
+
+		mu_label(ctx, "Mode");
+		if (dropdown("prof_mode", mode_labels, 7, &mode)) {
+			profile_set_mode(p, mode);
+			ui.edit_profile_custom_tap = false;
+			edits_clear();
+		}
+
+		if (p->net_nat && !p->disconnected) {
+			row(2, lw);
+			mu_label(ctx, "NAT network");
+			text_field(&p->net_nat_net);
+			mu_label(ctx, "NAT gateway");
+			text_field(&p->net_nat_gateway);
+			mu_label(ctx, "TFTP root/file");
+			text_field(&p->net_nat_tftp);
+			mu_label(ctx, "BOOTP bootfile");
+			text_field(&p->net_nat_bootfile);
+		}
+
+		if (p->net_tap && !p->disconnected) {
+			row(2, lw);
+			bridge_field_for(&p->net_tapdev,
+			    &ui.edit_profile_custom_tap);
+		}
+
+		if ((p->net_udp.enabled || p->net_l2tp.enabled) &&
+		    !p->disconnected) {
+			bool is_l2tp = p->net_l2tp.enabled;
+			struct mc_net_link *l = is_l2tp ? &p->net_l2tp :
+			    &p->net_udp;
+			int aw[1] = { CH(14) };
+
+			row(2, lw);
+			mu_label(ctx, "Local UDP port");
+			int_field(&l->local_port);
+
+			row(1, full);
+			mu_label(ctx, "Remote hosts (host:port):");
+			mu_push_id(ctx, "prof_rem", 8);
+			for (i = 0; i < l->n_remotes; i++) {
+				int w[2] = { -CH(10), -1 };
+				mu_push_id(ctx, &i, sizeof(i));
+				row(2, w);
+				text_field(&l->remotes[i]);
+				if (mu_button(ctx, "Remove")) {
+					machine_config_remove_string(
+					    &l->n_remotes, &l->remotes, i);
+					edits_clear();
+					mu_pop_id(ctx);
+					break;
+				}
+				mu_pop_id(ctx);
+			}
+			mu_pop_id(ctx);
+			row(1, aw);
+			if (mu_button(ctx, "Add remote")) {
+				machine_config_add_string(&l->n_remotes,
+				    &l->remotes,
+				    is_l2tp ? "localhost:1701" :
+				    "localhost:15001");
+				edits_clear();
+			}
+
+			if (is_l2tp) {
+				int session = (int) p->net_l2tp_session;
+				row(2, lw);
+				mu_label(ctx, "Session ID");
+				int_field(&session);
+				p->net_l2tp_session = (uint32_t) session;
+				mu_label(ctx, "Cookie");
+				text_field(&p->net_l2tp_cookie);
+				row(1, full);
+				check("L2-specific sublayer (sequence numbers)",
+				    &p->net_l2tp_counter);
+			}
+		}
+
+		{
+			int sw[2] = { CH(15), -1 };
+			row(2, sw);
+			if (mu_button(ctx, "Save Profile")) {
+				char *err = host_net_profile_check(p);
+				if (err != NULL) {
+					set_message(true, "%s", err);
+					free(err);
+				} else if (!appdirs_save_net_profile(p)) {
+					set_message(true, "Invalid profile ID "
+					    "\"%s\" (use letters, digits, - _ . "
+					    "and not \"default\")", p->id);
+				} else {
+					char *saved_id = strdup(p->id);
+					CHECK_ALLOCATION(saved_id);
+					set_message(false, "Saved profile "
+					    "\"%s\"", saved_id);
+					settings_reload_profiles(saved_id);
+					free(saved_id);
+				}
+			}
+			mu_label(ctx, "");
+		}
+	}
+}
+
+static void settings_terminal(void)
+{
+	mu_Context *ctx = ui.ctx;
+	static const char *size_labels[] = {
+		"80x24", "80x25", "132x24", "132x43"
+	};
+	const char *tlabels[TERM_THEME_COUNT];
+	int full[1] = { -1 };
+	int lw[2] = { CH(22), CH(26) };
+	int ssel = 1, tsel, i;
+	bool changed = false;
+
+	row(1, full);
+	mu_text(ctx, "Default appearance used when creating new machines with "
+	    "a built-in serial terminal window.");
+	mu_label(ctx, "");
+
+	for (i = 0; i < 4; i++)
+		if (ui.term_def_size != NULL &&
+		    strcasecmp(ui.term_def_size, size_labels[i]) == 0)
+			ssel = i;
+	tsel = (int) term_theme_from_name(ui.term_def_theme);
+	for (i = 0; i < TERM_THEME_COUNT; i++)
+		tlabels[i] = term_theme_label((enum term_theme) i);
+
+	row(2, lw);
+	mu_label(ctx, "Default size");
+	if (dropdown("def_term_size", size_labels, 4, &ssel)) {
+		machine_config_set(&ui.term_def_size, size_labels[ssel]);
+		changed = true;
+	}
+
+	mu_label(ctx, "Default theme");
+	if (dropdown("def_term_theme", tlabels, TERM_THEME_COUNT, &tsel)) {
+		machine_config_set(&ui.term_def_theme,
+		    term_theme_name((enum term_theme) tsel));
+		changed = true;
+	}
+
+	row(1, full);
+	{
+		bool was = ui.term_def_bs_del;
+		check("Backspace sends DEL (0x7f) by default",
+		    &ui.term_def_bs_del);
+		if (ui.term_def_bs_del != was)
+			changed = true;
+	}
+
+	if (changed) {
+		appdirs_set_terminal_defaults(ui.term_def_size,
+		    ui.term_def_theme, ui.term_def_bs_del);
+		set_message(false, "Saved terminal defaults");
+	}
+}
+
+static void screen_settings(void)
+{
+	mu_Context *ctx = ui.ctx;
+	int full[1] = { -1 };
+	int tw[N_SETTINGS_TABS];
+	int i;
+
+	for (i = 0; i < N_SETTINGS_TABS; i++)
+		tw[i] = CH((int) strlen(settings_tab_names[i]) + 4);
+	row(N_SETTINGS_TABS, tw);
+	for (i = 0; i < N_SETTINGS_TABS; i++) {
+		mu_push_id(ctx, &i, sizeof(i));
+		if (list_item(settings_tab_names[i],
+		    (int) strlen(settings_tab_names[i]),
+		    settings_tab_names[i], (int) ui.settings_tab == i)) {
+			ui.settings_tab = (enum settings_tab) i;
+			edits_clear();
+		}
+		mu_pop_id(ctx);
+	}
+
+	mu_layout_row(ctx, 1, full, -row_height() * 2 - ctx->style->padding);
+	mu_begin_panel(ctx, settings_tab_names[ui.settings_tab]);
+	switch (ui.settings_tab) {
+	case SETTINGS_FOLDERS:	settings_folders(); break;
+	case SETTINGS_NETWORK:	settings_network(); break;
+	case SETTINGS_TERMINAL:	settings_terminal(); break;
+	default:		break;
+	}
 	mu_end_panel(ctx);
 
 	int bw[1] = { CH(10) };
 	row(1, bw);
 	if (mu_button(ctx, "Back")) {
 		rom_dirs_save();
-		ui.screen = SCREEN_LIST;
+		free(ui.message);
+		ui.message = NULL;
+		ui.screen = ui.settings_from;
 	}
 }
 
@@ -2490,10 +2967,9 @@ static void tap_devs_free(void)
  *  device of a bridged network.  Whether it can be used is checked when it
  *  is chosen, e.g. for permission to capture.
  */
-static void bridge_field(void)
+static void bridge_field_for(char **tapdev, bool *custom_tap)
 {
 	mu_Context *ctx = ui.ctx;
-	struct machine_config *c = ui.cfg;
 	const char *labels[66];
 	int i, nl = 0, sel = -1;
 
@@ -2504,13 +2980,13 @@ static void bridge_field(void)
 		labels[nl++] = ui.tap_descs[i];
 	labels[nl++] = "Other...";
 
-	if (ui.custom_tap)
+	if (*custom_tap)
 		sel = nl - 1;
-	else if (c->net_tapdev[0] != '\0') {
+	else if ((*tapdev)[0] != '\0') {
 		sel = nl - 1;
 		for (i = 0; i < nl - 1; i++)
-			if (strcasecmp(c->net_tapdev, ui.tap_names[i]) == 0 ||
-			    strcasecmp(c->net_tapdev, ui.tap_descs[i]) == 0) {
+			if (strcasecmp(*tapdev, ui.tap_names[i]) == 0 ||
+			    strcasecmp(*tapdev, ui.tap_descs[i]) == 0) {
 				sel = i;
 				break;
 			}
@@ -2519,16 +2995,16 @@ static void bridge_field(void)
 	mu_label(ctx, "Host interface");
 	if (dropdown("tapdev", labels, nl, &sel)) {
 		if (sel == nl - 1)
-			ui.custom_tap = true;
+			*custom_tap = true;
 		else {
-			machine_config_set(&c->net_tapdev, ui.tap_descs[sel]);
-			ui.custom_tap = false;
+			machine_config_set(tapdev, ui.tap_descs[sel]);
+			*custom_tap = false;
 		}
 		edits_clear();
 	}
 	if (sel == nl - 1) {
 		mu_label(ctx, "");
-		text_field(&c->net_tapdev);
+		text_field(tapdev);
 		mu_label(ctx, "");
 #ifdef _WIN32
 		mu_label(ctx, "(an interface's name or number)");
@@ -2541,14 +3017,14 @@ static void bridge_field(void)
 	}
 
 	/*  Whether it can be used:  */
-	if (c->net_tapdev[0] != '\0' && (ui.tap_checked == NULL ||
-	    strcmp(ui.tap_checked, c->net_tapdev) != 0)) {
+	if ((*tapdev)[0] != '\0' && (ui.tap_checked == NULL ||
+	    strcmp(ui.tap_checked, *tapdev) != 0)) {
 		free(ui.tap_problem);
-		ui.tap_problem = net_tap_check(c->net_tapdev);
-		machine_config_set(&ui.tap_checked, c->net_tapdev);
+		ui.tap_problem = net_tap_check(*tapdev);
+		machine_config_set(&ui.tap_checked, *tapdev);
 	}
 	mu_label(ctx, "");
-	if (c->net_tapdev[0] == '\0') {
+	if ((*tapdev)[0] == '\0') {
 		if (ui.n_tap_devs < 0)
 #ifdef _WIN32
 			mu_label(ctx, "(Npcap is not installed, so only a tap "
@@ -2567,6 +3043,11 @@ static void bridge_field(void)
 	} else
 		mu_label(ctx, "(the machine is on that network, without the "
 		    "simulated gateway)");
+}
+
+static void bridge_field(void)
+{
+	bridge_field_for(&ui.cfg->net_tapdev, &ui.custom_tap);
 }
 
 
@@ -2765,6 +3246,153 @@ static void page_network(void)
 	mu_label(ctx, "");
 	mu_label(ctx, "(empty = a random one from the machine's maker, "
 	    "when saved)");
+
+	/*  Connection mode: Host Profile (portable) vs Custom (inline):  */
+	{
+		static const char *conn_labels[] = {
+			"Host Profile (portable)",
+			"Custom (inline in machine.json)"
+		};
+		int conn_sel = (c->net_profile[0] != '\0') ? 0 : 1;
+
+		row(1, full);
+		mu_label(ctx, "");
+		row(2, lw);
+		mu_label(ctx, "Connection");
+		if (dropdown("net_conn_mode", conn_labels, 2, &conn_sel)) {
+			if (conn_sel == 0) {
+				machine_config_set(&c->net_profile, "default");
+			} else {
+				/*  Seed inline fields from effective profile:  */
+				struct host_net_profile eff;
+				int i;
+				machine_config_effective_network(c, &eff,
+				    NULL, NULL);
+				machine_config_set(&c->net_profile, "");
+				c->net_nat = !eff.disconnected && eff.net_nat;
+				machine_config_set(&c->net_nat_net,
+				    eff.net_nat_net);
+				machine_config_set(&c->net_nat_gateway,
+				    eff.net_nat_gateway);
+				machine_config_set(&c->net_nat_tftp,
+				    eff.net_nat_tftp);
+				machine_config_set(&c->net_nat_bootfile,
+				    eff.net_nat_bootfile);
+				c->net_tap = !eff.disconnected && eff.net_tap;
+				machine_config_set(&c->net_tapdev,
+				    eff.net_tapdev);
+				while (c->net_udp.n_remotes > 0)
+					machine_config_remove_string(
+					    &c->net_udp.n_remotes,
+					    &c->net_udp.remotes, 0);
+				c->net_udp.enabled = !eff.disconnected &&
+				    eff.net_udp.enabled;
+				c->net_udp.local_port = eff.net_udp.local_port;
+				for (i = 0; i < eff.net_udp.n_remotes; i++)
+					machine_config_add_string(
+					    &c->net_udp.n_remotes,
+					    &c->net_udp.remotes,
+					    eff.net_udp.remotes[i]);
+				while (c->net_l2tp.n_remotes > 0)
+					machine_config_remove_string(
+					    &c->net_l2tp.n_remotes,
+					    &c->net_l2tp.remotes, 0);
+				c->net_l2tp.enabled = !eff.disconnected &&
+				    eff.net_l2tp.enabled;
+				c->net_l2tp.local_port = eff.net_l2tp.local_port;
+				for (i = 0; i < eff.net_l2tp.n_remotes; i++)
+					machine_config_add_string(
+					    &c->net_l2tp.n_remotes,
+					    &c->net_l2tp.remotes,
+					    eff.net_l2tp.remotes[i]);
+				c->net_l2tp_session = eff.net_l2tp_session;
+				machine_config_set(&c->net_l2tp_cookie,
+				    eff.net_l2tp_cookie);
+				c->net_l2tp_counter = eff.net_l2tp_counter;
+				host_net_profile_free(&eff);
+			}
+			edits_clear();
+		}
+	}
+
+	if (c->net_profile[0] != '\0') {
+		struct host_net_profile *profs = NULL, eff;
+		int n_profs = appdirs_net_profiles(&profs);
+		const char *plabels[66];
+		char *powned[66];
+		const char *pids[66];
+		char def_label[160], missing_label[160], sum[160], info[260];
+		bool fallback = false;
+		int np = 0, psel = 0, i;
+
+		memset(powned, 0, sizeof(powned));
+		appdirs_resolve_net_profile("default", &eff);
+		snprintf(def_label, sizeof(def_label), "Host Default (%s)",
+		    eff.label[0] ? eff.label : eff.id);
+		host_net_profile_free(&eff);
+
+		plabels[np] = def_label;
+		pids[np++] = "default";
+		for (i = 0; i < n_profs && np < 64; i++) {
+			char buf[200];
+			snprintf(buf, sizeof(buf), "%s [%s]",
+			    profs[i].label[0] ? profs[i].label : profs[i].id,
+			    profs[i].id);
+			CHECK_ALLOCATION(powned[np] = strdup(buf));
+			plabels[np] = powned[np];
+			pids[np] = profs[i].id;
+			if (strcmp(c->net_profile, profs[i].id) == 0)
+				psel = np;
+			np++;
+		}
+		if (strcmp(c->net_profile, "default") != 0 && psel == 0) {
+			snprintf(missing_label, sizeof(missing_label),
+			    "%s (missing on this host -> default)",
+			    c->net_profile);
+			plabels[np] = missing_label;
+			pids[np] = c->net_profile;
+			psel = np++;
+		}
+
+		row(2, lw);
+		mu_label(ctx, "Host profile");
+		if (dropdown("net_profile_sel", plabels, np, &psel)) {
+			machine_config_set(&c->net_profile, pids[psel]);
+			edits_clear();
+		}
+
+		machine_config_effective_network(c, &eff, &fallback, NULL);
+		profile_summary_text(&eff, sum, sizeof(sum));
+		snprintf(info, sizeof(info), "Resolves on this host to: %s%s",
+		    sum, fallback ? " (fallback)" : "");
+		row(2, lw);
+		mu_label(ctx, "");
+		mu_label(ctx, info);
+		host_net_profile_free(&eff);
+
+		row(2, lw);
+		mu_label(ctx, "");
+		if (mu_button(ctx, "Manage Host Profiles...")) {
+			for (i = 0; i < np; i++)
+				free(powned[i]);
+			appdirs_free_net_profiles(n_profs, profs);
+			open_settings(SETTINGS_NETWORK, SCREEN_EDITOR);
+			return;
+		}
+
+		for (i = 0; i < np; i++)
+			free(powned[i]);
+		appdirs_free_net_profiles(n_profs, profs);
+
+		row(1, full);
+		mu_label(ctx, "");
+		row(1, bw);
+		if (mu_button(ctx, "Remove network")) {
+			c->net = false;
+			edits_clear();
+		}
+		return;
+	}
 
 	net_part("NAT: the simulated gateway (DHCP, DNS, and NAT to the "
 	    "host's network)", &c->net_nat);
@@ -3114,6 +3742,12 @@ static void handle_event(const SDL_Event *ev)
 			if (ui.exporting == NULL)
 				export_close();
 		} else if (ev->type == SDL_KEYDOWN && k == SDLK_ESCAPE &&
+		    ui.screen == SCREEN_SETTINGS && !ui.pick_open) {
+			rom_dirs_save();
+			free(ui.message);
+			ui.message = NULL;
+			ui.screen = ui.settings_from;
+		} else if (ev->type == SDL_KEYDOWN && k == SDLK_ESCAPE &&
 		    ui.screen != SCREEN_LIST && !ui.pick_open) {
 			ui.screen = SCREEN_LIST;
 			if (ui.running)
@@ -3249,7 +3883,7 @@ struct machine_config *config_ui_run(const char *edit_path, bool running,
 
 	export_close();
 	list_free();
-	rom_dirs_free();
+	settings_state_free();
 	tap_devs_free();
 	free(ui.tap_checked);
 	free(ui.tap_problem);

@@ -6389,6 +6389,16 @@ Changelog for GXemul:
 		  broadcasts from `VERBOSITY_ERROR` to `VERBOSITY_DEBUG` (while
 		  continuing to forward all broadcasts to local NICs and
 		  UDP/L2TPv3 remote peers).
+		Host settings & portable network profiles (`appdirs.c`,
+		  `machine_config.c`, `config_ui.c`): extended `settings.json`
+		  with configurable `machines_dir`, `media_dir`, named host
+		  `network_profiles` (NAT, Tap, UDP, L2TPv3, Isolated) with a
+		  `default_network_profile`, `terminal_defaults`, and per-VM
+		  `vm_overrides`. `machine.json` now supports portable
+		  `"network": { "profile": "default" | "<id>" }` references
+		  alongside full backward compatibility with inline network
+		  configs, and the Settings dialog now has Folders, Network
+		  Profiles, and Terminal tabs.
 
 
 

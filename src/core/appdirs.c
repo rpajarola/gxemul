@@ -54,9 +54,19 @@
 
 #include "machine_config.h"
 #include "misc.h"
+#include "net.h"
 #include "thirdparty/cJSON.h"
 
 #define	MAX_RECENT	20
+
+static char *state_dir_cache = NULL;
+static char *machines_dir_default = NULL;
+static char *roms_dir_default = NULL;
+static char *cache_dir_cache = NULL;
+static cJSON *settings = NULL;
+
+static cJSON *settings_get(void);
+static void settings_write(void);
 
 
 /*  Creates a directory and its parents (like mkdir -p):  */
@@ -103,11 +113,10 @@ static char *home_dir(void)
  */
 const char *appdirs_state_dir(void)
 {
-	static char *dir = NULL;
 	char buf[4096];
 
-	if (dir != NULL)
-		return dir;
+	if (state_dir_cache != NULL)
+		return state_dir_cache;
 
 #if defined(_WIN32)
 	{
@@ -129,30 +138,68 @@ const char *appdirs_state_dir(void)
 #endif
 
 	make_dirs(buf);
-	CHECK_ALLOCATION(dir = strdup(buf));
-	return dir;
+	CHECK_ALLOCATION(state_dir_cache = strdup(buf));
+	return state_dir_cache;
 }
 
 
 /*
- *  appdirs_machines_dir():
+ *  appdirs_machines_dir(), appdirs_set_machines_dir():
  *
  *  Returns the directory where new machines are created by default.
  */
 const char *appdirs_machines_dir(void)
 {
-	static char *dir = NULL;
+	cJSON *d = cJSON_GetObjectItemCaseSensitive(settings_get(),
+	    "machines_dir");
 	char buf[4096];
 
-	if (dir != NULL)
-		return dir;
+	if (cJSON_IsString(d) && d->valuestring[0])
+		return d->valuestring;
+	if (machines_dir_default != NULL)
+		return machines_dir_default;
 #ifdef _WIN32
 	snprintf(buf, sizeof(buf), "%s\\Documents\\GXemul", home_dir());
 #else
 	snprintf(buf, sizeof(buf), "%s/GXemul", home_dir());
 #endif
-	CHECK_ALLOCATION(dir = strdup(buf));
-	return dir;
+	CHECK_ALLOCATION(machines_dir_default = strdup(buf));
+	return machines_dir_default;
+}
+
+void appdirs_set_machines_dir(const char *dir)
+{
+	cJSON_DeleteItemFromObjectCaseSensitive(settings_get(),
+	    "machines_dir");
+	if (dir != NULL && dir[0])
+		cJSON_AddStringToObject(settings_get(), "machines_dir", dir);
+	/*  Default ROMs dir tracks machines_dir:  */
+	free(roms_dir_default);
+	roms_dir_default = NULL;
+	settings_write();
+}
+
+
+/*
+ *  appdirs_media_dir(), appdirs_set_media_dir():
+ *
+ *  The default directory for installation media (ISOs, tapes), or NULL if
+ *  not configured.
+ */
+const char *appdirs_media_dir(void)
+{
+	cJSON *d = cJSON_GetObjectItemCaseSensitive(settings_get(),
+	    "media_dir");
+	return (cJSON_IsString(d) && d->valuestring[0]) ?
+	    d->valuestring : NULL;
+}
+
+void appdirs_set_media_dir(const char *dir)
+{
+	cJSON_DeleteItemFromObjectCaseSensitive(settings_get(), "media_dir");
+	if (dir != NULL && dir[0])
+		cJSON_AddStringToObject(settings_get(), "media_dir", dir);
+	settings_write();
 }
 
 
@@ -287,8 +334,6 @@ void appdirs_remove_recent(const char *path)
  *  Settings (settings.json):
  */
 
-static cJSON *settings = NULL;
-
 static char *settings_file(void)
 {
 	char *f;
@@ -379,22 +424,23 @@ void appdirs_set_last_dir(const char *dir)
  */
 const char *appdirs_roms_dir(void)
 {
-	static char *dir = NULL;
 	cJSON *d = cJSON_GetObjectItemCaseSensitive(settings_get(),
 	    "roms_dir");
 
 	if (cJSON_IsString(d) && d->valuestring[0])
 		return d->valuestring;
-	if (dir == NULL) {
+	if (roms_dir_default == NULL) {
 		size_t n = strlen(appdirs_machines_dir()) + 10;
-		CHECK_ALLOCATION(dir = (char *) malloc(n));
+		CHECK_ALLOCATION(roms_dir_default = (char *) malloc(n));
 #ifdef _WIN32
-		snprintf(dir, n, "%s\\ROMs", appdirs_machines_dir());
+		snprintf(roms_dir_default, n, "%s\\ROMs",
+		    appdirs_machines_dir());
 #else
-		snprintf(dir, n, "%s/ROMs", appdirs_machines_dir());
+		snprintf(roms_dir_default, n, "%s/ROMs",
+		    appdirs_machines_dir());
 #endif
 	}
-	return dir;
+	return roms_dir_default;
 }
 
 
@@ -452,11 +498,10 @@ void appdirs_set_rom_dirs(int n, char **list)
  */
 const char *appdirs_cache_dir(void)
 {
-	static char *dir = NULL;
 	char buf[4096];
 
-	if (dir != NULL)
-		return dir;
+	if (cache_dir_cache != NULL)
+		return cache_dir_cache;
 
 #if defined(_WIN32)
 	{
@@ -480,8 +525,8 @@ const char *appdirs_cache_dir(void)
 #endif
 
 	make_dirs(buf);
-	CHECK_ALLOCATION(dir = strdup(buf));
-	return dir;
+	CHECK_ALLOCATION(cache_dir_cache = strdup(buf));
+	return cache_dir_cache;
 }
 
 
@@ -736,4 +781,595 @@ int appdirs_rom_search_path(char ***listp)
 	for (i = 0; i < n_more; i++)
 		add_dir(&n, listp, more[i], false);
 	return n;
+}
+
+
+/*****************************************************************************
+ *
+ *  Per-host network profiles, terminal defaults, and per-VM overrides
+ */
+
+static char *xdup(const char *s)
+{
+	char *r;
+	CHECK_ALLOCATION(r = strdup(s != NULL ? s : ""));
+	return r;
+}
+
+
+static void free_net_link(struct mc_net_link *l)
+{
+	int i;
+
+	for (i = 0; i < l->n_remotes; i++)
+		free(l->remotes[i]);
+	free(l->remotes);
+	l->remotes = NULL;
+	l->n_remotes = 0;
+	l->enabled = false;
+	l->local_port = 0;
+}
+
+
+static void copy_net_link(struct mc_net_link *dst,
+	const struct mc_net_link *src)
+{
+	int i;
+
+	dst->enabled = src->enabled;
+	dst->local_port = src->local_port;
+	dst->n_remotes = 0;
+	dst->remotes = NULL;
+	for (i = 0; i < src->n_remotes; i++)
+		machine_config_add_string(&dst->n_remotes, &dst->remotes,
+		    src->remotes[i]);
+}
+
+
+void host_net_profile_init(struct host_net_profile *p)
+{
+	memset(p, 0, sizeof(*p));
+	p->id = xdup("");
+	p->label = xdup("");
+	p->net_nat_net = xdup(NET_DEFAULT_IPV4_MASK "/8");
+	p->net_nat_gateway = xdup("10.0.0.254");
+	p->net_nat_tftp = xdup("");
+	p->net_nat_bootfile = xdup("");
+	p->net_tapdev = xdup("");
+	p->net_l2tp_session = 1;
+	p->net_l2tp_cookie = xdup("");
+	p->net_l2tp_counter = true;
+}
+
+
+void host_net_profile_free(struct host_net_profile *p)
+{
+	if (p == NULL)
+		return;
+	free(p->id);
+	free(p->label);
+	free(p->net_nat_net);
+	free(p->net_nat_gateway);
+	free(p->net_nat_tftp);
+	free(p->net_nat_bootfile);
+	free(p->net_tapdev);
+	free_net_link(&p->net_udp);
+	free_net_link(&p->net_l2tp);
+	free(p->net_l2tp_cookie);
+	memset(p, 0, sizeof(*p));
+}
+
+
+void host_net_profile_copy(struct host_net_profile *dst,
+	const struct host_net_profile *src)
+{
+	memset(dst, 0, sizeof(*dst));
+	dst->id = xdup(src->id);
+	dst->label = xdup(src->label);
+	dst->builtin = src->builtin;
+	dst->disconnected = src->disconnected;
+	dst->net_nat = src->net_nat;
+	dst->net_nat_net = xdup(src->net_nat_net);
+	dst->net_nat_gateway = xdup(src->net_nat_gateway);
+	dst->net_nat_tftp = xdup(src->net_nat_tftp);
+	dst->net_nat_bootfile = xdup(src->net_nat_bootfile);
+	dst->net_tap = src->net_tap;
+	dst->net_tapdev = xdup(src->net_tapdev);
+	copy_net_link(&dst->net_udp, &src->net_udp);
+	copy_net_link(&dst->net_l2tp, &src->net_l2tp);
+	dst->net_l2tp_session = src->net_l2tp_session;
+	dst->net_l2tp_cookie = xdup(src->net_l2tp_cookie);
+	dst->net_l2tp_counter = src->net_l2tp_counter;
+}
+
+
+static void fill_builtin_nat(struct host_net_profile *p)
+{
+	host_net_profile_init(p);
+	machine_config_set(&p->id, "nat");
+	machine_config_set(&p->label, "NAT (Simulated Gateway)");
+	p->builtin = true;
+	p->net_nat = true;
+}
+
+
+static void fill_builtin_isolated(struct host_net_profile *p)
+{
+	host_net_profile_init(p);
+	machine_config_set(&p->id, "isolated");
+	machine_config_set(&p->label, "Isolated (No External Network)");
+	p->builtin = true;
+	p->disconnected = true;
+}
+
+
+static void json_str(cJSON *o, const char *key, char **field)
+{
+	cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+	if (cJSON_IsString(v))
+		machine_config_set(field, v->valuestring);
+}
+
+
+static void json_remotes(cJSON *o, struct mc_net_link *l)
+{
+	cJSON *a = cJSON_GetObjectItemCaseSensitive(o, "remotes"), *e;
+
+	if (!cJSON_IsArray(a))
+		return;
+	cJSON_ArrayForEach(e, a) {
+		if (cJSON_IsString(e) && e->valuestring[0])
+			machine_config_add_string(&l->n_remotes, &l->remotes,
+			    e->valuestring);
+	}
+}
+
+
+static void parse_profile_json(const char *id, cJSON *o, bool builtin,
+	struct host_net_profile *p)
+{
+	cJSON *v;
+
+	host_net_profile_init(p);
+	machine_config_set(&p->id, id);
+	machine_config_set(&p->label, id);
+	p->builtin = builtin;
+
+	json_str(o, "label", &p->label);
+
+	v = cJSON_GetObjectItemCaseSensitive(o, "disconnected");
+	if (cJSON_IsBool(v))
+		p->disconnected = cJSON_IsTrue(v);
+
+	v = cJSON_GetObjectItemCaseSensitive(o, "nat");
+	if (cJSON_IsBool(v)) {
+		p->net_nat = cJSON_IsTrue(v);
+	} else if (cJSON_IsObject(v)) {
+		cJSON *en = cJSON_GetObjectItemCaseSensitive(v, "enabled");
+		p->net_nat = (en == NULL || cJSON_IsTrue(en));
+		if (cJSON_GetObjectItemCaseSensitive(v, "net") != NULL)
+			machine_config_set(&p->net_nat_gateway, "");
+		json_str(v, "net", &p->net_nat_net);
+		json_str(v, "gateway", &p->net_nat_gateway);
+		json_str(v, "tftp", &p->net_nat_tftp);
+		json_str(v, "bootfile", &p->net_nat_bootfile);
+	}
+
+	v = cJSON_GetObjectItemCaseSensitive(o, "tap");
+	if (cJSON_IsObject(v)) {
+		cJSON *en = cJSON_GetObjectItemCaseSensitive(v, "enabled");
+		p->net_tap = (en == NULL || cJSON_IsTrue(en));
+		json_str(v, "tapdev", &p->net_tapdev);
+	}
+
+	v = cJSON_GetObjectItemCaseSensitive(o, "udp");
+	if (cJSON_IsObject(v)) {
+		cJSON *en = cJSON_GetObjectItemCaseSensitive(v, "enabled");
+		cJSON *lp = cJSON_GetObjectItemCaseSensitive(v, "local_port");
+		p->net_udp.enabled = (en == NULL || cJSON_IsTrue(en));
+		if (cJSON_IsNumber(lp))
+			p->net_udp.local_port = lp->valueint;
+		json_remotes(v, &p->net_udp);
+	}
+
+	v = cJSON_GetObjectItemCaseSensitive(o, "l2tpv3");
+	if (cJSON_IsObject(v)) {
+		cJSON *en = cJSON_GetObjectItemCaseSensitive(v, "enabled");
+		cJSON *lp = cJSON_GetObjectItemCaseSensitive(v, "local_port");
+		cJSON *se = cJSON_GetObjectItemCaseSensitive(v, "session");
+		cJSON *co = cJSON_GetObjectItemCaseSensitive(v, "counter");
+		p->net_l2tp.enabled = (en == NULL || cJSON_IsTrue(en));
+		if (cJSON_IsNumber(lp))
+			p->net_l2tp.local_port = lp->valueint;
+		if (cJSON_IsNumber(se))
+			p->net_l2tp_session = (uint32_t) se->valueint;
+		json_str(v, "cookie", &p->net_l2tp_cookie);
+		if (cJSON_IsBool(co))
+			p->net_l2tp_counter = cJSON_IsTrue(co);
+		json_remotes(v, &p->net_l2tp);
+	}
+
+	if (!p->net_nat && !p->net_tap && !p->net_udp.enabled &&
+	    !p->net_l2tp.enabled)
+		p->disconnected = true;
+}
+
+
+static cJSON *serialize_profile_json(const struct host_net_profile *p)
+{
+	cJSON *o = cJSON_CreateObject(), *n, *a;
+	int i;
+
+	cJSON_AddStringToObject(o, "label",
+	    (p->label != NULL && p->label[0]) ? p->label : p->id);
+
+	if (p->disconnected || (!p->net_nat && !p->net_tap &&
+	    !p->net_udp.enabled && !p->net_l2tp.enabled)) {
+		cJSON_AddBoolToObject(o, "disconnected", true);
+		return o;
+	}
+
+	if (p->net_nat) {
+		n = cJSON_AddObjectToObject(o, "nat");
+		cJSON_AddBoolToObject(n, "enabled", true);
+		cJSON_AddStringToObject(n, "net",
+		    p->net_nat_net != NULL ? p->net_nat_net : "");
+		cJSON_AddStringToObject(n, "gateway",
+		    p->net_nat_gateway != NULL ? p->net_nat_gateway : "");
+		if (p->net_nat_tftp != NULL && p->net_nat_tftp[0])
+			cJSON_AddStringToObject(n, "tftp", p->net_nat_tftp);
+		if (p->net_nat_bootfile != NULL && p->net_nat_bootfile[0])
+			cJSON_AddStringToObject(n, "bootfile",
+			    p->net_nat_bootfile);
+	}
+
+	if (p->net_tap) {
+		n = cJSON_AddObjectToObject(o, "tap");
+		cJSON_AddBoolToObject(n, "enabled", true);
+		cJSON_AddStringToObject(n, "tapdev",
+		    p->net_tapdev != NULL ? p->net_tapdev : "");
+	}
+
+	if (p->net_udp.enabled) {
+		n = cJSON_AddObjectToObject(o, "udp");
+		cJSON_AddBoolToObject(n, "enabled", true);
+		cJSON_AddNumberToObject(n, "local_port", p->net_udp.local_port);
+		a = cJSON_AddArrayToObject(n, "remotes");
+		for (i = 0; i < p->net_udp.n_remotes; i++)
+			cJSON_AddItemToArray(a,
+			    cJSON_CreateString(p->net_udp.remotes[i]));
+	}
+
+	if (p->net_l2tp.enabled) {
+		n = cJSON_AddObjectToObject(o, "l2tpv3");
+		cJSON_AddBoolToObject(n, "enabled", true);
+		cJSON_AddNumberToObject(n, "session", p->net_l2tp_session);
+		cJSON_AddStringToObject(n, "cookie",
+		    p->net_l2tp_cookie != NULL ? p->net_l2tp_cookie : "");
+		cJSON_AddBoolToObject(n, "counter", p->net_l2tp_counter);
+		cJSON_AddNumberToObject(n, "local_port",
+		    p->net_l2tp.local_port);
+		a = cJSON_AddArrayToObject(n, "remotes");
+		for (i = 0; i < p->net_l2tp.n_remotes; i++)
+			cJSON_AddItemToArray(a,
+			    cJSON_CreateString(p->net_l2tp.remotes[i]));
+	}
+
+	return o;
+}
+
+
+static bool valid_profile_id(const char *id)
+{
+	const char *s;
+
+	if (id == NULL || id[0] == '\0')
+		return false;
+	if (strcasecmp(id, "default") == 0)
+		return false;
+	for (s = id; *s != '\0'; s++) {
+		unsigned char c = (unsigned char) *s;
+		if (!isalnum(c) && c != '-' && c != '_' && c != '.')
+			return false;
+	}
+	return true;
+}
+
+
+const char *appdirs_default_net_profile(void)
+{
+	cJSON *d = cJSON_GetObjectItemCaseSensitive(settings_get(),
+	    "default_network_profile");
+
+	if (cJSON_IsString(d) && d->valuestring[0])
+		return d->valuestring;
+	return "nat";
+}
+
+
+void appdirs_set_default_net_profile(const char *id)
+{
+	cJSON_DeleteItemFromObjectCaseSensitive(settings_get(),
+	    "default_network_profile");
+	if (id != NULL && id[0] && strcasecmp(id, "default") != 0)
+		cJSON_AddStringToObject(settings_get(),
+		    "default_network_profile", id);
+	settings_write();
+}
+
+
+static bool lookup_profile_exact(const char *id, struct host_net_profile *out)
+{
+	cJSON *profs = cJSON_GetObjectItemCaseSensitive(settings_get(),
+	    "network_profiles");
+	cJSON *entry = cJSON_IsObject(profs) ?
+	    cJSON_GetObjectItemCaseSensitive(profs, id) : NULL;
+	bool is_builtin = (strcmp(id, "nat") == 0 ||
+	    strcmp(id, "isolated") == 0);
+
+	if (cJSON_IsObject(entry)) {
+		parse_profile_json(id, entry, is_builtin, out);
+		return true;
+	}
+	if (strcmp(id, "nat") == 0) {
+		fill_builtin_nat(out);
+		return true;
+	}
+	if (strcmp(id, "isolated") == 0) {
+		fill_builtin_isolated(out);
+		return true;
+	}
+	return false;
+}
+
+
+int appdirs_net_profiles(struct host_net_profile **listp)
+{
+	cJSON *profs = cJSON_GetObjectItemCaseSensitive(settings_get(),
+	    "network_profiles");
+	cJSON *child;
+	struct host_net_profile *list = NULL;
+	int n = 0;
+
+	/*  Built-in "nat" first:  */
+	CHECK_ALLOCATION(list = (struct host_net_profile *) realloc(list,
+	    (n + 1) * sizeof(*list)));
+	lookup_profile_exact("nat", &list[n++]);
+
+	/*  User-defined custom profiles (excluding nat/isolated):  */
+	if (cJSON_IsObject(profs)) {
+		cJSON_ArrayForEach(child, profs) {
+			if (child->string == NULL || !cJSON_IsObject(child))
+				continue;
+			if (strcmp(child->string, "nat") == 0 ||
+			    strcmp(child->string, "isolated") == 0)
+				continue;
+			CHECK_ALLOCATION(list = (struct host_net_profile *)
+			    realloc(list, (n + 1) * sizeof(*list)));
+			parse_profile_json(child->string, child, false,
+			    &list[n++]);
+		}
+	}
+
+	/*  Built-in "isolated" last:  */
+	CHECK_ALLOCATION(list = (struct host_net_profile *) realloc(list,
+	    (n + 1) * sizeof(*list)));
+	lookup_profile_exact("isolated", &list[n++]);
+
+	*listp = list;
+	return n;
+}
+
+
+void appdirs_free_net_profiles(int n, struct host_net_profile *list)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		host_net_profile_free(&list[i]);
+	free(list);
+}
+
+
+bool appdirs_save_net_profile(const struct host_net_profile *p)
+{
+	cJSON *s, *profs;
+
+	if (p == NULL || !valid_profile_id(p->id))
+		return false;
+
+	s = settings_get();
+	profs = cJSON_GetObjectItemCaseSensitive(s, "network_profiles");
+	if (!cJSON_IsObject(profs)) {
+		cJSON_DeleteItemFromObjectCaseSensitive(s, "network_profiles");
+		profs = cJSON_AddObjectToObject(s, "network_profiles");
+	}
+	cJSON_DeleteItemFromObjectCaseSensitive(profs, p->id);
+	cJSON_AddItemToObject(profs, p->id, serialize_profile_json(p));
+	settings_write();
+	return true;
+}
+
+
+bool appdirs_delete_net_profile(const char *id)
+{
+	cJSON *s, *profs;
+	const char *def;
+
+	if (id == NULL || id[0] == '\0')
+		return false;
+
+	s = settings_get();
+	profs = cJSON_GetObjectItemCaseSensitive(s, "network_profiles");
+	if (!cJSON_IsObject(profs) ||
+	    cJSON_GetObjectItemCaseSensitive(profs, id) == NULL)
+		return false;
+
+	cJSON_DeleteItemFromObjectCaseSensitive(profs, id);
+	def = appdirs_default_net_profile();
+	if (strcmp(def, id) == 0 && strcmp(id, "nat") != 0 &&
+	    strcmp(id, "isolated") != 0)
+		cJSON_DeleteItemFromObjectCaseSensitive(s,
+		    "default_network_profile");
+	settings_write();
+	return true;
+}
+
+
+bool appdirs_resolve_net_profile(const char *id, struct host_net_profile *out)
+{
+	if (id == NULL || id[0] == '\0' || strcmp(id, "default") == 0) {
+		const char *def = appdirs_default_net_profile();
+		if (lookup_profile_exact(def, out))
+			return true;
+		fill_builtin_nat(out);
+		return true;
+	}
+
+	if (lookup_profile_exact(id, out))
+		return true;
+
+	/*  Not found on this host: fall back to host default (or NAT).  */
+	appdirs_resolve_net_profile("default", out);
+	return false;
+}
+
+
+/*
+ *  appdirs_get_terminal_defaults(), appdirs_set_terminal_defaults():
+ *
+ *  Per-host defaults for built-in serial terminal windows.
+ */
+void appdirs_get_terminal_defaults(char **size, char **theme, bool *bs_del)
+{
+	cJSON *td = cJSON_GetObjectItemCaseSensitive(settings_get(),
+	    "terminal_defaults");
+	const char *s_val = "80x25";
+	const char *t_val = "ansi";
+	bool b_val = false;
+
+	if (cJSON_IsObject(td)) {
+		cJSON *v;
+		v = cJSON_GetObjectItemCaseSensitive(td, "size");
+		if (cJSON_IsString(v) && v->valuestring[0])
+			s_val = v->valuestring;
+		v = cJSON_GetObjectItemCaseSensitive(td, "theme");
+		if (cJSON_IsString(v) && v->valuestring[0])
+			t_val = v->valuestring;
+		v = cJSON_GetObjectItemCaseSensitive(td, "backspace_del");
+		if (cJSON_IsBool(v))
+			b_val = cJSON_IsTrue(v);
+	}
+	if (size != NULL)
+		*size = xdup(s_val);
+	if (theme != NULL)
+		*theme = xdup(t_val);
+	if (bs_del != NULL)
+		*bs_del = b_val;
+}
+
+
+void appdirs_set_terminal_defaults(const char *size, const char *theme,
+	bool bs_del)
+{
+	cJSON *s = settings_get(), *td;
+
+	cJSON_DeleteItemFromObjectCaseSensitive(s, "terminal_defaults");
+	td = cJSON_AddObjectToObject(s, "terminal_defaults");
+	cJSON_AddStringToObject(td, "size",
+	    (size != NULL && size[0]) ? size : "80x25");
+	cJSON_AddStringToObject(td, "theme",
+	    (theme != NULL && theme[0]) ? theme : "ansi");
+	cJSON_AddBoolToObject(td, "backspace_del", bs_del);
+	settings_write();
+}
+
+
+/*
+ *  appdirs_vm_override_get(), appdirs_vm_override_set():
+ *
+ *  Per-host runtime overrides keyed by clean VM config path.
+ */
+char *appdirs_vm_override_get(const char *vm_path, const char *key)
+{
+	cJSON *ov, *vm, *v;
+	char *clean;
+	char *res = NULL;
+
+	if (vm_path == NULL || vm_path[0] == '\0' || key == NULL)
+		return NULL;
+	ov = cJSON_GetObjectItemCaseSensitive(settings_get(), "vm_overrides");
+	if (!cJSON_IsObject(ov))
+		return NULL;
+
+	clean = machine_config_clean_path(vm_path);
+	vm = cJSON_GetObjectItemCaseSensitive(ov, clean);
+	free(clean);
+	if (!cJSON_IsObject(vm))
+		return NULL;
+
+	v = cJSON_GetObjectItemCaseSensitive(vm, key);
+	if (cJSON_IsString(v) && v->valuestring[0])
+		res = xdup(v->valuestring);
+	return res;
+}
+
+
+void appdirs_vm_override_set(const char *vm_path, const char *key,
+	const char *value)
+{
+	cJSON *s, *ov, *vm;
+	char *clean;
+
+	if (vm_path == NULL || vm_path[0] == '\0' || key == NULL)
+		return;
+
+	s = settings_get();
+	clean = machine_config_clean_path(vm_path);
+	ov = cJSON_GetObjectItemCaseSensitive(s, "vm_overrides");
+
+	if (value == NULL || value[0] == '\0') {
+		if (cJSON_IsObject(ov)) {
+			vm = cJSON_GetObjectItemCaseSensitive(ov, clean);
+			if (cJSON_IsObject(vm)) {
+				cJSON_DeleteItemFromObjectCaseSensitive(vm,
+				    key);
+				if (vm->child == NULL)
+					cJSON_DeleteItemFromObjectCaseSensitive(
+					    ov, clean);
+				settings_write();
+			}
+		}
+		free(clean);
+		return;
+	}
+
+	if (!cJSON_IsObject(ov)) {
+		cJSON_DeleteItemFromObjectCaseSensitive(s, "vm_overrides");
+		ov = cJSON_AddObjectToObject(s, "vm_overrides");
+	}
+	vm = cJSON_GetObjectItemCaseSensitive(ov, clean);
+	if (!cJSON_IsObject(vm)) {
+		cJSON_DeleteItemFromObjectCaseSensitive(ov, clean);
+		vm = cJSON_AddObjectToObject(ov, clean);
+	}
+	cJSON_DeleteItemFromObjectCaseSensitive(vm, key);
+	cJSON_AddStringToObject(vm, key, value);
+	free(clean);
+	settings_write();
+}
+
+
+void appdirs_reset(void)
+{
+	free(state_dir_cache);
+	state_dir_cache = NULL;
+	free(machines_dir_default);
+	machines_dir_default = NULL;
+	free(roms_dir_default);
+	roms_dir_default = NULL;
+	free(cache_dir_cache);
+	cache_dir_cache = NULL;
+	cJSON_Delete(settings);
+	settings = NULL;
 }
