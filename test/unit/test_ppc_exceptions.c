@@ -673,6 +673,11 @@ static void test_access_rights(void)
 	uint64_t *spr = cpu->cd.ppc.spr;
 	int user, pp;
 
+	/*  The N bit of a segment and the G bit of a page are reserved on the
+	    601. (PowerPC 601 User's Manual, tables 6-14 and 6-16, p. 6-11.)  */
+	const int is_601 = cpu->cd.ppc.cpu_type.flags & PPC_601;
+	const uint32_t noexec = is_601 ? 0 : ISI_NOEXEC;
+
 	/*  CODE and the exception vectors are always accessible:  */
 	set_bat(0, 0, 0, 0x7fffff, 2);
 
@@ -686,15 +691,17 @@ static void test_access_rights(void)
 		map_page(0, -1);
 		test_access("no page", msr, ISI_NOTFOUND, miss, miss | st);
 		map_page(SR_N, -1);
-		test_access("no-execute, no page", msr, ISI_NOEXEC, miss,
+		test_access("no-execute, no page", msr, is_601 ? ISI_NOTFOUND :
+		    ISI_NOEXEC, miss,
 		    miss | st);
 		map_page(SR_N, 2);
-		test_access("no-execute", msr, ISI_NOEXEC, 0, 0);
+		test_access("no-execute", msr, noexec, 0, 0);
 		map_page(SR_N | key, 0);
-		test_access("no-execute, no access", msr, ISI_NOEXEC, prot,
+		test_access("no-execute, no access", msr, is_601 ? ISI_PROTECT :
+		    ISI_NOEXEC, prot,
 		    sprot);
 		map_page(0, 2 | PTE_GUARDED);
-		test_access("guarded", msr, ISI_NOEXEC, 0, 0);
+		test_access("guarded", msr, noexec, 0, 0);
 
 		/*  Table 7-13, with the key 0, and 1:  */
 		for (pp = 0; pp < 4; pp++) {

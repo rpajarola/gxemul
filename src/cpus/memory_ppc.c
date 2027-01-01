@@ -286,6 +286,7 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	int access, key, match, way = -1;
 	uint32_t *pte;
 	int is_603 = cpu->cd.ppc.cpu_type.flags & PPC_603;
+	int is_601 = cpu->cd.ppc.cpu_type.flags & PPC_601;
 	uint32_t vsid = cpu->cd.ppc.sr[srn] & 0x00ffffff;
 	uint64_t sdr1 = cpu->cd.ppc.spr[SPR_SDR1], htaborg;
 	uint32_t hash1, hash2, pteg_select, tmp;
@@ -332,8 +333,10 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	*resp = 0;
 
 	/*  Instructions can't be fetched from a no-execute or direct-store
-	    segment, whether or not there is a page.  */
-	if (instr && cpu->cd.ppc.sr[srn] & (SR_NOEXEC | SR_TYPE)) {
+	    segment, whether or not there is a page. The 601 has no no-execute
+	    bit. (PowerPC 601 User's Manual, table 6-14.)  */
+	if (instr && cpu->cd.ppc.sr[srn] & (is_601? SR_TYPE :
+	    SR_NOEXEC | SR_TYPE)) {
 		*isi_cause = PPC_SRR1_ISI_NOEXEC;
 		return 1;
 	}
@@ -341,7 +344,10 @@ static int ppc_vtp32(struct cpu *cpu, uint32_t vaddr, uint64_t *return_paddr,
 	if (!match)
 		return 0;
 
-	/*  Guarded page?  */
+	/*  Guarded page?  The 601 has neither that bit, nor guarded memory.
+	    (PowerPC 601 User's Manual, p. 6-1, 6-11, and table 6-16.)  */
+	if (is_601)
+		lower_pte &= ~PTE_G;
 	if (instr && lower_pte & PTE_G) {
 		*isi_cause = PPC_SRR1_ISI_NOEXEC;
 		return 1;
