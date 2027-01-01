@@ -2387,6 +2387,20 @@ X(mtctr) {
 
 
 /*
+ *  waiting:  Do nothing, until the end of this run
+ *
+ *  waiting_call is the next instruction call after the 405's MSR[WE] has been set. The
+ *  PC is that of the next instruction. (Unlike for "nothing", time passes.)
+ */
+X(waiting)
+{
+	cpu->cd.ppc.next_ic --;
+}
+static struct ppc_instr_call instr(waiting_call) = {
+	instr(waiting), { 0, 0, 0 } };
+
+
+/*
  *  trace:  Execute one instruction, and then cause a Trace exception
  *
  *  While MSR[SE] or MSR[BE] is set, trace_call is always the next instruction
@@ -2417,7 +2431,8 @@ X(trace)
 
 	/*  Synchronize the PC (unless this was an mtmsr or rfi, which have
 	    already done it):  */
-	if (cpu->cd.ppc.next_ic != &instr(trace_call)) {
+	if (cpu->cd.ppc.next_ic != &instr(trace_call) &&
+	    cpu->cd.ppc.next_ic != &instr(waiting_call)) {
 		int low_pc = cpu->cd.ppc.next_ic - cpu->cd.ppc.cur_ic_page;
 
 		cpu->pc &= ~((PPC_IC_ENTRIES_PER_PAGE-1) <<
@@ -2429,7 +2444,9 @@ X(trace)
 	ppc_trace_exception(cpu, iword, trace_bits);
 	if (cpu->cd.ppc.exception_taken)
 		return;
-	if (ppc_trace_bits(cpu) != 0)
+	if (ppc405_is_waiting(cpu))
+		cpu->cd.ppc.next_ic = &instr(waiting_call);
+	else if (ppc_trace_bits(cpu) != 0)
 		cpu->cd.ppc.next_ic = &instr(trace_call);
 	else
 		quick_pc_to_pointers(cpu);
@@ -2469,7 +2486,9 @@ static void instr(return_from_interrupt)(struct cpu *cpu, uint64_t mask,
 	    ~((1 << PPC_INSTR_ALIGNMENT_SHIFT) - 1);
 	if (ppc_fp_msr_changed(cpu, old_msr))
 		return;
-	if (ppc_trace_bits(cpu) != 0)
+	if (ppc405_is_waiting(cpu))
+		cpu->cd.ppc.next_ic = &instr(waiting_call);
+	else if (ppc_trace_bits(cpu) != 0)
 		cpu->cd.ppc.next_ic = &instr(trace_call);
 	else
 		quick_pc_to_pointers(cpu);
@@ -2565,7 +2584,9 @@ X(mtmsr)
 	 */
 	if ((MODE_uint_t)cpu->pc == old_pc &&
 	    !ppc_fp_msr_changed(cpu, old_msr)) {
-		if (ppc_trace_bits(cpu) != 0)
+		if (ppc405_is_waiting(cpu))
+			cpu->cd.ppc.next_ic = &instr(waiting_call);
+		else if (ppc_trace_bits(cpu) != 0)
 			cpu->cd.ppc.next_ic = &instr(trace_call);
 		else
 			cpu->pc -= 4;
@@ -2612,7 +2633,8 @@ X(wrteei)
 /*
  *  mtspr DBCR0:  (405 only)
  *
- *  This may turn on debug events, so it is similar to mtmsr.
+ *  This may turn on debug events, so it is similar to mtmsr. If the RST field isn't 0,
+ *  it causes a reset. (PPC405 Core User's Manual, 3.1, and p. 10-10.)
  *
  *  arg[0] = pointer to source register
  *  arg[2] = page offset of the next instruction
@@ -2621,6 +2643,12 @@ X(mtspr_dbcr0)
 {
 	CHECK_PRIVILEGE;
 	cpu->cd.ppc.spr[SPR_DBCR0] = (uint32_t)reg(ic->arg[0]);
+
+	if (cpu->cd.ppc.spr[SPR_DBCR0] & DBCR0_RST_MASK) {
+		ppc405_reset(cpu, (cpu->cd.ppc.spr[SPR_DBCR0] &
+		    DBCR0_RST_MASK) >> 28);
+		return;
+	}
 
 	/*  (If it is traced already, then instr(trace) does this.)  */
 	if (ppc_trace_bits(cpu) != 0) {
@@ -6266,6 +6294,13 @@ unknown:
 		ic->f = instr(illegal);
 		ic->arg[0] = iword;
 	}
+
+	/*  In a 1 KB page of the 405, execute the instruction only once, as after
+	    a breakpoint, since the next time, there may be something else. See
+	    ppc405_translate().  */
+	if (is_405 && ((struct DYNTRANS_TC_PHYSPAGE *)
+	    cpu->cd.ppc.cur_ic_page)->physaddr == PPC405_SMALL_PAGE)
+		single_step_breakpoint = 1;
 
 
 #define	DYNTRANS_TO_BE_TRANSLATED_TAIL

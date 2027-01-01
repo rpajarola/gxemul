@@ -865,6 +865,22 @@ void coproc_register_write(struct cpu *cpu,
 			tmp &= INDEX_MASK;
 			unimpl = 0;
 			break;
+		case COP0_HWRENA:
+			/*
+			 *  Only in release 2, where the bits of registers that
+			 *  don't exist are always 0 (MIPS64, vol. III, rev
+			 *  3.12, p. 127).
+			 */
+			if (cpu->cd.mips.cpu_type.isa_level < 32 ||
+			    cpu->cd.mips.cpu_type.isa_revision < 2)
+				break;
+			if (select != 0)
+				return;
+			tmp &= (1 << MIPS_HWR_CPUNUM) |
+			    (1 << MIPS_HWR_SYNCI_STEP) |
+			    (1 << MIPS_HWR_CC) | (1 << MIPS_HWR_CCRES);
+			unimpl = 0;
+			break;
 		case COP0_COUNT:
 			if (tmp != (uint64_t)(int64_t)(int32_t)tmp)
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_WARNING, "[ WARNING: trying to write a 64-bit value"

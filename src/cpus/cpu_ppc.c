@@ -61,6 +61,9 @@ void ppc_irq_interrupt_assert(struct interrupt *interrupt);
 void ppc_irq_interrupt_deassert(struct interrupt *interrupt);
 static int ppc_run_or_trace(struct cpu *cpu);
 static int ppc32_run_or_trace(struct cpu *cpu);
+static int ppc405_memory_rw(struct cpu *cpu, struct memory *mem,
+	uint64_t vaddr, unsigned char *data, size_t len, int writeflag,
+	int cache_flags);
 
 
 /*
@@ -90,7 +93,8 @@ int ppc_cpu_new(struct cpu *cpu, struct memory *mem, struct machine *machine,
 	if (found == -1)
 		return 0;
 
-	cpu->memory_rw = ppc_memory_rw;
+	cpu->memory_rw = cpu_type_defs[found].flags & PPC_NOFP?
+	    ppc405_memory_rw : ppc_memory_rw;
 
 	cpu->cd.ppc.cpu_type = cpu_type_defs[found];
 	cpu->name            = strdup(cpu->cd.ppc.cpu_type.name);
@@ -479,19 +483,20 @@ static int ppc405_timer_interrupt(struct cpu *cpu)
 
 
 /*
- *  ppc405_watchdog_reset():
+ *  ppc405_reset():
  *
- *  What a reset by the watchdog timer does to the CPU. type is 1 for a core, 2 for a
- *  chip, and 3 for a system reset. All other registers are undefined, or unchanged.
+ *  What a reset by the watchdog timer, or by DBCR0[RST], does to the CPU. type is 1 for
+ *  a core, 2 for a chip, and 3 for a system reset. TSR[WRS] is a copy of TCR[WRC] after
+ *  all of them. All other registers are undefined, or unchanged.
  *  (PPC405 Core User's Manual, 3.1, 3.2, and tables 3-1 and 3-2.)
  *
  *  TODO: A chip or system reset should reset the devices too.
  */
-static void ppc405_watchdog_reset(struct cpu *cpu, int type)
+static void ppc405_reset(struct cpu *cpu, int type)
 {
 	uint64_t *spr = cpu->cd.ppc.spr;
 
-	debugmsg_cpu(cpu, SUBSYS_CPU, "watchdog", VERBOSITY_WARNING,
+	debugmsg_cpu(cpu, SUBSYS_CPU, "reset", VERBOSITY_WARNING,
 	    "%s reset", type == 1? "core" : type == 2? "chip" : "system");
 
 	spr[SPR_CCR0] = 0x00700000;
@@ -502,8 +507,9 @@ static void ppc405_watchdog_reset(struct cpu *cpu, int type)
 	spr[SPR_ESR] = 0;
 	spr[SPR_SGR] = 0xffffffff;
 	spr[SPR_SLER] = spr[SPR_SU0R] = 0;
+	spr[SPR_TSR] = (spr[SPR_TSR] & ~(uint64_t)TSR_WRS_MASK) |
+	    (spr[SPR_TCR] & TCR_WRC_MASK);
 	spr[SPR_TCR] &= ~(uint64_t)(TCR_WRC_MASK | TCR_ARE);
-	spr[SPR_TSR] = (spr[SPR_TSR] & ~(uint64_t)TSR_WRS_MASK) | (type << 28);
 	cpu->cd.ppc.msr = 0;
 	cpu->cd.ppc.ll_bit = 0;
 	cpu->cd.ppc.exception_taken = 1;
@@ -539,7 +545,7 @@ static void ppc405_time_base_events(struct cpu *cpu, int n_fit, int n_watchdog)
 		else if (!(spr[SPR_TSR] & TSR_WIS))
 			spr[SPR_TSR] |= TSR_WIS;
 		else if (type != 0) {
-			ppc405_watchdog_reset(cpu, type);
+			ppc405_reset(cpu, type);
 			break;
 		}
 	}
@@ -623,6 +629,115 @@ static void ppc405_timers(struct cpu *cpu, uint32_t n)
 	}
 
 	ppc405_time_base_changed(cpu);
+}
+
+
+/*
+ *  ppc405_memory_rw():
+ *
+ *  Like ppc_memory_rw(), but it can also read instructions from 1 KB pages, see
+ *  ppc405_translate().
+ */
+static int ppc405_memory_rw(struct cpu *cpu, struct memory *mem,
+	uint64_t vaddr, unsigned char *data, size_t len, int writeflag,
+	int cache_flags)
+{
+	uint64_t paddr;
+	int ok;
+
+	if ((cache_flags & CACHE_FLAGS_MASK) == CACHE_INSTRUCTION &&
+	    !(cache_flags & PHYSICAL)) {
+		ok = cpu->translate_v2p(cpu, vaddr, &paddr, FLAG_INSTR |
+		    (cache_flags & NO_EXCEPTIONS? FLAG_NOEXCEPTIONS : 0));
+		if (!ok)
+			return MEMORY_ACCESS_FAILED;
+		if (ok & MEMORY_NOT_FULL_PAGE) {
+			vaddr = paddr >> 32;
+			cache_flags |= PHYSICAL;
+		}
+	}
+	return ppc_memory_rw(cpu, mem, vaddr, data, len, writeflag,
+	    cache_flags);
+}
+
+
+/*
+ *  ppc405_is_waiting():
+ *
+ *  While MSR[WE] is set, the CPU doesn't execute anything. An interrupt clears it, but
+ *  it stays set in SRR1 or SRR3, so the handler has to clear it there if the CPU
+ *  shouldn't wait again. (PPC405 Core User's Manual, p. 2-14.)
+ */
+static inline int ppc405_is_waiting(struct cpu *cpu)
+{
+	return cpu->cd.ppc.msr & PPC405_MSR_WE &&
+	    cpu->cd.ppc.cpu_type.flags & PPC_NOFP;
+}
+
+
+/*
+ *  ppc405_ticks_till_bit():
+ *
+ *  Returns the number of ticks until a bit of TBL changes from 0 to 1.
+ */
+static uint32_t ppc405_ticks_till_bit(struct cpu *cpu, int bit)
+{
+	uint32_t half = 1U << bit, period = 2 * half;	/*  (bit is at most 28)  */
+
+	return period - ((uint32_t) cpu->cd.ppc.spr[SPR_TBL] + half) % period;
+}
+
+
+/*
+ *  ppc405_wait():
+ *
+ *  Called instead of running instructions while the CPU is waiting, and no interrupt
+ *  is pending. Returns the number of instructions which could have been executed,
+ *  since time is counted in instructions.
+ *
+ *  This is up to half a millisecond (at emulated_hz), which is how long emul_run()
+ *  then sleeps, but not past the next interrupt of a timer, or device event.
+ */
+static int ppc405_wait(struct cpu *cpu)
+{
+	uint32_t tcr = cpu->cd.ppc.spr[SPR_TCR], pit = cpu->cd.ppc.spr[SPR_PIT];
+	int ee = cpu->cd.ppc.msr & PPC_MSR_EE, ce = cpu->cd.ppc.msr & PPC405_MSR_CE;
+	int64_t max = cpu->machine->emulated_hz / 2000, n, left;
+
+	if (max < N_SAFE_DYNTRANS_LIMIT)
+		max = N_SAFE_DYNTRANS_LIMIT;
+	if (max > 1 << 20)
+		max = 1 << 20;
+	n = max;
+
+	if (ee && tcr & TCR_PIE && pit != 0 && pit < n)
+		n = pit;
+	if (ee && tcr & TCR_FIE) {
+		left = ppc405_ticks_till_bit(cpu, ppc405_fit_bit(cpu));
+		if (left < n)
+			n = left;
+	}
+	if ((ce && tcr & TCR_WIE) || tcr & TCR_WRC_MASK) {
+		left = ppc405_ticks_till_bit(cpu, ppc405_watchdog_bit(cpu));
+		if (left < n)
+			n = left;
+	}
+	if (cpu->machine->events.n > 0) {
+		left = (int64_t) (cpu->machine->events.next - cpu->ninstrs);
+		if (left < n)
+			n = left < 1 ? 1 : left;
+	}
+	if (single_step)
+		n = 1;
+
+	cpu->wants_to_idle = n == max;
+	cpu->has_been_idling = true;
+
+	/*  (For the ticks in machine_run:)  */
+	cpu->dyntrans_chunk = n;
+	cpu->n_translated_instrs = 0;
+	cpu->ninstrs += n;
+	return n;
 }
 
 
@@ -2759,6 +2874,17 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 	if (!single_step)
 		ppc405_timer_interrupt(cpu);
 
+	cpu->wants_to_idle = false;
+	if (ppc405_is_waiting(cpu)) {
+		if (single_step || !cpu->cd.ppc.irq_asserted ||
+		    !(cpu->cd.ppc.msr & PPC_MSR_EE)) {
+			n = ppc405_wait(cpu);
+			ppc_timers(cpu, n);
+			return n;
+		}
+		ppc_exception(cpu, PPC_EXCEPTION_EI);
+	}
+
 	trace_bits = ppc_trace_bits(cpu);
 	if (trace_bits == 0) {
 		n = run(cpu);
@@ -2802,7 +2928,7 @@ static int run_or_trace(struct cpu *cpu, int (*run)(struct cpu *),
 		trace(cpu, NULL);
 		n ++;
 	} while (n < cpu->dyntrans_chunk && cpu->running &&
-	    ppc_trace_bits(cpu) != 0);
+	    ppc_trace_bits(cpu) != 0 && !ppc405_is_waiting(cpu));
 
 	ppc_timers(cpu, n);
 	cpu->ninstrs += n;
