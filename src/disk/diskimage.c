@@ -101,6 +101,23 @@ static int my_fseek(FILE *f, off_t offset, int whence)
 
 
 /*
+ *  open_image():
+ *
+ *  Opens a disk image or an overlay. It isn't buffered, so that an error is
+ *  seen by the access which caused it. (Otherwise, data which can't be written,
+ *  because the host's disk is full, would also make later accesses fail.)
+ */
+static FILE *open_image(const char *fname, const char *mode)
+{
+	FILE *f = fopen(fname, mode);
+
+	if (f != NULL)
+		setvbuf(f, NULL, _IONBF, 0);
+	return f;
+}
+
+
+/*
  *  diskimage_exist():
  *
  *  Returns 1 if the specified disk id (for a specific type) exists, 0
@@ -143,23 +160,26 @@ bool diskimage_add_overlay(struct diskimage *d, char *overlay_basename, bool rem
 	snprintf(bitmap_name, bitmap_name_len, "%s.map", overlay_basename);
 
 	CHECK_ALLOCATION(overlay.overlay_basename = strdup(overlay_basename));
-	overlay.f_data = fopen(overlay_basename, mode);
+	overlay.f_data = open_image(overlay_basename, mode);
 	if (overlay.f_data == NULL) {
-		fatal_error(SUBSYS_DISK, "diskimage", "%s: %s", overlay_basename, strerror(errno));
+		debugmsg(SUBSYS_DISK, "diskimage", VERBOSITY_ERROR,
+		    "%s: %s", overlay_basename, strerror(errno));
 
 		if (remove_after_open) {
 			unlink(overlay_basename);
 			unlink(bitmap_name);
 		}
 
+		free(overlay.overlay_basename);
 		free(bitmap_name);
 		return false;
 	}
 
-	overlay.f_bitmap = fopen(bitmap_name, mode);
+	overlay.f_bitmap = open_image(bitmap_name, mode);
 	if (overlay.f_bitmap == NULL) {
-		fatal_error(SUBSYS_DISK, "diskimage", "%s: %s", bitmap_name, strerror(errno));
-		fatal_error(SUBSYS_DISK, "diskimage",  "Please create the map file first.\n");
+		debugmsg(SUBSYS_DISK, "diskimage", VERBOSITY_ERROR,
+		    "%s: %s\nPlease create the map file first.",
+		    bitmap_name, strerror(errno));
 		fclose(overlay.f_data);
 
 		if (remove_after_open) {
@@ -167,6 +187,7 @@ bool diskimage_add_overlay(struct diskimage *d, char *overlay_basename, bool rem
 			unlink(bitmap_name);
 		}
 
+		free(overlay.overlay_basename);
 		free(bitmap_name);
 		return false;
 	}
@@ -181,10 +202,12 @@ bool diskimage_add_overlay(struct diskimage *d, char *overlay_basename, bool rem
 #ifndef _WIN32
 	if (remove_after_open) {
 		if (unlink(overlay_basename) != 0)
-			fatal_error(SUBSYS_DISK, "diskimage", "%s: %s", overlay_basename, strerror(errno));
+			debugmsg(SUBSYS_DISK, "diskimage", VERBOSITY_WARNING,
+			    "can't remove %s: %s", overlay_basename, strerror(errno));
 
 		if (unlink(bitmap_name) != 0)
-			fatal_error(SUBSYS_DISK, "diskimage", "%s: %s", bitmap_name, strerror(errno));
+			debugmsg(SUBSYS_DISK, "diskimage", VERBOSITY_WARNING,
+			    "can't remove %s: %s", bitmap_name, strerror(errno));
 	}
 #endif
 
@@ -371,10 +394,11 @@ void diskimage_getchs(struct machine *machine, int id, int type,
  *  (Ugly hack.  TODO: how to solve this cleanly?)
  *
  *  NOTE:  Returns the number of bytes read, 0 if nothing was successfully
- *  read. (These are not the same as diskimage_access()).
+ *  read, or -1 if there was an error. (These are not the same as
+ *  diskimage_access()).
  */
 #define	CDROM_SECTOR_SIZE	2048
-static size_t diskimage_access__cdrom(struct diskimage *d, off_t offset,
+static ssize_t diskimage_access__cdrom(struct diskimage *d, off_t offset,
 	unsigned char *buf, size_t len)
 {
 	off_t aligned_offset;
@@ -386,93 +410,71 @@ static size_t diskimage_access__cdrom(struct diskimage *d, off_t offset,
 	    (long long)offset, (long long)len);  */
 
 	aligned_offset = (offset / CDROM_SECTOR_SIZE) * CDROM_SECTOR_SIZE;
-	my_fseek(d->f, aligned_offset, SEEK_SET);
+	clearerr(d->f);
+	if (my_fseek(d->f, aligned_offset, SEEK_SET) != 0)
+		return -1;
 
 	while (len != 0) {
 		bytes_read = fread(cdrom_buf, 1, CDROM_SECTOR_SIZE, d->f);
-		if (bytes_read != CDROM_SECTOR_SIZE)
-			return 0;
 
 		/*  Copy (part of) cdrom_buf into buf:  */
 		buf_ofs = offset - aligned_offset;
-		while (buf_ofs < CDROM_SECTOR_SIZE && len != 0) {
+		while (buf_ofs < (off_t) bytes_read && len != 0) {
 			buf[i ++] = cdrom_buf[buf_ofs ++];
 			total_copied ++;
 			len --;
 		}
 
+		/*  The end of the image (which may have a shorter last
+		    sector), or an error:  */
+		if (bytes_read != CDROM_SECTOR_SIZE)
+			break;
+
 		aligned_offset += CDROM_SECTOR_SIZE;
 		offset = aligned_offset;
 	}
 
-	return total_copied;
+	return ferror(d->f)? -1 : (ssize_t) total_copied;
 }
 
 
-/*  Helper function.  */
-static void overlay_set_block_in_use(struct diskimage *d,
-	int overlay_nr, off_t ofs)
+/*
+ *  overlay_block_in_use():
+ *
+ *  Returns 1 if an overlay has a block, 0 if it doesn't, or -1 if there was an
+ *  error.  With set, the block is marked as in use first.
+ */
+static int overlay_block_in_use(struct diskimage *d, int overlay_nr, off_t ofs,
+	bool set)
 {
+	FILE *f = d->overlays[overlay_nr].f_bitmap;
 	off_t bit_nr = ofs / OVERLAY_BLOCK_SIZE;
 	off_t bitmap_file_offset = bit_nr / 8;
-	int res;
-	unsigned char data;
+	unsigned char data, bit = 1 << (bit_nr & 7);
 
-	res = my_fseek(d->overlays[overlay_nr].f_bitmap,
-	    bitmap_file_offset, SEEK_SET);
-	if (res) {
-		fatal_error(SUBSYS_DISK, "diskimage", "%s: %s", "my_fseek", strerror(errno));
-		fatal_error(SUBSYS_DISK, "diskimage",  "Could not seek in bitmap file?"
-		    " offset = %lli, read", (long long)bitmap_file_offset);
-	}
+	clearerr(f);
+	if (my_fseek(f, bitmap_file_offset, SEEK_SET) != 0)
+		return -1;
 
-	/*  Read the original bitmap data, and OR in the new bit:  */
-	res = fread(&data, 1, 1, d->overlays[overlay_nr].f_bitmap);
-	if (res != 1)
+	/*  (After the end of the bitmap, no blocks are in use.)  */
+	if (fread(&data, 1, 1, f) != 1) {
+		if (ferror(f))
+			return -1;
 		data = 0x00;
-
-	data |= (1 << (bit_nr & 7));
-
-	/*  Write it back:  */
-	res = my_fseek(d->overlays[overlay_nr].f_bitmap,
-	    bitmap_file_offset, SEEK_SET);
-	if (res) {
-		fatal_error(SUBSYS_DISK, "diskimage", "%s: %s", "my_fseek", strerror(errno));
-		fatal_error(SUBSYS_DISK, "diskimage",  "Could not seek in bitmap file?"
-		    " offset = %lli, write", (long long)bitmap_file_offset);
 	}
-	res = fwrite(&data, 1, 1, d->overlays[overlay_nr].f_bitmap);
-	if (res != 1) {
-		fatal_error(SUBSYS_DISK, "diskimage",  "Could not write to bitmap file. Aborting.\n");
-	}
-	
+
+	if (!set || data & bit)
+		return data & bit? 1 : 0;
+
+	data |= bit;
+	if (my_fseek(f, bitmap_file_offset, SEEK_SET) != 0 ||
+	    fwrite(&data, 1, 1, f) != 1)
+		return -1;
+
 	if (do_fsync)
-		fsync(fileno(d->overlays[overlay_nr].f_bitmap));
-}
+		fsync(fileno(f));
 
-
-/*  Helper function.  */
-static int overlay_has_block(struct diskimage *d, int overlay_nr, off_t ofs)
-{
-	off_t bit_nr = ofs / OVERLAY_BLOCK_SIZE;
-	off_t bitmap_file_offset = bit_nr / 8;
-	int res;
-	unsigned char data;
-
-	res = my_fseek(d->overlays[overlay_nr].f_bitmap,
-	    bitmap_file_offset, SEEK_SET);
-	if (res != 0)
-		return 0;
-
-	/*  The seek succeeded, now read the bit:  */
-	res = fread(&data, 1, 1, d->overlays[overlay_nr].f_bitmap);
-	if (res != 1)
-		return 0;
-
-	if (data & (1 << (bit_nr & 7)))
-		return 1;
-
-	return 0;
+	return 1;
 }
 
 
@@ -481,20 +483,22 @@ static int overlay_has_block(struct diskimage *d, int overlay_nr, off_t ofs)
  *
  *  Internal helper function. Writes to a disk image file, or if the
  *  disk image has overlays, to the last overlay.
+ *
+ *  Returns the number of bytes written, or -1 if there was an error.
  */
-static size_t fwrite_helper(off_t offset, unsigned char *buf,
+static ssize_t fwrite_helper(off_t offset, unsigned char *buf,
 	size_t len, struct diskimage *d)
 {
+	/*  Always write to the last overlay:  */
+	int overlay_nr = d->nr_of_overlays - 1;
 	off_t curofs;
+	FILE *f;
 
 	/*  Fast return-path for the case when no overlays are used:  */
 	if (d->nr_of_overlays == 0) {
-		int res = my_fseek(d->f, offset, SEEK_SET);
-		if (res != 0) {
-			fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage__internal_access(): fseek() failed"
-			    " on disk id %i ", d->id);
-			return 0;
-		}
+		clearerr(d->f);
+		if (my_fseek(d->f, offset, SEEK_SET) != 0)
+			return -1;
 
 		size_t written = fwrite(buf, 1, len, d->f);
 
@@ -504,44 +508,31 @@ static size_t fwrite_helper(off_t offset, unsigned char *buf,
 		return written;
 	}
 
-	if ((len & (OVERLAY_BLOCK_SIZE-1)) != 0) {
-		fatal_error(SUBSYS_DISK, "diskimage", "TODO: overlay access (write), len not multiple of "
-		    "overlay block size. not yet implemented.\n");
-		fatal_error(SUBSYS_DISK, "diskimage", "len = %lli", (long long) len);
-	}
-	if ((offset & (OVERLAY_BLOCK_SIZE-1)) != 0) {
-		fatal_error(SUBSYS_DISK, "diskimage", "TODO: unaligned overlay access\n");
-		fatal_error(SUBSYS_DISK, "diskimage", "offset = %lli", (long long) offset);
+	if ((len & (OVERLAY_BLOCK_SIZE-1)) != 0 ||
+	    (offset & (OVERLAY_BLOCK_SIZE-1)) != 0) {
+		/*  TODO: Writing parts of blocks. (No guest does this.)  */
+		errno = EINVAL;
+		return -1;
 	}
 
 	/*  Split the write into OVERLAY_BLOCK_SIZE writes:  */
+	f = d->overlays[overlay_nr].f_data;
 	for (curofs = offset; curofs < (off_t) (offset+len);
 	     curofs += OVERLAY_BLOCK_SIZE) {
-		/*  Always write to the last overlay:  */
-		int overlay_nr = d->nr_of_overlays-1;
-		off_t lenwritten;
-		int res = my_fseek(d->overlays[overlay_nr].f_data,
-		    curofs, SEEK_SET);
-		if (res != 0) {
-			fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage: fwrite_helper(): fseek()"
-			    " failed on disk id %i ]", d->id);
-			return 0;
-		}
-
-		lenwritten = fwrite(buf, 1, OVERLAY_BLOCK_SIZE,
-		    d->overlays[overlay_nr].f_data);
-		if (lenwritten != OVERLAY_BLOCK_SIZE) {
-			fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage: fwrite_helper(): fwrite to"
-			    " overlay failed on disk id %i ]", d->id);
-		}
+		clearerr(f);
+		if (my_fseek(f, curofs, SEEK_SET) != 0 ||
+		    fwrite(buf, 1, OVERLAY_BLOCK_SIZE, f) !=
+		    OVERLAY_BLOCK_SIZE)
+			return -1;
 
 		buf += OVERLAY_BLOCK_SIZE;
 
 		if (do_fsync)
-			fsync(fileno(d->overlays[overlay_nr].f_data));
+			fsync(fileno(f));
 
 		/*  Mark this block in the last overlay as in use:  */
-		overlay_set_block_in_use(d, overlay_nr, curofs);
+		if (overlay_block_in_use(d, overlay_nr, curofs, true) < 0)
+			return -1;
 	}
 
 	return len;
@@ -554,72 +545,65 @@ static size_t fwrite_helper(off_t offset, unsigned char *buf,
  *  Internal helper function. Reads from a disk image file, or if the
  *  disk image has overlays, from the last overlay that has the specific
  *  data (or the disk image file itself).
+ *
+ *  Returns the number of bytes read, which can be less than len at the end of
+ *  the image, or -1 if there was an error.
  */
-static size_t fread_helper(off_t offset, unsigned char *buf,
+static ssize_t fread_helper(off_t offset, unsigned char *buf,
 	size_t len, struct diskimage *d)
 {
-	off_t curofs;
-	size_t totallenread = 0;
+	size_t done = 0;
 
 	/*  Fast return-path for the case when no overlays are used:  */
 	if (d->nr_of_overlays == 0) {
-		int res = my_fseek(d->f, offset, SEEK_SET);
-		if (res != 0) {
-			fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage__internal_access(): fseek() failed"
-			    " on disk id %i ", d->id);
-			return 0;
-		}
+		clearerr(d->f);
+		if (my_fseek(d->f, offset, SEEK_SET) != 0)
+			return -1;
 
-		return fread(buf, 1, len, d->f);
+		done = fread(buf, 1, len, d->f);
+		return ferror(d->f)? -1 : (ssize_t) done;
 	}
 
-	/*  Split the read into OVERLAY_BLOCK_SIZE reads:  */
-	for (curofs=offset; len != 0;
-	    curofs = (curofs | (OVERLAY_BLOCK_SIZE-1)) + 1) {
-		/*  Find the overlay, if any, that has this block:  */
-		off_t lenread, lentoread;
+	/*  Split the read at the overlay's blocks:  */
+	while (done < len) {
+		off_t curofs = offset + done;
+		size_t n = OVERLAY_BLOCK_SIZE -
+		    (curofs & (OVERLAY_BLOCK_SIZE-1)), lenread;
+		FILE *f = d->f;
 		int overlay_nr;
+
+		if (n > len - done)
+			n = len - done;
+
+		/*  Find the overlay, if any, that has this block:  */
 		for (overlay_nr = d->nr_of_overlays-1;
 		    overlay_nr >= 0; overlay_nr --) {
-			if (overlay_has_block(d, overlay_nr, curofs))
+			int res = overlay_block_in_use(d, overlay_nr, curofs,
+			    false);
+			if (res < 0)
+				return -1;
+			if (res > 0) {
+				f = d->overlays[overlay_nr].f_data;
 				break;
-		}
-
-		lentoread = len > OVERLAY_BLOCK_SIZE? OVERLAY_BLOCK_SIZE : len;
-
-		if (overlay_nr >= 0) {
-			/*  Read from overlay:  */
-			int res = my_fseek(d->overlays[overlay_nr].f_data,
-			    curofs, SEEK_SET);
-			if (res != 0) {
-				fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage__internal_access(): fseek()"
-				    " failed on disk id %i ", d->id);
-				return 0;
 			}
-			lenread = fread(buf, 1, lentoread,
-			    d->overlays[overlay_nr].f_data);
-		} else {
-			/*  Read from the base disk image:  */
-			int res = my_fseek(d->f, curofs, SEEK_SET);
-			if (res != 0) {
-				fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage__internal_access(): fseek()"
-				    " failed on disk id %i ", d->id);
-				return 0;
-			}
-			lenread = fread(buf, 1, lentoread, d->f);
 		}
 
-		if (lenread != lentoread) {
-			fatal_error(SUBSYS_DISK, "diskimage", "[ INCOMPLETE READ from disk id %i, offset"
-			    " %lli ]", d->id, (long long)curofs);
-		}
+		clearerr(f);
+		if (my_fseek(f, curofs, SEEK_SET) != 0)
+			return -1;
+		lenread = fread(buf + done, 1, n, f);
+		if (ferror(f))
+			return -1;
 
-		len -= lentoread;
-		totallenread += lenread;
-		buf += OVERLAY_BLOCK_SIZE;
+		/*  After the end of the image, there can still be blocks in
+		    an overlay:  */
+		if (lenread < n)
+			memset(buf + done + lenread, 0, n - lenread);
+
+		done += n;
 	}
 
-	return totallenread;
+	return done;
 }
 
 
@@ -628,18 +612,22 @@ static size_t fread_helper(off_t offset, unsigned char *buf,
  *
  *  Read from or write to a struct diskimage.
  *
- *  Returns 1 if the access completed successfully, 0 otherwise.
+ *  Returns 1 if the access completed successfully, 0 otherwise. The caller
+ *  should then tell the guest, as a disk with a bad sector would. (Reading
+ *  after the end of the image isn't an error: the size that the guest sees can
+ *  be larger, as it is rounded up to whole cylinders. It reads zeros there.)
  */
 int diskimage__internal_access(struct diskimage *d, int writeflag,
 	off_t offset, unsigned char *buf, size_t len)
 {
 	ssize_t lendone;
 
-	if (buf == NULL) {
-		fatal_error(SUBSYS_DISK, "diskimage",  "diskimage__internal_access(): buf = NULL\n");
-	}
 	if (len == 0)
 		return 1;
+	if (buf == NULL) {
+		fatal_error(SUBSYS_DISK, "diskimage",  "diskimage__internal_access(): buf = NULL");
+		return 0;
+	}
 	if (d->f == NULL)
 		return 0;
 
@@ -659,26 +647,20 @@ int diskimage__internal_access(struct diskimage *d, int writeflag,
 		else
 			lendone = fread_helper(offset, buf, len, d);
 
-		if (lendone >= 0 && lendone < (ssize_t)len)
-			memset(buf + lendone, 0, len - lendone);
+		/*  Zeros for what couldn't be read:  */
+		if (lendone < (ssize_t)len)
+			memset(buf + (lendone < 0? 0 : lendone), 0,
+			    len - (lendone < 0? 0 : lendone));
 	}
 
-	/*
-	 *  Incomplete data transfer?
-	 *
-	 *  If we could not read anything at all, then return failure.
-	 *  If we could read a partial block, then return success (with
-	 *  the resulting buffer zero-filled at the end).
-	 */
-#if 0
-// TODO: check against full cylinder-size instead
-	if (lendone <= 0) {
-		fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage__internal_access(): disk_id %i, offset %lli"
-		    ", transfer not completed. len=%i, len_done=%i ]",
-		    d->id, (long long)offset, (int)len, (int)lendone);
+	if (lendone < 0 || (writeflag && lendone != (ssize_t)len)) {
+		debugmsg(SUBSYS_DISK, "diskimage", VERBOSITY_ERROR,
+		    "%s disk id %i failed, offset %lli, len %lli: %s",
+		    writeflag? "writing to" : "reading from", d->id,
+		    (long long)offset, (long long)len, strerror(errno));
 		return 0;
 	}
-#endif
+
 	return 1;
 }
 
@@ -702,8 +684,9 @@ int diskimage_access(struct machine *machine, int id, int type, int writeflag,
 	}
 
 	if (d == NULL) {
-		fatal_error(SUBSYS_DISK, "diskimage", "[ diskimage_access(): ERROR: trying to access a "
-		    "non-existant %s disk image (id %i)",
+		/*  (A guest can do this, with e.g. the "disk" device.)  */
+		debugmsg(SUBSYS_DISK, "diskimage", VERBOSITY_WARNING,
+		    "access to a non-existent %s disk image (id %i)",
 		    diskimage_types[type], id);
 		return 0;
 	}
@@ -845,13 +828,16 @@ static bool add_temp_overlay(struct diskimage *d)
 	    tmpdir, d->id, getpid());
 
 	FILE* f_img_map = fopen(tmpname, "wb");
-	fclose(f_img_map);
+	if (f_img_map != NULL)
+		fclose(f_img_map);
 
 	snprintf(tmpname, sizeof(tmpname), "%s/gxemul.%i.temp-diskimage-overlay.%i.img",
 	    tmpdir, d->id, getpid());
 
+	/*  (If this fails, diskimage_add_overlay() says so.)  */
 	FILE* f_img = fopen(tmpname, "wb");
-	fclose(f_img);
+	if (f_img != NULL)
+		fclose(f_img);
 
 	umask(old_umask);
 
@@ -1009,8 +995,8 @@ int diskimage_add(struct machine *machine, char *fname)
 	memset(d, 0, sizeof(struct diskimage));
 
 	if (prefix_i + prefix_f + prefix_s > 1) {
-		fatal_error(SUBSYS_DISK, "diskimage",  "Invalid disk image prefix(es). You can"
-		    "only use one of i, f, and s\nfor each disk image.\n");
+		fatal_error(SUBSYS_DISK, "diskimage",  "Invalid disk image prefix(es). You can "
+		    "only use one of i, f, and s for each disk image.");
 	}
 
 	if (prefix_i)
@@ -1187,7 +1173,7 @@ int diskimage_add(struct machine *machine, char *fname)
 		}
 	}
 
-	d->f = fopen(fname, d->writable && !prefix_R ? "r+b" : "rb");
+	d->f = open_image(fname, d->writable && !prefix_R ? "r+b" : "rb");
 	if (d->f == NULL) {
 		debugmsg(SUBSYS_DISK, "", VERBOSITY_ERROR,
 		    "could not open '%s' for reading%s: %s",
@@ -1500,7 +1486,7 @@ bool diskimage_load_medium(struct diskimage *d, const char *fname,
 	bool writable = !d->is_a_cdrom && !d->read_only &&
 	    access(fname, W_OK) == 0;
 
-	f = fopen(fname, writable && !d->temp_overlay ? "r+b" : "rb");
+	f = open_image(fname, writable && !d->temp_overlay ? "r+b" : "rb");
 	if (f == NULL) {
 		snprintf(errbuf, errlen, "%s", strerror(errno));
 		return false;
