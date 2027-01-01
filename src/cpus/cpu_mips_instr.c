@@ -60,15 +60,14 @@
 #ifndef	COP0_AVAILABILITY_CHECK_INCLUDED
 #define	COP0_AVAILABILITY_CHECK_INCLUDED
 /*
- *  cop0_availability_check() causes a CoProcessor Unusable exception if
- *  we are currently running in usermode, and the coprocessor available bit
- *  for coprocessor 0 is not set.
+ *  cop0_is_usable():
  *
- *  Returns 1 if ok (i.e. if the coprocessor was usable), 0 on exceptions, with
- *  the PC synchronized.  (R4000 Microprocessor User's Manual, 2nd ed., p. 140;
- *  IDT R30xx Family Software Reference Manual, p. 3-5 and 3-6.)
+ *  Returns 0 if we are currently running in usermode, and the coprocessor
+ *  available bit for coprocessor 0 is not set, 1 otherwise.  (R4000
+ *  Microprocessor User's Manual, 2nd ed., p. 140; IDT R30xx Family Software
+ *  Reference Manual, p. 3-5 and 3-6.)
  */
-int cop0_availability_check(struct cpu *cpu, struct mips_instr_call *ic)
+static inline int cop0_is_usable(struct cpu *cpu)
 {
 	int in_usermode = 0;
 	struct mips_coproc *cp0 = cpu->cd.mips.coproc[0];
@@ -95,21 +94,32 @@ int cop0_availability_check(struct cpu *cpu, struct mips_instr_call *ic)
 		break;
 	}
 
-	if (in_usermode) {
-		int low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
-		    / sizeof(struct mips_instr_call);
-		cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
-		    << MIPS_INSTR_ALIGNMENT_SHIFT);
-		cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
-		if (!(cpu->cd.mips.coproc[0]->reg[COP0_STATUS] &
-		    (1 << STATUS_CU_SHIFT)) ) {
-			mips_cpu_exception(cpu, EXCEPTION_CPU,
-			    0, 0, /* cpnr */ 0, 0, 0, 0);
-			return 0;
-		}
-	}
+	return !in_usermode ||
+	    cp0->reg[COP0_STATUS] & (1 << STATUS_CU_SHIFT);
+}
 
-	return 1;
+
+/*
+ *  cop0_availability_check() causes a CoProcessor Unusable exception if
+ *  coprocessor 0 isn't usable (see above).
+ *
+ *  Returns 1 if ok (i.e. if the coprocessor was usable), 0 on exceptions, with
+ *  the PC synchronized.
+ */
+int cop0_availability_check(struct cpu *cpu, struct mips_instr_call *ic)
+{
+	int low_pc;
+
+	if (cop0_is_usable(cpu))
+		return 1;
+
+	low_pc = ((size_t)ic - (size_t)cpu->cd.mips.cur_ic_page)
+	    / sizeof(struct mips_instr_call);
+	cpu->pc &= ~((MIPS_IC_ENTRIES_PER_PAGE-1)
+	    << MIPS_INSTR_ALIGNMENT_SHIFT);
+	cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
+	mips_cpu_exception(cpu, EXCEPTION_CPU, 0, 0, /* cpnr */ 0, 0, 0, 0);
+	return 0;
 }
 #endif
 
@@ -2771,27 +2781,51 @@ X(wait)
 
 
 /*
- *  rdhwr: Read CPUNum hardware register into gpr (MIPS32/64 rev 2).
+ *  rdhwr: Read hardware register into gpr (MIPS32/64 rev 2).
+ *
+ *  Where coprocessor 0 isn't usable, it is a Reserved Instruction, unless the
+ *  register's bit in HWREna is set (MIPS32, vol. II-A, rev 3.02, p. 211 and 212).
  *
  *  arg[0] = ptr to rt (destination register)
+ *  arg[1] = the hardware register, 0..3
  */
-X(rdhwr_cpunum)
+X(rdhwr)
 {
-	reg(ic->arg[0]) = cpu->cpu_id;
-}
+	int nr = ic->arg[1];
 
+	if (!(cpu->cd.mips.coproc[0]->reg[COP0_HWRENA] >> nr & 1) &&
+	    !cop0_is_usable(cpu)) {
+		instr(reserved)(cpu, ic);
+		return;
+	}
 
-/*
- *  rdhwr: Read CC (cycle count) register into gpr (MIPS32/64 rev 2).
- *
- *  arg[0] = ptr to rt (destination register)
- */
-X(rdhwr_cc)
-{
-	if (mips_count_is_host_time(cpu))
-		mips_count_update(cpu, true);
+	switch (nr) {
 
-	reg(ic->arg[0]) = cpu->cd.mips.coproc[0]->reg[COP0_COUNT];
+	case MIPS_HWR_CPUNUM:
+		reg(ic->arg[0]) = cpu->cpu_id;
+		break;
+
+	case MIPS_HWR_SYNCI_STEP:
+		/*  The smallest line size of the caches (MIPS64, vol. III, rev
+		    3.12, table 9.21), as in the Config1 register:  */
+		reg(ic->arg[0]) = cpu->cd.mips.cache_linesize[CACHE_DATA] <
+		    cpu->cd.mips.cache_linesize[CACHE_INSTRUCTION] ?
+		    cpu->cd.mips.cache_linesize[CACHE_DATA] :
+		    cpu->cd.mips.cache_linesize[CACHE_INSTRUCTION];
+		break;
+
+	case MIPS_HWR_CC:
+		if (mips_count_is_host_time(cpu))
+			mips_count_update(cpu, true);
+		reg(ic->arg[0]) = cpu->cd.mips.coproc[0]->reg[COP0_COUNT];
+		break;
+
+	case MIPS_HWR_CCRES:
+		/*  CPU cycles per count.  Without count_half_speed, count runs
+		    at emulated_hz, or counts instructions.  */
+		reg(ic->arg[0]) = cpu->cd.mips.count_half_speed ? 2 : 1;
+		break;
+	}
 }
 
 
@@ -5573,25 +5607,12 @@ unimplemented_cop0:
 			break;
 
 		case SPECIAL3_RDHWR:
+			/*  (rd is 0..3, see mips_has_instruction().)  */
+			ic->f = instr(rdhwr);
 			ic->arg[0] = (size_t)&cpu->cd.mips.gpr[rt];
-
-			switch (rd) {
-
-			case 0:	ic->f = instr(rdhwr_cpunum);
-				if (rt == MIPS_GPR_ZERO)
-					ic->f = instr(nop);
-				break;
-
-			case 2:	ic->f = instr(rdhwr_cc);
-				if (rt == MIPS_GPR_ZERO)
-					ic->f = instr(nop);
-				break;
-
-			default:if (!cpu->translation_readahead)
-					fatal_error(SUBSYS_CPU, "cpu", "unimplemented rdhwr "
-					    "register rd=%i", rd);
-				goto bad;
-			}
+			ic->arg[1] = rd;
+			if (rt == MIPS_GPR_ZERO)
+				ic->arg[0] = (size_t)&cpu->cd.mips.scratch;
 			break;
 
 		default:goto bad;

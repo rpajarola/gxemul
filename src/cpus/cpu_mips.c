@@ -1845,6 +1845,7 @@ void mips_cpu_reset(struct cpu *cpu)
 	reg[COP0_STATUS] = (int32_t)
 	    (((uint32_t)0x3 << STATUS_CU_SHIFT) | STATUS_BEV);
 	reg[COP0_CAUSE] &= CAUSE_IP_MASK;
+	reg[COP0_HWRENA] = 0;
 	cpu->delay_slot = NOT_DELAYED;
 	cpu->pc = (int32_t)0xbfc00000;
 

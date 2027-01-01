@@ -26,7 +26,8 @@
  *  o)  cache and synci, and their exceptions.
  *  o)  Loads and stores of coprocessors 2 and 3, other undefined opcodes, and
  *      undefined SPECIAL2 functions; instructions of a coprocessor 3.
- *  o)  Undefined SPECIAL3 functions, and rdhwr.
+ *  o)  Undefined SPECIAL3 functions.
+ *  o)  rdhwr and HWREna.
  *  o)  Instructions of a coprocessor 2.
  *  o)  Undefined MMI functions of the R5900 and TX79.
  *  o)  The VR5432's debug instructions.
@@ -2756,18 +2757,85 @@ static void test_special3(void)
 	}
 	gpr[5] = gpr[6] = OLD_WORD;
 
-	/*  SYNCI_Step and CCRes, 1 and 3, aren't implemented:  */
-	test_stop("rdhwr $5,$1", 0x7c05083b, 0);
-	test_stop("rdhwr $5,$3", 0x7c05183b, 0);
 	for (rd = 4; rd < 32; rd++) {
 		test_undefined("rdhwr $5", 0x7c05003b | (rd << 11), 0);
 		test_undefined("rdhwr $0", 0x7c00003b | (rd << 11), 0);
 	}
 	CHECK_EQ(gpr[5], OLD_WORD);
 	CHECK_EQ(gpr[6], OLD_WORD);
+}
 
-	test_exceptions("rdhwr $5,$0", 0x7c05003b, -1);
-	CHECK_EQ(regval(gpr[5]), 0);
+
+/*
+ *  rdhwr (MIPS32, vol. II-A, rev 3.02, p. 211 and 212), and the HWREna register,
+ *  which permits it in user mode without CU0 (MIPS64, vol. III, rev 3.12, p. 127).
+ */
+static void test_rdhwr(void)
+{
+	uint64_t *cop0 = cpu->cd.mips.coproc[0]->reg;
+	uint64_t *gpr = cpu->cd.mips.gpr;
+	uint32_t config1 = cpu->cd.mips.cop0_config_select1;
+	uint32_t il = 2 << ((config1 >> 19) & 7), dl = 2 << ((config1 >> 10) & 7);
+	uint32_t user = user_mode();
+	uint32_t expected[4] = { 0, il < dl ? il : dl, 0, 1 };
+	int nr, mask, bd;
+
+	if (!is_release2())
+		return;
+
+	map_user_code();
+	CHECK_EQ(expected[1], cpu_in(" 4KEc ") ? 16 : 32);
+
+	/*  Bits of registers that don't exist can't be set:  */
+	gpr[5] = -1;
+	test_exception("mtc0 $5,$7", 0x40853800, CODE, 0, 0, -1);
+	test_exception("mfc0 $6,$7", 0x40063800, CODE, 0, 0, -1);
+	CHECK_EQ(gpr[6], 0xf);
+	gpr[5] = 0;
+	test_exception("mtc0 $5,$7,1", 0x40853801, CODE, 0, 0, -1);
+	test_exception("mfc0 $6,$7", 0x40063800, CODE, 0, 0, -1);
+	CHECK_EQ(gpr[6], 0xf);
+
+	for (nr = 0; nr < 4; nr++)
+	for (mask = 0; mask < 16; mask++)
+	for (bd = 0; bd <= 1; bd++) {
+		uint32_t iword = 0x7c05003b | (nr << 11);
+		int ok = mask >> nr & 1, i;
+
+		gpr[5] = mask;
+		test_exception("mtc0 $5,$7", 0x40853800, CODE, 0, 0, -1);
+
+		gpr[5] = OLD_WORD;
+		test_exception_at("rdhwr $5", iword, CODE, USER_CODE, bd, user,
+		    ok ? -1 : EXCEPTION_RI);
+		if (!ok)
+			CHECK_EQ(gpr[5], OLD_WORD);
+		test_exception_at("rdhwr $0", 0x7c00003b | (nr << 11), CODE,
+		    USER_CODE, bd, user, ok ? -1 : EXCEPTION_RI);
+		CHECK_EQ(gpr[0], 0);
+
+		/*  Kernel mode, and CU0:  */
+		for (i = 0; i <= 1; i++) {
+			gpr[5] = OLD_WORD;
+			test_exception_at("rdhwr $5", iword, CODE,
+			    i ? USER_CODE : CODE, bd, i ? user | CU0 : 0, -1);
+			if (nr == 2)	/*  CC  */
+				CHECK(gpr[5] != OLD_WORD);
+			else
+				CHECK_EQ(gpr[5], expected[nr]);
+		}
+	}
+
+	/*  CCRes, if count runs at half the speed of the CPU:  */
+	cpu->cd.mips.count_half_speed = true;
+	test_exception("rdhwr $5,$3", 0x7c05183b, CODE, 0, 0, -1);
+	CHECK_EQ(gpr[5], 2);
+	cpu->cd.mips.count_half_speed = false;
+
+	/*  A reset clears HWREna:  */
+	CHECK_EQ(cop0[7], 0xf);
+	mips_cpu_reset(cpu);
+	CHECK_EQ(cop0[7], 0);
 }
 
 
@@ -3328,6 +3396,7 @@ static void test_cpu(struct emul *emul, const char *cpu_name, const char *as)
 	test_synci();
 	test_undefined_opcodes();
 	test_special3();
+	test_rdhwr();
 	test_cop2();
 	test_cop3();
 	test_vr5432_debug();
