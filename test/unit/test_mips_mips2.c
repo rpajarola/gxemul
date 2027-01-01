@@ -2652,7 +2652,8 @@ static void test_undefined_opcodes(void)
 /*
  *  COP2 is reserved on the TX79 (User's Manual, p. A-141). The R10000 has a CU2 bit
  *  in Status, but no coprocessor 2: if it is set, all of its instructions are
- *  reserved (VR10000 Series User's Manual, p. 225 and 327).
+ *  reserved (VR10000 Series User's Manual, p. 225 and 327). On the R4400, COP2
+ *  instructions are nops then, also branches (p. 327).
  */
 static void test_cop2(void)
 {
@@ -2667,6 +2668,18 @@ static void test_cop2(void)
 
 	for (i = 0; i < 4; i++)
 		test_undefined("cop2", iwords[i], cpu_in(" TX7901 ") ? 0 : 2);
+
+	if (cpu_in(" R4400 ")) {
+		cpu->cd.mips.gpr[5] = OLD_WORD;
+		for (i = 0; i < 4; i++)
+			for (bd = 0; bd <= 1; bd++) {
+				test_exception("cop2 with CU2", iwords[i], CODE,
+				    bd, CU2, -1);
+				test_exception_at("cop2 with CU2", iwords[i],
+				    CODE, USER_CODE, bd, user_mode() | CU2, -1);
+			}
+		CHECK_EQ(cpu->cd.mips.gpr[5], OLD_WORD);
+	}
 
 	if (!cpu_in(" R10000 "))
 		return;

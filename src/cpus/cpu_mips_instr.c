@@ -2539,13 +2539,19 @@ X(reboot)
  *  Reserved Instruction, also the loads and stores (VR10000 Series User's Manual,
  *  p. 225 and 327).
  *
- *  TODO: On the R4400, a COP2 instruction is a nop then (same page).
+ *  cop2_nop:  The same on the R4400, where COP2 instructions are nops if CU2 is set
+ *  (p. 327).  The loads and stores are "undefined" then, so they stay Coprocessor
+ *  Unusable here.
  */
 X(cop2_reserved)
 {
 	COPROC_AVAILABILITY_CHECK(2);
 
 	instr(reserved)(cpu, ic);
+}
+X(cop2_nop)
+{
+	COPROC_AVAILABILITY_CHECK(2);
 }
 
 
@@ -5015,6 +5021,9 @@ unimplemented_cop0:
 			ic->arg[0] = 2;
 			if (cpu->cd.mips.cpu_type.mmu_model == MMU10K)
 				ic->f = instr(cop2_reserved);
+			/*  XXX guess: the R4000 is like the R4400.  */
+			if (cpu->cd.mips.cpu_type.rev == MIPS_R4000)
+				ic->f = instr(cop2_nop);
 			break;
 		}
 		if (!cpu->translation_readahead)
