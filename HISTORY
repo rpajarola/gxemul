@@ -6419,3 +6419,14 @@ Changelog for GXemul:
 
 
 ==============  RELEASE 1.1.3  ==============
+
+20270101:
+		BBN Butterfly TC2000 (`dev_tc2000.c`): optimized dyntrans code
+		  invalidation on CPU RAM writes to O(1) on the calling CPU
+		  while keeping all-started-CPU invalidation on VMEbus SCSI DMA
+		  writes, avoiding O(ncpus^2) slowdown on large 32-63 node
+		  clusters.
+
+
+
+==============  RELEASE 1.1.4  ==============

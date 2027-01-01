@@ -189,6 +189,8 @@ struct tc2000_node {
 	uint32_t	idx;			/*  0-based CPU index  */
 	uint32_t	pnode;			/*  1-based physical node (1..63)  */
 	uint8_t		*ram;
+	size_t		ram_bytes;
+	uint8_t		sig;
 
 	/*  Per-node MC88200 CMMU device state:  */
 	struct m8820x_data *icmmu;
@@ -670,17 +672,14 @@ static void tc2000_node_doorbell_check(struct tc2000_data *d,
  *  NUMA RAM bank access (fast dyntrans, local-self pnode=0, and doorbells)
  */
 
-static void tc2000_invalidate_ram_code(struct tc2000_data *d,
+static void tc2000_invalidate_ram_code_cpu(struct cpu *c, uint32_t pnode,
 	uint32_t target_idx, size_t off, size_t len)
 {
-	uint32_t pnode;
 	size_t page_start, page_end, cur;
 
-	if (d == NULL || d->machine == NULL || d->machine->cpus == NULL ||
-	    target_idx >= d->ncpus || len == 0)
+	if (c == NULL || c->invalidate_code_translation == NULL || len == 0)
 		return;
 
-	pnode = d->nodes[target_idx].pnode;
 	page_start = off & ~(size_t)0xfffU;
 	page_end = (off + len - 1U) & ~(size_t)0xfffU;
 
@@ -689,46 +688,56 @@ static void tc2000_invalidate_ram_code(struct tc2000_data *d,
 		    (uint32_t)cur, 0);
 		uint32_t bp_pa = tc2000_memoffset_to_paddr(pnode,
 		    (uint32_t)cur, 1);
-		uint32_t self_sw_pa = tc2000_memoffset_to_paddr(0,
-		    (uint32_t)cur, 0);
-		uint32_t self_bp_pa = tc2000_memoffset_to_paddr(0,
-		    (uint32_t)cur, 1);
-		uint32_t i;
-
-		for (i = 0; i < d->ncpus; i++) {
-			struct cpu *c = d->machine->cpus[i];
-			if (c == NULL ||
-			    c->invalidate_code_translation == NULL)
-				continue;
-			c->invalidate_code_translation(c, sw_pa,
+		c->invalidate_code_translation(c, sw_pa, INVALIDATE_PADDR);
+		c->invalidate_code_translation(c, bp_pa, INVALIDATE_PADDR);
+		if ((uint32_t)c->cpu_id == target_idx) {
+			uint32_t self_sw_pa = tc2000_memoffset_to_paddr(0,
+			    (uint32_t)cur, 0);
+			uint32_t self_bp_pa = tc2000_memoffset_to_paddr(0,
+			    (uint32_t)cur, 1);
+			c->invalidate_code_translation(c, self_sw_pa,
 			    INVALIDATE_PADDR);
-			c->invalidate_code_translation(c, bp_pa,
+			c->invalidate_code_translation(c, self_bp_pa,
 			    INVALIDATE_PADDR);
-			if (i == target_idx) {
-				c->invalidate_code_translation(c, self_sw_pa,
-				    INVALIDATE_PADDR);
-				c->invalidate_code_translation(c, self_bp_pa,
-				    INVALIDATE_PADDR);
-			}
 		}
-
 		if (cur >= page_end)
 			break;
+	}
+}
+
+static void tc2000_invalidate_ram_code_all(struct tc2000_data *d,
+	uint32_t target_idx, size_t off, size_t len)
+{
+	uint32_t pnode, i;
+
+	if (d == NULL || d->machine == NULL || d->machine->cpus == NULL ||
+	    target_idx >= d->ncpus || len == 0)
+		return;
+
+	pnode = d->nodes[target_idx].pnode;
+	for (i = 0; i < d->ncpus; i++) {
+		if (i > 0 && !d->nodes[i].slave_started)
+			continue;
+		tc2000_invalidate_ram_code_cpu(d->machine->cpus[i], pnode,
+		    target_idx, off, len);
 	}
 }
 
 DEVICE_ACCESS(tc2000_ram)
 {
 	struct tc2000_bank_view *v = (struct tc2000_bank_view *)extra;
-	(void)cpu;
 	(void)mem;
 
 	if (relative_addr + len > v->size)
 		return 0;
 	if (writeflag == MEM_WRITE) {
 		memcpy(v->ptr + relative_addr, data, len);
-		tc2000_invalidate_ram_code(v->d, v->node_idx,
-		    v->base_off + (size_t)relative_addr, len);
+		if (cpu != NULL && v->d != NULL &&
+		    v->node_idx < v->d->ncpus) {
+			tc2000_invalidate_ram_code_cpu(cpu,
+			    v->d->nodes[v->node_idx].pnode, v->node_idx,
+			    v->base_off + (size_t)relative_addr, len);
+		}
 	} else {
 		memcpy(data, v->ptr + relative_addr, len);
 	}
@@ -746,11 +755,12 @@ DEVICE_ACCESS(tc2000_self_ram)
 	size_t off = ((size_t)v->bank << 23) + (size_t)relative_addr;
 	(void)mem;
 
-	if (relative_addr + len > v->size || off + len > v->d->node_ram_bytes)
+	if (relative_addr + len > v->size || off + len > node->ram_bytes)
 		return 0;
 	if (writeflag == MEM_WRITE) {
 		memcpy(node->ram + off, data, len);
-		tc2000_invalidate_ram_code(v->d, node->idx, off, len);
+		tc2000_invalidate_ram_code_cpu(cpu, node->pnode, node->idx,
+		    off, len);
 		if (v->bank == 0)
 			tc2000_node_doorbell_check(v->d, node,
 			    relative_addr, len);
@@ -769,14 +779,14 @@ DEVICE_ACCESS(tc2000_node_ram_db)
 	struct tc2000_node_view *v = (struct tc2000_node_view *)extra;
 	struct tc2000_node *node = &v->d->nodes[v->node_idx];
 	size_t off = ((size_t)v->bank << 23) + (size_t)relative_addr;
-	(void)cpu;
 	(void)mem;
 
-	if (relative_addr + len > v->size || off + len > v->d->node_ram_bytes)
+	if (relative_addr + len > v->size || off + len > node->ram_bytes)
 		return 0;
 	if (writeflag == MEM_WRITE) {
 		memcpy(node->ram + off, data, len);
-		tc2000_invalidate_ram_code(v->d, v->node_idx, off, len);
+		tc2000_invalidate_ram_code_cpu(cpu, node->pnode, v->node_idx,
+		    off, len);
 		if (v->bank == 0)
 			tc2000_node_doorbell_check(v->d, node,
 			    relative_addr, len);
@@ -879,12 +889,13 @@ DEVICE_ACCESS(tc2000_cmram_intercept)
 	(void)mem;
 
 	if (target_idx >= d->ncpus || d->nodes[target_idx].ram == NULL ||
-	    off + len > d->node_ram_bytes)
+	    off + len > d->nodes[target_idx].ram_bytes)
 		return 0;
 
 	if (writeflag == MEM_WRITE) {
 		memcpy(d->nodes[target_idx].ram + off, data, len);
-		tc2000_invalidate_ram_code(d, target_idx, off, len);
+		tc2000_invalidate_ram_code_cpu(cpu,
+		    d->nodes[target_idx].pnode, target_idx, off, len);
 	} else {
 		memcpy(data, d->nodes[target_idx].ram + off, len);
 	}
@@ -995,13 +1006,13 @@ int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
 
 		if (target_idx >= d->ncpus ||
 		    d->nodes[target_idx].ram == NULL ||
-		    mem_off + chunk > d->node_ram_bytes)
+		    mem_off + chunk > d->nodes[target_idx].ram_bytes)
 			return 0;
 
 		if (writeflag == MEM_WRITE) {
 			memcpy(d->nodes[target_idx].ram + mem_off,
 			    buf + done, chunk);
-			tc2000_invalidate_ram_code(d, target_idx, mem_off,
+			tc2000_invalidate_ram_code_all(d, target_idx, mem_off,
 			    chunk);
 		} else {
 			memcpy(buf + done,
@@ -1593,8 +1604,8 @@ static void tc2000_tcs_handle_cmd(struct tc2000_data *d, uint8_t *ram)
 	    TC2000_OFFSET_MASK;
 	uint8_t status = TCS_STAT_DONE;
 
-	if (to_off + 64U > d->node_ram_bytes ||
-	    from_off + 64U > d->node_ram_bytes) {
+	if (to_off + 64U > d->nodes[0].ram_bytes ||
+	    from_off + 64U > d->nodes[0].ram_bytes) {
 		ram[TC2000_TCS_OFFSET] = 0;
 		ram[TC2000_TCS_STATUS] = TCS_STAT_ERROR;
 		return;
@@ -1800,7 +1811,8 @@ static void tc2000_init_tcs_table(struct tc2000_data *d)
 	memset(ram + TC2000_TCS_NODE_TABLE, 0xff, 512U);
 	wr_be16(ram + TC2000_TCS_MY_NODE, (uint16_t)d->nodes[0].pnode);
 	for (i = 0; i < d->ncpus; i++)
-		ram[TC2000_TCS_NODE_TABLE + d->nodes[i].pnode] = d->node_sig;
+		ram[TC2000_TCS_NODE_TABLE + d->nodes[i].pnode] =
+		    d->nodes[i].sig;
 }
 
 static void tc2000_setup_boot_env(struct tc2000_data *d, uint32_t data_pa,
@@ -2107,8 +2119,10 @@ struct tc2000_data *dev_tc2000_create_standalone(uint32_t ram_mb,
 		d->nodes[n].idx = n;
 		d->nodes[n].pnode = n + 1U;
 		d->nodes[n].tcs_comp_state = 1U;
+		d->nodes[n].ram_bytes = d->node_ram_bytes;
+		d->nodes[n].sig = d->node_sig;
 		CHECK_ALLOCATION(d->nodes[n].ram =
-		    (uint8_t *)calloc(1, d->node_ram_bytes));
+		    (uint8_t *)calloc(1, d->nodes[n].ram_bytes));
 	}
 
 	tc2000_init_tcs_table(d);
@@ -2152,7 +2166,6 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	d->node_sig = tc2000_ram_mb_to_sig(ram_mb);
 	nbanks = (uint32_t)((d->node_ram_bytes + TC2000_BANK_SIZE - 1U) /
 	    TC2000_BANK_SIZE);
-
 	CHECK_ALLOCATION(d->nodes = (struct tc2000_node *)
 	    calloc(d->ncpus, sizeof(struct tc2000_node)));
 
@@ -2188,15 +2201,18 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	for (n = 0; n < d->ncpus; n++) {
 		struct tc2000_node *node = &d->nodes[n];
 		struct m8820x_cmmu *icmmu, *dcmmu;
-		size_t rem = d->node_ram_bytes;
+		size_t rem;
 		size_t off = 0;
 		uint32_t smram_pa;
 
 		node->idx = n;
 		node->pnode = n + 1U;
 		node->tcs_comp_state = 1U;
+		node->ram_bytes = d->node_ram_bytes;
+		node->sig = d->node_sig;
+		rem = node->ram_bytes;
 		CHECK_ALLOCATION(node->ram =
-		    (uint8_t *)calloc(1, d->node_ram_bytes));
+		    (uint8_t *)calloc(1, node->ram_bytes));
 
 		if ((int)n < machine->ncpus && machine->cpus[n] != NULL) {
 			snprintf(tmpstr, sizeof(tmpstr), "%s",
