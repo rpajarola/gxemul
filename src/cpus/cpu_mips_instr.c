@@ -4815,6 +4815,12 @@ X(to_be_translated)
 						warned = 1;
 					}
 				}
+				/*  A nop on the SB-1 (SB-1 Core User Manual,
+				    p. 13-178).  XXX guess: it needs
+				    coprocessor 0 there, too.  */
+				if (cpu->cd.mips.cpu_type.rev ==
+				    0x400 + MIPS_SB1)
+					ic->f = instr(cop0_nop);
 				break;
 			case COP0_STANDBY:
 				/*  NOTE: Reusing the 'wait' instruction:  */

@@ -2322,7 +2322,8 @@ static void test_bc0(void)
 /*
  *  wait has a code in bits 24..6 (MIPS32, vol. II-A, rev 3.02, p. 282), and the
  *  coprocessor 0 function is in bits 5..0 only (table A.12). The CPU is halted at
- *  the instruction.
+ *  the instruction, except on the SB-1, where it is a nop (SB-1 Core User Manual, p.
+ *  13-178).
  */
 static void test_wait_code(void)
 {
@@ -2336,7 +2337,10 @@ static void test_wait_code(void)
 		uint32_t tlbp = 0x42000008 | (codes[i] << 6);
 
 		test_user_mode("wait", wait, 0, has_wait() ? 0 : EXCEPTION_RI);
-		if (has_wait()) {
+		if (cpu_in(" SB1 ")) {
+			test_exceptions("wait", wait, -1);
+			CHECK(!cpu->is_halted);
+		} else if (has_wait()) {
 			put(CODE, wait);
 			put_loop(CODE + 4);
 			cpu->is_halted = false;
