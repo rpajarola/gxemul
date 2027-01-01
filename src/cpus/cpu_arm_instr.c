@@ -447,8 +447,10 @@ X(blx_imm)
 X(blx_reg)
 {
 	uint32_t lr = ((uint32_t)cpu->pc & 0xfffff000) + (int32_t)ic->arg[2];
-	cpu->cd.arm.r[ARM_LR] = lr;
+
+	/*  (rm may be the link register.)  */
 	arm_bx(cpu, reg(ic->arg[0]));
+	cpu->cd.arm.r[ARM_LR] = lr;
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers_arm(cpu);
@@ -3314,7 +3316,14 @@ X(to_be_translated)
 			/*  bx or blx  */
 			if (iword & 0x20)
 				ic->f = cond_instr(blx_reg);
-			else {
+			else if (rm == ARM_PC) {
+				/*  bx pc is a branch to this address + 8 (ARM
+				    DDI 0100I, A4.1.10). r[ARM_PC] isn't
+				    up to date.  */
+				ic->f = cond_instr(b);
+				ic->arg[0] = (addr & 0xffc) + 8;
+				break;
+			} else {
 				if (cpu->machine->show_trace_tree &&
 				    rm == ARM_LR)
 					ic->f = cond_instr(bx_trace);

@@ -263,6 +263,31 @@ static void test_bx(bool blx, int rm, bool trace)
 }
 
 
+/*  bx pc is a branch to the address of the instruction + 8, in ARM state.  */
+static void test_bx_pc(void)
+{
+	static const uint32_t addr[] = { CODE, TARGET - 8, TARGET - 4 };
+	size_t i;
+
+	for (i = 0; i < sizeof(addr) / sizeof(addr[0]); i++) {
+		int failed = unit_n_failed;
+
+		setup(CPU_ID_80200);
+		put(addr[i], 0xe12fff1f, 4);
+		put(addr[i] + 4, B_SELF, 4);
+		put(addr[i] + 8, 0xe3a08001, 4);	/*  mov r8,#1  */
+		put(addr[i] + 12, B_SELF, 4);
+		run(addr[i]);
+		CHECK(!fatal_error_dropped);
+		CHECK_EQ(cpu->pc, addr[i] + 12);
+		CHECK_EQ(cpu->cd.arm.cpsr & ARM_FLAG_T, 0);
+		CHECK_EQ(cpu->cd.arm.r[8], 1);
+		if (unit_n_failed != failed)
+			printf("    ^ bx pc at 0x%x\n", (int) addr[i]);
+	}
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -304,6 +329,8 @@ int main(void)
 	test_bx(false, ARM_LR, false);
 	test_bx(false, ARM_LR, true);
 	test_bx(true, 3, false);
+	test_bx(true, ARM_LR, false);
+	test_bx_pc();
 
 	return unit_result();
 }
