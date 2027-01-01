@@ -1323,12 +1323,13 @@ void m88k_cpu_reset(struct cpu *cpu)
 
 	m88k_reset_control_registers(cpu);
 
-	/*  (MC88110 User's Manual, pages 2-9 to 2-11.)
-	    TODO: On the MC88100, bits 3, 2, and 0 are also set. (User's Manual, 2nd
-	    ed., table 6-8.)  */
+	/*  (MC88100 User's Manual, 2nd ed., table 6-8 on page 6-47, and MC88110
+	    User's Manual, pages 2-9 to 2-11.)  */
+	cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_SFD1 | M88K_PSR_MXM |
+	    M88K_PSR_SFRZ;
 	if (cpu->cd.m88k.cpu_type.type == 88110)
 		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_SER | M88K_PSR_SRM |
-		    M88K_PSR_SFD2 | M88K_PSR_SFD1 | M88K_PSR_MXM | M88K_PSR_SFRZ;
+		    M88K_PSR_SFD2;
 
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;

@@ -1024,8 +1024,10 @@ static void test_psr(void)
 	CHECK_EQ((uint32_t) cpu->pc, CODE + 12);
 	CHECK_EQ(cr[M88K_CR_PSR], SUPER);
 
+	/*  After a reset, MODE, SFD1, MXM, IND, and SFRZ are set, and the other bits
+	    are clear, except for bits 9 to 4 (table 6-8):  */
 	m88k_cpu_reset(cpu);
-	CHECK_EQ(cr[M88K_CR_PSR] & SFD, SFD);
+	CHECK_EQ(cr[M88K_CR_PSR], 0x800003ff);
 }
 
 
