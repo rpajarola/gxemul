@@ -60,7 +60,7 @@ shell. The machine type and model are <tt>tc2000</tt>.
 		<tt>"cpus"</tt>), each with split Instruction and Data MC88200
 		CMMUs (<tt>0xfff7f000</tt> Code #1, <tt>0xfff7e000</tt> Data,
 		<tt>0xfff7d000</tt> shadow Code #2) and per-node banked RAM
-		(4, 8, or 16 MB per node; default 16 MB per node).
+		(4 or 16 MB per node; default 16 MB per node).
 	<li>Butterfly NUMA physical address space
 		(<tt>[31] bypass | [30:29] bank | [28:23] pnode | [22:0] offset</tt>):
 		1-based physical node IDs (<tt>1..N</tt>), local-self window
@@ -91,10 +91,203 @@ shell. The machine type and model are <tt>tc2000</tt>.
 
 <p>This page has instructions for:
 <ul>
+	<li><a href="#install">From installation tapes to a bootable disk image</a>
 	<li><a href="#nx">Booting BBN nX (single-node and multi-node)</a>
 	<li><a href="#cluster">Running commands on slave nodes with <tt>runincluster</tt></a>
 	<li><a href="#notes">Architecture and debugging notes</a>
 </ul>
+
+
+
+<p><br>
+<a name="install"></a>
+<h3>From installation tapes to a bootable disk image:</h3>
+
+<p>The recovered 1989&ndash;1990 BBN Butterfly TC2000 tape archive
+(<tt>bbn-tc2000-software-tapes-1989-1990</tt>) contains a raw mini-root dump
+and several <tt>tar</tt> tape files:
+
+<table border="1" cellpadding="4" cellspacing="0">
+<tr><th>Tape file</th><th>Format / Arch</th><th>Contents</th></tr>
+<tr><td><tt>tc2000_nx_install_tape_set_standalone_file000001.bin</tt></td>
+    <td>4.3BSD UFS1, M88K<br>(7,454,720 bytes)</td>
+    <td><b>nX Release 1.9.1 (28 Nov 1989) SCSI Stand-alone Tape.</b> Already a raw big-endian UFS1 mini-root image containing <tt>/vmunix</tt>, <tt>/bin</tt>, <tt>/etc</tt>, <tt>/DIST</tt>, and <tt>/dev</tt>. Bootable directly as <tt>nx_standalone.img</tt>.</td></tr>
+<tr><td><tt>tc2000_nx_install_tape_set_optional_software_file000003.tar</tt></td>
+    <td>tar (3.5 MB)</td>
+    <td>Supplementary 4.3BSD documentation (<tt>./usr/doc/</tt>).</td></tr>
+<tr><td><tt>tc2000_nx_install_tape_set_optional_software_file000004.tar</tt></td>
+    <td>tar, M88K (27.6 MB)</td>
+    <td>GNU Emacs 18.50 source and M88K binaries (<tt>./usr/src/gnu/emacs-18.50/</tt>).</td></tr>
+<tr><td><tt>tc2000_nx_install_tape_set_optional_software_file000005.tar</tt></td>
+    <td>tar, M88K (3.4 MB)</td>
+    <td>Classic BSD games compiled for M88K (<tt>./usr/games/</tt>).</td></tr>
+<tr><td><tt>tc2000_nx_install_tape_set_optional_software_file000006.tar</tt></td>
+    <td>tar (6.7 MB)</td>
+    <td>Unformatted nX &amp; 4.3BSD manual pages (<tt>./usr/man/</tt>).</td></tr>
+<tr><td><tt>tc2000_tc2000_fortran77_release_2.0.1_file000001.tar</tt></td>
+    <td>tar, M88K (5.3 MB)</td>
+    <td>BBN TC2000 Fortran 77 2.0.1 (<tt>bin/f77</tt>, <tt>lib/fcom88.185</tt>, <tt>lib/ccom88.185</tt>, <tt>usr/examples/fortran/</tt>).</td></tr>
+<tr><td><tt>tc2000_tc2000_support_software_diagnostics_file000001.tar</tt></td>
+    <td>tar, M88K (2.1 MB)</td>
+    <td>Hardware diagnostics and stress tests (<tt>./stand/</tt>, <tt>./stress/</tt>).</td></tr>
+<tr><td><tt>tc2000_tc2000_xtra_02Feb1990_file000002.tar</tt></td>
+    <td>tar, M88K (2.7 MB)</td>
+    <td>BBN Xtra: <tt>./usr/bin/gist</tt>, <tt>./usr/bin/totalview</tt>, and examples.</td></tr>
+<tr><td><tt>tc2000_nx_install_tape_set_usr_file000001.tar</tt></td>
+    <td>tar, <b>mc68020 SunOS</b><br>(63.5 MB)</td>
+    <td><b>Note:</b> despite the TC2000 <tt>/usr</tt> sticker on the cartridge, this dump contains Sun-3 SunOS 3.2 <tt>mc68020</tt> binaries (<tt>0x0002010b</tt> magic, <tt>mnt/include/sun/</tt>) from a front-end host, not M88K TC2000 binaries. Do not unpack it onto a TC2000 disk.</td></tr>
+</table>
+
+<h4>1. Quickest path: use the standalone tape dump directly</h4>
+
+<p>The standalone tape file is already a bootable 7.1 MB big-endian UFS1
+filesystem image. Rename or copy it to <tt>nx_standalone.img</tt> and boot it
+directly (see <a href="#nx">Booting BBN nX</a> below):
+<pre>
+cp tc2000_nx_install_tape_set_standalone_file000001.bin nx_standalone.img
+</pre>
+
+<h4>2. Building a larger persistent disk image with <tt>/usr</tt> and optional software</h4>
+
+<p>Because <tt>nx_standalone.img</tt> is only 7.1 MB and has its pre-created
+<tt>/dev/sd0*</tt> device nodes wired for SCSI bus 1 (whereas GXemul attaches
+Interphase 4210 drives on SCSI bus 0), you can build a larger multi-partition
+installed disk image (<tt>nx_disk.img</tt>) inside GXemul and unpack any of the
+M88K tape archives onto it.
+
+<p><b>Step 1: Create and Sun-label a blank 200 MB disk image.</b>
+BBN nX&rsquo;s <tt>sd</tt> driver and <tt>/etc/newfs</tt> read a 512-byte
+big-endian Sun disklabel (<tt>0xDABE</tt> magic at offset <tt>0x1FC</tt>) from
+sector 0. Without a valid label, <tt>sdprobe</tt> falls back to
+<tt>DEFAULT LABEL</tt> and <tt>/etc/newfs</tt> exits with
+<tt>Label style not understood yet</tt>. This Python snippet creates a 200 MB
+image partitioned as <tt>a</tt> = 40 MB root (<tt>/</tt>), <tt>b</tt> = 10 MB
+swap, <tt>c</tt> = whole disk, and <tt>g</tt> = 150 MB (<tt>/usr</tt>):
+<pre>
+python3 - &lt;&lt; 'EOF'
+import struct
+size_mb = 200
+nhead, nsect = 16, 63
+percyl = nhead * nsect
+ncyl = (size_mb * 1048576 // 512) // percyl
+blocks = ncyl * percyl
+lbl = bytearray(512)
+title = f"BBN TC2000 disk cyl {ncyl} alt 0 hd {nhead} sec {nsect}".encode()
+lbl[:len(title)] = title
+struct.pack_into("&gt;HH", lbl, 0x1A4, 3600, ncyl)
+struct.pack_into("&gt;HHHH", lbl, 0x1B0, ncyl, 0, nhead, nsect)
+struct.pack_into("&gt;II", lbl, 0x1BC + 0*8, 0,   80 * percyl)           # a: /
+struct.pack_into("&gt;II", lbl, 0x1BC + 1*8, 80,  20 * percyl)           # b: swap
+struct.pack_into("&gt;II", lbl, 0x1BC + 2*8, 0,   blocks)                # c: whole disk
+struct.pack_into("&gt;II", lbl, 0x1BC + 6*8, 100, (ncyl - 100) * percyl) # g: /usr
+struct.pack_into("&gt;H",  lbl, 0x1FC, 0xDABE)
+ck = 0
+for i in range(255):
+    ck ^= struct.unpack_from("&gt;H", lbl, i*2)[0]
+struct.pack_into("&gt;H", lbl, 0x1FE, ck)
+with open("nx_disk.img", "wb") as f:
+    f.truncate(size_mb * 1048576)
+    f.seek(0)
+    f.write(lbl)
+EOF
+</pre>
+
+<p><b>Step 2: Boot the standalone image with the target disk and a tape archive.</b>
+Use <tt>-n 4</tt> (64 MB NUMA RAM) so <tt>newfs</tt> and file copies have ample
+memory without swap, attach <tt>nx_standalone.img</tt> with an overlay at SCSI
+ID 0, the blank <tt>nx_disk.img</tt> at SCSI ID 1, and an optional M88K
+<tt>.tar</tt> tape file read-only at SCSI ID 2:
+<pre>
+gxemul -e tc2000 -n 4 \
+  -d 0R:nx_standalone.img \
+  -d 1:nx_disk.img \
+  -d 2r:tc2000_nx_install_tape_set_optional_software_file000005.tar \
+  nx_standalone.img
+</pre>
+
+<p>At boot, verify that <tt>sdprobe</tt> recognizes the Sun label on target 1:
+<pre>
+0.0.1   0: sdprobe:adap 0 bus 0 busid 1: Sun label: BBN TC2000 disk cyl 406 alt 0 hd 16 sec 63
+</pre>
+
+<p><b>Step 3: Create bus-0 SCSI device nodes, format, and copy the base system.</b>
+BBN nX encodes <tt>sd</tt> minor numbers (block major <tt>7</tt>, raw major
+<tt>16</tt>) as
+<tt>(scsi_id &lt;&lt; 5) | (bus &lt;&lt; 4) | (adap &lt;&lt; 3) | partition</tt>
+(<tt>a</tt>=0 &hellip; <tt>h</tt>=7). On GXemul (bus 0, adapter 0), target 0 is
+minors <tt>0..7</tt>, target 1 is <tt>32..39</tt>, and target 2 is
+<tt>64..71</tt>. Never run <tt>cp -r /dev</tt> (which tries to read raw disk
+devices); recreate <tt>/mnt/dev</tt> with <tt>/etc/mknod</tt> instead:
+<pre>
+# rm -f /dev/sd1* /dev/rsd1*
+# /etc/mknod /dev/sd1a b 7 32; /etc/mknod /dev/rsd1a c 16 32
+# /etc/mknod /dev/sd1g b 7 38; /etc/mknod /dev/rsd1g c 16 38
+# /etc/mknod /dev/rsd2c c 16 66
+# /etc/newfs /dev/rsd1a
+# /etc/newfs /dev/rsd1g
+# /etc/mount /dev/sd1a /mnt
+# cp /vmunix /.profile /.login /bootconf /mnt/
+# cp -r /bin /etc /DIST /stand /mnt/
+# mkdir /mnt/dev /mnt/mnt /mnt/tmp /mnt/usr
+# chmod 777 /mnt/tmp
+# cp /dev/DEVICES /dev/MAKEDEV /dev/MAKEDEV.local /mnt/dev/
+# /etc/mknod /mnt/dev/console c 0 0; chmod 622 /mnt/dev/console
+# /etc/mknod /mnt/dev/tty c 2 0; chmod 666 /mnt/dev/tty
+# /etc/mknod /mnt/dev/mem c 3 0; /etc/mknod /mnt/dev/kmem c 3 1
+# /etc/mknod /mnt/dev/null c 3 2; chmod 666 /mnt/dev/null
+# /etc/mknod /mnt/dev/node c 26 0; chmod 666 /mnt/dev/node
+# /etc/mknod /mnt/dev/klog c 28 0
+# /etc/mknod /mnt/dev/sd0a b 7 0;  /etc/mknod /mnt/dev/sd0b b 7 1
+# /etc/mknod /mnt/dev/sd0c b 7 2;  /etc/mknod /mnt/dev/sd0g b 7 6
+# /etc/mknod /mnt/dev/rsd0a c 16 0; /etc/mknod /mnt/dev/rsd0b c 16 1
+# /etc/mknod /mnt/dev/rsd0c c 16 2; /etc/mknod /mnt/dev/rsd0g c 16 6
+# /etc/mknod /mnt/dev/sd1a b 7 32; /etc/mknod /mnt/dev/sd1g b 7 38
+# /etc/mknod /mnt/dev/rsd1a c 16 32; /etc/mknod /mnt/dev/rsd1g c 16 38
+# /etc/mknod /mnt/dev/rsd2c c 16 66
+</pre>
+
+<p>Update <tt>/mnt/etc/fstab</tt> and <tt>/mnt/etc/rc.boot</tt> so cold boots
+check <tt>/dev/rsd0a</tt> and <tt>/dev/rsd0g</tt> cleanly and mount
+<tt>/usr</tt>:
+<pre>
+# echo '/dev/sd0a / 4.3 rw 1 1' &gt; /mnt/etc/fstab
+# echo '/dev/sd0g /usr 4.3 rw 1 2' &gt;&gt; /mnt/etc/fstab
+# awk '{ if ($0 ~ /fsck -p/) print "/etc/fsck -p /dev/rsd0a /dev/rsd0g &gt;/dev/console 2&gt;&amp;1"; else print }' \
+    /etc/rc.boot &gt; /mnt/etc/rc.boot
+# echo '/etc/mount /dev/sd0g /usr &gt;/dev/console 2&gt;&amp;1' &gt;&gt; /mnt/etc/rc.boot
+# chmod 755 /mnt/etc/rc.boot
+</pre>
+
+<p><b>Step 4: Mount <tt>/mnt/usr</tt> and extract optional M88K tape archives.</b>
+Attach each archive at SCSI ID 2 (either by re-launching with another
+<tt>-d 2r:...</tt> or swapping it at runtime) and extract directly from
+<tt>/dev/rsd2c</tt>:
+<pre>
+# /etc/mount /dev/sd1g /mnt/usr
+# mkdir /mnt/usr/adm
+# (cd /mnt &amp;&amp; tar xpf /dev/rsd2c)
+</pre>
+<p>Note that <tt>optional_software</tt> files 3&ndash;6, <tt>diagnostics</tt>,
+and <tt>xtra</tt> carry <tt>./usr/...</tt> or <tt>./stand/...</tt> paths
+(extract from <tt>/mnt</tt>), while <tt>fortran77</tt> carries top-level
+<tt>bin/</tt>, <tt>lib/</tt>, and <tt>usr/</tt> paths (extract from
+<tt>/mnt</tt> as well).
+
+<p><b>Step 5: Unmount, check, halt, and boot the new disk image directly.</b>
+Always unmount before halting so UFS bitmaps flush cleanly:
+<pre>
+# sync
+# /etc/umount /dev/sd1g
+# /etc/umount /dev/sd1a
+# /etc/fsck -p /dev/rsd1a /dev/rsd1g
+# /etc/halt
+</pre>
+
+<p>Boot the newly installed disk directly (GXemul extracts <tt>/vmunix</tt>
+automatically from partition <tt>a</tt> of <tt>nx_disk.img</tt>):
+<pre>
+gxemul -e tc2000 -n 4 -d nx_disk.img nx_disk.img
+</pre>
 
 
 
@@ -122,10 +315,10 @@ nX UFS1 disk image (<tt>nx_standalone.img</tt>).
 }
 </pre>
 
-<p>Or directly from the command line (pass <tt>V:</tt> on <tt>-d</tt> to use a
+<p>Or directly from the command line (pass <tt>R:</tt> on <tt>-d</tt> to use a
 throwaway copy-on-write overlay so the original disk image is not modified):
 <pre>
-gxemul -e tc2000 -n 4 -d V:nx_standalone.img nx_standalone.img
+gxemul -e tc2000 -n 4 -d R:nx_standalone.img nx_standalone.img
 </pre>
 
 <p>BBN nX detects all nodes, sizes NUMA RAM, probes the Interphase 4210 SCSI
@@ -179,12 +372,30 @@ run userland commands directly on a slave node using <tt>/bin/runincluster</tt>:
 <h3>Architecture and debugging notes:</h3>
 
 <ul>
+	<li><b>Node count &amp; scaling (1&ndash;63 nodes):</b> <tt>-n</tt> /
+		<tt>"cpus"</tt> accepts up to <b>63</b> nodes (physical node
+		IDs <tt>1..63</tt>; <tt>0</tt> is reserved for the local-self
+		window). For example, 16 nodes with 16 MB/node (256 MB total)
+		or the maximum 63 nodes with 4 MB/node (252 MB total):
+<pre>
+gxemul -e tc2000 -n 16 -M 16 -d R:nx_standalone.img nx_standalone.img
+gxemul -e tc2000 -n 63 -M 4  -d R:nx_standalone.img nx_standalone.img
+</pre>
+		Keep total NUMA RAM under ~512 MB (use <tt>-M 4</tt> above
+		16&ndash;32 nodes): at <tt>63 &times; 16 MB = 1008 MB</tt>, BBN
+		nX #191 panics with
+		<tt>pmap_expand: system page table too small</tt>.
 	<li><b>Per-node memory:</b> <tt>-M</tt> / <tt>"memory_mb"</tt> sets
-		RAM <i>per processor node</i> (4, 8, or 16 MB; default 16 MB),
-		so <tt>-n 4</tt> provides 64 MB of NUMA RAM across 4 nodes.
+		RAM <i>per processor node</i>: either <b>4 MB</b> (TCS board
+		signature <tt>'B'</tt>) or <b>16 MB</b> (signature <tt>'C'</tt>,
+		default). Values &gt; 4 MB (including <tt>-M 8</tt>) round up
+		to 16 MB because BBN nX #191&rsquo;s <tt>_tcs_parse_node</tt>
+		lacks a <tt>break;</tt> on the 8 MB signature <tt>'D'</tt>
+		(falling through to 16 MB) and reports no VMEbus for it.
 	<li><b>Kernel loading:</b> GXemul accepts either a 4.3BSD UFS1 disk
-		image containing <tt>/vmunix</tt> or a standalone TC2000
-		ZMAGIC <tt>a.out</tt> kernel binary directly.
+		image containing <tt>/vmunix</tt> (including multi-partition
+		images larger than 64 MB) or a standalone TC2000 ZMAGIC
+		<tt>a.out</tt> kernel binary directly.
 	<li><b>Debug logging:</b> per-subsystem diagnostics (<tt>tc2000</tt>,
 		<tt>tc2000_io</tt>, <tt>tc2000_tcs</tt>, <tt>tc2000_sha</tt>)
 		can be enabled via <tt>--log</tt> or the debugger

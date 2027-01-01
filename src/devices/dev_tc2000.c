@@ -1119,6 +1119,7 @@ static void tc2000_sha_exec_scsi(struct tc2000_data *d, struct cpu *cpu,
 		else
 			dev_tc2000_vme_dma_rw(d, buf_addr, st->data_out,
 			    req_len, MEM_READ);
+		st->data_out_offset = req_len;
 	}
 
 	diskimage_scsicommand(cpu, (int)target, DISKIMAGE_SCSI, st);
@@ -1938,28 +1939,33 @@ int dev_tc2000_load_file(struct machine *machine, const char *filename,
 		return 0;
 	}
 	fsize = ftell(f);
-	if (fseek(f, 0, SEEK_SET) != 0 || fsize < 32 ||
-	    fsize > 64L * 1024L * 1024L) {
+	if (fseek(f, 0, SEEK_SET) != 0 || fsize < 32) {
 		fclose(f);
 		return 0;
 	}
 
-	CHECK_ALLOCATION(buf = (uint8_t *)malloc((size_t)fsize));
-	if (fread(buf, 1, (size_t)fsize, f) != (size_t)fsize) {
+	/*  On multi-partition disk images (>64 MB), /vmunix lives in root
+	    partition 'a' at the start of the image; read at most 64 MB.  */
+	size_t read_len = (size_t)fsize;
+	if (read_len > 64U * 1024U * 1024U)
+		read_len = 64U * 1024U * 1024U;
+
+	CHECK_ALLOCATION(buf = (uint8_t *)malloc(read_len));
+	if (fread(buf, 1, read_len, f) != read_len) {
 		fclose(f);
 		free(buf);
 		return 0;
 	}
 	fclose(f);
 
-	if (tc2000_is_ufs1_image(buf, (size_t)fsize)) {
+	if (tc2000_is_ufs1_image(buf, read_len)) {
 		const char *kname = "vmunix";
 		if (machine->boot_kernel_filename != NULL &&
 		    machine->boot_kernel_filename[0] != '\0' &&
-		    tc2000_ufs1_extract_file(buf, (size_t)fsize,
+		    tc2000_ufs1_extract_file(buf, read_len,
 		    machine->boot_kernel_filename, &kernel_buf, &kernel_len)) {
 			kname = machine->boot_kernel_filename;
-		} else if (!tc2000_ufs1_extract_file(buf, (size_t)fsize,
+		} else if (!tc2000_ufs1_extract_file(buf, read_len,
 		    kname, &kernel_buf, &kernel_len)) {
 			kernel_buf = NULL;
 		}
@@ -1971,8 +1977,8 @@ int dev_tc2000_load_file(struct machine *machine, const char *filename,
 			    entrypointp);
 			free(kernel_buf);
 		}
-	} else {
-		ok = dev_tc2000_load_aout(d, buf, (size_t)fsize, entrypointp);
+	} else if ((size_t)fsize == read_len) {
+		ok = dev_tc2000_load_aout(d, buf, read_len, entrypointp);
 	}
 
 	free(buf);
@@ -1998,10 +2004,15 @@ size_t dev_tc2000_node_ram_size(const struct tc2000_data *d)
 
 static uint32_t tc2000_normalize_ram_mb(uint32_t ram_mb)
 {
+	/*
+	 *  BBN nX #191 _tcs_parse_node only has working VMEbus-capable board
+	 *  signatures for 4 MB ('B') and 16 MB ('C'). Signature 'D' (intended
+	 *  for 8 MB) omits a break in _tcs_parse_node (falling through to
+	 *  16 MB) and reports no VMEbus ("panic: configure: master has no
+	 *  vmebus"), so requests > 4 MB (including -M 8) round up to 16 MB.
+	 */
 	if (ram_mb <= 4U)
 		return 4U;
-	if (ram_mb <= 8U)
-		return 8U;
 	return 16U;
 }
 
@@ -2010,13 +2021,10 @@ static uint8_t tc2000_ram_mb_to_sig(uint32_t ram_mb)
 	/*
 	 *  TCS EEPROM board signature bytes parsed by nX _tcs_parse_node:
 	 *    'B' =  4 MB (VME 0x40000000, 16 MHz, 1 Code CMMU, CMRAM)
-	 *    'D' =  8 MB (20 MHz, 1 Code CMMU, CMRAM)
 	 *    'C' = 16 MB (VME 0x40000000, 16 MHz, 1 Code CMMU, CMRAM)
 	 */
 	if (ram_mb <= 4U)
 		return 'B';
-	if (ram_mb <= 8U)
-		return 'D';
 	return 'C';
 }
 

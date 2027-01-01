@@ -477,6 +477,17 @@ static void test_multinode_tcs_and_dma(void)
 	CHECK_EQ(memcmp(wbuf, rbuf, 16), 0);
 
 	dev_tc2000_free_standalone(d);
+
+	/*  Verify 4 MB ('B') and 8 MB -> 16 MB ('C', VMEbus-capable) normalization:  */
+	d = dev_tc2000_create_standalone(4, 1);
+	CHECK_EQ(dev_tc2000_node_ram_size(d), 4U * 1024U * 1024U);
+	CHECK_EQ(dev_tc2000_node_ram(d, 0)[TC2000_TCS_NODE_TABLE + 1U], 'B');
+	dev_tc2000_free_standalone(d);
+
+	d = dev_tc2000_create_standalone(8, 1);
+	CHECK_EQ(dev_tc2000_node_ram_size(d), 16U * 1024U * 1024U);
+	CHECK_EQ(dev_tc2000_node_ram(d, 0)[TC2000_TCS_NODE_TABLE + 1U], 'C');
+	dev_tc2000_free_standalone(d);
 }
 
 
