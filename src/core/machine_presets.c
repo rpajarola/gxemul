@@ -681,7 +681,8 @@ static const struct machine_template templates[] = {
 		"63 MC88100 processor nodes with split I/D MC88200 CMMUs, "
 		"per-node banked NUMA RAM, Butterfly switch address routing, "
 		"TCS shared-memory console and mailbox, b2vme VMEbus master/"
-		"slave mappers, and Interphase V/SCSI 4210 host adapter). "
+		"slave mappers, Interphase V/SCSI 4210 host adapter, and "
+		"Excelan EXOS/302 VMEbus Ethernet controller). "
 		"Uses built-in PROM emulation to load /vmunix directly from "
 		"the 1989 BBN nX standalone UFS1 disk image and boot a "
 		"multi-node nX cluster; see doc/machine_tc2000.html.",
@@ -697,7 +698,7 @@ static const struct machine_template templates[] = {
 		"  \"drives\": [ { \"file\": \"nx_standalone.img\", \"kind\": \"disk\","
 		"                  \"bus\": \"scsi\", \"id\": 0 } ],"
 		"  \"serial\": { \"terminal\": \"vt220\" },"
-		"  \"network\": { \"enabled\": false } }"
+		"  \"network\": { \"nat\": true } }"
 	},
 	{
 		"ibm860",

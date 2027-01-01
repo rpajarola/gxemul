@@ -6432,6 +6432,18 @@ Changelog for GXemul:
 ==============  RELEASE 1.1.4  ==============
 
 20270101:
+		BBN Butterfly TC2000 (`dev_tc2000.c`, `test_tc2000.c`):
+		  populate `TC2000_TCS_NODE_TABLE` and `TC2000_TCS_MY_NODE` in
+		  every node's local RAM (not just node 0) and poll TCS mailbox
+		  commands across all nodes. Fixes `panic: tcs_parse_node`
+		  (`Unknown processor type: 0x0`) on slave nodes when creating
+		  dynamic clusters (e.g. running `totalview`).
+
+
+
+==============  RELEASE 1.1.5  ==============
+
+20270101:
 		Host settings & portable network profiles (`appdirs.c`,
 		  `machine_config.c`, `config_ui.c`): extended `settings.json`
 		  with configurable `machines_dir`, `media_dir`, named host
@@ -6472,6 +6484,20 @@ Changelog for GXemul:
 		  (`console_tcp_bind()` / `console_tcp_unbind()`, `Serial`
 		  menu, and `tty` debugger command) teeing output alongside the
 		  built-in terminal window.
+		BBN Butterfly TC2000 Ethernet (`dev_tc2000.c`, `test_tc2000.c`,
+		  `machine_presets.c`, `doc/machine_tc2000.html`): implemented
+		  the Excelan EXOS/302 VMEbus Ethernet controller (`ex0` at VME
+		  A24 `0x00010000`, VME IRQ level 5 vector `0x45`, shared-memory
+		  `h2x`/`x2h` message rings over VME Slave DMA) connected to
+		  GXemul's network stack (NAT/TAP/UDP/L2TPv3), enabling live
+		  TCP/IP networking and remote X11 sessions for BBN TotalView
+		  and Gist.
+
+
+
+==============  RELEASE 1.1.6  ==============
+
+20270101:
 		MIPS and PowerPC 405 details (`cpu_mips*.c`, `cpu_ppc*.c`,
 		  `memory_ppc.c`): MIPS release 2 CPUs have `synci`, all
 		  registers of `rdhwr`, and HWREna; `wait` is a nop on the
