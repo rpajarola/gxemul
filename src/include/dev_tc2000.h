@@ -75,6 +75,12 @@ struct tc2000_data;
 #define	TC2000_SHA_VME_BASE		0x0800U
 #define	TC2000_SHA_SRAM_SIZE		0x0800U		/*  2 KB SRAM  */
 
+/*  Excelan EXOS/302 VMEbus Ethernet controller (VME A24):  */
+#define	TC2000_EXOS_VME_BASE		0x00010000U
+#define	TC2000_EXOS_VME_SIZE		0x00000010U
+#define	TC2000_EXOS_IRQ_LEVEL		5U
+#define	TC2000_EXOS_DEFAULT_VEC		0x45U
+
 /*  Node 0 local RAM reserved structures (virtual 0xfe000000 + offset):  */
 #define	TC2000_TCS_OFFSET		0x00001800U
 #define	TC2000_TCS_TX_HEAD		0x00001802U
@@ -131,6 +137,12 @@ int dev_tc2000_vme_dma_rw(struct tc2000_data *d, uint32_t vme_addr,
 void dev_tc2000_smram_write(struct tc2000_data *d, uint32_t idx, uint32_t val);
 int dev_tc2000_sha_access(struct tc2000_data *d, struct cpu *cpu,
 	uint32_t off, uint8_t *data, size_t len, int writeflag);
+int dev_tc2000_exos_access(struct tc2000_data *d, struct cpu *cpu,
+	uint32_t off, uint8_t *data, size_t len, int writeflag);
+int dev_tc2000_exos_deliver_rx(struct tc2000_data *d, const uint8_t *pkt,
+	size_t pkt_len);
+size_t dev_tc2000_exos_last_tx(const struct tc2000_data *d, uint8_t *buf,
+	size_t buf_len);
 uint32_t dev_tc2000_vme_irq_pending(const struct tc2000_data *d);
 uint8_t dev_tc2000_vme_iack(struct tc2000_data *d, uint32_t level);
 void dev_tc2000_raise_hi(struct tc2000_data *d, uint32_t node_idx);
