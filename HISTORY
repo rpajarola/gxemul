@@ -6484,3 +6484,15 @@ Changelog for GXemul:
 		  (`console_tcp_bind()` / `console_tcp_unbind()`, `Serial`
 		  menu, and `tty` debugger command) teeing output alongside the
 		  built-in terminal window.
+		BBN Butterfly TC2000 Ethernet (`dev_tc2000.c`, `test_tc2000.c`,
+		  `machine_presets.c`, `doc/machine_tc2000.html`): implemented
+		  the Excelan EXOS/302 VMEbus Ethernet controller (`ex0` at VME
+		  A24 `0x00010000`, VME IRQ level 5 vector `0x45`, shared-memory
+		  `h2x`/`x2h` message rings over VME Slave DMA) connected to
+		  GXemul's network stack (NAT/TAP/UDP/L2TPv3), enabling live
+		  TCP/IP networking and remote X11 sessions for BBN TotalView
+		  and Gist.
+
+
+
+==============  RELEASE 1.1.6  ==============

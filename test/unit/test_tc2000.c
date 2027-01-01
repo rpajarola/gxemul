@@ -498,6 +498,164 @@ static void test_multinode_tcs_and_dma(void)
 }
 
 
+static void test_exos302_ethernet(void)
+{
+	struct tc2000_data *d = dev_tc2000_create_standalone(16, 1);
+	uint8_t *ram = dev_tc2000_node_ram(d, 0);
+	const uint32_t sc_ram = 0x00100000U;
+	const uint32_t buf_ram = 0x00102000U;
+	const uint32_t sc_vme = 0x00400000U;
+	const uint32_t buf_vme = 0x00402000U;
+	uint32_t x2h_off = 0x200U, h2x_off = 0x4dcU;
+	uint8_t b, pkt_tx[60], pkt_rx[42], tx_got[64];
+	int i;
+
+	/*  Map two 8 KB VME slave pages: page 0 = softc/rings, page 1 = DMA  */
+	dev_tc2000_smram_write(d, 512U + 0U, sc_ram | 0x10cU);
+	dev_tc2000_smram_write(d, 512U + 1U, buf_ram | 0x10cU);
+
+	/*  Build 10-entry x2h (mb_status=1) and h2x (mb_status=0) rings:  */
+	for (i = 0; i < 10; i++) {
+		uint32_t m_x2h = x2h_off + 4U + (uint32_t)i * 72U;
+		uint32_t nxt_x2h = x2h_off + 4U + (uint32_t)((i + 1) % 10) * 72U;
+		uint32_t m_h2x = h2x_off + 4U + (uint32_t)i * 72U;
+		uint32_t nxt_h2x = h2x_off + 4U + (uint32_t)((i + 1) % 10) * 72U;
+
+		wr16(ram + sc_ram + m_x2h + 2U, (uint16_t)(nxt_x2h + 2U));
+		ram[sc_ram + m_x2h + 5U] = 1U;
+		wr16(ram + sc_ram + m_x2h + 6U, 0x3aU);
+
+		wr16(ram + sc_ram + m_h2x + 2U, (uint16_t)(nxt_h2x + 2U));
+		ram[sc_ram + m_h2x + 5U] = 0U;
+		wr16(ram + sc_ram + m_h2x + 6U, 0x3aU);
+	}
+	wr16(ram + sc_ram + x2h_off + 0x2d4U, (uint16_t)(x2h_off + 6U));
+	wr16(ram + sc_ram + h2x_off + 0x2d4U, (uint16_t)(h2x_off + 6U));
+
+	/*  Build 80-byte EXOS/302 config message at sc+0x138 (polled first): */
+	uint8_t *cm = ram + sc_ram + 0x138U;
+	wr16(cm + 0x00U, 1U);
+	cm[0x06U] = 0xffU;
+	wr16(cm + 0x38U, (uint16_t)(sc_vme >> 16));
+	wr16(cm + 0x3aU, (uint16_t)(sc_vme & 0xffffU));
+	wr16(cm + 0x3cU, (uint16_t)(h2x_off + 0x2d4U));
+	wr16(cm + 0x44U, (uint16_t)(sc_vme >> 16));
+	wr16(cm + 0x46U, (uint16_t)(sc_vme & 0xffffU));
+	wr16(cm + 0x48U, (uint16_t)(x2h_off + 0x2d4U));
+	cm[0x4aU] = 0x00U;	/*  polled mode  */
+	wr16(cm + 0x4cU, TC2000_EXOS_DEFAULT_VEC);
+
+	/*  Probe Port A (+1), reset, check Port B (+3) ready, send 8 bytes:  */
+	CHECK_EQ(dev_tc2000_exos_access(d, NULL, 1U, &b, 1, MEM_READ), 1);
+	b = 1U;
+	CHECK_EQ(dev_tc2000_exos_access(d, NULL, 1U, &b, 1, MEM_WRITE), 1);
+	CHECK_EQ(dev_tc2000_exos_access(d, NULL, 3U, &b, 1, MEM_READ), 1);
+	CHECK_EQ(b, 0x01U);
+
+	uint32_t cm_vme = sc_vme + 0x138U;
+	uint8_t hs[8] = {
+		0xff, 0xff, 0x00, 0x00,
+		(uint8_t)(cm_vme & 0xffU), (uint8_t)((cm_vme >> 8) & 0xffU),
+		(uint8_t)((cm_vme >> 16) & 0xffU),
+		(uint8_t)((cm_vme >> 24) & 0xffU)
+	};
+	for (i = 0; i < 8; i++)
+		CHECK_EQ(dev_tc2000_exos_access(d, NULL, 3U, &hs[i], 1,
+		    MEM_WRITE), 1);
+	CHECK_EQ(cm[0x06U], 0x00U);
+	CHECK_EQ(cm[0x02U], '3');
+	CHECK_EQ(cm[0x05U], '2');
+
+	/*  Send LL_NET_ADDRS (0x09, sub=2 read MAC) in h2x[0]:  */
+	uint8_t *hm0 = ram + sc_ram + h2x_off + 4U;
+	wr16(hm0 + 0x0aU, 0U);
+	hm0[0x0eU] = 0x09U;
+	hm0[0x10U] = 0x02U;
+	hm0[0x11U] = 0xfdU;
+	hm0[0x05U] = 1U;
+	b = 1U;
+	CHECK_EQ(dev_tc2000_exos_access(d, NULL, 3U, &b, 1, MEM_WRITE), 1);
+	CHECK_EQ(hm0[0x05U], 0U);
+	uint8_t *xm0 = ram + sc_ram + x2h_off + 4U;
+	CHECK_EQ(xm0[0x05U], 0U);
+	CHECK_EQ(rd16(xm0 + 0x0aU), 0U);
+	CHECK_EQ(xm0[0x0eU], 0x09U);
+	CHECK_EQ(xm0[0x0fU], 0x00U);
+	CHECK_EQ(xm0[0x12U], 0x08U);
+	CHECK_EQ(xm0[0x17U], 0x01U);
+	/*  Persistent head pointers advanced to slot 1:  */
+	CHECK_EQ(rd16(ram + sc_ram + h2x_off + 0x2d4U),
+	    (uint16_t)(h2x_off + 4U + 72U + 2U));
+	CHECK_EQ(rd16(ram + sc_ram + x2h_off + 0x2d4U),
+	    (uint16_t)(x2h_off + 4U + 72U + 2U));
+	CHECK_EQ(dev_tc2000_vme_irq_pending(d), 0U);
+
+	/*  Re-config with itype=4 (VME IRQ 5 vec 0x45) preserving slot 1:  */
+	cm[0x06U] = 0xffU;
+	cm[0x4aU] = 0x04U;
+	b = 1U;
+	CHECK_EQ(dev_tc2000_exos_access(d, NULL, 1U, &b, 1, MEM_WRITE), 1);
+	for (i = 0; i < 8; i++)
+		CHECK_EQ(dev_tc2000_exos_access(d, NULL, 3U, &hs[i], 1,
+		    MEM_WRITE), 1);
+	CHECK_EQ(cm[0x06U], 0x00U);
+
+	/*  Transmit a 60-byte frame in h2x[1]:  */
+	for (i = 0; i < 60; i++)
+		pkt_tx[i] = (uint8_t)(0x20 + i);
+	memcpy(ram + buf_ram, pkt_tx, 60);
+	uint8_t *hm1 = ram + sc_ram + h2x_off + 4U + 72U;
+	wr16(hm1 + 0x0aU, 3U);
+	hm1[0x0eU] = 0x0cU;
+	hm1[0x11U] = 1U;
+	wr16(hm1 + 0x12U, 60U);
+	wr16(hm1 + 0x14U, (uint16_t)(buf_vme >> 16));
+	wr16(hm1 + 0x16U, (uint16_t)(buf_vme & 0xffffU));
+	hm1[0x05U] = 1U;
+	b = 1U;
+	CHECK_EQ(dev_tc2000_exos_access(d, NULL, 3U, &b, 1, MEM_WRITE), 1);
+	CHECK_EQ(dev_tc2000_exos_last_tx(d, tx_got, sizeof(tx_got)), 60U);
+	CHECK_EQ(memcmp(tx_got, pkt_tx, 60), 0);
+	CHECK_EQ(dev_tc2000_vme_irq_pending(d), (1U << TC2000_EXOS_IRQ_LEVEL));
+	CHECK_EQ(dev_tc2000_vme_iack(d, TC2000_EXOS_IRQ_LEVEL),
+	    TC2000_EXOS_DEFAULT_VEC);
+
+	/*  Post an RX buffer in h2x[2] and deliver a 42-byte ARP frame:  */
+	uint8_t *hm2 = ram + sc_ram + h2x_off + 4U + 144U;
+	wr16(hm2 + 0x0aU, 5U);
+	hm2[0x0eU] = 0x0dU;
+	hm2[0x11U] = 2U;
+	wr16(hm2 + 0x12U, 14U);
+	wr16(hm2 + 0x14U, (uint16_t)((buf_vme + 0x800U) >> 16));
+	wr16(hm2 + 0x16U, (uint16_t)((buf_vme + 0x800U) & 0xffffU));
+	wr16(hm2 + 0x18U, 1506U);
+	wr16(hm2 + 0x1aU, (uint16_t)((buf_vme + 0x80eU) >> 16));
+	wr16(hm2 + 0x1cU, (uint16_t)((buf_vme + 0x80eU) & 0xffffU));
+	hm2[0x05U] = 1U;
+	b = 1U;
+	CHECK_EQ(dev_tc2000_exos_access(d, NULL, 3U, &b, 1, MEM_WRITE), 1);
+
+	for (i = 0; i < 42; i++)
+		pkt_rx[i] = (uint8_t)(0x80 + i);
+	CHECK_EQ(dev_tc2000_exos_deliver_rx(d, pkt_rx, 42), 1);
+	uint8_t *xm2 = ram + sc_ram + x2h_off + 4U + 144U;
+	CHECK_EQ(xm2[0x05U], 0U);
+	CHECK_EQ(rd16(xm2 + 0x0aU), 5U);
+	CHECK_EQ(xm2[0x0eU], 0x0dU);
+	CHECK_EQ(xm2[0x0fU], 0x00U);
+	CHECK_EQ(xm2[0x11U], 2U);
+	CHECK_EQ(rd16(xm2 + 0x12U), 14U);
+	CHECK_EQ(rd16(xm2 + 0x18U), 46U);	/*  padded to 60-14=46  */
+	CHECK_EQ(memcmp(ram + buf_ram + 0x800U, pkt_rx, 42), 0);
+	CHECK_EQ(ram[buf_ram + 0x800U + 59U], 0x00U);
+	CHECK_EQ(dev_tc2000_vme_irq_pending(d), (1U << TC2000_EXOS_IRQ_LEVEL));
+	CHECK_EQ(dev_tc2000_vme_iack(d, TC2000_EXOS_IRQ_LEVEL),
+	    TC2000_EXOS_DEFAULT_VEC);
+
+	dev_tc2000_free_standalone(d);
+}
+
+
 int main(void)
 {
 	test_numa_paddr_encoding();
@@ -506,5 +664,6 @@ int main(void)
 	test_aout_loader_and_tcs();
 	test_vme_slave_dma_and_sha();
 	test_multinode_tcs_and_dma();
+	test_exos302_ethernet();
 	return unit_result();
 }

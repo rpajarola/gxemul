@@ -84,6 +84,12 @@ shell. The machine type and model are <tt>tc2000</tt>.
 	<li>Interphase V/SCSI 4210 ("Jaguar" / <tt>sha</tt>) VMEbus SCSI host
 		adapter at VME A16 <tt>0x0800</tt>&ndash;<tt>0x0fff</tt> with
 		flat and scatter/gather DMA backed by GXemul SCSI disks.
+	<li>Excelan EXOS/302 (<tt>ex0</tt>) VMEbus Ethernet controller at VME
+		A24 <tt>0x00010000</tt>&ndash;<tt>0x0001000f</tt> (VME IRQ
+		level 5, vector <tt>0x45</tt>) using shared-memory
+		<tt>h2x</tt>/<tt>x2h</tt> message rings over VME Slave DMA,
+		backed by GXemul&rsquo;s simulated NAT, TAP, UDP, and L2TPv3
+		network stack.
 	<li>Built-in 4.3BSD big-endian UFS1 <tt>/vmunix</tt> extractor and
 		ZMAGIC <tt>a.out</tt> loader with synthetic initial MC88200
 		page tables and bootinfo block.
@@ -94,7 +100,7 @@ shell. The machine type and model are <tt>tc2000</tt>.
 	<li><a href="#install">From installation tapes to a bootable disk image</a>
 	<li><a href="#nx">Booting BBN nX (single-node and multi-node)</a>
 	<li><a href="#cluster">Running commands on slave nodes with <tt>runincluster</tt></a>
-	<li><a href="#totalview">Using BBN TotalView (and Gist)</a>
+	<li><a href="#network">Networking (<tt>ex0</tt>) and X11 TotalView / Gist</a>
 	<li><a href="#notes">Architecture and debugging notes</a>
 </ul>
 
@@ -312,7 +318,7 @@ nX UFS1 disk image (<tt>nx_standalone.img</tt>).
   "drives": [
     { "file": "nx_standalone.img", "kind": "disk", "bus": "scsi", "id": 0 }
   ],
-  "network": { "enabled": false }
+  "network": { "nat": true }
 }
 </pre>
 
@@ -369,15 +375,60 @@ run userland commands directly on a slave node using <tt>/bin/runincluster</tt>:
 
 
 <p><br>
+<a name="network"></a>
 <a name="totalview"></a>
-<h3>Using BBN TotalView (and Gist):</h3>
+<h3>Networking (<tt>ex0</tt>) and X11 TotalView / Gist:</h3>
 
-<p>The <tt>xtra</tt> tape archive installs BBN&rsquo;s parallel X11
-source-level debugger, <b>TotalView</b> (<tt>/usr/bin/totalview</tt>,
-<tt>TotalView2 2X.5.1 B</tt>), alongside the <b>Gist</b> parallel performance
-analyzer (<tt>/usr/bin/gist</tt>).
+<p>When networking is enabled (the default from the command line, or
+<tt>"network": { "nat": true }</tt> in <tt>machine.json</tt>), GXemul exposes
+an <b>Excelan EXOS/302</b> VMEbus Ethernet controller at VME A24
+<tt>0x00010000</tt>. BBN nX probes and attaches it as <tt>ex0</tt> during boot:
+<pre>
+0.0.1   0: ex unit 0 on iobus 0 at csr 0x10000 (0xfc004000) amod 0x3d
+0.0.1   0: network interface ex, unit 0, on iobus 0 is "ex0"
+0.0.1   0: ex0: 8:0:2b:aa:ff:f1 [V1.45, NX/300 3.0, EXOS/302 3.2]
+</pre>
 
-<p>TotalView command-line usage:
+<p>With <tt>/etc/ifconfig</tt> and <tt>/etc/route</tt> installed (included in
+the pre-built <tt>nx_tc2000.img</tt> image and auto-configured at boot in
+<tt>/etc/rc.boot</tt>), configure <tt>ex0</tt> for GXemul&rsquo;s simulated NAT
+network (gateway <tt>10.0.0.254</tt>; using <tt>/24</tt> avoids ARP collisions
+if your host LAN also uses <tt>10.x.x.x</tt>):
+<pre>
+# /etc/ifconfig lo0 127.0.0.1 up
+# /etc/ifconfig ex0 10.0.0.2 netmask 255.255.255.0 up
+# /etc/route add default 10.0.0.254
+# /etc/ifconfig ex0
+ex0: flags=0x0443 inet 10.0.0.2
+</pre>
+
+<p>Because the TC2000 has no local graphics framebuffer, BBN&rsquo;s graphical
+tools from the <tt>xtra</tt> tape &mdash; the <b>TotalView</b> parallel
+source-level debugger (<tt>/usr/bin/totalview</tt>,
+<tt>TotalView2 2X.5.1 B</tt>) and the <b>Gist</b> parallel performance analyzer
+(<tt>/usr/bin/gist</tt>) &mdash; connect over TCP/IP to a remote X11 server on
+your host (such as <tt>Xephyr</tt>, <tt>Xvfb</tt>, or <tt>XQuartz</tt>).
+
+<p><b>Running TotalView and Gist over X11:</b>
+<ol>
+	<li>Start an X11 server on the host listening on TCP. An <b>8-bit
+		PseudoColor</b> screen (for example with <tt>Xephyr</tt>) is
+		recommended so 1989 colormap-based clients like <tt>gist</tt>
+		render with full contrast alongside <tt>totalview</tt>:
+<pre>
+Xephyr :1 -screen 1024x768x8 -ac -listen tcp &amp;
+</pre>
+	<li>In the BBN nX shell, point <tt>DISPLAY</tt> at your host&rsquo;s
+		IPv4 address and display number (e.g. <tt>192.168.1.10:1.0</tt>)
+		and launch <tt>totalview</tt> or <tt>gist</tt>:
+<pre>
+# DISPLAY=<i>host-ip</i>:1.0; export DISPLAY
+# /usr/bin/totalview /bin/ls &amp;
+# /usr/bin/gist /usr/examples/gist/c_gist_example.elog &amp;
+</pre>
+</ol>
+
+<p>TotalView command-line usage and tips:
 <pre>
 totalview [-nodes N | -here] [-sbrk bytes] [-psos cluster_id] [program [core]]
 </pre>
@@ -388,30 +439,9 @@ totalview [-nodes N | -here] [-sbrk bytes] [-psos cluster_id] [program [core]]
 		<tt>-nodes N</tt> to allocate <tt>N</tt> slave nodes for
 		parallel debugging, or <tt>-here</tt> to run targets in the
 		caller&rsquo;s current cluster when no free nodes remain).
-		On a multi-node cluster this requires GXemul &ge; 1.1.5, which
-		populates the TCS node table in every processor node&rsquo;s
-		local RAM.
-	<li><b>X11 display requirement:</b> TotalView is an X11-only client
-		(there is no text/TTY mode) and connects to the X server named
-		by <tt>DISPLAY</tt> (for example,
-		<tt>DISPLAY=10.0.0.1:0.0; export DISPLAY</tt>). Because the
-		TC2000 has no local graphics framebuffer and GXemul does not
-		yet emulate a VMEbus Ethernet controller for TC2000 (only
-		loopback <tt>lo0</tt> is configured in nX), running
-		<tt>totalview</tt> currently allocates its cluster and then
-		exits when attempting to open the X11 display:
-<pre>
-# /usr/bin/totalview -nodes 4
-TotalView2 2X.5.1 B
-Copyright 1989 by BBN Advanced Computers, Inc.  ALL RIGHTS RESERVED.
-Created cluster 262 with 4 nodes.
-Could not open an X-windows connection.  Check your DISPLAY variable.
-</pre>
-		Similarly, <tt>/usr/bin/gist</tt> requires an X11 display
-		(<tt>init_display: X server not responding</tt>); the
-		text-mode companion <tt>/usr/bin/gisttext</tt> can inspect
-		event logs (<tt>/usr/examples/gist/*.elog</tt>) directly on the
-		serial console without X11.
+	<li><b>Text-mode fallback for Gist:</b> <tt>/usr/bin/gisttext</tt>
+		inspects <tt>/usr/examples/gist/*.elog</tt> event logs directly
+		on the serial console without an X11 server.
 	<li><b>X resources:</b> TotalView reads <tt>~/.Xdefaults</tt> entries
 		such as <tt>totalview*spellCorrection</tt>
 		(<tt>verbose</tt>, <tt>brief</tt>, or <tt>none</tt>),
@@ -452,9 +482,9 @@ gxemul -e tc2000 -n 63 -M 4  -d R:nx_standalone.img nx_standalone.img
 		images larger than 64 MB) or a standalone TC2000 ZMAGIC
 		<tt>a.out</tt> kernel binary directly.
 	<li><b>Debug logging:</b> per-subsystem diagnostics (<tt>tc2000</tt>,
-		<tt>tc2000_io</tt>, <tt>tc2000_tcs</tt>, <tt>tc2000_sha</tt>)
-		can be enabled via <tt>--log</tt> or the debugger
-		<tt>verbosity</tt> command.
+		<tt>tc2000_io</tt>, <tt>tc2000_tcs</tt>, <tt>tc2000_sha</tt>,
+		<tt>tc2000_exos</tt>) can be enabled via <tt>--log</tt> or the
+		debugger <tt>verbosity</tt> command.
 </ul>
 
 </body>

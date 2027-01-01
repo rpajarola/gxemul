@@ -81,6 +81,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
+#include "net.h"
 #include "symbol.h"
 
 #include "thirdparty/m8820x.h"
@@ -142,6 +143,46 @@
 #define	SHA_ERR_SEL_TIMEOUT	0x30U
 #define	SHA_ERR_SHORT_XFER	0x34U
 #define	SHA_RESP_Q_SIZE		16U
+
+/*  Excelan EXOS/302 VMEbus Ethernet controller constants:  */
+#define	EXOS_CMD_NET_MODE	0x08U
+#define	EXOS_CMD_NET_ADDRS	0x09U
+#define	EXOS_CMD_NET_RECV	0x0aU
+#define	EXOS_CMD_NET_STSTCS	0x0bU
+#define	EXOS_CMD_TRANSMIT	0x0cU
+#define	EXOS_CMD_RECEIVE	0x0dU
+#define	EXOS_CMD_TRANSMIT_SELF	0x0eU
+#define	EXOS_RX_Q_SIZE		16U
+
+struct tc2000_exos_rxbuf {
+	uint16_t	mb_id;
+	uint16_t	hdr_len;
+	uint32_t	hdr_vme;
+	uint16_t	data_len;
+	uint32_t	data_vme;
+};
+
+struct tc2000_exos {
+	struct nic_data	nic;
+	int		enabled;
+	int		in_reset;
+	int		configured;
+	uint8_t		cfg_bytes[8];
+	uint32_t	cfg_idx;
+	uint8_t		am_reg;
+	uint32_t	h2x_seg_vme;
+	uint32_t	h2x_head_vme;
+	uint32_t	x2h_seg_vme;
+	uint32_t	x2h_head_vme;
+	uint8_t		x2h_itype;
+	uint8_t		x2h_ivec;
+	int		rx_enabled;
+	struct tc2000_exos_rxbuf rx_q[EXOS_RX_Q_SIZE];
+	uint32_t	rx_head;
+	uint32_t	rx_tail;
+	uint8_t		last_tx[1600];
+	size_t		last_tx_len;
+};
 
 struct tc2000_sha_resp {
 	uint16_t	crsw;
@@ -245,6 +286,9 @@ struct tc2000_data {
 
 	/*  Interphase V/SCSI 4210 (Jaguar / SHA) host adapter (on Node 0):  */
 	struct tc2000_sha sha;
+
+	/*  Excelan EXOS/302 VMEbus Ethernet controller (on Node 0):  */
+	struct tc2000_exos ex;
 
 	/*  TCS variables:  */
 	uint32_t	tcs_vars[TCS_MAX_VARS];
@@ -1358,6 +1402,426 @@ int dev_tc2000_sha_access(struct tc2000_data *d, struct cpu *cpu,
 
 
 /*****************************************************************************
+ *  Excelan EXOS/302 VMEbus Ethernet Controller (VME A24 0x00010000)
+ */
+
+static void tc2000_exos_reset(struct tc2000_data *d)
+{
+	struct tc2000_exos *ex = &d->ex;
+
+	ex->in_reset = 1;
+	ex->configured = 0;
+	ex->cfg_idx = 0;
+	ex->rx_enabled = 0;
+	ex->rx_head = 0;
+	ex->rx_tail = 0;
+	d->vme_irq_mask &= ~(1U << TC2000_EXOS_IRQ_LEVEL);
+	if (d->nodes != NULL)
+		tc2000_update_irq(d, &d->nodes[0]);
+}
+
+static void tc2000_exos_init(struct tc2000_data *d, int standalone)
+{
+	struct tc2000_exos *ex = &d->ex;
+
+	memset(ex, 0, sizeof(*ex));
+	if (!standalone && d->machine != NULL) {
+		net_generate_unique_mac(d->machine, ex->nic.mac_address);
+		if (d->machine->emul != NULL &&
+		    d->machine->emul->net != NULL) {
+			net_add_nic(d->machine->emul->net, &ex->nic);
+			ex->enabled = 1;
+		}
+	} else if (standalone) {
+		static const uint8_t default_mac[6] = {
+			0x08, 0x00, 0x1e, 0x00, 0x00, 0x01
+		};
+		memcpy(ex->nic.mac_address, default_mac, 6);
+		ex->enabled = 1;
+	}
+	ex->x2h_ivec = TC2000_EXOS_DEFAULT_VEC;
+}
+
+static int tc2000_exos_x2h_ready(struct tc2000_data *d)
+{
+	struct tc2000_exos *ex = &d->ex;
+	uint8_t hbuf[2], st;
+	uint16_t link_off;
+	uint32_t msg_vme;
+
+	if (!ex->configured)
+		return 0;
+	if (!dev_tc2000_vme_dma_rw(d, ex->x2h_head_vme, hbuf, 2, MEM_READ))
+		return 0;
+	link_off = rd_be16(hbuf) & 0x1fffU;
+	if (link_off < 2U)
+		return 0;
+	msg_vme = (ex->x2h_seg_vme & ~0x1fffU) | ((link_off - 2U) & 0x1fffU);
+	if (!dev_tc2000_vme_dma_rw(d, msg_vme + 0x05U, &st, 1, MEM_READ))
+		return 0;
+	return (st & 1U) != 0;
+}
+
+static int tc2000_exos_post_reply(struct tc2000_data *d, uint16_t mb_id,
+	uint8_t rqst, uint8_t rply, const uint8_t *body, size_t body_len)
+{
+	struct tc2000_exos *ex = &d->ex;
+	uint8_t hbuf[2], msg[0x44];
+	uint16_t link_off, next_link;
+	uint32_t msg_vme;
+
+	if (!ex->configured)
+		return 0;
+	if (!dev_tc2000_vme_dma_rw(d, ex->x2h_head_vme, hbuf, 2, MEM_READ))
+		return 0;
+	link_off = rd_be16(hbuf) & 0x1fffU;
+	if (link_off < 2U)
+		return 0;
+	msg_vme = (ex->x2h_seg_vme & ~0x1fffU) | ((link_off - 2U) & 0x1fffU);
+	if (!dev_tc2000_vme_dma_rw(d, msg_vme, msg, sizeof(msg), MEM_READ))
+		return 0;
+	if ((msg[0x05U] & 1U) == 0)
+		return 0;
+
+	next_link = rd_be16(msg + 0x02U) & 0x1fffU;
+	wr_be16(msg + 0x0aU, mb_id);
+	msg[0x0eU] = rqst;
+	msg[0x0fU] = rply;
+	if (body != NULL && body_len > 0) {
+		if (body_len > sizeof(msg) - 0x10U)
+			body_len = sizeof(msg) - 0x10U;
+		memcpy(msg + 0x10U, body, body_len);
+	}
+	msg[0x05U] &= (uint8_t)~0x05U;	/*  clear owned-by-EXOS & error bits  */
+
+	/*  Write back offsets 0x04..0x43 (preserving mb_link & host next):  */
+	if (!dev_tc2000_vme_dma_rw(d, msg_vme + 0x04U, msg + 0x04U,
+	    sizeof(msg) - 0x04U, MEM_WRITE))
+		return 0;
+
+	wr_be16(hbuf, next_link);
+	dev_tc2000_vme_dma_rw(d, ex->x2h_head_vme, hbuf, 2, MEM_WRITE);
+
+	if (ex->x2h_itype != 0)
+		tc2000_vme_raise_irq(d, TC2000_EXOS_IRQ_LEVEL, ex->x2h_ivec);
+	return 1;
+}
+
+static void tc2000_exos_config(struct tc2000_data *d)
+{
+	struct tc2000_exos *ex = &d->ex;
+	uint32_t cfg_vme;
+	uint8_t cm[0x50];
+
+	cfg_vme = (uint32_t)ex->cfg_bytes[4] |
+	    ((uint32_t)ex->cfg_bytes[5] << 8) |
+	    ((uint32_t)ex->cfg_bytes[6] << 16) |
+	    ((uint32_t)ex->cfg_bytes[7] << 24);
+	if (!dev_tc2000_vme_dma_rw(d, cfg_vme, cm, sizeof(cm), MEM_READ)) {
+		debugmsg(SUBSYS_DEVICE, "tc2000_exos", VERBOSITY_WARNING,
+		    "config DMA read failed at VME 0x%08x", cfg_vme);
+		return;
+	}
+
+	ex->h2x_seg_vme = ((uint32_t)rd_be16(cm + 0x38U) << 16) |
+	    rd_be16(cm + 0x3aU);
+	ex->h2x_head_vme = (ex->h2x_seg_vme & ~0x1fffU) |
+	    (rd_be16(cm + 0x3cU) & 0x1fffU);
+	ex->x2h_seg_vme = ((uint32_t)rd_be16(cm + 0x44U) << 16) |
+	    rd_be16(cm + 0x46U);
+	ex->x2h_head_vme = (ex->x2h_seg_vme & ~0x1fffU) |
+	    (rd_be16(cm + 0x48U) & 0x1fffU);
+	ex->x2h_itype = cm[0x4aU];
+	ex->x2h_ivec = (uint8_t)(rd_be16(cm + 0x4cU) & 0xffU);
+	if (ex->x2h_ivec == 0)
+		ex->x2h_ivec = TC2000_EXOS_DEFAULT_VEC;
+
+	/*  Report NX/300 3.0 / EXOS/302 3.2 firmware & completion code 0:  */
+	cm[0x02U] = '3';
+	cm[0x03U] = '0';
+	cm[0x04U] = '3';
+	cm[0x05U] = '2';
+	cm[0x06U] = 0x00U;
+	dev_tc2000_vme_dma_rw(d, cfg_vme + 0x02U, cm + 0x02U, 5, MEM_WRITE);
+
+	ex->in_reset = 0;
+	ex->configured = 1;
+	ex->rx_head = 0;
+	ex->rx_tail = 0;
+}
+
+static void tc2000_exos_process_h2x(struct tc2000_data *d)
+{
+	struct tc2000_exos *ex = &d->ex;
+	int iter;
+
+	for (iter = 0; iter < 16 && ex->configured; iter++) {
+		uint8_t hbuf[2], msg[0x44], st;
+		uint16_t link_off, next_link, mb_id;
+		uint32_t msg_vme;
+		uint8_t rqst;
+
+		if (!dev_tc2000_vme_dma_rw(d, ex->h2x_head_vme, hbuf, 2,
+		    MEM_READ))
+			break;
+		link_off = rd_be16(hbuf) & 0x1fffU;
+		if (link_off < 2U)
+			break;
+		msg_vme = (ex->h2x_seg_vme & ~0x1fffU) |
+		    ((link_off - 2U) & 0x1fffU);
+		if (!dev_tc2000_vme_dma_rw(d, msg_vme, msg, sizeof(msg),
+		    MEM_READ))
+			break;
+		if ((msg[0x05U] & 1U) == 0)
+			break;
+
+		next_link = rd_be16(msg + 0x02U) & 0x1fffU;
+		mb_id = rd_be16(msg + 0x0aU);
+		rqst = msg[0x0eU];
+
+		/*  Return h2x slot to host & advance persistent head ptr:  */
+		st = (uint8_t)(msg[0x05U] & ~1U);
+		dev_tc2000_vme_dma_rw(d, msg_vme + 0x05U, &st, 1, MEM_WRITE);
+		wr_be16(hbuf, next_link);
+		dev_tc2000_vme_dma_rw(d, ex->h2x_head_vme, hbuf, 2, MEM_WRITE);
+
+		switch (rqst) {
+		case EXOS_CMD_NET_MODE:
+			tc2000_exos_post_reply(d, mb_id, rqst, 0, NULL, 0);
+			break;
+
+		case EXOS_CMD_NET_ADDRS: {
+			uint8_t body[8];
+			uint8_t sub = msg[0x10U];
+			uint8_t slot = msg[0x11U];
+			memset(body, 0, sizeof(body));
+			body[0] = sub;
+			body[1] = slot;
+			if (sub == 1U)
+				memcpy(ex->nic.mac_address, msg + 0x12U, 6);
+			memcpy(body + 2, ex->nic.mac_address, 6);
+			tc2000_exos_post_reply(d, mb_id, rqst, 0, body,
+			    sizeof(body));
+			break;
+		}
+
+		case EXOS_CMD_NET_RECV:
+			ex->rx_enabled = 1;
+			tc2000_exos_post_reply(d, mb_id, rqst, 0, NULL, 0);
+			break;
+
+		case EXOS_CMD_NET_STSTCS: {
+			uint16_t nwords = rd_be16(msg + 0x12U);
+			uint32_t saddr = ((uint32_t)rd_be16(msg + 0x16U) << 16)
+			    | rd_be16(msg + 0x18U);
+			if (nwords > 0 && nwords <= 32U) {
+				uint8_t zeros[128];
+				memset(zeros, 0, (size_t)nwords * 4U);
+				dev_tc2000_vme_dma_rw(d, saddr, zeros,
+				    (size_t)nwords * 4U, MEM_WRITE);
+			}
+			tc2000_exos_post_reply(d, mb_id, rqst, 0, NULL, 0);
+			break;
+		}
+
+		case EXOS_CMD_TRANSMIT:
+		case EXOS_CMD_TRANSMIT_SELF: {
+			uint8_t nblks = msg[0x11U];
+			uint8_t pkt[1600];
+			size_t pkt_len = 0;
+			uint8_t bi;
+
+			if (nblks > 4U)
+				nblks = 4U;
+			for (bi = 0; bi < nblks; bi++) {
+				size_t boff = 0x12U + (size_t)bi * 6U;
+				uint16_t blen;
+				uint32_t baddr;
+				if (boff + 6U > sizeof(msg))
+					break;
+				blen = rd_be16(msg + boff);
+				baddr = ((uint32_t)rd_be16(msg + boff + 2U)
+				    << 16) | rd_be16(msg + boff + 4U);
+				if (blen == 0 || pkt_len + blen > sizeof(pkt))
+					break;
+				if (!dev_tc2000_vme_dma_rw(d, baddr,
+				    pkt + pkt_len, blen, MEM_READ))
+					break;
+				pkt_len += blen;
+			}
+			if (pkt_len > 0) {
+				memcpy(ex->last_tx, pkt, pkt_len);
+				ex->last_tx_len = pkt_len;
+				if (ex->nic.net != NULL)
+					net_ethernet_tx(ex->nic.net, &ex->nic,
+					    pkt, (int)pkt_len);
+			}
+			tc2000_exos_post_reply(d, mb_id, rqst, 0, NULL, 0);
+			break;
+		}
+
+		case EXOS_CMD_RECEIVE: {
+			uint32_t next = (ex->rx_tail + 1U) % EXOS_RX_Q_SIZE;
+			if (next != ex->rx_head) {
+				struct tc2000_exos_rxbuf *rb =
+				    &ex->rx_q[ex->rx_tail];
+				rb->mb_id = mb_id;
+				rb->hdr_len = rd_be16(msg + 0x12U);
+				rb->hdr_vme =
+				    ((uint32_t)rd_be16(msg + 0x14U) << 16) |
+				    rd_be16(msg + 0x16U);
+				rb->data_len = rd_be16(msg + 0x18U);
+				rb->data_vme =
+				    ((uint32_t)rd_be16(msg + 0x1aU) << 16) |
+				    rd_be16(msg + 0x1cU);
+				ex->rx_tail = next;
+			}
+			break;
+		}
+
+		default:
+			debugmsg(SUBSYS_DEVICE, "tc2000_exos", VERBOSITY_DEBUG,
+			    "unhandled EXOS rqst 0x%02x (mb_id=%u)",
+			    rqst, mb_id);
+			tc2000_exos_post_reply(d, mb_id, rqst, 0, NULL, 0);
+			break;
+		}
+	}
+}
+
+int dev_tc2000_exos_deliver_rx(struct tc2000_data *d, const uint8_t *pkt,
+	size_t pkt_len)
+{
+	struct tc2000_exos *ex;
+	struct tc2000_exos_rxbuf rb;
+	uint8_t frame[1520];
+	uint8_t body[14];
+	size_t payload_len;
+
+	if (d == NULL || pkt == NULL || pkt_len < 14U)
+		return 0;
+	ex = &d->ex;
+	if (!ex->configured || ex->rx_head == ex->rx_tail)
+		return 0;
+	if (!tc2000_exos_x2h_ready(d))
+		return 0;
+
+	if (pkt_len > sizeof(frame))
+		pkt_len = sizeof(frame);
+	memcpy(frame, pkt, pkt_len);
+	/*  _ex_rint requires payload_len >= 46 (60-byte min Ethernet frame): */
+	if (pkt_len < 60U) {
+		memset(frame + pkt_len, 0, 60U - pkt_len);
+		pkt_len = 60U;
+	}
+
+	rb = ex->rx_q[ex->rx_head];
+	payload_len = pkt_len - 14U;
+	if (payload_len > rb.data_len)
+		payload_len = rb.data_len;
+	if (payload_len > 1506U)
+		payload_len = 1506U;
+
+	if (!dev_tc2000_vme_dma_rw(d, rb.hdr_vme, frame, 14U, MEM_WRITE))
+		return 0;
+	if (!dev_tc2000_vme_dma_rw(d, rb.data_vme, frame + 14U, payload_len,
+	    MEM_WRITE))
+		return 0;
+
+	ex->rx_head = (ex->rx_head + 1U) % EXOS_RX_Q_SIZE;
+
+	memset(body, 0, sizeof(body));
+	body[1] = 2U;
+	wr_be16(body + 2U, 14U);
+	wr_be16(body + 4U, (uint16_t)(rb.hdr_vme >> 16));
+	wr_be16(body + 6U, (uint16_t)(rb.hdr_vme & 0xffffU));
+	wr_be16(body + 8U, (uint16_t)payload_len);
+	wr_be16(body + 10U, (uint16_t)(rb.data_vme >> 16));
+	wr_be16(body + 12U, (uint16_t)(rb.data_vme & 0xffffU));
+
+	return tc2000_exos_post_reply(d, rb.mb_id, EXOS_CMD_RECEIVE, 0,
+	    body, sizeof(body));
+}
+
+size_t dev_tc2000_exos_last_tx(const struct tc2000_data *d, uint8_t *buf,
+	size_t buf_len)
+{
+	if (d == NULL || d->ex.last_tx_len == 0)
+		return 0;
+	if (buf != NULL && buf_len > 0) {
+		size_t n = d->ex.last_tx_len < buf_len
+		    ? d->ex.last_tx_len : buf_len;
+		memcpy(buf, d->ex.last_tx, n);
+	}
+	return d->ex.last_tx_len;
+}
+
+static void tc2000_exos_poll(struct tc2000_data *d)
+{
+	struct tc2000_exos *ex = &d->ex;
+	int count = 0;
+
+	if (!ex->enabled || !ex->configured || ex->nic.net == NULL)
+		return;
+
+	net_ethernet_rx_avail(ex->nic.net, &ex->nic);
+	while (count < 8 && ex->rx_head != ex->rx_tail &&
+	    tc2000_exos_x2h_ready(d)) {
+		unsigned char *pkt = NULL;
+		int pkt_len = 0;
+
+		if (!net_ethernet_rx(ex->nic.net, &ex->nic, &pkt, &pkt_len))
+			break;
+		if (pkt != NULL) {
+			if (pkt_len >= 14)
+				dev_tc2000_exos_deliver_rx(d, pkt,
+				    (size_t)pkt_len);
+			free(pkt);
+		}
+		count++;
+	}
+}
+
+int dev_tc2000_exos_access(struct tc2000_data *d, struct cpu *cpu,
+	uint32_t off, uint8_t *data, size_t len, int writeflag)
+{
+	struct tc2000_exos *ex;
+	uint8_t val = 0;
+	(void)cpu;
+
+	if (d == NULL || off + len > TC2000_EXOS_VME_SIZE || len == 0)
+		return 0;
+	ex = &d->ex;
+
+	if (writeflag == MEM_READ) {
+		memset(data, 0, len);
+		if (off == 3U)
+			data[0] = 0x01U;	/*  self-test OK, not busy  */
+		else if (off == 5U)
+			data[0] = ex->am_reg;
+		return 1;
+	}
+
+	val = data[0];
+	if (off == 1U) {
+		tc2000_exos_reset(d);
+	} else if (off == 3U) {
+		if (ex->in_reset) {
+			if (ex->cfg_idx < 8U)
+				ex->cfg_bytes[ex->cfg_idx++] = val;
+			if (ex->cfg_idx == 8U)
+				tc2000_exos_config(d);
+		} else if (ex->configured) {
+			tc2000_exos_process_h2x(d);
+		}
+	} else if (off == 5U) {
+		ex->am_reg = val;
+	}
+	return 1;
+}
+
+
+/*****************************************************************************
  *  b2vme VMEbus Master Mapper window (0x40000000..0x403fffff)
  */
 
@@ -1395,6 +1859,16 @@ DEVICE_ACCESS(tc2000_vme_master)
 		    a16 + len <= TC2000_SHA_VME_BASE + TC2000_SHA_SRAM_SIZE) {
 			return dev_tc2000_sha_access(d, cpu,
 			    a16 - TC2000_SHA_VME_BASE, data, len, writeflag);
+		}
+	}
+
+	/*  VME A24 (Standard I/O, AM 0x3d supervisor / 0x39 non-privileged):  */
+	if ((am == 0x3dU || am == 0x39U) && d->ex.enabled) {
+		uint32_t a24 = vme_addr & 0xffffffU;
+		if (a24 >= TC2000_EXOS_VME_BASE &&
+		    a24 + len <= TC2000_EXOS_VME_BASE + TC2000_EXOS_VME_SIZE) {
+			return dev_tc2000_exos_access(d, cpu,
+			    a24 - TC2000_EXOS_VME_BASE, data, len, writeflag);
 		}
 	}
 
@@ -1761,6 +2235,7 @@ DEVICE_TICK(tc2000)
 	uint32_t n;
 
 	dev_tc2000_tcs_poll(d);
+	tc2000_exos_poll(d);
 
 	/*  Check 100 Hz virtual-time hardware clock comparator on every node:  */
 	for (n = 0; n < d->ncpus; n++) {
@@ -2133,6 +2608,7 @@ struct tc2000_data *dev_tc2000_create_standalone(uint32_t ram_mb,
 
 	tc2000_init_tcs_table(d);
 	tc2000_sha_reset(d);
+	tc2000_exos_init(d, 1);
 	return d;
 }
 
@@ -2398,8 +2874,10 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	    TC2000_NODE_IO_BASE, TC2000_NODE_IO_SIZE,
 	    dev_tc2000_node_io_access, d, DM_DEFAULT, NULL);
 
-	/*  Initialize Interphase V/SCSI 4210 host adapter & TCS node table:  */
+	/*  Initialize Interphase V/SCSI 4210 host adapter, EXOS/302 NIC &
+	    TCS node table:  */
 	tc2000_sha_reset(d);
+	tc2000_exos_init(d, 0);
 	tc2000_init_tcs_table(d);
 
 	/*  Poll TCS mailbox, console rings & node timers every 16384 instrs:  */
