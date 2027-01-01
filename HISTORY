@@ -6415,6 +6415,16 @@ Changelog for GXemul:
 		  Customize in Expert Mode / Create / Create & Start), automatic
 		  VM bundle discovery in the Machine List, and a dedicated
 		  Clone dialog supporting full disk copies or linked overlays.
+		Live runtime menus (`display_menu.c`, `net.c`, `net_tap.c`,
+		  `console.c`, `diskimage.c`, `debugger_cmds.c`): enabled live
+		  floppy Load/Eject in the `Media` menu and `media` command;
+		  added live host network switching (`net_switch_backend()`,
+		  `Network` menu, and `net` debugger command) across profiles,
+		  NAT, Tap/BPF, UDP, L2TPv3, and Isolated without restarting
+		  the guest; added live per-port serial TCP binding
+		  (`console_tcp_bind()` / `console_tcp_unbind()`, `Serial`
+		  menu, and `tty` debugger command) teeing output alongside the
+		  built-in terminal window.
 
 
 

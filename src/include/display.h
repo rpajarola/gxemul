@@ -159,6 +159,14 @@ struct display_menus {
 
 	struct menu		*media;
 	unsigned long		media_generation;	/*  shown  */
+	struct menu		*network;
+	unsigned long		net_generation;
+	bool			net_initialized;
+	char			**net_item_strs;
+	int			n_net_item_strs;
+	struct menu		*serial;
+	unsigned long		serial_generation;
+	bool			serial_initialized;
 	struct menu_item	*record;
 	struct menu_item	*debugger;
 	struct menu_item	*zoom[4];	/*  the View menu's sizes  */

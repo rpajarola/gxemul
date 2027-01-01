@@ -2849,7 +2849,8 @@ char *machine_config_check_ex(const struct machine_config *c,
 			    i + 1);
 		if (d->file[0] == '\0') {
 			if (d->kind != MC_DRIVE_CDROM &&
-			    d->kind != MC_DRIVE_TAPE)
+			    d->kind != MC_DRIVE_TAPE &&
+			    d->kind != MC_DRIVE_FLOPPY)
 				return xprintf("drive %i has no image file",
 				    i + 1);
 		} else {
@@ -4026,6 +4027,10 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 			fprintf(stderr, "Could not set up the network.\n");
 			host_net_profile_free(&eff);
 			return false;
+		}
+		if (eff.id != NULL && eff.id[0] != '\0') {
+			free(emul->net->active_profile_id);
+			emul->net->active_profile_id = xstrdup(eff.id);
 		}
 		if (!eff.disconnected && eff.net_l2tp.enabled &&
 		    !net_l2tp_init(emul->net, eff.net_l2tp_session,

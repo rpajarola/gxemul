@@ -39,6 +39,7 @@
 
 struct emul;
 struct ethernet_packet_link;
+struct host_net_profile;
 struct machine;
 struct remote_net;
 
@@ -190,7 +191,7 @@ struct net {
 	struct emul	*emul;
 
 	/*  The network's tap device, if we're using tap:  */
-	const char	*tapdev;
+	char		*tapdev;
 	void		*tap_pcap;	/*  a host interface (libpcap)  */
 	int		tap_fd;		/*  or a tap device  */
 
@@ -247,6 +248,9 @@ struct net {
 	uint32_t	l2tp_seq;
 	bool		l2tp_warned;
 	int		send_errno;	/*  of the last failed send to a remote  */
+
+	/*  Name of the currently active host network profile, if any:  */
+	char		*active_profile_id;
 };
 
 /*  net_l2tp.c:  */
@@ -263,6 +267,7 @@ void net_tap_rx_avail(struct net *net);
 void net_tap_tx(struct net *net, struct nic_data *nic, unsigned char *packet,
 	int len);
 bool net_tap_init(struct net *net, const char *tapdev);
+void net_tap_close(struct net *net);
 int net_tap_list(char ***names, char ***descriptions);
 char *net_tap_check(const char *tapdev);
 
@@ -320,6 +325,11 @@ struct net *net_init(struct emul *emul, int init_flags,
 	const char *ipv4addr, int netipv4len, const char *gateway_ipv4,
 	char **remote, int n_remote,
 	int local_port, const char *settings_prefix);
+
+extern unsigned long net_config_generation;
+bool net_switch_backend(struct net *net, const struct host_net_profile *p,
+	char **errp);
+void net_status_string(const struct net *net, char *buf, size_t len);
 
 /*  Flag used to signify that this net should have a gateway:  */
 #define	NET_INIT_FLAG_GATEWAY		1

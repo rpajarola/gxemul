@@ -1,6 +1,6 @@
 # Config Editor Revamp, VM Bundles & Runtime Menus — Design Note
 
-Status: **Approved (Phase 1 in progress)**
+Status: **Approved (Phases 1–4 implemented)**
 
 ## 1. Motivation & Goals
 

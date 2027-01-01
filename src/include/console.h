@@ -91,6 +91,25 @@ bool console_handle_info(int handle, const char **namep,
 	const char **machine_namep, bool *inputp, bool *outputp);
 int console_n_handles(void);
 
+/*  Live per-port serial TCP (telnet) mapping:  */
+extern unsigned long console_tcp_generation;
+
+struct console_port_info {
+	int		handle;
+	const char	*name;
+	bool		output_only;
+	bool		has_window;	/*  attached to built-in terminal  */
+	bool		tcp_listening;
+	int		tcp_port;	/*  bound localhost port, or 0  */
+	bool		tcp_connected;
+};
+
+int console_list_ports(struct machine *m, struct console_port_info *out,
+	int max);
+int console_tcp_bind(int handle, int port, char *errbuf, size_t errlen);
+void console_tcp_unbind(int handle);
+void console_tcp_disconnect_client(int handle);
+
 void console_init(void);
 void console_deinit(void);
 

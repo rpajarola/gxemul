@@ -741,3 +741,29 @@ bool net_tap_init(struct net *net, const char *tapdev)
 
 	return true;
 }
+
+
+/*
+ *  net_tap_close():
+ *
+ *  Closes any active libpcap capture handle or tap file descriptor and frees
+ *  net->tapdev, leaving the network ready to switch to another backend.
+ */
+void net_tap_close(struct net *net)
+{
+	if (net == NULL)
+		return;
+	if (net->tap_pcap != NULL) {
+		if (p_pcap_close != NULL)
+			p_pcap_close((pcap_t *) net->tap_pcap);
+		net->tap_pcap = NULL;
+	}
+#ifndef _WIN32
+	if (net->tap_fd >= 0) {
+		close(net->tap_fd);
+		net->tap_fd = -1;
+	}
+#endif
+	free(net->tapdev);
+	net->tapdev = NULL;
+}
