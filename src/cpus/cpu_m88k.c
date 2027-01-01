@@ -788,7 +788,10 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 			    "stcr: WARNING! bits 0..11 non-zero when"
 			    " writing to VBR (?)");
 
-		cpu->cd.m88k.cr[cr] = value;
+		/*  The vectors are on one page: bits 11 to 0 are always zero.
+		    (MC88100 User's Manual, 2nd ed., pages 6-4 and 6-5, and
+		    MC88110 User's Manual, 7.2.2 and page 2-6.)  */
+		cpu->cd.m88k.cr[cr] = value & 0xfffff000;
 		break;
 
 	/*

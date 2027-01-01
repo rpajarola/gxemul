@@ -1032,6 +1032,38 @@ static void test_psr(void)
 
 
 /*
+ *  The vectors are on one page, so the lower 12 bits of VBR are always read as zero,
+ *  and aren't part of a vector's address (pages 6-4
+ *  and 6-5).
+ */
+static void test_vbr(void)
+{
+	uint32_t *cr = cpu->cd.m88k.cr, *r = cpu->cd.m88k.r;
+
+	put(CODE, CR(0, RMAX, 0x8000, M88K_CR_VBR));		/*  stcr  */
+	put(CODE + 4, CR(RD, 0, 0x4000, M88K_CR_VBR));		/*  ldcr  */
+	put(CODE + 8, CR(RD + 1, RMIN, 0xc000, M88K_CR_VBR));	/*  xcr  */
+	put(CODE + 12, CR(RJ, 0, 0x4000, M88K_CR_VBR));
+	put(CODE + 16, BR_SELF);
+	set_registers(SUPER, 0);
+	r[RMAX] = 0xffffffff;
+	r[RMIN] = 0x12345678;
+	run(CODE);
+	CHECK_EQ((uint32_t) cpu->pc, CODE + 16);
+	CHECK_EQ(r[RD], 0xfffff000);
+	CHECK_EQ(r[RD + 1], 0xfffff000);
+	CHECK_EQ(r[RJ], 0x12345000);
+
+	put(CODE + 4, TRAP(0, 0, TB0, 128));
+	set_registers(SUPER, 0);
+	r[RMAX] = VBR + 0xff8;
+	run(CODE);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * 128);
+	CHECK_EQ(cr[M88K_CR_VBR], VBR);
+}
+
+
+/*
  *  Writing to any other control register doesn't cause an exception, and doesn't stop
  *  the emulator. PID is read-only (page 2-11). Reserved bits are read as zero (pages
  *  2-11, 6-22, and 6-25). The registers after cr20 don't exist.
@@ -1267,6 +1299,7 @@ int main(void)
 	put(RTE_CODE, RTE);
 
 	test_psr();
+	test_vbr();
 	test_xcr_r0();
 	test_shadow_registers();
 	test_control_registers();
