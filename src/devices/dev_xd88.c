@@ -1669,8 +1669,15 @@ static void xd88_dma_rw(struct cpu *cpu, struct xd88_data *d, uint32_t addr,
 			return;
 		}
 	}
-	cpu->memory_rw(cpu, cpu->mem, addr, buf, len, writeflag,
-	    PHYSICAL | NO_EXCEPTIONS);
+	while (len > 0) {
+		uint32_t page_rem = 4096U - (addr & 4095U);
+		uint32_t step = len < page_rem ? len : page_rem;
+		cpu->memory_rw(cpu, cpu->mem, addr, buf, step, writeflag,
+		    PHYSICAL | NO_EXCEPTIONS);
+		addr += step;
+		buf += step;
+		len -= step;
+	}
 }
 
 static void xd88_dmac_xfer(struct cpu *cpu, struct xd88_data *d,

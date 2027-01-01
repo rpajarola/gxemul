@@ -6376,6 +6376,13 @@ Changelog for GXemul:
 		  inter-processor interrupt diagnostics) and TP-IX/88K Release
 		  1.07 Beta 2 SMP (`Found 4 processor(s)`, `Processor 0..3
 		  running`).
+		Tektronix XD88/01 (`dev_xd88.c`, `doc/machine_xd88.html`,
+		  `experiments/xd88_make_miniroot.py`): split `xd88_dma_rw()`
+		  at 4096-byte page boundaries so large SCSI tape/disk DMA
+		  transfers crossing 256 KB memblock boundaries do not abort
+		  (`cpio` UTekV tape installs now complete cleanly); added
+		  miniroot tape generator script and documented tape booting
+		  and UTekV 3.2d installation from tape.
 
 
 

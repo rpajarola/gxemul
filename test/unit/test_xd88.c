@@ -257,6 +257,20 @@ static void test_xd88_iob_dmac_lance_esp_vme(void)
 	CHECK_EQ(rd32(c0, 0xe0100000U), 0x55aa946bU);
 	CHECK_EQ(rd32(c0, 0xe010003cU), 0x55aa946bU);
 
+	/*  DMACA ch0 fill across a 256 KB DRAM memblock boundary
+	    (0x0003ff00..0x00040100) must split safely at page boundaries:  */
+	wr8(c0, 0xfff10003U, 0x80U);		/*  map CE DRAM at 0x00000000  */
+	wr32(c0, 0xe0010600U, 0xa55a1234U);	/*  datbuf[0]  */
+	wr32(c0, 0xe0010204U, 0x0003ff00U);	/*  dadr straddling 0x40000  */
+	wr32(c0, 0xe0010224U, 0x6000U);		/*  FILL mode  */
+	wr32(c0, 0xe0010210U, 512U);		/*  txcnt  */
+	wr32(c0, 0xe0010410U, 0x0eU);		/*  unmask ch0  */
+	wr32(c0, 0xe0010220U, 0x0800U);		/*  GO  */
+	CHECK_EQ(rd32(c0, 0xe0010210U), 0U);
+	CHECK_EQ(rd32(c0, 0xe0010204U), 0x00040100U);
+	CHECK_EQ(rd32(c0, 0x0003ff00U), 0xa55a1234U);
+	CHECK_EQ(rd32(c0, 0x000400fcU), 0xa55a1234U);
+
 	/*  DMACA ch1 ABORT (0x200) preserves bit 0x200 while clearing active:  */
 	wr32(c0, 0xe00102a4U, 0x2000U);		/*  device-driven SCSI IN  */
 	wr32(c0, 0xe0010410U, 0x0dU);		/*  unmask ch1  */

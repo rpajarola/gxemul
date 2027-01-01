@@ -180,10 +180,13 @@ manual verbose boot, CE board Port 1 console at 9600 baud) run the full CE
 and IOB self-test suite, scan Futurebus, VMEbus, and SCSI, and present the
 interactive boot prompt:
 <pre>
-Select boot device(h for help): <b>h</b>    (list boot monitor commands)
-Select boot device(h for help): <b>v</b>    (verbose SCSI and LAN device list)
-Select boot device(h for help): <b>d</b>    (boot DiNEX-2 from SCSI hard disk ID 0)
-Select boot device(h for help): <b>n unix</b> (network boot /unix via RARP + TFTP)
+Select boot device(h for help): <b>h</b>       (list boot monitor commands)
+Select boot device(h for help): <b>v</b>       (verbose SCSI and LAN device list)
+Select boot device(h for help): <b>d</b>       (boot DiNEX-2 from SCSI hard disk ID 0)
+Select boot device(h for help): <b>t</b>       (boot miniroot from SCSI cartridge tape ID 2)
+Select boot device(h for help): <b>s 1 2 0</b> (boot specific SCSI slot 1, ID 2, LUN 0)
+Select boot device(h for help): <b>n unix</b>  (network boot /unix via RARP + TFTP)
+Select boot device(h for help): <b>n mini</b>  (network boot miniroot.xd8801 + munix.xd8801)
 </pre>
 
 <p>The rear-panel 8-bit DIP switches (<tt>0xfff10003</tt>) can be configured
@@ -218,6 +221,257 @@ fsstat: root file system okay
 ...
 unix login: <b>root</b>
 </pre>
+
+
+<p><br>
+<a name="install"></a>
+<h3>Booting from Tape and Installing UTekV 3.2d:</h3>
+
+<p>Tektronix UTekV 3.2d uses two distinct SCSI cartridge tape formats (both
+supported by GXemul as SIMH <tt>.tap</tt> images on SCSI ID 2, which UTekV
+maps to <tt>/dev/rmt/ctape</tt> rewinding and <tt>/dev/rmt/ctapen</tt>
+non-rewinding):
+<ul>
+	<li><b>Miniroot Boot Tape</b> (labeled <tt>XD88S01</tt> for
+		XD88/01/05/20/30/34, or <tt>XD88S10</tt> for XD88/10):
+		bootable directly by Boot EPROM v1.4 via <tt>t</tt> (or
+		<tt>s 1 2 0</tt>). Tape file 0 is a 512-byte big-endian
+		<b>Tape VTOC</b> (<tt>struct bdi_vtoc</tt>,
+		<tt>vt_sanity = 0x600ddeee</tt>,
+		<tt>vt_version = VT_VERTAP = 0xa0000001</tt>,
+		<tt>vt_sectsz = 512</tt>) whose partition entries record the
+		tape file number and 512-byte block count of the RAM-disk
+		miniroot (<tt>VT_MINIROOT = 0x2000</tt>, file 4 on
+		<tt>XD88S01</tt>) and miniroot COFF kernel
+		(<tt>VT_LOADER = 0x1000</tt>, file 5 on <tt>XD88S01</tt>;
+		files 1&ndash;3 hold optional GDS images <tt>gds_pp2</tt>,
+		<tt>gds_pp3</tt>, and <tt>gds_xtal</tt>).
+	<li><b>Software Distribution Tape</b> (e.g. <tt>utekv-3.2d.tap</tt>):
+		contains 34 binary <tt>cpio</tt> archives (512-byte records)
+		starting with the <tt>INSTALL</tt> script (file 0) and
+		<tt>XD88.INSTALL</tt> package metadata (file 1), followed by
+		model-specific core archives (<tt>XD8810.core.uniq</tt> file 2,
+		<tt>XD8820/30/34</tt> files 3&ndash;5,
+		<tt>XD8801.core.uniq</tt> file 6), common base OS
+		(<tt>XD88.core</tt> file 7), manual pages (<tt>XD88.man</tt>
+		file 8), X11 servers and clients/fonts (files 9&ndash;29), GDS
+		man pages (file 30), TranScript (file 31), GNU Emacs (file 32),
+		and GNU gdb (file 33). Because file 0 is a <tt>cpio</tt>
+		archive rather than a Tape VTOC, this tape is <b>not</b>
+		directly bootable with <tt>t</tt> (attempting to boot it prints
+		<tt>get_vtoc: vtoc block sanity error- expect=0x600ddeee
+		found=0x10000</tt>).
+</ul>
+
+<p>Standard Tektronix XD88 SCSI ID assignments (created by
+<tt>/etc/mkdev std</tt>):
+<ul>
+	<li><b>ID 0</b> (<tt>c-0d00s*</tt>): primary root hard disk
+		(<tt>s0</tt> = <tt>/dev/dsk/root</tt>, <tt>s1</tt> = swap,
+		<tt>s2</tt> = <tt>/dev/dsk/usr2</tt>, <tt>s7</tt> =
+		<tt>DiNEX-2</tt> boot image, <tt>s8</tt> = GDS image,
+		<tt>sf</tt> = whole disk).
+	<li><b>ID 1</b> (<tt>c-0d10s*</tt>): reserved for SCSI floppy drives
+		(do not attach hard disks at ID 1).
+	<li><b>ID 2</b> (<tt>c-0d20s0</tt> / <tt>c-0d20s0n</tt>): internal
+		cartridge tape (<tt>/dev/rmt/ctape</tt> /
+		<tt>/dev/rmt/ctapen</tt>).
+	<li><b>ID 3&ndash;6</b> (<tt>c-0d30s*</tt>&ndash;<tt>c-0d60s*</tt>):
+		additional SCSI hard disks (ID 6 also maps to external tape
+		<tt>/dev/rmt/xtape</tt>).
+</ul>
+
+<p>Because <tt>xd88_10</tt> uses built-in PROM emulation that loads
+<tt>/unix</tt> directly from an FFS disk and has no EPROM tape boot monitor,
+tape booting and fresh disk installations (for either <tt>xd88_01</tt> or
+<tt>xd88_10</tt>) are performed under <tt>xd88_01</tt>.
+
+<h4>1. Create a blank SCSI disk image</h4>
+
+<p>UTekV 3.2d ships three VTOC templates under <tt>/etc</tt>. Create an empty
+disk image at least as large as the chosen template (plus 2 sectors for the
+PDS and VTOC):
+<table border="1" cellpadding="4" cellspacing="0">
+<tr><th>VTOC template</th><th>Logical sectors</th><th>Partition layout (<tt>s0</tt> root / <tt>s1</tt> swap / <tt>s2</tt> <tt>/usr2</tt>)</th><th><tt>dd</tt> command</th></tr>
+<tr><td><tt>/etc/vtoc.156</tt></td><td>304,505 (~156 MB)</td><td>106.8 MB / 41.8 MB / 4.5 MB</td><td><tt>dd if=/dev/zero of=utekv_disk.img bs=512 count=0 seek=304507</tt></td></tr>
+<tr><td><tt>/etc/vtoc.300</tt></td><td>586,664 (~300 MB)</td><td>114.4 MB / 41.8 MB / 141.4 MB</td><td><tt>dd if=/dev/zero of=utekv_disk.img bs=1024k count=0 seek=300</tt></td></tr>
+<tr><td><tt>/etc/vtoc.600</tt></td><td>1,173,830 (~600 MB)</td><td>115.0 MB / 41.9 MB / 441.3 MB</td><td><tt>dd if=/dev/zero of=utekv_disk.img bs=1024k count=0 seek=600</tt></td></tr>
+</table>
+
+<p>The base OS, X11, and manual pages (~72 MB total) fit comfortably in
+<tt>/etc/vtoc.156</tt>; use <tt>/etc/vtoc.300</tt> or <tt>/etc/vtoc.600</tt>
+if you want a larger <tt>/usr2</tt> partition.
+
+<h4>2. Obtain or synthesize a Miniroot Tape (<tt>XD88S01</tt>) and boot from it</h4>
+
+<p>If you do not have a dump of Tektronix&rsquo;s separate <tt>XD88S01</tt>
+miniroot boot tape, you can synthesize a working bootable miniroot
+<tt>.tap</tt> directly from the UTekV 3.2d distribution tape
+(<tt>utekv-3.2d.tap</tt>) using the included script
+<tt>experiments/xd88_make_miniroot.py</tt>:
+<pre>
+python3 experiments/xd88_make_miniroot.py utekv-3.2d.tap xd88s01_miniroot.tap
+</pre>
+<p>This extracts the stock XD88/01 <tt>/unix</tt> kernel (file 6) and
+essential installation utilities (files 6 and 7, omitting <tt>/etc/getty</tt>
+so <tt>INSTALL</tt> automatically selects miniroot mode), packs them into a
+4 MB big-endian S51K (<tt>Fs2b</tt>) RAM-disk filesystem, and writes a
+3-file SIMH <tt>.tap</tt> with a valid Tektronix Tape VTOC in file 0. Stock
+<tt>/unix</tt> already includes the RAM-disk driver (<tt>ramdisk.o</tt>,
+block major 5) and automatically switches <tt>rootdev</tt> to it when Boot
+EPROM v1.4 populates <tt>miniroot_size</tt> in <tt>diags_config</tt>.
+
+<p>Start <tt>xd88_01</tt> with the blank disk at SCSI ID 0 and the bootable
+miniroot tape at SCSI ID 2 (setting <tt>"dip_switches": "0x8b"</tt> in
+<tt>machine.json</tt> skips verbose POST output; add <tt>-X</tt> for a GUI
+serial terminal window with a <b>Media</b> menu for swapping tapes):
+<pre>
+./gxemul -E xd88 -e xd88_01 -M 32 -X -d 0:utekv_disk.img -d 2rt:xd88s01_miniroot.tap xd88_v1.4.bin
+</pre>
+
+<p>At the Boot EPROM v1.4 prompt, verify the tape drive with <tt>v</tt> and
+boot it with <tt>t</tt> (or <tt>s 1 2 0</tt>):
+<pre>
+Boot device list(all):
+   d  SCSI(slot-1) controller 0 unit 0: hard disk
+   t  SCSI(slot-1) controller 2 unit 0: cartridge tape
+   n  LAN(slot-1)
+
+Select boot device(h for help): <b>t</b>
+Booting from tape: SCSI(slot-1) controller 2, unit 0
+</pre>
+<p>Boot EPROM v1.4 loads the miniroot filesystem into RAM and executes the
+miniroot kernel, dropping you into a single-user installation shell.
+
+<h4>3. Format, partition, and install from the distribution tape</h4>
+
+<p>Initialize the blank SCSI disk at ID 0 (<tt>c-0d00sf</tt>) with
+<tt>scsifmt</tt> (writing the Physical Description Sector), apply a VTOC with
+<tt>fmthard</tt>, create the FFS filesystems with <tt>newfs</tt>, and mount
+the target root partition on <tt>/mnt</tt>:
+<pre>
+# <b>/etc/scsifmt /dev/rdsk/c-0d00sf</b>
+
+       SCSI Format Command Menu
+
+    1) Quit the formatting program
+    2) Format disk (destroys current data)
+    3) Perform special maintenance functions
+
+Select by entering a number from 1 to 3: <b>2</b>
+...
+Continue processing?  [y,n(n)]... <b>y</b>
+ Format command being issued to disk controller.
+ The format operation is not interruptable.
+Format complete and Physical Description Sector written
+Select by entering a number from 1 to 3: <b>1</b>
+Really want to quit [y,n(n)]? <b>y</b>
+
+# <b>/etc/fmthard -s /etc/vtoc.156 /dev/rdsk/c-0d00sf</b>
+fmthard:  New volume table of contents now in place.
+# <b>/etc/prtvtoc /dev/rdsk/c-0d00sf</b>
+# <b>/etc/newfs /dev/rdsk/c-0d00s0</b>
+# <b>/etc/newfs /dev/rdsk/c-0d00s2</b>
+# <b>mount -f FFS /dev/dsk/c-0d00s0 /mnt</b>
+</pre>
+
+<p>Swap the tape in drive 2 from the miniroot tape to the UTekV 3.2d
+distribution tape (<tt>utekv-3.2d.tap</tt>):
+<ul>
+	<li>In a GUI window (<tt>-X</tt>): open <b>Media &rarr; SCSI 2 Tape
+		&rarr; Load...</b> and select <tt>utekv-3.2d.tap</tt>.
+	<li>On a terminal console: press <tt>Ctrl-C</tt> to enter the
+		<tt>GXemul&gt;</tt> debugger, run
+		<tt>media load 2 utekv-3.2d.tap</tt>, then <tt>continue</tt>
+		(see <a href="debugging.html#media">Changing CD-ROMs and
+		tapes</a>).
+</ul>
+
+<p>Extract Tektronix&rsquo;s <tt>INSTALL</tt> script from tape file 0 and run
+it (from the miniroot, <tt>INSTALL</tt> detects that <tt>/etc/getty</tt> is
+absent and defaults to <tt>ROOTDIR=/mnt/./</tt>):
+<pre>
+# <b>cd /mnt</b>
+# <b>mt -f /dev/rmt/ctapen rewind</b>
+# <b>cpio -idumvB -I /dev/rmt/ctapen</b>
+# <b>./INSTALL</b>
+</pre>
+
+<p>Answer <tt>y</tt>/<tt>n</tt> at each package prompt (such as
+<tt>XD880X.core</tt>, <tt>XD88.man</tt>, <tt>XD880X.X11</tt>, X11 fonts,
+GNU Emacs, and GNU gdb; to build an <b>XD88/10</b> disk instead, run
+<tt>MACH_TYPE=XD88/10 ./INSTALL</tt>), confirm with <tt>y</tt> at
+<tt>Is this acceptable? (y/n/q)?</tt>, press Return at
+<tt>Enter SCSI address of the root device ( 0 ):</tt>, and enter <tt>0</tt>
+at <tt>Enter SCSI address of boot disk:</tt>. <tt>INSTALL</tt>
+automatically rewinds and spaces <tt>/dev/rmt/ctapen</tt> to each selected
+archive, extracts it via <tt>cpio</tt>, populates <tt>/mnt/dev</tt> via
+<tt>/etc/mkdev std</tt>, links <tt>/dev/{dsk,rdsk}/root</tt> and
+<tt>usr2</tt>, installs <tt>/boot/dinex2</tt> into partition <tt>s7</tt> via
+<tt>/etc/mkboot</tt>, and verifies permissions with <tt>comply</tt>.
+
+<p>When <tt>INSTALL</tt> prints <tt>Software extraction successful.</tt>,
+remove the temporary script, unmount, and check the new filesystems before
+rebooting from the disk with <tt>d</tt> &rarr; <tt>run /unix</tt>:
+<pre>
+# <b>rm -f /mnt/INSTALL</b>
+# <b>cd /</b>
+# <b>umount /mnt</b>
+# <b>/etc/fsck -p /dev/rdsk/c-0d00s0 /dev/rdsk/c-0d00s2</b>
+# <b>sync</b>
+</pre>
+
+<p>On the first boot of a newly installed disk, <tt>/etc/rc2.d/S03setup</tt>
+asks <tt>Do you want to run the setup procedure now?</tt> &mdash; answer
+<tt>y</tt> to configure nodename, timezone, and administrative passwords, or
+<tt>n</tt> to skip straight to <tt>login:</tt> (<tt>root</tt> has no initial
+password).
+
+<h4>4. Installing without a Miniroot Tape (second disk / XD88/10) or adding packages</h4>
+
+<p>If you already have a bootable UTekV 3.2d disk at SCSI ID 0 and only have
+the distribution tape (<tt>utekv-3.2d.tap</tt>) at SCSI ID 2:
+<ul>
+	<li><b>Adding packages to the running system</b> (e.g. X11, manual
+		pages, GNU Emacs, gdb): run <tt>sysadm locinstallpkg</tt>, or
+		manually:<pre>
+# <b>cd /</b>
+# <b>mt -f /dev/rmt/ctapen rewind</b>
+# <b>cpio -idumvB -I /dev/rmt/ctapen</b>
+# <b>./INSTALL /dev/rmt/ctapen</b>
+</pre>
+	<li><b>Building a fresh XD88/01 or XD88/10 disk image on SCSI ID 3:</b>
+		boot <tt>xd88_01</tt> with the existing UTekV disk at ID 0
+		(with <tt>"overlay": true</tt> or <tt>-d 0R:...</tt> so the
+		source disk is never modified), <tt>utekv-3.2d.tap</tt> at ID
+		2, and a blank disk image at <b>ID 3</b> (<tt>c-0d30s*</tt>).
+		Format, partition, <tt>newfs</tt>, and mount
+		<tt>/dev/dsk/c-0d30s0</tt> on <tt>/mnt</tt> as in step 3
+		(substituting <tt>c-0d30s*</tt> for <tt>c-0d00s*</tt>), extract
+		<tt>INSTALL</tt> into <tt>/mnt</tt>, and override
+		<tt>ROOTDIR</tt>, <tt>MACH_TYPE</tt>, and <tt>SCSIDEV</tt>:<pre>
+# <b>cd /mnt</b>
+# <b>mt -f /dev/rmt/ctapen rewind</b>
+# <b>cpio -idumvB -I /dev/rmt/ctapen</b>
+# <b>ROOTDIR=/mnt MACH_TYPE=XD88/01 SCSIDEV=0 ./INSTALL</b>   <i>(for an XD88/01 disk)</i>
+# <b>ROOTDIR=/mnt MACH_TYPE=XD88/10 SCSIDEV=0 ./INSTALL</b>   <i>(for an XD88/10 disk + X11)</i>
+</pre>
+		<p>Passing <tt>SCSIDEV=0</tt> ensures
+		<tt>/mnt/dev/{dsk,rdsk}/root</tt> and <tt>usr2</tt> point to
+		<tt>c-0d00s0</tt> and <tt>c-0d00s2</tt> when the new image is
+		later booted at ID 0. Because the package post-install script
+		runs <tt>mkboot</tt> against <tt>c-0d${SCSIDEV}0sf</tt>, write
+		<tt>DiNEX-2</tt> to the target disk&rsquo;s <tt>s7</tt>
+		partition explicitly before unmounting and shutting down
+		(required for <tt>xd88_01</tt>; optional for <tt>xd88_10</tt>,
+		which loads <tt>/unix</tt> directly from <tt>s0</tt>):<pre>
+# <b>/mnt/etc/mkboot -d /mnt/boot/dinex2 c-0d30sf</b>
+# <b>rm -f /mnt/INSTALL</b>
+# <b>cd / &amp;&amp; umount /mnt</b>
+# <b>/etc/fsck -p /dev/rdsk/c-0d30s0 /dev/rdsk/c-0d30s2</b>
+# <b>/etc/shutdown -y -i0 -g0</b>
+</pre>
+</ul>
 
 
 <p><br>
