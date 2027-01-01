@@ -94,6 +94,7 @@ shell. The machine type and model are <tt>tc2000</tt>.
 	<li><a href="#install">From installation tapes to a bootable disk image</a>
 	<li><a href="#nx">Booting BBN nX (single-node and multi-node)</a>
 	<li><a href="#cluster">Running commands on slave nodes with <tt>runincluster</tt></a>
+	<li><a href="#totalview">Using BBN TotalView (and Gist)</a>
 	<li><a href="#notes">Architecture and debugging notes</a>
 </ul>
 
@@ -364,6 +365,60 @@ run userland commands directly on a slave node using <tt>/bin/runincluster</tt>:
 # /etc/halt
 0.0.1   0: syncing disks... done
 </pre>
+
+
+
+<p><br>
+<a name="totalview"></a>
+<h3>Using BBN TotalView (and Gist):</h3>
+
+<p>The <tt>xtra</tt> tape archive installs BBN&rsquo;s parallel X11
+source-level debugger, <b>TotalView</b> (<tt>/usr/bin/totalview</tt>,
+<tt>TotalView2 2X.5.1 B</tt>), alongside the <b>Gist</b> parallel performance
+analyzer (<tt>/usr/bin/gist</tt>).
+
+<p>TotalView command-line usage:
+<pre>
+totalview [-nodes N | -here] [-sbrk bytes] [-psos cluster_id] [program [core]]
+</pre>
+<ul>
+	<li><b>Cluster allocation:</b> By default, <tt>totalview</tt>
+		dynamically allocates a private 1-node execution cluster from
+		the free node pool to run the target program under debug (use
+		<tt>-nodes N</tt> to allocate <tt>N</tt> slave nodes for
+		parallel debugging, or <tt>-here</tt> to run targets in the
+		caller&rsquo;s current cluster when no free nodes remain).
+		On a multi-node cluster this requires GXemul &ge; 1.1.5, which
+		populates the TCS node table in every processor node&rsquo;s
+		local RAM.
+	<li><b>X11 display requirement:</b> TotalView is an X11-only client
+		(there is no text/TTY mode) and connects to the X server named
+		by <tt>DISPLAY</tt> (for example,
+		<tt>DISPLAY=10.0.0.1:0.0; export DISPLAY</tt>). Because the
+		TC2000 has no local graphics framebuffer and GXemul does not
+		yet emulate a VMEbus Ethernet controller for TC2000 (only
+		loopback <tt>lo0</tt> is configured in nX), running
+		<tt>totalview</tt> currently allocates its cluster and then
+		exits when attempting to open the X11 display:
+<pre>
+# /usr/bin/totalview -nodes 4
+TotalView2 2X.5.1 B
+Copyright 1989 by BBN Advanced Computers, Inc.  ALL RIGHTS RESERVED.
+Created cluster 262 with 4 nodes.
+Could not open an X-windows connection.  Check your DISPLAY variable.
+</pre>
+		Similarly, <tt>/usr/bin/gist</tt> requires an X11 display
+		(<tt>init_display: X server not responding</tt>); the
+		text-mode companion <tt>/usr/bin/gisttext</tt> can inspect
+		event logs (<tt>/usr/examples/gist/*.elog</tt>) directly on the
+		serial console without X11.
+	<li><b>X resources:</b> TotalView reads <tt>~/.Xdefaults</tt> entries
+		such as <tt>totalview*spellCorrection</tt>
+		(<tt>verbose</tt>, <tt>brief</tt>, or <tt>none</tt>),
+		<tt>totalview*font</tt>, and <tt>totalview*pullRightMenus</tt>,
+		and uses <tt>$EDITOR</tt> (defaulting to
+		<tt>/usr/gnu/bin/emacs</tt>) for source editing.
+</ul>
 
 
 
