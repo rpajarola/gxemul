@@ -6472,3 +6472,11 @@ Changelog for GXemul:
 		  (`console_tcp_bind()` / `console_tcp_unbind()`, `Serial`
 		  menu, and `tty` debugger command) teeing output alongside the
 		  built-in terminal window.
+		MIPS and PowerPC 405 details (`cpu_mips*.c`, `cpu_ppc*.c`,
+		  `memory_ppc.c`): MIPS release 2 CPUs have `synci`, all
+		  registers of `rdhwr`, and HWREna; `wait` is a nop on the
+		  SB-1, where all `cache` operations can cause Address Errors;
+		  COP2 instructions are nops on the R4400 if CU2 is set. The
+		  PPC405's wait state (MSR[WE]) and resets by DBCR0 work, and
+		  code can be in 1 KB pages; the PPC601 ignores the guarded and
+		  no-execute bits, which it doesn't have.
