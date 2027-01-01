@@ -6408,6 +6408,13 @@ Changelog for GXemul:
 		  path references for large install media), VM cloning
 		  (`vm_bundle_clone()`, full copy or linked overlay with fresh
 		  MAC), and bundle discovery (`vm_bundle_discover()`).
+		New Machine Wizard & Clone UI (`config_ui.c`, `vm_bundle.c`):
+		  replaced the old `New...` / `Duplicate` flow with a 4-step
+		  guided New Machine Wizard (Template & Name -> Firmware & ROM
+		  auto-discovery -> Storage & Install Media -> Summary with
+		  Customize in Expert Mode / Create / Create & Start), automatic
+		  VM bundle discovery in the Machine List, and a dedicated
+		  Clone dialog supporting full disk copies or linked overlays.
 
 
 

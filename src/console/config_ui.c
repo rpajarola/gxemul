@@ -108,7 +108,8 @@ extern struct machine_entry *first_machine_entry;
 #define	MAX_EDITS		400
 #define	DEFAULT_DISK_MB		2048
 
-enum screen { SCREEN_LIST, SCREEN_EDITOR, SCREEN_SETTINGS, SCREEN_EXPORT };
+enum screen { SCREEN_LIST, SCREEN_WIZARD, SCREEN_CLONE, SCREEN_EDITOR,
+	SCREEN_SETTINGS, SCREEN_EXPORT };
 enum page { PAGE_GENERAL, PAGE_FIRMWARE, PAGE_DRIVES, PAGE_DISPLAY,
 	PAGE_NETWORK, PAGE_ADVANCED, N_PAGES };
 enum settings_tab { SETTINGS_FOLDERS, SETTINGS_NETWORK, SETTINGS_TERMINAL,
@@ -211,6 +212,21 @@ static struct {
 	char		*export_dir;
 	struct mc_export *exporting;	/*  while it copies  */
 	enum screen	export_from;	/*  the screen to go back to  */
+
+	/*  New Machine Wizard:  */
+	struct vm_wizard wiz;
+	bool		wiz_active;
+	int		wiz_step;	/*  0..3  */
+	int		wiz_vendor;	/*  0 = All  */
+	char		*wiz_search;
+
+	/*  Clone Machine dialog:  */
+	char		*clone_src_json;
+	char		*clone_name;
+	char		*clone_dir;
+	bool		clone_dir_custom;
+	bool		clone_overlay;
+	bool		clone_copy_nvram;
 } ui;
 
 
@@ -794,7 +810,7 @@ static void list_load(const char *select_path)
 	int i;
 
 	list_free();
-	ui.n_recent = appdirs_recent(&ui.recent);
+	ui.n_recent = vm_bundle_discover(NULL, &ui.recent);
 	CHECK_ALLOCATION(ui.recent_cfg = (struct machine_config **) calloc(
 	    ui.n_recent + 1, sizeof(struct machine_config *)));
 	CHECK_ALLOCATION(ui.recent_err = (char **) calloc(ui.n_recent + 1,
@@ -876,6 +892,8 @@ static void start(struct machine_config *c)
 
 
 static void new_machine(const char *path);
+static void open_wizard(void);
+static void open_clone(const struct machine_config *c);
 static void open_settings(enum settings_tab tab, enum screen return_to);
 static void open_export(const struct machine_config *c);
 
@@ -895,8 +913,8 @@ static void screen_list(void)
 	row(1, full);
 	if (ui.n_recent == 0) {
 		mu_label(ctx, "No machines yet.");
-		mu_text(ctx, "Create one with New..., or add an existing "
-		    "machine.json with Open....");
+		mu_text(ctx, "Create one with New Machine..., or add an "
+		    "existing machine.json with Open....");
 	}
 	for (i = 0; i < ui.n_recent; i++) {
 		const char *name = ui.recent_cfg[i] != NULL &&
@@ -927,11 +945,11 @@ static void screen_list(void)
 	mu_end_panel(ctx);
 
 	/*  The buttons:  */
-	int bw[9] = { CH(10), CH(10), CH(8), CH(12), CH(11), CH(9), CH(13),
+	int bw[9] = { CH(16), CH(10), CH(8), CH(10), CH(11), CH(9), CH(13),
 	    -CH(12), -1 };
 	row(9, bw);
-	if (mu_button(ctx, "New..."))
-		new_machine(NULL);
+	if (mu_button(ctx, "New Machine..."))
+		open_wizard();
 	if (mu_button(ctx, "Open...")) {
 		ui.pick_open = true;
 		display_choose_file(NULL, "Open a machine configuration "
@@ -942,21 +960,15 @@ static void screen_list(void)
 	}
 	if (mu_button(ctx, "Edit") && sel != NULL)
 		open_editor(machine_config_copy(sel), false);
-	if (mu_button(ctx, "Duplicate") && sel != NULL) {
-		struct machine_config *c = machine_config_copy(sel);
-		char name[300];
-		snprintf(name, sizeof(name), "%s (copy)", c->name);
-		machine_config_set(&c->name, name);
-		machine_config_set(&c->path, NULL);
-		open_editor(c, true);
-	}
+	if (mu_button(ctx, "Clone...") && sel != NULL && sel->path != NULL)
+		open_clone(sel);
 	if (mu_button(ctx, "Export...") && sel != NULL)
 		open_export(sel);
 	if (mu_button(ctx, "Forget") && ui.selected < ui.n_recent) {
 		appdirs_remove_recent(ui.recent[ui.selected]);
 		list_load(NULL);
-		set_message(false, "Removed from the list (the files are "
-		    "still there)");
+		set_message(false, "Removed from recent list (bundles in "
+		    "Machines folder stay listed)");
 	}
 	if (mu_button(ctx, "Settings..."))
 		open_settings(SETTINGS_FOLDERS, SCREEN_LIST);
@@ -1590,7 +1602,893 @@ static void screen_settings(void)
 		rom_dirs_save();
 		free(ui.message);
 		ui.message = NULL;
+		if (ui.settings_from == SCREEN_WIZARD && ui.wiz_active)
+			vm_wizard_rescan_roms(&ui.wiz);
 		ui.screen = ui.settings_from;
+	}
+}
+
+
+/****************************************************************************/
+
+/*
+ *  New Machine Wizard (4 steps: Template -> Firmware -> Storage -> Summary)
+ *  and Clone Virtual Machine dialog
+ */
+
+static void wizard_state_free(void)
+{
+	if (ui.wiz_active) {
+		vm_wizard_free(&ui.wiz);
+		ui.wiz_active = false;
+	}
+	free(ui.wiz_search);
+	ui.wiz_search = NULL;
+}
+
+static void clone_state_free(void)
+{
+	free(ui.clone_src_json);
+	ui.clone_src_json = NULL;
+	free(ui.clone_name);
+	ui.clone_name = NULL;
+	free(ui.clone_dir);
+	ui.clone_dir = NULL;
+}
+
+static void open_wizard(void)
+{
+	const struct machine_template *list = NULL;
+	int n = machine_templates(&list);
+
+	wizard_state_free();
+	vm_wizard_init(&ui.wiz);
+	ui.wiz_active = true;
+	ui.wiz_step = 0;
+	ui.wiz_vendor = 0;
+	machine_config_set(&ui.wiz_search, "");
+	if (n > 0)
+		vm_wizard_select_template(&ui.wiz, &list[0]);
+
+	edits_clear();
+	free(ui.message);
+	ui.message = NULL;
+	ui.screen = SCREEN_WIZARD;
+}
+
+static void open_clone(const struct machine_config *c)
+{
+	char nm[300];
+	char *dir;
+
+	clone_state_free();
+	machine_config_set(&ui.clone_src_json, c->path);
+	snprintf(nm, sizeof(nm), "%s (copy)", c->name[0] ? c->name : "Machine");
+	machine_config_set(&ui.clone_name, nm);
+	dir = vm_bundle_unique_dir(NULL, nm);
+	ui.clone_dir = dir;
+	ui.clone_dir_custom = false;
+	ui.clone_overlay = false;
+	ui.clone_copy_nvram = true;
+
+	edits_clear();
+	free(ui.message);
+	ui.message = NULL;
+	ui.screen = SCREEN_CLONE;
+}
+
+static void wiz_dir_picked(struct machine *m, const char *path, void *data)
+{
+	(void) m; (void) data;
+	ui.pick_open = false;
+	if (path == NULL)
+		return;
+	vm_wizard_set_dir(&ui.wiz, path);
+	edits_clear();
+}
+
+static void wiz_rom_picked(struct machine *m, const char *path, void *data)
+{
+	int idx = (int) (intptr_t) data;
+
+	(void) m;
+	ui.pick_open = false;
+	if (path == NULL)
+		return;
+	vm_wizard_set_rom(&ui.wiz, idx, path);
+	{
+		char *d = strdup(path), *sl;
+		if (d != NULL) {
+			if ((sl = strrchr(d, '/')) != NULL) {
+				*sl = '\0';
+				appdirs_set_last_dir(d);
+			}
+			free(d);
+		}
+	}
+	edits_clear();
+}
+
+static void wiz_disk_picked(struct machine *m, const char *path, void *data)
+{
+	(void) m; (void) data;
+	ui.pick_open = false;
+	if (path == NULL)
+		return;
+	machine_config_set(&ui.wiz.existing_disk, path);
+	{
+		char *d = strdup(path), *sl;
+		if (d != NULL) {
+			if ((sl = strrchr(d, '/')) != NULL) {
+				*sl = '\0';
+				appdirs_set_last_dir(d);
+			}
+			free(d);
+		}
+	}
+	edits_clear();
+}
+
+static void wiz_media_picked(struct machine *m, const char *path, void *data)
+{
+	(void) m; (void) data;
+	ui.pick_open = false;
+	if (path == NULL)
+		return;
+	machine_config_set(&ui.wiz.install_media, path);
+	{
+		char *d = strdup(path), *sl;
+		if (d != NULL) {
+			if ((sl = strrchr(d, '/')) != NULL) {
+				*sl = '\0';
+				appdirs_set_last_dir(d);
+			}
+			free(d);
+		}
+	}
+	edits_clear();
+}
+
+static void clone_dir_picked(struct machine *m, const char *path, void *data)
+{
+	(void) m; (void) data;
+	ui.pick_open = false;
+	if (path == NULL)
+		return;
+	machine_config_set(&ui.clone_dir, path);
+	ui.clone_dir_custom = true;
+	edits_clear();
+}
+
+static bool contains_ci(const char *hay, const char *needle)
+{
+	size_t nlen;
+
+	if (needle == NULL || needle[0] == '\0')
+		return true;
+	if (hay == NULL || hay[0] == '\0')
+		return false;
+	nlen = strlen(needle);
+	for (; *hay != '\0'; hay++)
+		if (strncasecmp(hay, needle, nlen) == 0)
+			return true;
+	return false;
+}
+
+static bool template_matches_filter(const struct machine_template *t,
+	int vendor_idx, const char *query)
+{
+	static const char *const vendors[] = {
+		NULL, "DEC", "SGI", "Tektronix", "Motorola", "IBM", "Other"
+	};
+
+	if (vendor_idx > 0 && vendor_idx < 7) {
+		if (strcasecmp(t->vendor, vendors[vendor_idx]) != 0)
+			return false;
+	}
+	if (query != NULL && query[0] != '\0') {
+		return contains_ci(t->name, query) ||
+		    contains_ci(t->vendor, query) ||
+		    contains_ci(t->arch, query) ||
+		    contains_ci(t->default_os_hint, query) ||
+		    contains_ci(t->type, query) ||
+		    contains_ci(t->model, query) ||
+		    contains_ci(t->description, query);
+	}
+	return true;
+}
+
+static void wizard_step_template(void)
+{
+	static const char *const vendor_labels[] = {
+		"All", "DEC", "SGI", "Tektronix", "Motorola", "IBM", "Other"
+	};
+	mu_Context *ctx = ui.ctx;
+	const struct machine_template *list = NULL;
+	int n = machine_templates(&list);
+	int full[1] = { -1 };
+	int vw[7];
+	int i;
+
+	for (i = 0; i < 7; i++)
+		vw[i] = CH((int) strlen(vendor_labels[i]) + 4);
+	row(7, vw);
+	for (i = 0; i < 7; i++) {
+		mu_push_id(ctx, &i, sizeof(i));
+		if (list_item(vendor_labels[i], (int) strlen(vendor_labels[i]),
+		    vendor_labels[i], ui.wiz_vendor == i))
+			ui.wiz_vendor = i;
+		mu_pop_id(ctx);
+	}
+
+	{
+		int sw[2] = { CH(10), -1 };
+		row(2, sw);
+		mu_label(ctx, "Search:");
+		text_field(&ui.wiz_search);
+	}
+
+	{
+		int cols[2] = { CH(42), -1 };
+		mu_layout_row(ctx, 2, cols, -row_height() * 4 -
+		    ctx->style->padding * 2);
+
+		mu_begin_panel(ctx, "wiz_tmpl_list");
+		row(1, full);
+		for (i = 0; i < n; i++) {
+			if (!template_matches_filter(&list[i], ui.wiz_vendor,
+			    ui.wiz_search))
+				continue;
+			if (list_item(&list[i], sizeof(list[i]), list[i].name,
+			    ui.wiz.tmpl == &list[i])) {
+				vm_wizard_select_template(&ui.wiz, &list[i]);
+				edits_clear();
+			}
+		}
+		mu_end_panel(ctx);
+
+		mu_begin_panel(ctx, "wiz_tmpl_info");
+		row(1, full);
+		if (ui.wiz.tmpl != NULL) {
+			const struct machine_template *t = ui.wiz.tmpl;
+			char meta[256], hw[256];
+			mu_label(ctx, t->name);
+			snprintf(meta, sizeof(meta), "%s  |  %s  |  OS: %s",
+			    t->vendor, t->arch,
+			    t->default_os_hint ? t->default_os_hint : "-");
+			mu_label(ctx, meta);
+			mu_label(ctx, "");
+			mu_text(ctx, t->description);
+			mu_label(ctx, "");
+			snprintf(hw, sizeof(hw),
+			    "Defaults: %i MB RAM, %i CPU%s%s%s",
+			    ui.wiz.memory_mb > 0 ? ui.wiz.memory_mb : 0,
+			    ui.wiz.ncpus, ui.wiz.ncpus == 1 ? "" : "s",
+			    t->has_primary_disk ? ", SCSI/IDE disk" : "",
+			    t->n_roms > 0 ? ", real ROM" : ", PROM emulation");
+			mu_text(ctx, hw);
+		}
+		mu_end_panel(ctx);
+	}
+
+	{
+		int nw[2] = { CH(16), -1 };
+		row(2, nw);
+		mu_label(ctx, "Machine name:");
+		{
+			struct edit *e = edit_for(&ui.wiz.name, ui.wiz.name);
+			if (mu_textbox_ex(ctx, e->buf, sizeof(e->buf), 0) &
+			    MU_RES_CHANGE) {
+				vm_wizard_set_name(&ui.wiz, e->buf);
+			}
+		}
+	}
+
+	{
+		int dw[3] = { CH(16), -CH(12), -1 };
+		row(3, dw);
+		mu_label(ctx, "VM folder:");
+		{
+			struct edit *e = edit_for(&ui.wiz.dir, ui.wiz.dir);
+			if (mu_textbox_ex(ctx, e->buf, sizeof(e->buf), 0) &
+			    MU_RES_CHANGE) {
+				vm_wizard_set_dir(&ui.wiz, e->buf);
+			}
+		}
+		if (mu_button(ctx, "Browse...")) {
+			ui.pick_open = true;
+			display_choose_folder(NULL,
+			    "Choose folder for the new virtual machine",
+			    appdirs_machines_dir(), wiz_dir_picked, NULL);
+			if (!display_chooser_open())
+				ui.pick_open = false;
+		}
+	}
+
+	{
+		int ew[2] = { CH(36), -1 };
+		row(2, ew);
+		if (mu_button(ctx, "Expert Mode (all machines)..."))
+			new_machine(NULL);
+		mu_label(ctx, "");
+	}
+}
+
+static void wizard_step_firmware(void)
+{
+	mu_Context *ctx = ui.ctx;
+	struct vm_wizard *w = &ui.wiz;
+	int full[1] = { -1 };
+	int i;
+
+	row(1, full);
+	mu_label(ctx, "Firmware & ROM images");
+	mu_text(ctx, "GXemul searches your ROM folders automatically.  "
+	    "By default, ROMs and seed NVRAM are copied into the VM folder "
+	    "so the virtual machine stays self-contained.");
+	mu_label(ctx, "");
+
+	if (w->can_toggle_prom) {
+		row(1, full);
+		check("Use built-in PROM emulation (no ROM images needed)",
+		    &w->use_prom_emulation);
+		mu_label(ctx, "");
+	}
+
+	if (w->use_prom_emulation) {
+		row(1, full);
+		mu_text(ctx, "Built-in PROM emulation is enabled for this "
+		    "machine.  No firmware ROM files are required.");
+		return;
+	}
+
+	for (i = 0; i < w->n_roms; i++) {
+		struct vm_wizard_rom *r = &w->roms[i];
+		char status[512];
+		int rw[3] = { -CH(22), CH(11), CH(9) };
+
+		mu_push_id(ctx, &i, sizeof(i));
+		row(1, full);
+		mu_label(ctx, r->desc->label);
+		row(3, rw);
+		if (r->found) {
+			snprintf(status, sizeof(status), "Found: %s%s",
+			    r->path, r->zip_source ? " (in zip)" : "");
+		} else if (r->desc->required) {
+			snprintf(status, sizeof(status),
+			    "Missing (required)%s%s",
+			    r->desc->filename[0] ? " — expected " : "",
+			    r->desc->filename);
+		} else {
+			snprintf(status, sizeof(status), "Optional (not set)");
+		}
+		mu_label(ctx, status);
+		if (mu_button(ctx, "Browse...")) {
+			ui.pick_open = true;
+			display_choose_file(NULL, r->desc->label,
+			    appdirs_roms_dir(), wiz_rom_picked,
+			    (void *) (intptr_t) i);
+			if (!display_chooser_open())
+				ui.pick_open = false;
+		}
+		if (mu_button(ctx, "Clear")) {
+			vm_wizard_set_rom(w, i, "");
+			edits_clear();
+		}
+		mu_pop_id(ctx);
+	}
+
+	row(1, full);
+	mu_label(ctx, "");
+	check("Copy ROMs and seed NVRAM into VM folder", &w->copy_roms);
+
+	{
+		int bw[3] = { CH(24), CH(16), -1 };
+		row(3, bw);
+		if (mu_button(ctx, "ROM Folder Settings..."))
+			open_settings(SETTINGS_FOLDERS, SCREEN_WIZARD);
+		if (mu_button(ctx, "Rescan ROMs"))
+			vm_wizard_rescan_roms(w);
+		mu_label(ctx, "");
+	}
+}
+
+static void wizard_step_storage(void)
+{
+	static const char *disk_mode_labels[] = {
+		"Create a new blank disk image inside VM folder",
+		"Copy an existing disk image into VM folder",
+		"Use an existing disk image via temporary overlay",
+		"Use an existing disk image in place"
+	};
+	mu_Context *ctx = ui.ctx;
+	struct vm_wizard *w = &ui.wiz;
+	const struct machine_template *t = w->tmpl;
+	int full[1] = { -1 };
+	int lw[2] = { CH(22), -1 };
+
+	if (t->has_primary_disk) {
+		int dm = (int) w->disk_mode;
+		row(1, full);
+		mu_label(ctx, "Primary hard disk");
+		row(2, lw);
+		mu_label(ctx, "Disk setup");
+		if (dropdown("wiz_disk_mode", disk_mode_labels, 4, &dm)) {
+			w->disk_mode = (enum vm_wizard_disk_mode) dm;
+			edits_clear();
+		}
+
+		if (w->disk_mode == VM_DISK_CREATE) {
+			const struct mc_drive_model *models = NULL;
+			int nm = machine_drive_models(t->type, &models);
+			const char *mlabs[32];
+			int mi[32], nml = 0, msel = 0, i;
+
+			mlabs[nml] = "Generic SCSI/IDE disk";
+			mi[nml++] = -1;
+			for (i = 0; i < nm && nml < 32; i++) {
+				if (models[i].kind != MC_DRIVE_DISK)
+					continue;
+				mlabs[nml] = models[i].name;
+				mi[nml] = i;
+				if (w->disk_model[0] &&
+				    strcmp(w->disk_model, models[i].name) == 0)
+					msel = nml;
+				nml++;
+			}
+
+			row(2, lw);
+			mu_label(ctx, "Disk size (MB)");
+			int_field(&w->disk_mb);
+			if (nml > 1) {
+				mu_label(ctx, "Drive model");
+				if (dropdown("wiz_disk_model", mlabs, nml,
+				    &msel)) {
+					if (mi[msel] < 0) {
+						machine_config_set(
+						    &w->disk_model, "");
+					} else {
+						const struct mc_drive_model *m =
+						    &models[mi[msel]];
+						machine_config_set(
+						    &w->disk_model, m->name);
+						if (m->sectors > 0)
+							w->disk_mb = (int) (
+							    (m->sectors * 512 +
+							    524288) / 1048576);
+					}
+					edits_clear();
+				}
+			}
+		} else {
+			int fw[3] = { CH(22), -CH(12), -1 };
+			row(3, fw);
+			mu_label(ctx, "Existing disk image");
+			text_field(&w->existing_disk);
+			if (mu_button(ctx, "Browse...")) {
+				const char *sd = appdirs_last_dir() ?
+				    appdirs_last_dir() : appdirs_machines_dir();
+				ui.pick_open = true;
+				display_choose_file(NULL,
+				    "Choose an existing disk image", sd,
+				    wiz_disk_picked, NULL);
+				if (!display_chooser_open())
+					ui.pick_open = false;
+			}
+		}
+		row(1, full);
+		mu_label(ctx, "");
+	} else {
+		row(1, full);
+		mu_text(ctx, "This template does not use a primary hard disk.");
+		mu_label(ctx, "");
+	}
+
+	if (t->install_media_kind >= 0) {
+		int fw[4] = { CH(22), -CH(22), CH(11), CH(9) };
+		row(1, full);
+		mu_label(ctx, "Installation media (optional)");
+		if (t->install_media_hint != NULL)
+			mu_text(ctx, t->install_media_hint);
+		mu_push_id(ctx, "wiz_media", 9);
+		row(4, fw);
+		mu_label(ctx, "Media image");
+		text_field(&w->install_media);
+		if (mu_button(ctx, "Browse...")) {
+			const char *sd = appdirs_media_dir() ?
+			    appdirs_media_dir() :
+			    (appdirs_last_dir() ? appdirs_last_dir() :
+			    appdirs_machines_dir());
+			ui.pick_open = true;
+			display_choose_file(NULL,
+			    "Choose installation media image", sd,
+			    wiz_media_picked, NULL);
+			if (!display_chooser_open())
+				ui.pick_open = false;
+		}
+		if (mu_button(ctx, "Clear")) {
+			machine_config_set(&w->install_media, "");
+			edits_clear();
+		}
+		mu_pop_id(ctx);
+		row(1, full);
+		mu_label(ctx, "(leave empty to insert later from the Media "
+		    "menu)");
+		if (w->install_media[0] != '\0')
+			check("Copy installation media into VM folder",
+			    &w->copy_install_media);
+	}
+}
+
+static void wizard_step_summary(void)
+{
+	mu_Context *ctx = ui.ctx;
+	struct vm_wizard *w = &ui.wiz;
+	const struct machine_template *t = w->tmpl;
+	int full[1] = { -1 };
+	int lw[2] = { CH(22), -1 };
+	char line[512];
+
+	row(1, full);
+	mu_label(ctx, "Review & Create");
+	mu_label(ctx, "");
+
+	row(2, lw);
+	mu_label(ctx, "Template");
+	mu_label(ctx, t->name);
+	mu_label(ctx, "Machine name");
+	mu_label(ctx, w->name);
+	mu_label(ctx, "VM folder");
+	mu_label(ctx, w->dir);
+
+	mu_label(ctx, "Memory (MB)");
+	int_field(&w->memory_mb);
+	mu_label(ctx, "CPUs");
+	int_field(&w->ncpus);
+
+	/*  Network profile dropdown:  */
+	{
+		struct host_net_profile *profs = NULL, eff;
+		int n_profs = appdirs_net_profiles(&profs);
+		const char *plabels[68];
+		char *powned[68];
+		const char *pids[68];
+		char def_label[160];
+		int np = 0, psel = 0, i;
+
+		memset(powned, 0, sizeof(powned));
+		appdirs_resolve_net_profile("default", &eff);
+		snprintf(def_label, sizeof(def_label), "Host Default (%s)",
+		    eff.label[0] ? eff.label : eff.id);
+		host_net_profile_free(&eff);
+
+		plabels[np] = def_label;
+		pids[np++] = "default";
+		for (i = 0; i < n_profs && np < 65; i++) {
+			char buf[200];
+			snprintf(buf, sizeof(buf), "%s [%s]",
+			    profs[i].label[0] ? profs[i].label : profs[i].id,
+			    profs[i].id);
+			CHECK_ALLOCATION(powned[np] = strdup(buf));
+			plabels[np] = powned[np];
+			pids[np] = profs[i].id;
+			if (w->net_enabled &&
+			    strcmp(w->net_profile, profs[i].id) == 0)
+				psel = np;
+			np++;
+		}
+		plabels[np] = "No network adapter";
+		pids[np] = "";
+		if (!w->net_enabled)
+			psel = np;
+		np++;
+
+		mu_label(ctx, "Network");
+		if (dropdown("wiz_net_prof", plabels, np, &psel)) {
+			if (pids[psel][0] == '\0') {
+				w->net_enabled = false;
+				machine_config_set(&w->net_profile, "");
+			} else {
+				w->net_enabled = true;
+				machine_config_set(&w->net_profile, pids[psel]);
+			}
+		}
+
+		for (i = 0; i < np; i++)
+			free(powned[i]);
+		appdirs_free_net_profiles(n_profs, profs);
+	}
+
+	/*  Firmware & storage summary:  */
+	mu_label(ctx, "Firmware");
+	if (w->use_prom_emulation || w->n_roms == 0)
+		mu_label(ctx, "Built-in PROM emulation");
+	else {
+		snprintf(line, sizeof(line), "%s (%s)",
+		    w->roms[0].found ? w->roms[0].path : "Missing ROM",
+		    w->copy_roms ? "copied into VM folder" : "referenced");
+		mu_label(ctx, line);
+	}
+
+	if (t->has_primary_disk) {
+		mu_label(ctx, "Primary disk");
+		if (w->disk_mode == VM_DISK_CREATE)
+			snprintf(line, sizeof(line),
+			    "New %i MB sparse disk%s%s",
+			    w->disk_mb,
+			    w->disk_model[0] ? " (" : "",
+			    w->disk_model[0] ? w->disk_model : "");
+		else
+			snprintf(line, sizeof(line), "%s (%s)",
+			    w->existing_disk[0] ? w->existing_disk : "(unset)",
+			    w->disk_mode == VM_DISK_COPY ? "copy" :
+			    w->disk_mode == VM_DISK_OVERLAY ? "overlay" :
+			    "in place");
+		if (w->disk_mode == VM_DISK_CREATE && w->disk_model[0])
+			strlcat(line, ")", sizeof(line));
+		mu_label(ctx, line);
+	}
+
+	if (t->install_media_kind >= 0) {
+		mu_label(ctx, "Install media");
+		mu_label(ctx, w->install_media[0] ? w->install_media :
+		    "(none — insert later from Media menu)");
+	}
+}
+
+static void wizard_finish(bool then_start)
+{
+	char *json_path = NULL, *err = NULL;
+
+	if (!vm_wizard_create(&ui.wiz, &json_path, &err)) {
+		set_message(true, "%s", err ? err : "Could not create VM");
+		free(err);
+		return;
+	}
+	list_load(json_path);
+	if (then_start) {
+		struct machine_config *c = machine_config_load(json_path, &err);
+		free(json_path);
+		if (c == NULL) {
+			set_message(true, "%s", err ? err : "Could not load VM");
+			free(err);
+			ui.screen = SCREEN_LIST;
+			return;
+		}
+		start(c);
+		machine_config_free(c);
+		if (ui.result == NULL)
+			ui.screen = SCREEN_LIST;
+		return;
+	}
+	set_message(false, "Created %s", json_path);
+	free(json_path);
+	ui.screen = SCREEN_LIST;
+}
+
+static void screen_wizard(void)
+{
+	static const char *const step_names[4] = {
+		"1. Template", "2. Firmware", "3. Storage & Media", "4. Summary"
+	};
+	mu_Context *ctx = ui.ctx;
+	struct vm_wizard *w = &ui.wiz;
+	int full[1] = { -1 };
+	int sw[4] = { CH(15), CH(15), CH(22), CH(14) };
+	int i;
+
+	/*  Step indicator bar:  */
+	row(4, sw);
+	for (i = 0; i < 4; i++) {
+		char lbl[40];
+		bool skipped = (i == 1 && !vm_wizard_needs_firmware_step(w));
+		snprintf(lbl, sizeof(lbl), "%s%s", step_names[i],
+		    skipped ? " (-)" : "");
+		mu_push_id(ctx, &i, sizeof(i));
+		if (list_item(step_names[i], (int) strlen(step_names[i]), lbl,
+		    ui.wiz_step == i) && !skipped) {
+			ui.wiz_step = i;
+			edits_clear();
+		}
+		mu_pop_id(ctx);
+	}
+
+	mu_layout_row(ctx, 1, full, -row_height() * 2 - ctx->style->padding);
+	mu_begin_panel(ctx, "wizard_body");
+	switch (ui.wiz_step) {
+	case 0:	wizard_step_template(); break;
+	case 1:	wizard_step_firmware(); break;
+	case 2:	wizard_step_storage(); break;
+	default: wizard_step_summary(); break;
+	}
+	mu_end_panel(ctx);
+
+	if (ui.wiz_step < 3) {
+		int bw[4] = { CH(10), CH(10), -CH(12), -1 };
+		row(4, bw);
+		if (mu_button(ctx, "Cancel")) {
+			ui.screen = SCREEN_LIST;
+			free(ui.message);
+			ui.message = NULL;
+		}
+		if (ui.wiz_step > 0 && mu_button(ctx, "Back")) {
+			ui.wiz_step--;
+			if (ui.wiz_step == 1 &&
+			    !vm_wizard_needs_firmware_step(w))
+				ui.wiz_step = 0;
+			edits_clear();
+		} else if (ui.wiz_step == 0) {
+			mu_label(ctx, "");
+		}
+		mu_label(ctx, "");
+		if (mu_button(ctx, "Next >")) {
+			if (ui.wiz_step == 0 && w->tmpl == NULL) {
+				set_message(true, "Select a template first");
+			} else if (ui.wiz_step == 1 &&
+			    !vm_wizard_firmware_ready(w)) {
+				set_message(true,
+				    "Choose the required firmware ROM image(s) "
+				    "first");
+			} else {
+				free(ui.message);
+				ui.message = NULL;
+				ui.wiz_step++;
+				if (ui.wiz_step == 1 &&
+				    !vm_wizard_needs_firmware_step(w))
+					ui.wiz_step = 2;
+				edits_clear();
+			}
+		}
+	} else {
+		int bw[6] = { CH(10), CH(10), CH(26), -CH(30), CH(12), -1 };
+		row(6, bw);
+		if (mu_button(ctx, "Cancel")) {
+			ui.screen = SCREEN_LIST;
+			free(ui.message);
+			ui.message = NULL;
+		}
+		if (mu_button(ctx, "Back")) {
+			ui.wiz_step = 2;
+			edits_clear();
+		}
+		if (mu_button(ctx, "Customize (Expert Mode)...")) {
+			int64_t new_disk_bytes[VM_BUNDLE_MAX_DRIVES];
+			char *err = NULL;
+			struct machine_config *c = vm_wizard_build_config(w,
+			    new_disk_bytes, &err);
+			if (c == NULL) {
+				set_message(true, "%s", err ? err : "Error");
+				free(err);
+			} else {
+				open_editor(c, true);
+				for (i = 0; i < 64 &&
+				    i < VM_BUNDLE_MAX_DRIVES; i++) {
+					if (new_disk_bytes[i] > 0)
+						ui.disk_mb[i] = (int) (
+						    (new_disk_bytes[i] +
+						    524288) / 1048576);
+				}
+			}
+		}
+		mu_label(ctx, "");
+		if (mu_button(ctx, "Create"))
+			wizard_finish(false);
+		if (mu_button(ctx, "Create & Start"))
+			wizard_finish(true);
+	}
+}
+
+static void clone_do(bool then_start)
+{
+	struct vm_clone_opts opts;
+	char *json_path = NULL, *err = NULL;
+
+	memset(&opts, 0, sizeof(opts));
+	opts.new_name = ui.clone_name;
+	opts.linked_overlay = ui.clone_overlay;
+	opts.copy_nvram = ui.clone_copy_nvram;
+	opts.register_recent = true;
+
+	if (!vm_bundle_clone(ui.clone_src_json, ui.clone_dir, &opts,
+	    &json_path, &err)) {
+		set_message(true, "%s", err ? err : "Clone failed");
+		free(err);
+		return;
+	}
+	list_load(json_path);
+	if (then_start) {
+		struct machine_config *c = machine_config_load(json_path, &err);
+		free(json_path);
+		if (c == NULL) {
+			set_message(true, "%s", err ? err : "Could not load VM");
+			free(err);
+			ui.screen = SCREEN_LIST;
+			return;
+		}
+		start(c);
+		machine_config_free(c);
+		if (ui.result == NULL)
+			ui.screen = SCREEN_LIST;
+		return;
+	}
+	set_message(false, "Cloned to %s", json_path);
+	free(json_path);
+	ui.screen = SCREEN_LIST;
+}
+
+static void screen_clone(void)
+{
+	mu_Context *ctx = ui.ctx;
+	int full[1] = { -1 };
+	int lw[2] = { CH(18), -1 };
+
+	mu_layout_row(ctx, 1, full, -row_height() * 2 - ctx->style->padding);
+	mu_begin_panel(ctx, "clone_panel");
+	row(1, full);
+	mu_text(ctx, "Creates a new virtual machine folder with a fresh "
+	    "Ethernet MAC address and serial number.");
+	mu_label(ctx, "");
+
+	row(2, lw);
+	mu_label(ctx, "Source VM:");
+	mu_label(ctx, ui.clone_src_json ? ui.clone_src_json : "");
+
+	mu_label(ctx, "New name:");
+	{
+		struct edit *e = edit_for(&ui.clone_name, ui.clone_name);
+		if (mu_textbox_ex(ctx, e->buf, sizeof(e->buf), 0) &
+		    MU_RES_CHANGE) {
+			machine_config_set(&ui.clone_name, e->buf);
+			if (!ui.clone_dir_custom) {
+				free(ui.clone_dir);
+				ui.clone_dir = vm_bundle_unique_dir(NULL,
+				    ui.clone_name);
+			}
+		}
+	}
+
+	{
+		int dw[3] = { CH(18), -CH(12), -1 };
+		row(3, dw);
+		mu_label(ctx, "Target folder:");
+		{
+			struct edit *e = edit_for(&ui.clone_dir, ui.clone_dir);
+			if (mu_textbox_ex(ctx, e->buf, sizeof(e->buf), 0) &
+			    MU_RES_CHANGE) {
+				machine_config_set(&ui.clone_dir, e->buf);
+				ui.clone_dir_custom = true;
+			}
+		}
+		if (mu_button(ctx, "Browse...")) {
+			ui.pick_open = true;
+			display_choose_folder(NULL,
+			    "Choose folder for cloned virtual machine",
+			    appdirs_machines_dir(), clone_dir_picked, NULL);
+			if (!display_chooser_open())
+				ui.pick_open = false;
+		}
+	}
+
+	row(1, full);
+	mu_label(ctx, "");
+	check("Linked overlay (share source disks via temporary overlay "
+	    "instead of copying)", &ui.clone_overlay);
+	check("Copy NVRAM file into cloned VM folder", &ui.clone_copy_nvram);
+	mu_end_panel(ctx);
+
+	{
+		int bw[4] = { CH(10), -CH(28), CH(12), -1 };
+		row(4, bw);
+		if (mu_button(ctx, "Cancel")) {
+			ui.screen = SCREEN_LIST;
+			free(ui.message);
+			ui.message = NULL;
+		}
+		mu_label(ctx, "");
+		if (mu_button(ctx, "Clone"))
+			clone_do(false);
+		if (mu_button(ctx, "Clone & Start"))
+			clone_do(true);
 	}
 }
 
@@ -3599,6 +4497,8 @@ static void frame(void)
 {
 	mu_Context *ctx = ui.ctx;
 	const char *title = ui.screen == SCREEN_LIST ? "GXemul: Machines" :
+	    ui.screen == SCREEN_WIZARD ? "New Virtual Machine" :
+	    ui.screen == SCREEN_CLONE ? "Clone Virtual Machine" :
 	    ui.screen == SCREEN_SETTINGS ? "Settings" :
 	    ui.screen == SCREEN_EXPORT ? "Export a machine" :
 	    "Machine configuration";
@@ -3635,6 +4535,8 @@ static void frame(void)
 
 		switch (ui.screen) {
 		case SCREEN_LIST:	screen_list(); break;
+		case SCREEN_WIZARD:	screen_wizard(); break;
+		case SCREEN_CLONE:	screen_clone(); break;
 		case SCREEN_EDITOR:	screen_editor(); break;
 		case SCREEN_SETTINGS:	screen_settings(); break;
 		case SCREEN_EXPORT:	screen_export(); break;
@@ -3746,6 +4648,8 @@ static void handle_event(const SDL_Event *ev)
 			rom_dirs_save();
 			free(ui.message);
 			ui.message = NULL;
+			if (ui.settings_from == SCREEN_WIZARD && ui.wiz_active)
+				vm_wizard_rescan_roms(&ui.wiz);
 			ui.screen = ui.settings_from;
 		} else if (ev->type == SDL_KEYDOWN && k == SDLK_ESCAPE &&
 		    ui.screen != SCREEN_LIST && !ui.pick_open) {
@@ -3883,6 +4787,8 @@ struct machine_config *config_ui_run(const char *edit_path, bool running,
 
 	export_close();
 	list_free();
+	wizard_state_free();
+	clone_state_free();
 	settings_state_free();
 	tap_devs_free();
 	free(ui.tap_checked);

@@ -366,6 +366,110 @@ static void test_bundle_clone_and_discover(void)
 }
 
 
+static void test_wizard_workflow(void)
+{
+	struct vm_wizard w;
+	char *json_path = NULL, *err = NULL;
+	char iso_path[600], sgi_rom[600];
+	struct machine_config *c;
+	int64_t new_bytes[VM_BUNDLE_MAX_DRIVES];
+
+	vm_wizard_init(&w);
+
+	/*  1. XD88/10 uses PROM emulation -> skips Firmware step:  */
+	CHECK(vm_wizard_select_template(&w,
+	    machine_template_by_id("xd88_10")));
+	CHECK(!vm_wizard_needs_firmware_step(&w));
+	CHECK(vm_wizard_firmware_ready(&w));
+	CHECK_EQ(w.disk_mb, 300);
+
+	/*  2. DECstation 5000/200 supports toggling PROM emulation:  */
+	CHECK(vm_wizard_select_template(&w,
+	    machine_template_by_id("decstation_3max")));
+	CHECK(vm_wizard_needs_firmware_step(&w));
+	CHECK(w.can_toggle_prom);
+	CHECK(!vm_wizard_firmware_ready(&w));	/*  KN02 ROM missing  */
+	w.use_prom_emulation = true;
+	CHECK(vm_wizard_firmware_ready(&w));
+
+	/*  3. XD88/01 auto-discovers xd88_v1.4.bin from appdirs_roms_dir():  */
+	CHECK(vm_wizard_select_template(&w,
+	    machine_template_by_id("xd88_01")));
+	CHECK(vm_wizard_needs_firmware_step(&w));
+	CHECK(!w.can_toggle_prom);
+	CHECK_EQ(w.n_roms, 1);
+	CHECK(w.roms[0].found);
+	CHECK(vm_wizard_firmware_ready(&w));
+
+	/*  Renaming updates folder automatically until customized:  */
+	vm_wizard_set_name(&w, "Wizard XD88");
+	CHECK(strstr(w.dir, "/Wizard XD88") != NULL);
+	w.disk_mb = 2;
+	CHECK(vm_wizard_create(&w, &json_path, &err));
+	CHECK(err == NULL && json_path != NULL);
+	free(err);
+	err = NULL;
+	c = machine_config_load(json_path, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	err = NULL;
+	if (c != NULL) {
+		char *chk = machine_config_check(c);
+		CHECK(chk == NULL);
+		free(chk);
+		CHECK(strcmp(c->name, "Wizard XD88") == 0);
+		CHECK(strcmp(c->rom, "xd88_v1.4.bin") == 0);
+		CHECK(strcmp(c->net_profile, "default") == 0);
+		machine_config_free(c);
+	}
+	free(json_path);
+	json_path = NULL;
+
+	/*  4. SGI IP6: install media attaches as read-only SCSI disk ID 6:  */
+	snprintf(sgi_rom, sizeof(sgi_rom), "%s/ip6prom.bin",
+	    appdirs_roms_dir());
+	snprintf(iso_path, sizeof(iso_path), "%s/irix405.iso", tmp_root);
+	write_dummy_file(sgi_rom, "IP6PROM", 256 * 1024);
+	write_dummy_file(iso_path, "IRIXISO", 4096);
+
+	CHECK(vm_wizard_select_template(&w,
+	    machine_template_by_id("sgi_ip6")));
+	CHECK(w.roms[0].found);
+	CHECK(vm_wizard_firmware_ready(&w));
+	/*  Without install media -> 1 drive (disk ID 1):  */
+	c = vm_wizard_build_config(&w, new_bytes, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	CHECK_EQ(c->n_drives, 1);
+	machine_config_free(c);
+	/*  With install media -> 2 drives (disk ID 1 + RO disk ID 6):  */
+	machine_config_set(&w.install_media, iso_path);
+	c = vm_wizard_build_config(&w, new_bytes, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	CHECK_EQ(c->n_drives, 2);
+	CHECK_EQ(c->drives[1].kind, MC_DRIVE_DISK);
+	CHECK_EQ(c->drives[1].id, 6);
+	CHECK(c->drives[1].readonly);
+	CHECK(strcmp(c->drives[1].file, iso_path) == 0);
+	machine_config_free(c);
+
+	/*  5. MVME187: Seagate ST31200N drive model sets exact sector size:  */
+	CHECK(vm_wizard_select_template(&w,
+	    machine_template_by_id("mvme187")));
+	CHECK(strcmp(w.disk_model, "Seagate ST31200N") == 0);
+	c = vm_wizard_build_config(&w, new_bytes, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	CHECK_EQ(new_bytes[0], (int64_t) 2061108 * 512);
+	CHECK(strcmp(c->drives[0].vendor, "SEAGATE") == 0);
+	CHECK(strcmp(c->drives[0].product, "ST31200N") == 0);
+	machine_config_free(c);
+
+	vm_wizard_free(&w);
+}
+
+
 int main(void)
 {
 	global_settings = settings_new();
@@ -379,6 +483,7 @@ int main(void)
 	test_unique_dir();
 	test_bundle_create_and_policies();
 	test_bundle_clone_and_discover();
+	test_wizard_workflow();
 	cleanup_temp_env();
 
 	return unit_result();

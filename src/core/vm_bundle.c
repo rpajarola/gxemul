@@ -877,3 +877,454 @@ int vm_bundle_discover(const char *base_dir, char ***listp)
 
 	return n;
 }
+
+
+/*****************************************************************************
+ *
+ *  Headless New Machine Wizard state machine
+ */
+
+void vm_wizard_init(struct vm_wizard *w)
+{
+	memset(w, 0, sizeof(*w));
+	w->name = vxprintf("");
+	w->dir = vxprintf("");
+	w->copy_roms = true;
+	w->disk_mode = VM_DISK_CREATE;
+	w->disk_mb = 2048;
+	w->disk_model = vxprintf("");
+	w->existing_disk = vxprintf("");
+	w->install_media = vxprintf("");
+	w->copy_install_media = false;
+	w->ncpus = 1;
+	w->net_enabled = true;
+	w->net_profile = vxprintf("default");
+}
+
+
+static void wizard_clear_roms(struct vm_wizard *w)
+{
+	int i;
+
+	for (i = 0; i < w->n_roms; i++) {
+		free(w->roms[i].path);
+		free(w->roms[i].zip_source);
+		w->roms[i].path = NULL;
+		w->roms[i].zip_source = NULL;
+		w->roms[i].desc = NULL;
+		w->roms[i].found = false;
+	}
+	w->n_roms = 0;
+}
+
+
+void vm_wizard_free(struct vm_wizard *w)
+{
+	if (w == NULL)
+		return;
+	wizard_clear_roms(w);
+	free(w->name);
+	free(w->dir);
+	free(w->disk_model);
+	free(w->existing_disk);
+	free(w->install_media);
+	free(w->net_profile);
+	memset(w, 0, sizeof(*w));
+}
+
+
+static void wizard_probe_rom(struct machine_config *probe_cfg,
+	struct vm_wizard_rom *r)
+{
+	const char *query = (r->path != NULL && r->path[0] != '\0') ?
+	    r->path : (r->desc != NULL ? r->desc->filename : "");
+	char *zip = NULL, *found;
+
+	free(r->zip_source);
+	r->zip_source = NULL;
+	r->found = false;
+
+	if (query == NULL || query[0] == '\0')
+		return;
+
+	found = machine_config_find_rom(probe_cfg, query, &zip);
+	if (found != NULL && path_is_file(found)) {
+		r->found = true;
+		r->zip_source = zip;
+		/*  Keep the user's or template's query when found via zip,
+		    or the concrete path when found as a plain file:  */
+		if (zip != NULL) {
+			if (r->path == NULL || r->path[0] == '\0')
+				machine_config_set(&r->path, query);
+		} else {
+			machine_config_set(&r->path, found);
+		}
+		free(found);
+		return;
+	}
+	free(found);
+	free(zip);
+}
+
+
+void vm_wizard_rescan_roms(struct vm_wizard *w)
+{
+	struct machine_config *probe = machine_config_new();
+	int i;
+
+	for (i = 0; i < w->n_roms; i++)
+		wizard_probe_rom(probe, &w->roms[i]);
+	machine_config_free(probe);
+}
+
+
+void vm_wizard_set_rom(struct vm_wizard *w, int idx, const char *path)
+{
+	struct machine_config *probe;
+
+	if (w == NULL || idx < 0 || idx >= w->n_roms)
+		return;
+	machine_config_set(&w->roms[idx].path, path != NULL ? path : "");
+	probe = machine_config_new();
+	wizard_probe_rom(probe, &w->roms[idx]);
+	machine_config_free(probe);
+}
+
+
+void vm_wizard_set_name(struct vm_wizard *w, const char *name)
+{
+	if (w == NULL)
+		return;
+	machine_config_set(&w->name, name != NULL ? name : "");
+	if (!w->dir_custom) {
+		char *d = vm_bundle_unique_dir(NULL, w->name);
+		free(w->dir);
+		w->dir = d;
+	}
+}
+
+
+void vm_wizard_set_dir(struct vm_wizard *w, const char *dir)
+{
+	if (w == NULL)
+		return;
+	if (dir == NULL || dir[0] == '\0') {
+		w->dir_custom = false;
+		free(w->dir);
+		w->dir = vm_bundle_unique_dir(NULL, w->name);
+	} else {
+		w->dir_custom = true;
+		machine_config_set(&w->dir, dir);
+	}
+}
+
+
+bool vm_wizard_select_template(struct vm_wizard *w,
+	const struct machine_template *t)
+{
+	struct machine_config *base;
+	char *err = NULL;
+	int i;
+
+	if (w == NULL || t == NULL)
+		return false;
+
+	base = machine_template_instantiate(t, &err);
+	free(err);
+	if (base == NULL)
+		return false;
+
+	w->tmpl = t;
+	w->dir_custom = false;
+	vm_wizard_set_name(w, base->name[0] ? base->name : t->name);
+
+	w->use_prom_emulation = base->prom_emulation;
+	w->can_toggle_prom = (t->n_roms > 0 &&
+	    machine_config_has_prom_emulation(base));
+
+	wizard_clear_roms(w);
+	w->n_roms = t->n_roms < VM_WIZARD_MAX_ROMS ? t->n_roms :
+	    VM_WIZARD_MAX_ROMS;
+	for (i = 0; i < w->n_roms; i++) {
+		w->roms[i].desc = &t->roms[i];
+		w->roms[i].path = vxprintf("");
+		w->roms[i].found = false;
+		w->roms[i].zip_source = NULL;
+	}
+	vm_wizard_rescan_roms(w);
+
+	w->disk_mode = VM_DISK_CREATE;
+	w->disk_mb = t->default_disk_mb > 0 ? t->default_disk_mb : 2048;
+	machine_config_set(&w->disk_model,
+	    t->default_disk_model != NULL ? t->default_disk_model : "");
+	machine_config_set(&w->existing_disk, "");
+	machine_config_set(&w->install_media, "");
+	w->copy_install_media = false;
+
+	w->memory_mb = base->memory_mb;
+	w->ncpus = base->ncpus > 0 ? base->ncpus : 1;
+	w->net_enabled = base->net;
+	machine_config_set(&w->net_profile,
+	    base->net ? (base->net_profile[0] ? base->net_profile : "default")
+	    : "");
+
+	machine_config_free(base);
+	return true;
+}
+
+
+bool vm_wizard_needs_firmware_step(const struct vm_wizard *w)
+{
+	return w != NULL && w->n_roms > 0;
+}
+
+
+bool vm_wizard_firmware_ready(const struct vm_wizard *w)
+{
+	int i;
+
+	if (w == NULL)
+		return false;
+	if (w->use_prom_emulation)
+		return true;
+	for (i = 0; i < w->n_roms; i++) {
+		if (w->roms[i].desc != NULL && w->roms[i].desc->required &&
+		    !w->roms[i].found)
+			return false;
+	}
+	return true;
+}
+
+
+static const struct mc_drive_model *find_drive_model(const char *type,
+	const char *name)
+{
+	const struct mc_drive_model *models = NULL;
+	int n, i;
+
+	if (name == NULL || name[0] == '\0')
+		return NULL;
+	n = machine_drive_models(type, &models);
+	for (i = 0; i < n; i++)
+		if (models[i].kind == MC_DRIVE_DISK &&
+		    strcmp(models[i].name, name) == 0)
+			return &models[i];
+	return NULL;
+}
+
+
+struct machine_config *vm_wizard_build_config(const struct vm_wizard *w,
+	int64_t new_disk_bytes[VM_BUNDLE_MAX_DRIVES], char **errp)
+{
+	struct machine_config *c;
+	char *local_err = NULL;
+	char **ep = errp != NULL ? errp : &local_err;
+	int i;
+
+	*ep = NULL;
+	if (new_disk_bytes != NULL)
+		memset(new_disk_bytes, 0,
+		    VM_BUNDLE_MAX_DRIVES * sizeof(new_disk_bytes[0]));
+	if (w == NULL || w->tmpl == NULL) {
+		*ep = vxprintf("no machine template selected");
+		if (errp == NULL)
+			free(local_err);
+		return NULL;
+	}
+
+	c = machine_template_instantiate(w->tmpl, ep);
+	if (c == NULL) {
+		if (errp == NULL)
+			free(local_err);
+		return NULL;
+	}
+
+	if (w->name[0] != '\0')
+		machine_config_set(&c->name, w->name);
+	if (w->memory_mb > 0)
+		c->memory_mb = w->memory_mb;
+	if (w->ncpus > 0)
+		c->ncpus = w->ncpus;
+	c->prom_emulation = w->use_prom_emulation;
+
+	/*  Apply ROM / option ROM / seed NVRAM selections:  */
+	for (i = 0; i < w->n_roms; i++) {
+		const struct mc_template_rom *d = w->roms[i].desc;
+		const char *p = w->roms[i].path;
+		if (d == NULL)
+			continue;
+		if (d->slot == MC_ROM_SLOT_SYSTEM) {
+			if (!w->use_prom_emulation && p != NULL && p[0] != '\0')
+				machine_config_set(&c->rom, p);
+		} else if (d->slot == MC_ROM_SLOT_NVRAM) {
+			if (p != NULL && p[0] != '\0')
+				machine_config_set(&c->nvram, p);
+		} else if (d->slot >= 0 && d->slot < MC_MAX_SLOTS) {
+			if (!w->use_prom_emulation && p != NULL && p[0] != '\0')
+				machine_config_set(&c->slot_rom[d->slot], p);
+		}
+	}
+
+	/*  Primary disk:  */
+	if (w->tmpl->has_primary_disk) {
+		int disk_idx = -1;
+		for (i = 0; i < c->n_drives; i++) {
+			if (c->drives[i].kind == MC_DRIVE_DISK &&
+			    c->drives[i].id == w->tmpl->default_disk_id) {
+				disk_idx = i;
+				break;
+			}
+		}
+		if (disk_idx < 0) {
+			for (i = 0; i < c->n_drives; i++) {
+				if (c->drives[i].kind == MC_DRIVE_DISK) {
+					disk_idx = i;
+					break;
+				}
+			}
+		}
+		if (disk_idx < 0) {
+			machine_config_add_drive(c, "disk.img", MC_DRIVE_DISK,
+			    w->tmpl->default_disk_id);
+			disk_idx = c->n_drives - 1;
+		}
+
+		{
+			struct mc_drive *d = &c->drives[disk_idx];
+			const struct mc_drive_model *dm =
+			    find_drive_model(c->type, w->disk_model);
+
+			if (dm != NULL) {
+				machine_config_set(&d->vendor, dm->vendor);
+				machine_config_set(&d->product, dm->product);
+				machine_config_set(&d->revision, dm->revision);
+			}
+
+			if (w->disk_mode == VM_DISK_CREATE) {
+				if (d->file[0] == '\0')
+					machine_config_set(&d->file,
+					    "disk.img");
+				d->overlay = false;
+				if (new_disk_bytes != NULL &&
+				    disk_idx < VM_BUNDLE_MAX_DRIVES) {
+					int64_t bytes =
+					    (int64_t) (w->disk_mb > 0 ?
+					    w->disk_mb : 2048) * 1024 * 1024;
+					if (dm != NULL && dm->sectors > 0) {
+						int dm_mb = (int) ((dm->sectors
+						    * 512 + 524288) / 1048576);
+						if (w->disk_mb == dm_mb ||
+						    w->disk_mb ==
+						    w->tmpl->default_disk_mb)
+							bytes = dm->sectors *
+							    512;
+					}
+					new_disk_bytes[disk_idx] = bytes;
+				}
+			} else {
+				machine_config_set(&d->file, w->existing_disk);
+				d->overlay = (w->disk_mode == VM_DISK_OVERLAY);
+			}
+		}
+	}
+
+	/*  Installation media:  */
+	if (w->tmpl->install_media_kind >= 0) {
+		int media_idx = -1;
+		for (i = 0; i < c->n_drives; i++) {
+			if (c->drives[i].kind == w->tmpl->install_media_kind &&
+			    c->drives[i].id == w->tmpl->install_media_id) {
+				media_idx = i;
+				break;
+			}
+		}
+		if (w->install_media[0] != '\0') {
+			if (media_idx < 0) {
+				machine_config_add_drive(c, w->install_media,
+				    w->tmpl->install_media_kind,
+				    w->tmpl->install_media_id);
+				media_idx = c->n_drives - 1;
+			} else {
+				machine_config_set(&c->drives[media_idx].file,
+				    w->install_media);
+			}
+			c->drives[media_idx].readonly =
+			    w->tmpl->install_media_readonly;
+		} else if (media_idx >= 0 &&
+		    w->tmpl->install_media_kind != MC_DRIVE_DISK) {
+			machine_config_set(&c->drives[media_idx].file, "");
+		}
+	}
+
+	/*  Network profile:  */
+	c->net = w->net_enabled;
+	if (w->net_enabled) {
+		machine_config_set(&c->net_profile,
+		    w->net_profile[0] ? w->net_profile : "default");
+		c->net_nat = false;
+		c->net_tap = false;
+		c->net_udp.enabled = false;
+		c->net_l2tp.enabled = false;
+	} else {
+		machine_config_set(&c->net_profile, "");
+		c->net_nat = false;
+		c->net_tap = false;
+		c->net_udp.enabled = false;
+		c->net_l2tp.enabled = false;
+	}
+
+	free(local_err);
+	return c;
+}
+
+
+bool vm_wizard_create(const struct vm_wizard *w, char **out_json_path,
+	char **errp)
+{
+	struct machine_config *c;
+	struct vm_bundle_spec spec;
+	int64_t new_disk_bytes[VM_BUNDLE_MAX_DRIVES];
+	char *local_err = NULL;
+	char **ep = errp != NULL ? errp : &local_err;
+	bool ok;
+
+	*ep = NULL;
+	if (out_json_path != NULL)
+		*out_json_path = NULL;
+	if (w == NULL || w->dir == NULL || w->dir[0] == '\0') {
+		*ep = vxprintf("choose a folder for the new virtual machine");
+		if (errp == NULL)
+			free(local_err);
+		return false;
+	}
+	if (w->tmpl != NULL && w->tmpl->has_primary_disk &&
+	    w->disk_mode != VM_DISK_CREATE &&
+	    (w->existing_disk == NULL || w->existing_disk[0] == '\0')) {
+		*ep = vxprintf("choose an existing disk image, or switch to "
+		    "creating a new disk");
+		if (errp == NULL)
+			free(local_err);
+		return false;
+	}
+
+	c = vm_wizard_build_config(w, new_disk_bytes, ep);
+	if (c == NULL) {
+		if (errp == NULL)
+			free(local_err);
+		return false;
+	}
+
+	vm_bundle_spec_init(&spec, c, w->dir);
+	memcpy(spec.new_disk_bytes, new_disk_bytes, sizeof(new_disk_bytes));
+	spec.copy_roms = w->copy_roms;
+	spec.copy_nvram = w->copy_roms;
+	spec.copy_existing_disks = (w->disk_mode == VM_DISK_COPY);
+	spec.copy_install_media = w->copy_install_media;
+	spec.register_recent = true;
+
+	ok = vm_bundle_create(&spec, out_json_path, ep);
+	machine_config_free(c);
+	if (errp == NULL)
+		free(local_err);
+	return ok;
+}

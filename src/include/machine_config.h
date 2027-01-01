@@ -326,6 +326,66 @@ bool vm_bundle_clone(const char *src_json, const char *dst_dir,
 	const struct vm_clone_opts *opts, char **out_json_path, char **errp);
 int vm_bundle_discover(const char *base_dir, char ***listp);
 
+/*  Headless New Machine Wizard state (src/core/vm_bundle.c):  */
+#define	VM_WIZARD_MAX_ROMS	16
+
+enum vm_wizard_disk_mode {
+	VM_DISK_CREATE = 0,
+	VM_DISK_COPY = 1,
+	VM_DISK_OVERLAY = 2,
+	VM_DISK_INPLACE = 3
+};
+
+struct vm_wizard_rom {
+	const struct mc_template_rom *desc;
+	char		*path;		/*  resolved or user-picked path  */
+	bool		found;		/*  exists on disk or inside zip  */
+	char		*zip_source;	/*  non-NULL if extracted from zip  */
+};
+
+struct vm_wizard {
+	const struct machine_template *tmpl;
+	char		*name;
+	char		*dir;
+	bool		dir_custom;
+
+	/*  Step 2: Firmware & ROMs:  */
+	bool		use_prom_emulation;
+	bool		can_toggle_prom;
+	int		n_roms;
+	struct vm_wizard_rom roms[VM_WIZARD_MAX_ROMS];
+	bool		copy_roms;
+
+	/*  Step 3: Storage & Install Media:  */
+	enum vm_wizard_disk_mode disk_mode;
+	int		disk_mb;
+	char		*disk_model;
+	char		*existing_disk;
+	char		*install_media;
+	bool		copy_install_media;
+
+	/*  Step 4: Quick hardware & network overrides:  */
+	int		memory_mb;
+	int		ncpus;
+	bool		net_enabled;
+	char		*net_profile;
+};
+
+void vm_wizard_init(struct vm_wizard *w);
+void vm_wizard_free(struct vm_wizard *w);
+bool vm_wizard_select_template(struct vm_wizard *w,
+	const struct machine_template *t);
+void vm_wizard_set_name(struct vm_wizard *w, const char *name);
+void vm_wizard_set_dir(struct vm_wizard *w, const char *dir);
+void vm_wizard_set_rom(struct vm_wizard *w, int idx, const char *path);
+void vm_wizard_rescan_roms(struct vm_wizard *w);
+bool vm_wizard_needs_firmware_step(const struct vm_wizard *w);
+bool vm_wizard_firmware_ready(const struct vm_wizard *w);
+struct machine_config *vm_wizard_build_config(const struct vm_wizard *w,
+	int64_t new_disk_bytes[VM_BUNDLE_MAX_DRIVES], char **errp);
+bool vm_wizard_create(const struct vm_wizard *w, char **out_json_path,
+	char **errp);
+
 /*  Real drives, which a drive can say it is (with its size, for a disk):  */
 struct mc_drive_model {
 	int		kind;		/*  MC_DRIVE_*  */
