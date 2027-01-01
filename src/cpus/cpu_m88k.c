@@ -1340,6 +1340,21 @@ void m88k_cpu_reset_registers(struct cpu *cpu)
 
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
+
+	/*  No memory transaction is valid. (Same table. The MC88110 doesn't have
+	    these registers.)  */
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		cpu->cd.m88k.cr[M88K_CR_DMT0] &= ~DMT_VALID;
+		cpu->cd.m88k.cr[M88K_CR_DMT1] &= ~DMT_VALID;
+		cpu->cd.m88k.cr[M88K_CR_DMT2] &= ~DMT_VALID;
+	}
+
+	/*  FPECR, FPSR, and FPCR. (Same table, and MC88110 User's Manual, pages
+	    4-12 to 4-17.)  */
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = 0;
+	cpu->cd.m88k.fcr[62] = 0;
+	cpu->cd.m88k.fcr[63] = 0;
+
 	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 	cpu->delay_slot = NOT_DELAYED;
 }

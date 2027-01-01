@@ -50,6 +50,7 @@
 #include "timer.h"
 
 #include "thirdparty/m8820x.h"
+#include "thirdparty/m88k_dmt.h"
 
 #include "unit.h"
 
@@ -137,15 +138,34 @@ static void test_reset(const char *cpu_name)
 	static char program[] = "test/FileLoader_A.OUT_M88K";
 	struct cpu *cpu = make_machine("barem88k", "", cpu_name, 1, true,
 	    program)->cpus[0];
-	uint32_t *cr = cpu->cd.m88k.cr;
+	uint32_t *cr = cpu->cd.m88k.cr, *fcr = cpu->cd.m88k.fcr;
 	bool is_88110 = cpu->cd.m88k.cpu_type.type == 88110;
 
+	fcr[0] = 0xff;
+	fcr[62] = 0x1f;
+	fcr[63] = 0xc01f;
 	cr[M88K_CR_VBR] = 0x12345000;
+	cr[M88K_CR_DMT0] = DMT_VALID | DMT_WRITE;
+	cr[M88K_CR_DMT1] = DMT_VALID;
+	cr[M88K_CR_DMT2] = DMT_VALID;
 	m88k_cpu_reset(cpu);
 
 	CHECK_EQ(cr[M88K_CR_PSR], is_88110 ? RESET_PSR_88110 : RESET_PSR_88100);
 	CHECK_EQ(cr[M88K_CR_VBR], 0);
 	CHECK_EQ(cpu->pc, 0);
+
+	/*  FPECR, FPSR, and FPCR (table 6-8, and pages 4-12 to 4-17):  */
+	CHECK_EQ(fcr[0], 0);
+	CHECK_EQ(fcr[62], 0);
+	CHECK_EQ(fcr[63], 0);
+
+	/*  Bit 0 of the data memory transaction registers (table 6-8). On the
+	    MC88110, cr16 is a storage register.  */
+	if (!is_88110) {
+		CHECK_EQ(cr[M88K_CR_DMT0] & DMT_VALID, 0);
+		CHECK_EQ(cr[M88K_CR_DMT1] & DMT_VALID, 0);
+		CHECK_EQ(cr[M88K_CR_DMT2] & DMT_VALID, 0);
+	}
 }
 
 
