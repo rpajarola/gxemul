@@ -453,11 +453,6 @@ static void test_unimplemented_registers(void)
 			continue;
 
 		for (i = 0; i < 3; i++) {
-			/*  Exceptions to this, see m88k_cr_exception():  */
-			if ((n == 6 && funcs[i] == STCR) ||
-			    (n == 10 && funcs[i] == LDCR))
-				continue;
-
 			put(CODE, CR(funcs[i] == STCR ? 0 : RD,
 			    funcs[i] == LDCR ? 0 : RONE, funcs[i], n));
 			put(CODE + 4, BR_SELF);
@@ -525,6 +520,38 @@ static void test_psr(void)
 }
 
 
+/*
+ *  The vectors are on one page, so the lower 12 bits of VBR are always read as zero,
+ *  and aren't part of a vector's address (7.2.2 and
+ *  page 2-6).
+ */
+static void test_vbr(void)
+{
+	uint32_t *cr = cpu->cd.m88k.cr, *r = cpu->cd.m88k.r;
+
+	put(CODE, CR(0, RMAX, STCR, M88K_CR_VBR));		/*  stcr  */
+	put(CODE + 4, CR(RD, 0, LDCR, M88K_CR_VBR));		/*  ldcr  */
+	put(CODE + 8, CR(RD + 1, RPSR, XCR, M88K_CR_VBR));	/*  xcr  */
+	put(CODE + 12, CR(RJ, 0, LDCR, M88K_CR_VBR));
+	put(CODE + 16, BR_SELF);
+	set_registers(SUPER, 0);
+	r[RMAX] = 0xffffffff;
+	r[RPSR] = 0x12345678;
+	run(CODE);
+	CHECK_EQ((uint32_t) cpu->pc, CODE + 16);
+	CHECK_EQ(r[RD], 0xfffff000);
+	CHECK_EQ(r[RD + 1], 0xfffff000);
+	CHECK_EQ(r[RJ], 0x12345000);
+
+	put(CODE + 4, TRAP(0, 0, TB0, 128));
+	set_registers(SUPER, 0);
+	r[RMAX] = VBR + 0xff8;
+	run(CODE);
+	CHECK_EQ((uint32_t) cpu->pc, VBR + 8 * 128);
+	CHECK_EQ(cr[M88K_CR_VBR], VBR);
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -562,6 +589,7 @@ int main(void)
 	put(RTE_CODE, RTE);
 
 	test_psr();
+	test_vbr();
 	for (i = 0; i < N_TESTS; i++)
 		test_all(&tests[i]);
 	test_all(NULL);

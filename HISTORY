@@ -6512,3 +6512,13 @@ Changelog for GXemul:
 		  `bx pc`, and `ldm` with pc, switch between ARM and Thumb
 		  state correctly. Fixed VGA text with a high display start
 		  address, and reads of 16-color graphics memory.
+		M88K CPUs (`cpu_m88k.c`, `cpu_m88k_instr.c`,
+		  `cpu_m88k_instr_loadstore.c`): the guest may now change the
+		  byte order of data accesses, with BO in the PSR, instead of
+		  stopping the emulator; bits 11..0 of VBR are always zero; the
+		  MC88100 has the right PSR after a reset, and takes SFU precise
+		  exceptions for SFU2..SFU7 instructions; `cr6` and `cr10` no
+		  longer exist on the MC88110.
+		Instruction tracing (`cpu_dyntrans.c`): `-i` and
+		  single-stepping no longer cause exceptions of their own, or
+		  stop at an instruction which can't be read.

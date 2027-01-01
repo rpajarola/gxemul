@@ -97,6 +97,21 @@ X(illegal)
 	m88k_exception(cpu, M88K_EXCEPTION_UNIMPLEMENTED_OPCODE, 0);
 }
 
+
+/*
+ *  sfu_precise:  MC88100: an instruction for SFU2 to SFU7, which don't exist, causes
+ *                the precise exception of that SFU, not an unimplemented opcode
+ *                exception. (User's Manual, 2nd ed., table 6-1 and 6.5.3.)
+ *
+ *  arg[0] = the number of the SFU
+ */
+X(sfu_precise)
+{
+	SYNCH_PC;
+	m88k_exception(cpu, M88K_EXCEPTION_SFU1_PRECISE +
+	    2 * (ic->arg[0] - 1), 0);
+}
+
 X(nop)
 {
 }
@@ -338,6 +353,32 @@ X(ff1)
 
 /*  Include all automatically generated bcnd and bcnd.n instructions:  */
 #include "tmp_m88k_bcnd.c"
+
+
+/*
+ *  m88k_swap_data():
+ *
+ *  Helper for loads and stores while BO in the PSR selects the byte order which the
+ *  memory system doesn't have. It converts data between the two.
+ *
+ *  MC88100: A word is the same for both byte orders. Only the addresses of the
+ *  bytes, half-words, and words in it differ, so here, the words of a double word
+ *  are exchanged. (For bytes and half-words, see cpu_m88k_instr_loadstore.c.)
+ *  (User's Manual, 2nd ed., 2.2.3 and figure 2-3.)
+ *
+ *  MC88110: The address stays the same, and the bytes of the data are reversed.
+ *  (User's Manual, 2.3.4.2 and figure 2-11.)
+ *
+ *  Instructions are not affected: the MC88110 always fetches them in the big-endian
+ *  configuration (page 2-16), and for the MC88100, they are words.
+ */
+static uint64_t m88k_swap_data(struct cpu *cpu, uint64_t x, int size)
+{
+	if (cpu->cd.m88k.cpu_type.type != 88110)
+		return size == 8 ? x << 32 | x >> 32 : x;
+
+	return __builtin_bswap64(x) >> (64 - 8 * size);
+}
 
 
 /*  Include all automatically generated load/store instructions:  */
@@ -1165,13 +1206,9 @@ static bool m88k_fcr_exception(struct cpu *cpu, int fcr)
  *  Accessing one which the MC88110 doesn't have causes an unimplemented opcode
  *  exception. (User's Manual, 2.2.4.1, and pages 2-6, 2-7, and 10-89.)
  *
- *  TODO: Not when cr10 is only read (ldcr), and cr6 is only written (stcr). Those
- *  are DMA0 and SFIP of the MC88100, and opcode-gym's exception handler uses them on
- *  both CPUs. When it doesn't anymore, remove this special case.
- *
  *  Returns true if there was an exception. The PC must be synchronized.
  */
-static bool m88k_cr_exception(struct cpu *cpu, int cr, bool read, bool write)
+static bool m88k_cr_exception(struct cpu *cpu, int cr)
 {
 	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)) {
 		m88k_exception(cpu, M88K_EXCEPTION_PRIVILEGE_VIOLATION, 0);
@@ -1179,9 +1216,6 @@ static bool m88k_cr_exception(struct cpu *cpu, int cr, bool read, bool write)
 	}
 
 	if (cpu->cd.m88k.cpu_type.type != 88110)
-		return false;
-
-	if ((cr == M88K_CR_DMA0 && !write) || (cr == M88K_CR_SFIP && !read))
 		return false;
 
 	if (cr == M88K_CR_SSBR || cr == M88K_CR_SFIP ||
@@ -1207,7 +1241,7 @@ X(ldcr)
 {
 	SYNCH_PC;
 
-	if (!m88k_cr_exception(cpu, ic->arg[1], true, false)) {
+	if (!m88k_cr_exception(cpu, ic->arg[1])) {
 		m88k_ldcr(cpu, (uint32_t *) (void *) ic->arg[0], ic->arg[1]);
 
 		if (!cpu->running)
@@ -1234,7 +1268,7 @@ X(stcr)
 {
 	SYNCH_PC;
 
-	if (!m88k_cr_exception(cpu, ic->arg[1], false, true)) {
+	if (!m88k_cr_exception(cpu, ic->arg[1])) {
 		m88k_stcr(cpu, reg(ic->arg[0]), ic->arg[1], 0);
 
 		if (!cpu->running) {
@@ -1673,7 +1707,7 @@ X(xcr)
 	uint32_t tmp, tmp2 = 0;
 	SYNCH_PC;
 
-	if (!m88k_cr_exception(cpu, ic->arg[2], true, true)) {
+	if (!m88k_cr_exception(cpu, ic->arg[2])) {
 		tmp = reg(ic->arg[1]);
 		m88k_ldcr(cpu, &tmp2, ic->arg[2]);
 		if (!cpu->running) {
@@ -2858,6 +2892,15 @@ X(to_be_translated)
 		break;
 
 	case 0x20:
+		/*  A control register of SFU2 to SFU7? (MC88100 User's Manual,
+		    2nd ed., page 3-5.)  */
+		if (cpu->cd.m88k.cpu_type.type == 88100 &&
+		    (iword & 0xc000) != 0 && ((iword >> 11) & 7) >= 2) {
+			ic->f = instr(sfu_precise);
+			ic->arg[0] = (iword >> 11) & 7;
+			break;
+		}
+
 		if ((iword & 0x001ff81f) == 0x00004000) {
 			ic->f = instr(ldcr);
 			ic->arg[0] = (size_t) &cpu->cd.m88k.r[d];
@@ -2911,6 +2954,18 @@ X(to_be_translated)
 	case 0x21:	/*  SFU1: floating point  */
 		ic->f = instr(fpu);
 		ic->arg[0] = iword;
+		break;
+
+	case 0x22:	/*  SFU2: the graphics unit of the MC88110 (TODO)  */
+	case 0x23:	/*  SFU3 to SFU7  */
+	case 0x24:
+	case 0x25:
+	case 0x26:
+	case 0x27:
+		if (cpu->cd.m88k.cpu_type.type != 88100)
+			goto bad;
+		ic->f = instr(sfu_precise);
+		ic->arg[0] = op26 & 7;
 		break;
 
 	case 0x30:	/*  br     */

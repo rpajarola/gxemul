@@ -151,6 +151,23 @@ static void m88k_reset_control_registers(struct cpu *cpu)
 
 
 /*
+ *  m88k_first_run_instr():
+ *
+ *  This is cpu->run_instr until the CPU runs for the first time. The byte order may
+ *  have been changed since m88k_cpu_new(), to that of the loaded program, and then
+ *  BO in the PSR has to be set.
+ */
+static int m88k_first_run_instr(struct cpu *cpu)
+{
+	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_BO;
+
+	cpu->run_instr = m88k_run_instr;
+	return cpu->run_instr(cpu);
+}
+
+
+/*
  *  m88k_cpu_new():
  *
  *  Create a new M88K cpu object by filling the CPU struct.
@@ -174,7 +191,7 @@ int m88k_cpu_new(struct cpu *cpu, struct memory *mem,
 	if (found == -1)
 		return 0;
 
-	cpu->run_instr = m88k_run_instr;
+	cpu->run_instr = m88k_first_run_instr;
 	cpu->memory_rw = m88k_memory_rw;
 	cpu->update_translation_table = m88k_update_translation_table;
 	cpu->invalidate_translation_caches =
@@ -720,17 +737,6 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 	switch (cr) {
 
 	case M88K_CR_PSR:	/*  Processor Status Register  */
-		if ((cpu->byte_order == EMUL_LITTLE_ENDIAN
-		    && !(value & M88K_PSR_BO)) ||
-		    (cpu->byte_order == EMUL_BIG_ENDIAN
-		    && (value & M88K_PSR_BO))) {
-			fatal_error_cpu(cpu, SUBSYS_CPU, "m88k",
-			    "stcr: TODO: attempt to change endianness by flipping"
-			    " the endianness bit in the PSR. How should this"
-			    " be handled? Aborting.");
-			return;
-		}
-
 		if (!rte && old & M88K_PSR_MODE && !(value & M88K_PSR_MODE))
 			debugmsg_cpu(cpu, SUBSYS_CPU, "m88k", VERBOSITY_WARNING,
 			    "stcr: WARNING! the PSR_MODE bit is being"
@@ -740,7 +746,8 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 
 		/*  (MXM: misaligned accesses are truncated.)  */
 
-		if ((old & M88K_PSR_MODE) != (value & M88K_PSR_MODE))
+		/*  (For BO, see M88K_OTHER_BYTE_ORDER in cpu_m88k.h.)  */
+		if ((old ^ value) & (M88K_PSR_MODE | M88K_PSR_BO))
 			cpu->invalidate_translation_caches(
 			    cpu, 0, INVALIDATE_ALL);
 
@@ -788,7 +795,10 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte)
 			    "stcr: WARNING! bits 0..11 non-zero when"
 			    " writing to VBR (?)");
 
-		cpu->cd.m88k.cr[cr] = value;
+		/*  The vectors are on one page: bits 11 to 0 are always zero.
+		    (MC88100 User's Manual, 2nd ed., pages 6-4 and 6-5, and
+		    MC88110 User's Manual, 7.2.2 and page 2-6.)  */
+		cpu->cd.m88k.cr[cr] = value & 0xfffff000;
 		break;
 
 	/*
@@ -1323,12 +1333,13 @@ void m88k_cpu_reset(struct cpu *cpu)
 
 	m88k_reset_control_registers(cpu);
 
-	/*  (MC88110 User's Manual, pages 2-9 to 2-11.)
-	    TODO: On the MC88100, bits 3, 2, and 0 are also set. (User's Manual, 2nd
-	    ed., table 6-8.)  */
+	/*  (MC88100 User's Manual, 2nd ed., table 6-8 on page 6-47, and MC88110
+	    User's Manual, pages 2-9 to 2-11.)  */
+	cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_SFD1 | M88K_PSR_MXM |
+	    M88K_PSR_SFRZ;
 	if (cpu->cd.m88k.cpu_type.type == 88110)
 		cpu->cd.m88k.cr[M88K_CR_PSR] |= M88K_PSR_SER | M88K_PSR_SRM |
-		    M88K_PSR_SFD2 | M88K_PSR_SFD1 | M88K_PSR_MXM | M88K_PSR_SFRZ;
+		    M88K_PSR_SFD2;
 
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
@@ -1451,9 +1462,9 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 	    (uint32_t) dumpaddr);
 
 	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
-		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + (ib[3]<<24);
+		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t)ib[3]<<24);
 	else
-		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + (ib[0]<<24);
+		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t)ib[0]<<24);
 
 	printf("%08" PRIx32, (uint32_t) iw);
 

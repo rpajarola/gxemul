@@ -32,7 +32,9 @@
  *  arg[2] = pointer to the offset register (s2), or an uint32_t offset
  *
  *  The GENERIC function always checks for alignment, and supports both big
- *  and little endian byte order.
+ *  and little endian byte order. It is also used for all accesses while BO in the
+ *  PSR selects the byte order which the memory system doesn't have (see
+ *  m88k_swap_data() in cpu_m88k_instr.c).
  *
  *  The quick function is included twice (big/little endian) for each
  *  GENERIC function.
@@ -71,6 +73,8 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 #else
 	    ic->arg[2];
 #endif
+	const bool little = cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_BO;
+	const bool other_order = M88K_OTHER_BYTE_ORDER(cpu);
 	uint8_t data[LS_SIZE];
 	uint64_t x;
 
@@ -102,7 +106,7 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 	cpu->cd.m88k.dmt[0] |= DMT_SIGNED;
 #endif
 #endif
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+	if (little)
 		cpu->cd.m88k.dmt[0] |= DMT_BO;
 
 #ifndef LS_USR
@@ -110,13 +114,16 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 		cpu->cd.m88k.dmt[0] |= DMT_DAS;		/*  supervisor  */
 #endif
 
-	/*  EN bits:  */
+	/*  EN bits: EN3 is the most significant byte of the word, which is the
+	    first one if big-endian, and the last one if little-endian. (MC88100
+	    User's Manual, 2nd ed., table 6-5 and figure 2-2.)  */
 #ifdef LS_1
-	/*  TODO: Is the EN offset only valid for Big-Endian?  */
-	cpu->cd.m88k.dmt[0] |= 1 << DMT_ENSHIFT << (3 - (addr & 3));
+	cpu->cd.m88k.dmt[0] |= 1 << DMT_ENSHIFT <<
+	    (little ? addr & 3 : 3 - (addr & 3));
 #else
 #ifdef LS_2
-	cpu->cd.m88k.dmt[0] |= 3 << DMT_ENSHIFT << (2 - (addr & 2));
+	cpu->cd.m88k.dmt[0] |= 3 << DMT_ENSHIFT <<
+	    (little ? addr & 2 : 2 - (addr & 2));
 #else
 	cpu->cd.m88k.dmt[0] |= 0xf << DMT_ENSHIFT;
 #endif
@@ -128,7 +135,14 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 #ifdef LS_8
 	cpu->cd.m88k.dmt[1] = cpu->cd.m88k.dmt[0];
 	cpu->cd.m88k.dmt[0] |= DMT_DOUB1;
-	cpu->cd.m88k.dma[1] = cpu->cd.m88k.dma[0] + sizeof(uint32_t);
+	/*  The first register of the pair is the most significant word. The other
+	    word is at the address with A2 inverted. (MC88100 User's Manual, 2nd
+	    ed., figure 2-3, and DOUB1 on page 6-24.)
+	    XXX guess: the first register is also the first access if
+	    little-endian.  */
+	if (little)
+		cpu->cd.m88k.dma[0] ^= sizeof(uint32_t);
+	cpu->cd.m88k.dma[1] = cpu->cd.m88k.dma[0] ^ sizeof(uint32_t);
 	cpu->cd.m88k.dmd[1] = 0;
 #ifdef LS_LOAD
 	{
@@ -176,6 +190,12 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 	}
 #endif
 
+#if defined(LS_1) || defined(LS_2)
+	/*  Only the MC88100 changes the address: see m88k_swap_data().  */
+	if (unlikely(other_order) && cpu->cd.m88k.cpu_type.type != 88110)
+		addr ^= sizeof(uint32_t) - LS_SIZE;
+#endif
+
 #ifdef LS_LOAD
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, sizeof(data),
 	    MEM_READ, memory_rw_flags)) {
@@ -185,14 +205,11 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 		return;
 	}
 	x = memory_readmax64(cpu, data, LS_SIZE);
+	if (unlikely(other_order))
+		x = m88k_swap_data(cpu, x, LS_SIZE);
 #ifdef LS_8
-	if (cpu->byte_order == EMUL_BIG_ENDIAN) {
-		reg(ic->arg[0]) = x >> 32;
-		reg(ic->arg[0] + 4) = x;
-	} else {
-		reg(ic->arg[0]) = x;
-		reg(ic->arg[0] + 4) = x >> 32;
-	}
+	reg(ic->arg[0]) = x >> 32;
+	reg(ic->arg[0] + 4) = x;
 #else
 #ifdef LS_SIGNED
 #ifdef LS_1
@@ -211,16 +228,15 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 #else	/*  LS_STORE:  */
 
 #ifdef LS_8
-	if (cpu->byte_order == EMUL_BIG_ENDIAN)
-		x = ((uint64_t)reg(ic->arg[0]) << 32) + reg(ic->arg[0] + 4);
-	else
-		x = ((uint64_t)reg(ic->arg[0] + 4) << 32) + reg(ic->arg[0]);
+	x = ((uint64_t)reg(ic->arg[0]) << 32) + reg(ic->arg[0] + 4);
 	cpu->cd.m88k.dmd[0] = reg(ic->arg[0]);
 	cpu->cd.m88k.dmd[1] = reg(ic->arg[0] + 4);
 #else
 	x = reg(ic->arg[0]);
 	cpu->cd.m88k.dmd[0] = x;
 #endif
+	if (unlikely(other_order))
+		x = m88k_swap_data(cpu, x, LS_SIZE);
 	memory_writemax64(cpu, data, LS_SIZE, x);
 	if (!cpu->memory_rw(cpu, cpu->mem, addr, data, sizeof(data),
 	    MEM_WRITE, memory_rw_flags)) {

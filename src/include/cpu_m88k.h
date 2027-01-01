@@ -330,6 +330,16 @@ struct m88k_cpu {
 };
 
 
+/*
+ *  cpu->byte_order is the byte order of the memory system, and of the instructions.
+ *  This is true while BO in the PSR selects the other one for data accesses. Then
+ *  there are no quick translations (host_load[] and host_store[]), so that all
+ *  loads and stores use the generic functions in cpu_m88k_instr_loadstore.c.
+ */
+#define	M88K_OTHER_BYTE_ORDER(cpu)					\
+	(((cpu)->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_BO) !=		\
+	    ((cpu)->byte_order == EMUL_LITTLE_ENDIAN ? M88K_PSR_BO : 0))
+
 /*  cpu_m88k.c:  */
 int m88k_cpu_instruction_has_delayslot(struct cpu *cpu, unsigned char *ib);
 int m88k_run_instr(struct cpu *cpu);
