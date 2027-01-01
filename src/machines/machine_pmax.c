@@ -542,9 +542,13 @@ MACHINE_SETUP(pmax)
 			debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_WARNING,  "WARNING! Real KN02CA machines cannot "
 			    "have more than 40MB RAM. Continuing anyway.\n");
 
+		fatal_error(SUBSYS_MACHINE, "pmax",
+		    "the Personal DECstation 5000 (Maxine) isn't implemented: "
+		    "its interrupt controller must be rewritten first");
+		break;
+
 		/*  Maxine interrupts:  */
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: Legacy rewrite");
-abort();
+		/*  TODO: Legacy rewrite  */
 
 //		machine->md_interrupt = maxine_interrupt;
 
@@ -571,13 +575,11 @@ abort();
 		 *  xcfb0 at tc0 slot 2 offset 0x0: 1024x768x8
 		 *	built-in framebuffer			(0xa000000)
 		 */
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: dec_ioasic legacy rewrite");
-abort();
+		/*  TODO: dec_ioasic legacy rewrite  */
 //		machine->md_int.dec_ioasic_data =
 //		    dev_dec_ioasic_init(cpu, mem, 0x1c000000, 0);
 
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: turbochannel rewrite!");
-abort();
+		/*  TODO: turbochannel rewrite!  */
 #if 0
 		/*  TURBOchannel slots (0 and 1):  */
 		dev_turbochannel_init(machine, mem, 0,
@@ -602,18 +604,15 @@ abort();
 		 *  TURBOchannel slot 3: fixed, ioasic
 		 *  (the system stuff), 0x1c000000
 		 */
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: xine dev_le_init rewrite");
-abort();
+		/*  TODO: xine dev_le_init rewrite  */
 //		dev_le_init(machine, mem, 0x1c0c0000, 0, 0,
 //		    XINE_INTR_LANCE +8, 4*65536);
 //		dev_scc_init(machine, mem, 0x1c100000,
 //		    XINE_INTR_SCC_0 +8, machine->display_md.in_use, 0, 1);
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: mc146818 irq");
-abort();
+		/*  TODO: mc146818 irq  */
 //		dev_mc146818_init(machine, mem, 0x1c200000,
 //		    XINE_INT_TOY, MC146818_DEC, 1);
-debugmsg(SUBSYS_MACHINE, "machine", VERBOSITY_DEBUG, "TODO: xine asc init rewrite");
-abort();
+		/*  TODO: xine asc init rewrite  */
 //		dev_asc_init(machine, mem, 0x1c300000,
 //		    XINE_INTR_SCSI +8, NULL, DEV_ASC_DEC, NULL, NULL);
 
