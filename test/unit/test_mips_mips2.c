@@ -2449,8 +2449,8 @@ static void test_cache(void)
  *  too, and never TLB Modified (R4000, p. A-43; VR5000/VR10000 Instruction manual,
  *  p. 72; MIPS32, vol. II-A, rev 3.02, p. 92 and 96). But on the R5900 and TX79,
  *  only some operations cause them (EE Core Instruction Set Manual, p. 294 to 313),
- *  on the SB-1 only the hit operations of the data cache (SB-1 Core User Manual, p.
- *  6-101 to 6-103), and on the TX39 none (TX39 Family Core Architecture User's
+ *  on the SB-1 only the hit operations of the data cache cause TLB exceptions (SB-1 Core
+ *  User Manual, p. 6-101 to 6-106), and on the TX39 none (TX39 Family Core Architecture User's
  *  Manual, p. 133 and 134).
  */
 static const struct address_test {
@@ -2522,7 +2522,7 @@ static void test_cache_exceptions(void)
 		if (none || (cpu_in(" R5900 TX7901 ") && op != 0x0b &&
 		    op != 0x0e && op != 0x12 && op != 0x18 && op != 0x1a &&
 		    op != 0x1c) || (cpu_in(" SB1 ") && op != 0x11 &&
-		    op != 0x15 && op != 0x19))
+		    op != 0x15 && op != 0x19 && exccode != EXCEPTION_ADEL))
 			exccode = -1;
 
 		/*  cache op,-16($4)  */
@@ -2532,6 +2532,17 @@ static void test_cache_exceptions(void)
 		CHECK_EQ(cpu->cd.mips.rmw, exccode >= 0);
 	}
 	cpu->cd.mips.rmw = 0;
+
+	/*  The same in 64-bit user mode: cache 0,0($4)  */
+	if (!cpu_in(" SB1 "))
+		return;
+	map_user_code();
+	cpu->cd.mips.gpr[RS] = 0xffffffffffULL;
+	test_exception_at("cache, xuseg", 0xbc800000, CODE, USER_CODE, 0,
+	    user_mode() | CU0 | STATUS_UX, -1);
+	cpu->cd.mips.gpr[RS] = 0x8000000000000000ULL;
+	test_exception_at("cache, xkphys", 0xbc800000, CODE, USER_CODE, 0,
+	    user_mode() | CU0 | STATUS_UX, EXCEPTION_ADEL);
 }
 
 

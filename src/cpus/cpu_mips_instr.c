@@ -1244,7 +1244,7 @@ X(jal_trace)
  *  Microprocessor User's Manual, 2nd ed., p. A-43).
  *
  *  arg[0] = pointer to rs (the base register)
- *  arg[1] = nonzero if the address is translated (see mips_cache_translates())
+ *  arg[1] = the exceptions that the address can cause (see mips_cache_translates())
  *  arg[2] = (int32_t) offset
  */
 X(cache)
@@ -1263,7 +1263,8 @@ X(cache)
 		    << MIPS_INSTR_ALIGNMENT_SHIFT);
 		cpu->pc += (low_pc << MIPS_INSTR_ALIGNMENT_SHIFT);
 
-		if (!cpu->translate_v2p(cpu, addr, &paddr, 0))
+		if ((ic->arg[1] == 1 || mips_is_address_error(cpu, addr)) &&
+		    !cpu->translate_v2p(cpu, addr, &paddr, 0))
 			return;
 	}
 
