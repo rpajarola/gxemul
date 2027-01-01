@@ -80,7 +80,7 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.49–X.52 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.53–X.57 can run at any time.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -1112,7 +1112,7 @@ mode, which isn't implemented. What it found is in X.45.*
   `-C PPC601`, `-C PPC750` and `-C PPC970`, and on `macppc -e g4`.
 
 ### X.42 — M88K: what X.38 left
-*Done (PR #82), except for 5, which waits for `opcode-gym`. What it found is in X.51.*
+*Done (PR #82; item 5 in PR #89). What it found is in X.51.*
 - **Scope:** only read in the code, so confirm each one in the manuals and with a test
   first. In this order:
   1. `m88k_stcr()` in `src/cpus/cpu_m88k.c`: writing PID (cr0, read-only) stops the
@@ -1294,6 +1294,8 @@ kernel file seems to be broken: `.text` is loaded over the start code. The rest 
   `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ### X.49 — MIPS and PowerPC: small things X.41 and X.45 left
+*Done (PR #87). Little-endian instruction fetch was already done by the RS/6000 work. What it
+found is in X.53 and X.54.*
 - **Scope:** only read in the code or the manuals, so confirm each one first:
   - MIPS (`src/cpus/cpu_mips_instr.c`): HWREna isn't implemented, and `rdhwr` lacks SYNCI_Step
     and CCRes; on the R4400 with CU2 set, COP2 instructions should do nothing (VR10000
@@ -1313,6 +1315,7 @@ kernel file seems to be broken: `.text` is loaded over the start code. The rest 
   `testppc`; `test/boot.sh --all` passes.
 
 ### X.50 — ARM: missing Thumb instructions, and what X.46 left
+*Done (PR #88). What it found is in X.54 and X.56.*
 - **Scope:** only `bx pc` was seen when run, the others only read in the code, so confirm
   each one in the manual and with a test first. In this order:
   1. Thumb `bx pc` (`src/cpus/cpu_arm.c`, `arm_cpu_interpret_thumb_SLOW()`) uses an old r15
@@ -1338,6 +1341,7 @@ kernel file seems to be broken: `.text` is loaded over the start code. The rest 
   the OpenBSD and NetBSD install kernels for CATS still reach their installers.
 
 ### X.51 — M88K: what X.42 left
+*Done (PR #89), with X.42's item 5. What it found is in X.55.*
 - **Scope:** only read in the code, so confirm each one first:
   1. MC88100: the PSR after a reset should have SFD1, MXM and SFRZ set (User's Manual, table
      6-8; TODO in `m88k_cpu_reset()`, `src/cpus/cpu_m88k.c`).
@@ -1357,6 +1361,7 @@ kernel file seems to be broken: `.text` is loaded over the start code. The rest 
   `-C 88100` and `-C 88110`; `test/boot.sh --all` passes.
 
 ### X.52 — Devices and machines: what X.47 and X.48 left
+*Done (PR #90). What it found is in X.53, X.56 and X.57.*
 - **Scope:** 1 and 2 were seen with guests, the others only read in the code, so confirm
   each one first. In this order:
   1. `src/devices/dev_mc146818.c`: NetBSD/prep 2.1 prints "mc146818_gettime: timeout",
@@ -1382,6 +1387,112 @@ kernel file seems to be broken: `.text` is loaded over the start code. The rest 
   `src/core/memory.c`, `src/include/` (not `cpu_*.h`), `test/unit/`, `test/check.sh`.
 - **Done when:** a unit test covers each fix where that is possible, and fails before it;
   `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.53 — MIPS and PowerPC: what X.49 and X.52 left
+- **Scope:** 1 to 3 were seen in `opcode-gym`, the others only read in the code, so confirm
+  each one in the manuals and with a test first. In this order:
+  1. PPC601: an unaligned `lwarx` or `stwcx.` should perhaps cause an alignment exception.
+  2. PPC970: two AltiVec checks (`vec.altivec`) get a Program exception.
+  3. R2000 and R3000: the instruction after a load sees the new value instead of the old one
+     (`behav.r3000_load_delay`). Describe the cost in speed before changing it.
+  4. `mftb` (`src/cpus/cpu_ppc_instr.c`, near line 2276): the time base doesn't follow the
+     host's time, so delays end too early. This is probably why NetBSD/mvmeppc finds no clock.
+  5. MIPS: invalid 64-bit addresses in kernel mode aren't detected
+     (`src/cpus/memory_mips_v2p.c`), and supervisor mode stops the emulator there.
+  6. PPC405: a chip or system reset doesn't reset the devices (TODO in `ppc405_reset()`).
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/cpus/memory_mips*.c`, `src/include/cpu_mips.h`,
+  `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`, `src/include/cpu_ppc.h`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` has no new failures on `testmips` and
+  `testppc`; `test/boot.sh --all` passes.
+
+### X.54 — ARM: what X.50 left
+- **Scope:** only 1 was seen when run, so confirm the others in the manual and with a test
+  first. In this order:
+  1. ARM `ldr pc` doesn't switch to Thumb on ARMv5, and doesn't clear the lowest bits on ARMv4
+     (`src/cpus/cpu_arm_instr_loadstore.c`, near line 383). `arm_load_pc()` may help.
+  2. ARM `bx` and `blx` to an address whose two lowest bits are 2 stop the emulator ("ARM pc
+     misaligned?", `src/cpus/cpu_arm_instr.c`).
+  3. `ldm {..pc}^` in user or system mode stops the emulator (`cpu_arm_instr.c`).
+  4. ARM-state `blx` and `bkpt` also work on CPUs before ARMv5.
+  5. Instruction fetches ignore `MEMORY_NOT_FULL_PAGE`
+     (`DYNTRANS_PC_TO_POINTERS_GENERIC` in `src/cpus/cpu_dyntrans.c`), so code in ARM
+     subpages may run without permission. X.49 solved this for the PPC405.
+  6. The disassembler prints TODO for Thumb `ldmia`, `stmia`, `blx rX`, `bkpt` and undefined
+     instructions (`src/cpus/cpu_arm.c`).
+- **Not in this job:** Thumb-2, and the Thumb instructions of ARMv6.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`,
+  `src/cpus/generate_arm_*.c`, `src/include/cpu_arm.h`, `src/cpus/cpu_dyntrans.c`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `test/boot.sh --all` passes; the OpenBSD and
+  NetBSD install kernels for CATS still reach their installers.
+
+### X.55 — M88K: what X.51 left
+- **Scope:** 1 was seen with a guest, the others only read in the code, so confirm each one
+  first. In this order:
+  1. The guest `tp881v-tpix-1.07b2-4cpu` sometimes doesn't print "Processor 0 halted" after
+     `/etc/halt -q` (13 of 120 runs on a busy computer, as often before X.51). Find out
+     whether the emulator or the guest is the cause.
+  2. ROMs start with the state from `m88k_cpu_new()`, not `m88k_cpu_reset()`, so SFD1, MXM
+     and SFRZ are clear in the PSR at the first start. With the right value, all ROM guests
+     with assets still passed. It needs `src/core/emul.c` or the machine files.
+  3. `m88k_cpu_reset()` doesn't clear FPECR, FPCR, FPSR and bit 0 of DMT (MC88100 User's
+     Manual, table 6-8).
+  4. `m88100_data_fault_stalls_nip()` (`src/cpus/cpu_m88k.c`) and `m88k_rte_one()`
+     (`src/cpus/cpu_m88k_instr.c`) may use data that was never read: with `NO_EXCEPTIONS`,
+     `src/cpus/memory_rw.c` returns OK without reading most devices.
+  5. The MC88110 always fetches instructions as big-endian (User's Manual, p. 2-16), but a
+     little-endian program is fetched as little-endian.
+  6. `src/devices/dev_tc2000.c` writes the PSR directly, which doesn't invalidate the
+     translation caches.
+- **Not in this job:** the MC88110's graphics instructions and extended registers.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `src/include/cpu_m88k.h`, `src/cpus/memory_rw.c`,
+  `src/core/emul.c`, `src/devices/dev_tc2000.c`, `test/guests/tp881v*`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k` with
+  `-C 88100` and `-C 88110`, and on the `mvme187`; `test/boot.sh --all` passes, also on a
+  computer that has the ROMs of the AViiON 4600, LUNA-88K, LUNA-88K2 and MVME181.
+
+### X.56 — Devices: what X.50 and X.52 left
+- **Scope:** 5 and 6 were seen with guests, the others only read in the code, so confirm
+  each one first. In this order:
+  1. `src/devices/dev_mc146818.c`: PF and IRQF in register C are set every second or every 9
+     seconds, which isn't in the datasheet; the divider reset doesn't stop the updates; a
+     time set by the guest is ignored except on DEC machines; NetBSD/arc on Jazz would show
+     the year 2107.
+  2. `src/devices/dev_v3.c`: the interrupts of the keyboard, floppy and parallel port should
+     go to CPU interrupt 4, too.
+  3. `src/devices/dev_lca.c`: its interrupt paths are still "TODO" strings.
+  4. `src/devices/dev_vga.c`, `vga_update_textmode()`: rows below the visible screen are sent
+     to the terminal. The latches and write modes of a VGA aren't emulated.
+  5. Algor: NetBSD 6.1.5 and 9.3 attach a second CPU at 0x1ef00000, and find no PCI bus.
+     NetBSD 4.0.1 prints nothing on the P5064.
+  6. `dec3000-vms-1.0` sometimes misses the first character typed at `SYSBOOT>`.
+- **Not in this job:** a real `dev_ahc.c` (the O2 has no disks), and the SGI IP20, IP22, IP24
+  and Personal DECstation 5000, whose interrupt controllers must be rewritten first.
+- **May touch:** `src/devices/` (not `dev_tc2000.c` and `dev_le.c`), `src/machines/`,
+  `src/include/` (not `cpu_*.h`), `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix where that is possible, and fails before it;
+  `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.57 — `fatal_error()` for harmless messages, outside the devices
+- **Scope:** `fatal_error()` stops the guest, but is also used for warnings, or for parts of a
+  message. X.52 corrected the devices; these are left:
+  - `src/net/net_ip.c` and `src/net/net_misc.c`, `src/disk/bootblock.c` and
+    `src/disk/bootblock_iso9660.c`, `src/file/file.c`, `file_elf.c`, `file_macho.c` and
+    `file_raw.c`, `src/console/console.c` (near line 1971), `src/cpus/cpu_sh_instr.c` (near
+    line 3011), `src/devices/dev_le.c` (near lines 1088 and 1139).
+  - `src/disk/diskimage.c`: a failed read or write of the disk image stops the guest instead
+    of returning an error to it.
+  - Some emulators started with `-X` or `--control` didn't exit on SIGTERM. Reproduce it first.
+- **May touch:** the files above, `src/core/` (only for SIGTERM, not `emul.c`), `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers what a guest or a file can cause, and fails before the
+  fix; `make check` passes with the normal and the sanitizer build; `test/boot.sh --all`
+  passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
