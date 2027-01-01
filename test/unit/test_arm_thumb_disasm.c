@@ -16,6 +16,8 @@
 #include "settings.h"
 #include "timer.h"
 
+#include "thirdparty/arm_cputypes.h"
+
 #include "unit.h"
 
 #define	ADDR		0x20000
@@ -102,6 +104,43 @@ int main(void)
 	test(0x100d, "asrs\tr5,r1,#32");
 	test(0x104d, "asrs\tr5,r1,#1");
 	test(0x17cd, "asrs\tr5,r1,#31");
+
+	/*  If the base register is in the list of ldmia, it isn't written back
+	    (A7.1.27).  */
+	test(0xc90c, "ldmia\tr1!,{r2,r3}");
+	test(0xc902, "ldmia\tr1,{r1}");
+	test(0xcfff, "ldmia\tr7,{r0,r1,r2,r3,r4,r5,r6,r7}");
+	test(0xc10e, "stmia\tr1!,{r1,r2,r3}");
+	test(0xc680, "stmia\tr6!,{r7}");
+	test(0xb410, "push\t{r4}");
+	test(0xb530, "push\t{r4,r5,lr}");
+	test(0xb500, "push\t{lr}");
+	test(0xbc03, "pop\t{r0,r1}");
+	test(0xbd80, "pop\t{r7,pc}");
+
+	/*  In ARMv5 and later, otherwise undefined (A7.1.16 to A7.1.18):  */
+	cpu->cd.arm.cpu_type.cpu_id = CPU_ID_80200;
+	test(0x4798, "blx\tr3");
+	test(0x47f0, "blx\tlr");
+	test(0xbe00, "bkpt\t#0x0");
+	test(0xbeab, "bkpt\t#0xab");
+	test(0xe800, "blx\toffset depending on prefix at runtime");
+	cpu->cd.arm.cpu_type.cpu_id = CPU_ID_ARM920T;
+	test(0x4798, "UNDEFINED");
+	test(0xbeab, "UNDEFINED");
+	test(0xe800, "UNDEFINED");
+	test(0x4718, "bx\tr3");
+
+	/*  Undefined (A6.2, A6.8, and A7.1.17), at least before ARMv6, which the
+	    emulator doesn't support in Thumb state:  */
+	test(0xde00, "UNDEFINED");
+	test(0xb100, "UNDEFINED");
+	test(0xbf00, "UNDEFINED");
+	cpu->cd.arm.cpu_type.cpu_id = CPU_ID_80200;
+	test(0xe801, "UNDEFINED");
+	cpu->cd.arm.cpu_type.cpu_id = CPU_ID_ARM1136JS;
+	test(0xde00, "UNDEFINED");
+	test(0xb208, "UNIMPLEMENTED");		/*  sxth r0,r1  */
 
 	return unit_result();
 }
