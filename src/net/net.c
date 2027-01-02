@@ -134,6 +134,9 @@ void net_client_ipv4(struct net *net, struct nic_data *nic,
 }
 
 
+/*  The length of an ARP packet for Ethernet and IPv4, without padding:  */
+#define	ARP_LEN		28
+
 /*
  *  net_arp():
  *
@@ -160,30 +163,28 @@ static void net_arp(struct net *net, struct nic_data *nic,
 {
 	int i;
 
+	/*  The header, and two Ethernet and IPv4 addresses, are 28 bytes. What
+	    follows them is padding.  */
+	if (len < ARP_LEN) {
+		debugmsg(SUBSYS_NET, "ARP", VERBOSITY_WARNING,
+		    "packet too short, len=%i", len);
+		return;
+	}
+
 	/*  TODO: This debug dump assumes ethernet->IPv4 translation:  */
-	if (reverse)
-		debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "[ net: RARP: ");
-	else
-		debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "[ net: ARP: ");
-	for (i=0; i<2; i++)
-		debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[i]);
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, " ");
-	for (i=2; i<4; i++)
-		debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[i]);
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, " ");
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[4]);
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, " ");
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[5]);
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, " req=");
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[6]);	/*  Request type  */
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[7]);
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, " from=");
-	for (i=8; i<18; i++)
-		debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[i]);
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, " to=");
-	for (i=18; i<28; i++)
-		debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, "%02x", packet[i]);
-	debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG, " ]\n");
+	if (ENOUGH_VERBOSITY(SUBSYS_NET, VERBOSITY_DEBUG)) {
+		char from[21], to[21];
+
+		for (i=0; i<10; i++) {
+			snprintf(from + i*2, 3, "%02x", packet[8 + i]);
+			snprintf(to + i*2, 3, "%02x", packet[18 + i]);
+		}
+		debugmsg(SUBSYS_NET, "net", VERBOSITY_DEBUG,
+		    "%s: %02x%02x %02x%02x %02x %02x req=%02x%02x from=%s "
+		    "to=%s", reverse? "RARP" : "ARP", packet[0], packet[1],
+		    packet[2], packet[3], packet[4], packet[5], packet[6],
+		    packet[7], from, to);
+	}
 
 	if (packet[0] == 0x00 && packet[1] == 0x01 &&
 	    packet[2] == 0x08 && packet[3] == 0x00 &&
@@ -203,7 +204,7 @@ static void net_arp(struct net *net, struct nic_data *nic,
 
 			/*  Copy the old packet first:  */
 			memset(lp->data, 0, 60 + 14);
-			memcpy(lp->data + 14, packet, len);
+			memcpy(lp->data + 14, packet, ARP_LEN);
 
 			/*  Add ethernet ARP header:  */
 			memcpy(lp->data + 0, lp->data + 8 + 14, 6);
@@ -228,7 +229,7 @@ static void net_arp(struct net *net, struct nic_data *nic,
 
 			/*  Copy the old packet first:  */
 			memset(lp->data, 0, 60 + 14);
-			memcpy(lp->data + 14, packet, len);
+			memcpy(lp->data + 14, packet, ARP_LEN);
 
 			/*  Add ethernet RARP header:  */
 			memcpy(lp->data + 0, packet + 8, 6);
@@ -256,12 +257,11 @@ static void net_arp(struct net *net, struct nic_data *nic,
 	    		    "UNIMPLEMENTED request type 0x%04x", r);
 		}
 	} else {
-		if (len >= 6)
-			debugmsg(SUBSYS_NET, "ARP", VERBOSITY_WARNING,
-	   		    "UNIMPLEMENTED arp packet type: "
-	   		    "0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x ...",
-	   		    packet[0], packet[1], packet[2], packet[3],
-	   		    packet[4], packet[5]);
+		debugmsg(SUBSYS_NET, "ARP", VERBOSITY_WARNING,
+		    "UNIMPLEMENTED arp packet type: "
+		    "0x%02x 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x ...",
+		    packet[0], packet[1], packet[2], packet[3],
+		    packet[4], packet[5]);
 	}
 }
 

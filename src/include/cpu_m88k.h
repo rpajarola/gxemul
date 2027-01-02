@@ -331,7 +331,8 @@ struct m88k_cpu {
 
 
 /*
- *  cpu->byte_order is the byte order of the memory system, and of the instructions.
+ *  cpu->byte_order is the byte order of the memory system, and on the MC88100, of the
+ *  instructions, too (see M88K_LITTLE_ENDIAN_INSTRS below).
  *  This is true while BO in the PSR selects the other one for data accesses. Then
  *  there are no quick translations (host_load[] and host_store[]), so that all
  *  loads and stores use the generic functions in cpu_m88k_instr_loadstore.c.
@@ -339,6 +340,14 @@ struct m88k_cpu {
 #define	M88K_OTHER_BYTE_ORDER(cpu)					\
 	(((cpu)->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_BO) !=		\
 	    ((cpu)->byte_order == EMUL_LITTLE_ENDIAN ? M88K_PSR_BO : 0))
+
+/*
+ *  The MC88110 always fetches instructions as big-endian, also if a little-endian
+ *  program has been loaded. (User's Manual, 2.3.4.2 on page 2-16.)
+ */
+#define	M88K_LITTLE_ENDIAN_INSTRS(cpu)					\
+	((cpu)->byte_order == EMUL_LITTLE_ENDIAN &&			\
+	    (cpu)->cd.m88k.cpu_type.type != 88110)
 
 /*  cpu_m88k.c:  */
 int m88k_cpu_instruction_has_delayslot(struct cpu *cpu, unsigned char *ib);
@@ -355,6 +364,7 @@ void m88k_stcr(struct cpu *cpu, uint32_t value, int cr, int rte);
 void m88k_fstcr(struct cpu *cpu, uint32_t value, int fcr);
 void m88k_exception(struct cpu *cpu, int vector, int is_trap);
 void m88k_bus_error(struct cpu *cpu, int instr, uint32_t paddr);
+void m88k_cpu_reset_registers(struct cpu *cpu);
 void m88k_cpu_reset(struct cpu *cpu);
 
 /*  memory_m88k.c:  */

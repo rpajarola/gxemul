@@ -2700,7 +2700,7 @@ X(to_be_translated)
 		iword = *p;
 	}
 
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+	if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 		iword = LE32_TO_HOST(iword);
 	else
 		iword = BE32_TO_HOST(iword);

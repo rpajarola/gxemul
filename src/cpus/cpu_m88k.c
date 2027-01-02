@@ -304,7 +304,7 @@ int m88k_cpu_instruction_has_delayslot(struct cpu *cpu, unsigned char *ib)
 {
 	uint32_t iword = *((uint32_t *)&ib[0]);
 
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+	if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 		iword = LE32_TO_HOST(iword);
 	else
 		iword = BE32_TO_HOST(iword);
@@ -1321,16 +1321,13 @@ void m88k_exception(struct cpu *cpu, int vector, int is_trap)
 
 
 /*
- *  m88k_cpu_reset():
+ *  m88k_cpu_reset_registers():
  *
- *  A hardware reset: the CPU starts at address 0 in supervisor mode with
- *  interrupts disabled, and the CMMUs are back to their reset state
- *  (translation off; the hardwired BATC entries remain).
+ *  Set the control registers to their state after a hardware reset: the CPU is in
+ *  supervisor mode with interrupts, the FPU, and exceptions disabled.
  */
-void m88k_cpu_reset(struct cpu *cpu)
+void m88k_cpu_reset_registers(struct cpu *cpu)
 {
-	int i, j;
-
 	m88k_reset_control_registers(cpu);
 
 	/*  (MC88100 User's Manual, 2nd ed., table 6-8 on page 6-47, and MC88110
@@ -1343,8 +1340,38 @@ void m88k_cpu_reset(struct cpu *cpu)
 
 	cpu->cd.m88k.cr[M88K_CR_VBR] = 0;
 	cpu->cd.m88k.cr[M88K_CR_SSBR] = 0;
+
+	/*  No memory transaction is valid. (Same table. The MC88110 doesn't have
+	    these registers.)  */
+	if (cpu->cd.m88k.cpu_type.type == 88100) {
+		cpu->cd.m88k.cr[M88K_CR_DMT0] &= ~DMT_VALID;
+		cpu->cd.m88k.cr[M88K_CR_DMT1] &= ~DMT_VALID;
+		cpu->cd.m88k.cr[M88K_CR_DMT2] &= ~DMT_VALID;
+	}
+
+	/*  FPECR, FPSR, and FPCR. (Same table, and MC88110 User's Manual, pages
+	    4-12 to 4-17.)  */
+	cpu->cd.m88k.fcr[M88K_FPCR_FPECR] = 0;
+	cpu->cd.m88k.fcr[62] = 0;
+	cpu->cd.m88k.fcr[63] = 0;
+
 	cpu->cd.m88k.sfip_state = M88K_SFIP_NORMAL;
 	cpu->delay_slot = NOT_DELAYED;
+}
+
+
+/*
+ *  m88k_cpu_reset():
+ *
+ *  A hardware reset: the CPU starts at address 0 in supervisor mode with
+ *  interrupts disabled, and the CMMUs are back to their reset state
+ *  (translation off; the hardwired BATC entries remain).
+ */
+void m88k_cpu_reset(struct cpu *cpu)
+{
+	int i, j;
+
+	m88k_cpu_reset_registers(cpu);
 
 	for (i = 0; i < MAX_M8820X_CMMUS; i++) {
 		struct m8820x_cmmu *cmmu = cpu->cd.m88k.cmmu[i];
@@ -1461,7 +1488,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 	    cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE? 's' : 'u',
 	    (uint32_t) dumpaddr);
 
-	if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+	if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 		iw = ib[0] + (ib[1]<<8) + (ib[2]<<16) + ((uint32_t)ib[3]<<24);
 	else
 		iw = ib[3] + (ib[2]<<8) + (ib[1]<<16) + ((uint32_t)ib[0]<<24);
@@ -1561,7 +1588,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 			    dumpaddr - sizeof(uint32_t), (unsigned char *)&iw2,
 			    sizeof(iw2), MEM_READ, CACHE_INSTRUCTION
 			    | NO_EXCEPTIONS);
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+			if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 				 iw2 = LE32_TO_HOST(iw2);
 			else
 				 iw2 = BE32_TO_HOST(iw2);
@@ -1624,7 +1651,7 @@ int m88k_cpu_disassemble_instr(struct cpu *cpu, unsigned char *ib,
 			    dumpaddr - sizeof(uint32_t), (unsigned char *)&iw2,
 			    sizeof(iw2), MEM_READ, CACHE_INSTRUCTION
 			    | NO_EXCEPTIONS);
-			if (cpu->byte_order == EMUL_LITTLE_ENDIAN)
+			if (M88K_LITTLE_ENDIAN_INSTRS(cpu))
 				 iw2 = LE32_TO_HOST(iw2);
 			else
 				 iw2 = BE32_TO_HOST(iw2);

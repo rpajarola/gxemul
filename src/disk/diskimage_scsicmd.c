@@ -244,6 +244,7 @@ static void diskimage__switch_tape(struct diskimage *d)
 #define	SCSI_BUFFER_SIZE		65536	/*  WRITE and READ BUFFER  */
 
 #define	ASC_WRITE_ERROR			0x0c
+#define	ASC_UNRECOVERED_READ_ERROR	0x11
 #define	ASC_INVALID_COMMAND		0x20
 #define	ASC_LBA_OUT_OF_RANGE		0x21
 #define	ASC_INVALID_FIELD_IN_CDB	0x24
@@ -1772,8 +1773,6 @@ xferp->data_in[4] = 0x2c - 4;	/*  Additional length  */
 		debugmsg(scsi_subsys, "scsi", VERBOSITY_DEBUG,
 		    "id=%i: READ ofs=%lli size=%i\n", id, (long long)ofs, (int)size);
 
-		diskimage__return_default_status_and_message(xferp);
-
 		d->filemark = 0;
 
 		/*
@@ -1789,17 +1788,31 @@ xferp->data_in[4] = 0x2c - 4;	/*  Additional length  */
 		if (d->is_a_tape && d->f != NULL && feof(d->f)) {
 			debugmsg(scsi_subsys, "scsi", VERBOSITY_DEBUG,
 			    "id=%i: feof\n", id);
+			diskimage__return_default_status_and_message(xferp);
 			xferp->status[0] = 0x02;	/*  CHECK CONDITION  */
 
 			d->filemark = 1;
-		} else {
-			/* int result = */  diskimage__internal_access(d, 0, ofs, xferp->data_in, size);
+		} else if (diskimage__internal_access(d, 0, ofs,
+		    xferp->data_in, size))
+			diskimage__return_default_status_and_message(xferp);
+		else {
+			/*  No data then. (A tape without a file has no more
+			    of them.)  */
+			free(xferp->data_in);
+			xferp->data_in = NULL;
+			xferp->data_in_len = 0;
+			if (d->f == NULL)
+				check_condition(d, xferp,
+				    SENSE_KEY_BLANK_CHECK, 0);
+			else
+				check_condition(d, xferp,
+				    SENSE_KEY_MEDIUM_ERROR,
+				    ASC_UNRECOVERED_READ_ERROR);
 		}
 
 		if (d->is_a_tape && d->f != NULL)
 			d->tape_offset = ftello(d->f);
 
-		/*  TODO: other errors?  */
 		break;
 
 	case SCSICMD_WRITE:
@@ -1862,11 +1875,15 @@ xferp->data_in[4] = 0x2c - 4;	/*  Additional length  */
 		    "id=%i: WRITE ofs=%lli size=%i offset=%i\n",
 		    id, (long long)ofs, (int)size, (int)xferp->data_out_offset);
 
-		/*  int result = */  diskimage__internal_access(d, 1, ofs, xferp->data_out, size);
-
-		/*  TODO: how about return code?  */
-
-		diskimage__return_default_status_and_message(xferp);
+		if (diskimage__internal_access(d, 1, ofs, xferp->data_out,
+		    size))
+			diskimage__return_default_status_and_message(xferp);
+		else if (!d->writable)
+			check_condition(d, xferp, SENSE_KEY_DATA_PROTECT,
+			    ASC_WRITE_PROTECTED);
+		else
+			check_condition(d, xferp, SENSE_KEY_MEDIUM_ERROR,
+			    ASC_WRITE_ERROR);
 		break;
 
 	case SCSICMD_SEND_DIAGNOSTIC:

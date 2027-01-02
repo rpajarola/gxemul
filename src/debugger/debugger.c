@@ -131,25 +131,48 @@ static uint64_t last_unasm_addr = MAGIC_UNTOUCHED;
 
 
 /*
+ *  leaving_debugger():
+ *
+ *  Returns true if the debugger is to be left: by continue or step, or because
+ *  the emulator ends (SIGTERM, or Quit in the display's menu), as with quit.
+ */
+static bool leaving_debugger(void)
+{
+	if (emul_shutdown)
+		exit_debugger = true;
+	return exit_debugger;
+}
+
+
+/*
  *  debugger_readchar():
+ *
+ *  Waits for a character from the terminal.  Returns -1 if the debugger is to
+ *  be left instead.
  */
 char debugger_readchar(void)
 {
 	int ch;
 
-	while ((ch = console_readchar(MAIN_CONSOLE)) < 0 && !exit_debugger) {
+	while (!leaving_debugger()) {
+		ch = console_readchar(MAIN_CONSOLE);
+		if (ch >= 0)
+			return ch;
+
 		/*  Check for X11 events:  */
 		display_check_event(debugger_emul);
+		if (leaving_debugger())
+			break;
 
 		/*  ... and for requests on the control socket:  */
 		control_poll(true);
-		if (exit_debugger)
+		if (leaving_debugger())
 			break;
 
 		/*  Give up some CPU time:  */
 		usleep(10000);
 	}
-	return ch;
+	return -1;
 }
 
 
@@ -892,27 +915,20 @@ static char *debugger_readline(void)
 			}
 		} else if (ch == 27) {
 			/*  Escape codes: (cursor keys etc)  */
-			while ((ch = console_readchar(MAIN_CONSOLE)) < 0)
-				usleep(10000);
+			ch = debugger_readchar();
 			if (ch == '[' || ch == 'O') {
-				while ((ch = console_readchar(MAIN_CONSOLE))
-				    < 0)
-					usleep(10000);
+				ch = debugger_readchar();
 				switch (ch) {
 				case '2':	/*  2~ = ins  */
 				case '5':	/*  5~ = pgup  */
 				case '6':	/*  6~ = pgdn  */
 					/*  TODO: Ugly hack, but might work.  */
-					while ((ch = console_readchar(
-					    MAIN_CONSOLE)) < 0)
-						usleep(10000);
+					ch = debugger_readchar();
 					/*  Do nothing for these keys.  */
 					break;
 				case '3':	/*  3~ = delete  */
 					/*  TODO: Ugly hack, but might work.  */
-					while ((ch = console_readchar(
-					    MAIN_CONSOLE)) < 0)
-						usleep(10000);
+					ch = debugger_readchar();
 					console_makeavail(MAIN_CONSOLE, '\b');
 					break;
 				case 'A':	/*  Up.  */

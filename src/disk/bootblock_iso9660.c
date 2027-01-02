@@ -40,6 +40,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,20 @@ static void debug_print_volume_id_and_filename(int iso_type,
 	}
 
 	debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_DEBUG, ":%s\n", filename);
+}
+
+
+/*
+ *  could_not_find():
+ *
+ *  filename is the last part of path, which wasn't found in the directory that
+ *  the part before it names.
+ */
+static void could_not_find(const char *path, const char *filename)
+{
+	debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+	    "could not find '%s' in /%.*s", filename, (int) (filename - path),
+	    path);
 }
 
 
@@ -133,7 +148,8 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 		uint64_t base_offset = diskimage_get_baseoffset(m, disk_id, disk_type);
 		res2 = diskimage_access(m, disk_id, disk_type, 0, base_offset + 0x9000, tmpbuf, 0x800);
 		if (!res2) {
-			fatal_error(SUBSYS_DISK, "bootblock_iso9660", "Couldn't read MKI part after the ISO header of the disk image. Aborting.\n");
+			debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+			    "Couldn't read MKI part after the ISO header of the disk image. Aborting.");
 			goto ret;
 		}
 
@@ -144,6 +160,10 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 			found = strstr(found, " -C 0,");
 			if (found != NULL) {
 				suggestedBaseOffset = strtoll(found + 6, NULL, 0);
+				/*  (A sector number on a CD, or nonsense:)  */
+				if (suggestedBaseOffset < 0 ||
+				    suggestedBaseOffset > INT_MAX)
+					suggestedBaseOffset = 0;
 			}
 		}
 
@@ -163,7 +183,8 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 
 	dirlen = buf[0x84] + 256*buf[0x85] + 65536*buf[0x86];
 	if (dirlen != buf[0x8b] + 256*buf[0x8a] + 65536*buf[0x89])
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "WARNING: Root directory length mismatch?\n");
+		debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_WARNING,
+		    "Root directory length mismatch?");
 
 	dirofs = (int64_t)(buf[0x8c] + (buf[0x8d] << 8) + (buf[0x8e] << 16) +
 	    ((uint64_t)buf[0x8f] << 24)) * 2048;
@@ -176,14 +197,15 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 	res2 = diskimage_access(m, disk_id, disk_type, 0, dirofs, dirbuf,
 	    dirlen);
 	if (!res2) {
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "Couldn't read the disk image. Aborting.\n");
+		debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+			    "Couldn't read the disk image. Aborting.");
 		goto ret;
 	}
 
 	found_dir = 1;	/*  Assume root dir  */
 	dp = dirbuf; filenr = 1;
 	p = NULL;
-	while (dp < dirbuf + dirlen) {
+	while (dirbuf + dirlen - dp >= 8 && dirbuf + dirlen - dp >= 8 + dp[0]) {
 		size_t i, nlen = dp[0];
 		int x = dp[2] + (dp[3] << 8) + (dp[4] << 16) +
 		    ((uint64_t)dp[5] << 24);
@@ -241,15 +263,7 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 		p = strchr(filename, '\\');
 
 	if (p != NULL) {
-		char *blah = filename_orig;
-
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "could not find '%s' (1) in /", filename);
-
-		/*  Print the first part of the filename:  */
-		while (blah != filename)
-			fatal_error(SUBSYS_DISK, "bootblock_iso9660", "%c", *blah++);
-		
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "\n");
+		could_not_find(filename_orig, filename);
 		goto ret;
 	}
 
@@ -272,7 +286,8 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 		res2 = diskimage_access(m, disk_id, disk_type, 0, dirofs,
 		    dirbuf, 256);
 		if (!res2) {
-			fatal_error(SUBSYS_DISK, "bootblock_iso9660", "Couldn't read the disk image. Aborting.\n");
+			debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+			    "Couldn't read the disk image. Aborting.");
 			goto ret;
 		}
 
@@ -304,17 +319,11 @@ printf("\n");
 #endif
 
 		for (i=32; i<len; i++) {
-			if (i < len - strlen(filename))
+			if (i + strlen(filename) < len)
 				if (strncmp(filename, (char *)dp + i,
 				    strlen(filename)) == 0) {
 					/*  The filename was found somewhere
 					    in the directory entry.  */
-					if (match_entry != NULL) {
-						fatal_error(SUBSYS_DISK, "bootblock_iso9660", "TODO: I'm too lazy to"
-						    " implement a correct "
-						    "directory parser right "
-						    "now... (BUG)\n");
-					}
 					CHECK_ALLOCATION(match_entry = (unsigned char *)
 					    malloc(512));
 					memcpy(match_entry, dp, 512);
@@ -329,15 +338,7 @@ printf("\n");
 	}
 
 	if (match_entry == NULL) {
-		char *blah = filename_orig;
-
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "could not find '%s' (2) in /", filename);
-
-		/*  Print the first part of the filename:  */
-		while (blah != filename)
-			fatal_error(SUBSYS_DISK, "bootblock_iso9660", "%c", *blah++);
-		
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "\n");
+		could_not_find(filename_orig, filename);
 		goto ret;
 	}
 
@@ -350,7 +351,14 @@ printf("\n");
 	/*  debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_DEBUG, "filelen=%llx fileofs=%llx\n", (long long)filelen,
 	    (long long)fileofs);  */
 
-	CHECK_ALLOCATION(filebuf = (unsigned char *) malloc(filelen));
+	if (filelen > diskimage_getsize(m, disk_id, disk_type)) {
+		debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+		    "'%s' is larger (%lli bytes) than the disk image",
+		    filename, (long long)filelen);
+		goto ret;
+	}
+
+	CHECK_ALLOCATION(filebuf = (unsigned char *) malloc(filelen + 1));
 
 	CHECK_ALLOCATION(tmpfname = (char *) malloc(300));
 	snprintf(tmpfname, 300, "%s/gxemul.XXXXXXXXXXXX", tmpdir);
@@ -358,19 +366,23 @@ printf("\n");
 	res2 = diskimage_access(m, disk_id, disk_type, 0, fileofs, filebuf,
 	    filelen);
 	if (!res2) {
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "could not read the file from the disk image!\n");
+		debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+			    "could not read the file from the disk image!");
 		goto ret;
 	}
 
 	tmpfile_handle = mkstemp(tmpfname);
 	if (tmpfile_handle < 0) {
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "could not create %s", tmpfname);
+		debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+		    "could not create %s: %s", tmpfname, strerror(errno));
 		goto ret;
 	}
 
 	if (write(tmpfile_handle, filebuf, filelen) != filelen) {
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "could not write to %s", tmpfname);
-		fatal_error(SUBSYS_DISK, "bootblock_iso9660", "%s: %s", "write", strerror(errno));
+		debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_ERROR,
+		    "could not write to %s: %s", tmpfname, strerror(errno));
+		close(tmpfile_handle);
+		unlink(tmpfname);
 		goto ret;
 	}
 
@@ -381,7 +393,7 @@ printf("\n");
 	/*  Add the temporary filename to the load_namesp array:  */
 	(*n_loadp)++;
 	CHECK_ALLOCATION(new_array = (char **) malloc(sizeof(char *) * (*n_loadp)));
-	memcpy(new_array, *load_namesp, sizeof(char *) * (*n_loadp));
+	memcpy(new_array, *load_namesp, sizeof(char *) * (*n_loadp - 1));
 	*load_namesp = new_array;
 
 	/*  This adds a Backspace char in front of the filename; this

@@ -96,6 +96,8 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 	char *symbol_strings = NULL;
 	size_t symbol_length = 0;
 	int n_symbols = 0;
+	off_t file_size;
+	bool unreadable_symbols = false;
 	Elf32_Sym *symbols_sym32 = NULL;
 	Elf64_Sym *symbols_sym64 = NULL;
 
@@ -155,11 +157,12 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 			    "binary (which isn't supported yet).", filename,
 			    (int)ephentsize, (int)sizeof(Elf64_Phdr));
 		}
-		if (eshentsize != sizeof(Elf64_Shdr)) {
-			fatal_error(SUBSYS_DISK, "file_elf",  "%s: incorrect shentsize? %i, should "
-			    "be %i\nPerhaps this is a dynamically linked "
-			    "binary (which isn't supported yet).", filename,
+		if (eshnum != 0 && eshentsize != sizeof(Elf64_Shdr)) {
+			debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_WARNING,
+			    "%s: incorrect shentsize %i, should be %i; "
+			    "loading it without symbols", filename,
 			    (int)eshentsize, (int)sizeof(Elf64_Shdr));
+			eshnum = 0;
 		}
 	} else {
 		unencode(etype,      &hdr32.e_type,      Elf32_Half);
@@ -177,11 +180,12 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 			    "binary (which isn't supported yet).", filename,
 			    (int)ephentsize, (int)sizeof(Elf32_Phdr));
 		}
-		if (eshentsize != sizeof(Elf32_Shdr)) {
-			fatal_error(SUBSYS_DISK, "file_elf",  "%s: incorrect shentsize? %i, should "
-			    "be %i\nPerhaps this is a dynamically linked "
-			    "binary (which isn't supported yet).", filename,
+		if (eshnum != 0 && eshentsize != sizeof(Elf32_Shdr)) {
+			debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_WARNING,
+			    "%s: incorrect shentsize %i, should be %i; "
+			    "loading it without symbols", filename,
 			    (int)eshentsize, (int)sizeof(Elf32_Shdr));
+			eshnum = 0;
 		}
 	}
 
@@ -303,12 +307,12 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		fatal_error(SUBSYS_DISK, "file_elf", "file.c: INTERNAL ERROR: Unimplemented arch %i!", arch);
 	}
 	if (!ok) {
-		fatal_error(SUBSYS_DISK, "file_elf",  "%s: this is a ", filename);
 		if (emachine >= 0 && emachine < N_ELF_MACHINE_TYPES)
-			fatal_error(SUBSYS_DISK, "file_elf",  "%s", elf_machine_type[emachine]);
+			fatal_error(SUBSYS_DISK, "file_elf",  "%s: this is a %s ELF binary!",
+			    filename, elf_machine_type[emachine]);
 		else
-			fatal_error(SUBSYS_DISK, "file_elf",  "machine type '%i'", emachine);
-		fatal_error(SUBSYS_DISK, "file_elf",  " ELF binary!\n");
+			fatal_error(SUBSYS_DISK, "file_elf",  "%s: this is a machine type '%i' ELF binary!",
+			    filename, emachine);
 	}
 
 	/*  Read the program headers:  */
@@ -445,6 +449,9 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		}
 	}
 
+	fseek(f, 0, SEEK_END);
+	file_size = ftello(f);
+
 	/*
 	 *  Read the section headers to find the address of the _gp
 	 *  symbol (for MIPS):
@@ -464,7 +471,8 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		if (elf64) {
 			len = fread(&shdr64, 1, sizeof(Elf64_Shdr), f);
 			if (len != sizeof(Elf64_Shdr)) {
-				fatal_error(SUBSYS_DISK, "file_elf",  "couldn't read header\n");
+				unreadable_symbols = true;
+				break;
 			}
 			unencode(sh_type,    &shdr64.sh_type, Elf64_Half);
 			unencode(sh_offset,  &shdr64.sh_offset, Elf64_Off);
@@ -473,7 +481,8 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		} else {
 			len = fread(&shdr32, 1, sizeof(Elf32_Shdr), f);
 			if (len != sizeof(Elf32_Shdr)) {
-				fatal_error(SUBSYS_DISK, "file_elf",  "couldn't read header\n");
+				unreadable_symbols = true;
+				break;
 			}
 			unencode(sh_type,      &shdr32.sh_type,    Elf32_Word);
 			unencode(sh_offset,    &shdr32.sh_offset,  Elf32_Off);
@@ -492,6 +501,15 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		else
 			sh_entsize = sizeof(Elf32_Sym);
 
+		/*  A section that is larger than the file is broken:  */
+		if ((sh_type == SHT_SYMTAB || sh_type == SHT_STRTAB) &&
+		    sh_size != 0 && (sh_offset < 0 || sh_offset > file_size ||
+		    sh_size > (uint64_t) (file_size - sh_offset) ||
+		    sh_size > INT_MAX)) {
+			unreadable_symbols = true;
+			continue;
+		}
+
 		if (sh_type == SHT_SYMTAB) {
 			size_t len2;
 			n_entries = sh_size / sh_entsize;
@@ -503,7 +521,7 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 					free(symbols_sym64);
 
 				CHECK_ALLOCATION(symbols_sym64 = (Elf64_Sym *)
-				    malloc(sh_size));
+				    malloc(sh_size + 1));
 
 				len2 = fread(symbols_sym64, 1, sh_entsize *
 				    n_entries, f);
@@ -512,15 +530,15 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 					free(symbols_sym32);
 
 				CHECK_ALLOCATION(symbols_sym32 = (Elf32_Sym *)
-				    malloc(sh_size));
+				    malloc(sh_size + 1));
 
 				len2 = fread(symbols_sym32, 1,
 				    sh_entsize * n_entries, f);
 			}
 
-			if (len2 != sh_size) {
-				fatal_error(SUBSYS_DISK, "file_elf",  "could not read symbols from "
-				    "%s", filename);
+			if (len2 != (size_t) sh_entsize * n_entries) {
+				unreadable_symbols = true;
+				n_entries = len2 / sh_entsize;
 			}
 
 			debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_DEBUG, "%i symbol entries at 0x%" PRIx64"\n",
@@ -546,8 +564,8 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 			fseek(f, sh_offset, SEEK_SET);
 			size_t len2 = fread(symbol_strings, 1, sh_size, f);
 			if (len2 != sh_size) {
-				fatal_error(SUBSYS_DISK, "file_elf",  "could not read symbols from "
-				    "%s", filename);
+				unreadable_symbols = true;
+				sh_size = len2;
 			}
 
 			debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_DEBUG, "%i bytes of symbol strings at 0x%" PRIx64"\n",
@@ -559,6 +577,11 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 	}
 
 	fclose(f);
+
+	if (unreadable_symbols)
+		debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_WARNING,
+		    "%s: could not read all sections; symbols can be missing",
+		    filename);
 
 	/*  Decode symbols:  */
 	if (symbol_strings != NULL) {
@@ -580,6 +603,10 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 			/*  debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_DEBUG, "symbol info=0x%02x addr=0x%016" PRIx64
 			    " (%i) '%s'\n", st_info, (uint64_t) addr,
 			    st_name, symbol_strings + st_name);  */
+
+			/*  (A broken symbol, or not its string table.)  */
+			if (st_name >= symbol_length)
+				continue;
 
 			if (size == 0)
 				size ++;
@@ -624,7 +651,7 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		 *      uint64_t  something_else;       (?)
 		 */
 		int res;
-		unsigned char b[sizeof(uint64_t)];
+		unsigned char b[sizeof(uint64_t)] = { 0 };
 		uint64_t toc_base;
 
 		debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_DEBUG, "PPC64: ");
@@ -632,7 +659,7 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		res = m->cpus[0]->memory_rw(m->cpus[0], mem, eentry, b,
 		    sizeof(b), MEM_READ, NO_EXCEPTIONS);
 		if (!res)
-			debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_DEBUG, " [WARNING: could not read memory?] ");
+			debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_WARNING, "%s: could not read the entry point's function descriptor", filename);
 
 		/*  PPC are always big-endian:  */
 		*entrypointp = ((uint64_t)b[0] << 56) +
@@ -644,7 +671,7 @@ static void file_load_elf(struct machine *m, struct memory *mem,
 		res = m->cpus[0]->memory_rw(m->cpus[0], mem, eentry + 8,
 		    b, sizeof(b), MEM_READ, NO_EXCEPTIONS);
 		if (!res)
-			fatal_error(SUBSYS_DISK, "file_elf", " [WARNING: could not read memory?] ");
+			debugmsg(SUBSYS_DISK, "file_elf", VERBOSITY_WARNING, "%s: could not read the entry point's toc base", filename);
 
 		toc_base = ((uint64_t)b[0] << 56) +
 		    ((uint64_t)b[1] << 48) + ((uint64_t)b[2] << 40) +

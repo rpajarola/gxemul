@@ -821,7 +821,7 @@ static void le_rx(struct net *net, struct le_data *d)
 			 *		(int)rmd.rmd3 - 4);
 			 */
 			rx_descr[3] &= ~0xfff;
-			rx_descr[3] |= d->rx_packet_len;
+			rx_descr[3] |= d->rx_packet_len & 0xfff;
 
 			free(d->rx_packet);
 			d->rx_packet = NULL;
@@ -1083,10 +1083,11 @@ DEVICE_ACCESS(le_sram)
 
 #ifdef LE_DEBUG
 	if (writeflag == MEM_WRITE) {
-		debugmsg(SUBSYS_DEVICE, "le", VERBOSITY_DEBUG, "[ le_sram: write to addr 0x%06x: ", (int)relative_addr);
-		for (i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "le", "%02x ", data[i]);
-		fatal_error(SUBSYS_DEVICE, "le", "]\n");
+		char hexbuf[1024] = "";
+		for (i=0; i<len && i*3+4 <= sizeof(hexbuf); i++)
+			snprintf(hexbuf + i*3, 4, " %02x", data[i]);
+		debugmsg(SUBSYS_DEVICE, "le", VERBOSITY_DEBUG,
+		    "le_sram: write to addr 0x%06x:%s", (int)relative_addr, hexbuf);
 	}
 #endif
 
@@ -1134,10 +1135,11 @@ DEVICE_ACCESS(le)
 
 #ifdef LE_DEBUG
 	if (writeflag == MEM_WRITE) {
-		debugmsg(SUBSYS_DEVICE, "le", VERBOSITY_DEBUG, "[ le: write to addr 0x%06x: ", (int)relative_addr);
-		for (i=0; i<len; i++)
-			fatal_error(SUBSYS_DEVICE, "le", "%02x ", data[i]);
-		fatal_error(SUBSYS_DEVICE, "le", "]\n");
+		char hexbuf[1024] = "";
+		for (i=0; i<len && i*3+4 <= sizeof(hexbuf); i++)
+			snprintf(hexbuf + i*3, 4, " %02x", data[i]);
+		debugmsg(SUBSYS_DEVICE, "le", VERBOSITY_DEBUG,
+		    "le: write to addr 0x%06x:%s", (int)relative_addr, hexbuf);
 	}
 #endif
 

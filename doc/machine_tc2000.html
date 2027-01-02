@@ -460,16 +460,46 @@ totalview [-nodes N | -here] [-sbrk bytes] [-psos cluster_id] [program [core]]
 	<li><b>Node count &amp; scaling (1&ndash;63 nodes):</b> <tt>-n</tt> /
 		<tt>"cpus"</tt> accepts up to <b>63</b> nodes (physical node
 		IDs <tt>1..63</tt>; <tt>0</tt> is reserved for the local-self
-		window). For example, 16 nodes with 16 MB/node (256 MB total)
-		or the maximum 63 nodes with 4 MB/node (252 MB total):
+		window). For example, 16 or 57 nodes with 16 MB/node, or the
+		maximum 63 nodes with 4 MB/node (252 MB total):
 <pre>
 gxemul -e tc2000 -n 16 -M 16 -d R:nx_standalone.img nx_standalone.img
+gxemul -e tc2000 -n 57 -M 16 -d R:nx_standalone.img nx_standalone.img
 gxemul -e tc2000 -n 63 -M 4  -d R:nx_standalone.img nx_standalone.img
 </pre>
-		Keep total NUMA RAM under ~512 MB (use <tt>-M 4</tt> above
-		16&ndash;32 nodes): at <tt>63 &times; 16 MB = 1008 MB</tt>, BBN
-		nX #191 panics with
-		<tt>pmap_expand: system page table too small</tt>.
+		<b>58&ndash;63 nodes at 16 MB/node (<tt>pmap_expand</tt> panic):</b>
+		With stock BBN nX #191, <tt>58..63 &times; 16 MB</tt> (928&ndash;1008 MB;
+		also triggered by <tt>-M 8</tt>, which rounds up to 16 MB) panics
+		at boot with <tt>panic: pmap_expand: system page table too small</tt>.
+		This is an nX #191 kernel sizing bug, not a GXemul limit:
+		<tt>_pmap_size()</tt> computes a fixed kernel virtual address
+		space size (<tt>((mem_size / 2) + 0x045fffff) &amp; 0xff000000</tt>,
+		yielding <tt>0xc0000000..0xe3000000</tt> at 1008 MB), while
+		<tt>_vm_boot_chunks()</tt> reserves one <tt>chunk_size =
+		(mem_size / ncpus) / 2</tt> (8 MB) virtual chunk per node
+		starting at <tt>0xc3000000</tt> and skips over the 16 MB
+		local-node I/O window at <tt>0xe0000000..0xe1000000</tt> (also
+		skipping <tt>0xdf800000..0xe0000000</tt> due to a strict
+		<tt>&lt; 0xe0000000</tt> end check). Up to 57 &times; 16 MB
+		(912 MB) ends at <tt>0xdf800000</tt> and boots cleanly; at
+		58&ndash;63 nodes the post-hole chunks exceed
+		<tt>_pmap_size()</tt>&rsquo;s allocation (reaching
+		<tt>0xe4000000</tt> for 63 nodes).
+		<br>
+		To boot <tt>58..63 &times; 16 MB</tt> (up to 1008 MB), either
+		use <tt>-M 4</tt> (2 MB chunks, 252 MB total) or raise nX
+		#191&rsquo;s built-in admin tunable
+		<tt>_kernel_minimum_virtual_size</tt> (symbol at
+		<tt>0xc100c790</tt>, default <tt>0</tt>, maximum
+		<tt>0x30000000</tt> = 768 MB) to at least <tt>0x28000000</tt>
+		(640 MB, <tt>0xc0000000..0xe8000000</tt>) &mdash; permanently
+		in <tt>/vmunix</tt> or interactively via GXemul&rsquo;s
+		debugger (<tt>-V</tt>):
+<pre>
+gxemul -V -e tc2000 -n 63 -M 16 -d R:nx_standalone.img nx_standalone.img
+GXemul&gt; put w 0xc100c790, 0x28000000
+GXemul&gt; continue
+</pre>
 	<li><b>Per-node memory:</b> <tt>-M</tt> / <tt>"memory_mb"</tt> sets
 		RAM <i>per processor node</i>: either <b>4 MB</b> (TCS board
 		signature <tt>'B'</tt>) or <b>16 MB</b> (signature <tt>'C'</tt>,

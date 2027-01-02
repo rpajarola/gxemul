@@ -41,6 +41,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -167,8 +168,9 @@ void file_load(struct machine *machine, struct memory *mem,
 	fclose(f);
 
 	if (len < (signed int)sizeof(buf)) {
-		fatal_error(SUBSYS_DISK, "file",  "\nThis file is too small to contain "
-		    "anything useful\n");
+		fatal_error(SUBSYS_DISK, "file",  "'%s' is too small to contain "
+		    "anything useful", filename);
+		goto ret;
 	}
 
 	/*  DEC 3000 firmware (a ROM image, or a firmware update file)?  */
@@ -368,20 +370,22 @@ void file_load(struct machine *machine, struct memory *mem,
 
 	/*  gzipped files are not supported:  */
 	if (buf[0]==0x1f && buf[1]==0x8b) {
-		fatal_error(SUBSYS_DISK, "file",  "\nYou need to gunzip the file before you"
-		    " try to use it.\n");
+		fatal_error(SUBSYS_DISK, "file",  "You need to gunzip '%s' before you"
+		    " try to use it.", filename);
+		goto ret;
 	}
 
 	if (size > 24000000) {
-		fatal_error(SUBSYS_DISK, "file",  "\nThis file is very large (%lli bytes)",
-		    (long long)size);
-		fatal_error(SUBSYS_DISK, "file",  "Are you sure it is a kernel and not a disk "
-		    "image? (Use the -d option.)\n");
+		debugmsg(SUBSYS_DISK, "file", VERBOSITY_WARNING,
+		    "'%s' is very large (%lli bytes). Are you sure it is a "
+		    "kernel and not a disk image? (Use the -d option.)",
+		    filename, (long long)size);
 	}
 
 	if (size == 1474560)
-		fatal_error(SUBSYS_DISK, "file",  "Hm... this file is the size of a 1.44 MB "
-		    "floppy image. Maybe you forgot the\n-d switch?\n");
+		debugmsg(SUBSYS_DISK, "file", VERBOSITY_WARNING,
+		    "'%s' has the size of a 1.44 MB floppy image. Maybe you "
+		    "forgot the -d switch?", filename);
 
 	/*
 	 *  Ugly hack for Dreamcast:  When booting from a Dreamcast CDROM
@@ -424,22 +428,24 @@ void file_load(struct machine *machine, struct memory *mem,
 		if (buf[i] < 32 && buf[i] != '\t' &&
 		    buf[i] != '\n' && buf[i] != '\r' &&
 		    buf[i] != '\f') {
-			fatal_error(SUBSYS_DISK, "file",  "\nThe file format of '%s' is "
-			    "unknown.\n\n ", filename);
-			for (i=0; i<(signed)sizeof(buf); i++)
-				fatal_error(SUBSYS_DISK, "file",  " %02x", buf[i]);
+			char hex[sizeof(buf) * 3 + 1];
 
-			if (len2 == 2 && buf2[0] == 0x55 && buf2[1] == 0xaa)
-				fatal_error(SUBSYS_DISK, "file",  "\n\nIt has a PC-style "
-				    "bootsector marker.");
+			for (i=0; i<sizeof(buf); i++)
+				snprintf(hex + i * 3, 4, " %02x", buf[i]);
 
-			fatal_error(SUBSYS_DISK, "file",  "\n\nPossible explanations:\n\n"
+			fatal_error(SUBSYS_DISK, "file",  "The file format of '%s' is "
+			    "unknown.\n\n %s\n\n%s"
+			    "Possible explanations:\n\n"
 			    "  o)  If this is a disk image, you forgot '-d' "
 			    "on the command line.\n"
 			    "  o)  You are attempting to load a raw binary "
 			    "into emulated memory,\n"
 			    "      but forgot to add the address prefix.\n"
-			    "  o)  This is an unsupported binary format.\n\n");
+			    "  o)  This is an unsupported binary format.",
+			    filename, hex,
+			    len2 == 2 && buf2[0] == 0x55 && buf2[1] == 0xaa?
+			    "It has a PC-style bootsector marker.\n\n" : "");
+			goto ret;
 		}
 
 	symbol_readfile(&machine->symbol_context, filename);

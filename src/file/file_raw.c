@@ -57,8 +57,9 @@ static void file_load_raw(struct machine *m, struct memory *mem,
 
 	p = strchr(filename, ':');
 	if (p == NULL) {
-		fatal_error(SUBSYS_DISK, "file_raw",  "\n");
+		/*  (file_load() couldn't open it.)  */
 		fatal_error(SUBSYS_DISK, "file_raw", "%s: %s", filename, strerror(errno));
+		return;
 	}
 
 	loadaddr = vaddr = entry = strtoull(filename, NULL, 0);
@@ -87,6 +88,7 @@ static void file_load_raw(struct machine *m, struct memory *mem,
 	f = fopen(strrchr(filename, ':')+1, "rb");
 	if (f == NULL) {
 		fatal_error(SUBSYS_DISK, "file_raw", "%s: %s", p, strerror(errno));
+		return;
 	}
 
 	fseek(f, skip, SEEK_SET);
@@ -107,6 +109,12 @@ static void file_load_raw(struct machine *m, struct memory *mem,
 			    len, MEM_WRITE, NO_EXCEPTIONS);
 
 		vaddr += len;
+
+		if (ferror(f)) {
+			fatal_error(SUBSYS_DISK, "file_raw", "%s: %s", p, strerror(errno));
+			fclose(f);
+			return;
+		}
 	}
 
 	debugmsg(SUBSYS_DISK, "file_raw", VERBOSITY_DEBUG, "RAW: 0x%" PRIx64" bytes @ 0x%08" PRIx64,

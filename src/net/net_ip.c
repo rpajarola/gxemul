@@ -42,9 +42,28 @@
 #include "net.h"
 
 
-/*  #define debug fatal  */
-static int net_ip_debug = 0;	// replace by debugmsg(....);
 
+/*
+ *  net_ip_debug_packet():
+ *
+ *  Prints a packet as one debug message.
+ */
+static void net_ip_debug_packet(const char *what, const unsigned char *packet,
+	int len)
+{
+	char s[2 * 1600 + 1];
+	size_t pos = 0;
+	int i;
+
+	if (!ENOUGH_VERBOSITY(SUBSYS_NET, VERBOSITY_DEBUG))
+		return;
+
+	s[0] = '\0';
+	for (i = 0; i < len && pos + 3 <= sizeof(s); i++)
+		pos += snprintf(s + pos, sizeof(s) - pos, "%02x", packet[i]);
+
+	debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG, "%s: %s", what, s);
+}
 
 
 /*
@@ -61,7 +80,9 @@ void net_ip_checksum(unsigned char *ip_header, int chksumoffset, int len)
 
 	for (i=0; i<len; i+=2)
 		if (i != chksumoffset) {
-			uint16_t w = (ip_header[i] << 8) + ip_header[i+1];
+			/*  (An odd length is padded with a zero byte.)  */
+			uint16_t w = (ip_header[i] << 8) +
+			    (i + 1 < len? ip_header[i+1] : 0);
 			sum += w;
 			while (sum > 65535) {
 				int to_add = sum >> 16;
@@ -162,6 +183,13 @@ static void net_ip_icmp(struct net *net, struct nic_data *nic,
 {
 	int type;
 	struct ethernet_packet_link *lp;
+
+	/*  At least an ICMP header?  */
+	if (len < 34 + 8) {
+		debugmsg(SUBSYS_NET, "ICMP", VERBOSITY_WARNING,
+		    "packet too short, len=%i", len);
+		return;
+	}
 
 	type = packet[34];
 
@@ -367,12 +395,8 @@ void net_ip_tcp_connectionreply(struct net *net, struct nic_data *nic,
 	net_ip_tcp_checksum(lp->data + 34, 16, tcp_length,
 	    lp->data + 26, lp->data + 30, 0);
 
-	if (net_ip_debug) {
-		debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG, "[ net_ip_tcp_connectionreply(%i): ", connecting);
-		for (int i=0; i<ip_len+14; i++)
-			fatal_error(SUBSYS_NET, "net_ip", "%02x", lp->data[i]);
-		fatal_error(SUBSYS_NET, "net_ip", " ]\n");
-	}
+	net_ip_debug_packet(connecting? "TCP connection reply (connecting)" :
+	    "TCP connection reply", lp->data, ip_len + 14);
 
 	if (connecting)
 		net->tcp_connections[con_id].outside_seqnr ++;
@@ -442,11 +466,11 @@ static void net_ip_tcp(struct net *net, struct nic_data *nic,
 	struct timeval tv;
 	int send_ofs;
 
-	if (net_ip_debug) {
-		debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_DEBUG, "[ net: TCP: ");
-		for (i=0; i<26; i++)
-			fatal_error(SUBSYS_NET, "net_ip", "%02x", packet[i]);
-		fatal_error(SUBSYS_NET, "net_ip", " ");
+	/*  At least a TCP header?  */
+	if (len < 34 + 20) {
+		debugmsg(SUBSYS_NET, "TCP", VERBOSITY_WARNING,
+		    "packet too short, len=%i", len);
+		return;
 	}
 
 	srcport = (packet[34] << 8) + packet[35];
@@ -457,14 +481,14 @@ static void net_ip_tcp(struct net *net, struct nic_data *nic,
 	acknr   = (packet[42] << 24) + (packet[43] << 16)
 		+ (packet[44] << 8) + packet[45];
 
-	if (net_ip_debug)
-		fatal_error(SUBSYS_NET, "net_ip", "%i.%i.%i.%i:%i -> %i.%i.%i.%i:%i, seqnr=%lli acknr=%lli ",
-		    packet[26], packet[27], packet[28], packet[29], srcport,
-		    packet[30], packet[31], packet[32], packet[33], dstport,
-		    (long long)seqnr, (long long)acknr);
-
 	data_offset = (packet[46] >> 4) * 4 + 34;
 	/*  data_offset is now data offset within packet :-)  */
+	if (data_offset < 34 + 20 || data_offset > len) {
+		debugmsg(SUBSYS_NET, "TCP", VERBOSITY_WARNING,
+		    "bad header length %i in a packet with len=%i",
+		    data_offset - 34, len);
+		return;
+	}
 
 	urg = packet[47] & 32;
 	ack = packet[47] & 16;
@@ -476,26 +500,15 @@ static void net_ip_tcp(struct net *net, struct nic_data *nic,
 	checksum = (packet[50] << 8) + packet[51];
 	urgptr   = (packet[52] << 8) + packet[53];
 
-	if (net_ip_debug) {
-		fatal_error(SUBSYS_NET, "net_ip", urg? "URG " : "");
-		fatal_error(SUBSYS_NET, "net_ip", ack? "ACK " : "");
-		fatal_error(SUBSYS_NET, "net_ip", psh? "PSH " : "");
-		fatal_error(SUBSYS_NET, "net_ip", rst? "RST " : "");
-		fatal_error(SUBSYS_NET, "net_ip", syn? "SYN " : "");
-		fatal_error(SUBSYS_NET, "net_ip", fin? "FIN " : "");
-
-		fatal_error(SUBSYS_NET, "net_ip", "window=0x%04x checksum=0x%04x urgptr=0x%04x ", window, checksum, urgptr);
-
-		fatal_error(SUBSYS_NET, "net_ip", "options=");
-		for (i=34+20; i<data_offset; i++)
-			fatal_error(SUBSYS_NET, "net_ip", "%02x", packet[i]);
-
-		fatal_error(SUBSYS_NET, "net_ip", " data=");
-		for (i=data_offset; i<len; i++)
-			fatal_error(SUBSYS_NET, "net_ip", "%02x", packet[i]);
-
-		fatal_error(SUBSYS_NET, "net_ip", " ]\n");
-	}
+	debugmsg(SUBSYS_NET, "TCP", VERBOSITY_DEBUG, "%i.%i.%i.%i:%i -> "
+	    "%i.%i.%i.%i:%i, seqnr=%u acknr=%u %s%s%s%s%s%swindow=0x%04x "
+	    "checksum=0x%04x urgptr=0x%04x options=%i bytes data=%i bytes",
+	    packet[26], packet[27], packet[28], packet[29], srcport,
+	    packet[30], packet[31], packet[32], packet[33], dstport,
+	    seqnr, acknr, urg? "URG " : "", ack? "ACK " : "",
+	    psh? "PSH " : "", rst? "RST " : "", syn? "SYN " : "",
+	    fin? "FIN " : "", window, checksum, urgptr,
+	    data_offset - 54, len - data_offset);
 
 	net_ip_tcp_checksum(packet + 34, 16, len - 34,
 		packet + 26, packet + 30, 0);
@@ -716,7 +729,7 @@ static void net_ip_tcp(struct net *net, struct nic_data *nic,
 		    again, if we didn't take all of it the first time):  */
 		if ((c->state == TCP_OUTSIDE_CONNECTED ||
 		    c->state == TCP_OUTSIDE_DISCONNECTED2) && ofs >= 0 &&
-		    data_offset + ofs < len) {
+		    ofs < len - data_offset) {
 			res = send(c->socket, (const char *) packet +
 			    data_offset + ofs, len - data_offset - ofs, 0);
 			if (res > 0)
@@ -773,7 +786,8 @@ static void net_ip_tcp(struct net *net, struct nic_data *nic,
 	net->tcp_connections[con_id].inside_seqnr = seqnr;
 
 	/*  TODO: This is hardcoded for a specific NetBSD packet:  */
-	if (packet[34 + 30] == 0x08 && packet[34 + 31] == 0x0a)
+	if (data_offset >= 34 + 36 &&
+	    packet[34 + 30] == 0x08 && packet[34 + 31] == 0x0a)
 		net->tcp_connections[con_id].inside_timestamp =
 		    (packet[34 + 32 + 0] << 24) +
 		    (packet[34 + 32 + 1] << 16) +
@@ -1203,6 +1217,13 @@ static void net_ip_udp(struct net *net, struct nic_data *nic,
 			return;
 	}
 
+	/*  At least a UDP header?  */
+	if (len < 34 + 8) {
+		debugmsg(SUBSYS_NET, "UDP", VERBOSITY_WARNING,
+		    "packet too short, len=%i", len);
+		return;
+	}
+
 	srcport = (packet[34] << 8) + packet[35];
 	dstport = (packet[36] << 8) + packet[37];
 	udp_len = (packet[38] << 8) + packet[39];
@@ -1356,6 +1377,13 @@ void net_ip(struct net *net, struct nic_data *nic, unsigned char *packet,
 {
 	int i;
 
+	/*  At least an IP header?  */
+	if (len < 14 + 20) {
+		debugmsg(SUBSYS_NET, "IP", VERBOSITY_WARNING,
+		    "packet too short, len=%i", len);
+		return;
+	}
+
 	if (ENOUGH_VERBOSITY(SUBSYS_NET, VERBOSITY_DEBUG)) {
 		char s[2000];
 		
@@ -1383,6 +1411,11 @@ void net_ip(struct net *net, struct nic_data *nic, unsigned char *packet,
 	/*  Cut off overflowing tail data:  */
 	if (len > 14 + packet[16]*256 + packet[17])
 		len = 14 + packet[16]*256 + packet[17];
+	if (len < 14 + 20) {
+		debugmsg(SUBSYS_NET, "IP", VERBOSITY_WARNING,
+		    "bad total length %i", len - 14);
+		return;
+	}
 
 	if (packet[14] == 0x45) {
 		/*  IPv4:  */
@@ -1495,33 +1528,6 @@ static void net_ip_broadcast_dhcp(struct net *net, struct nic_data *nic,
 	 *  data = 01010600d116d276000000000000000000000000000000
 	 *         0000000000102030405060...0000...638253633501...000
 	 */
-
-#if 0
-	fatal_error(SUBSYS_NET, "net_ip", "op=%02x ", packet[42]);
-	fatal_error(SUBSYS_NET, "net_ip", "htype=%02x ", packet[43]);
-	fatal_error(SUBSYS_NET, "net_ip", "hlen=%02x ", packet[44]);
-	fatal_error(SUBSYS_NET, "net_ip", "hops=%02x ", packet[45]);
-	fatal_error(SUBSYS_NET, "net_ip", "xid=%02x%02x%02x%02x ", packet[46], packet[47],
-	    packet[48], packet[49]);
-	fatal_error(SUBSYS_NET, "net_ip", "secs=%02x%02x ", packet[50], packet[51]);
-	fatal_error(SUBSYS_NET, "net_ip", "flags=%02x%02x ", packet[52], packet[53]);
-	fatal_error(SUBSYS_NET, "net_ip", "ciaddr=%02x%02x%02x%02x ", packet[54], packet[55],
-	    packet[56], packet[57]);
-	fatal_error(SUBSYS_NET, "net_ip", "yiaddr=%02x%02x%02x%02x ", packet[58], packet[59],
-	    packet[60], packet[61]);
-	fatal_error(SUBSYS_NET, "net_ip", "siaddr=%02x%02x%02x%02x ", packet[62], packet[63],
-	    packet[64], packet[65]);
-	fatal_error(SUBSYS_NET, "net_ip", "giaddr=%02x%02x%02x%02x ", packet[66], packet[67],
-	    packet[68], packet[69]);
-	fatal_error(SUBSYS_NET, "net_ip", "chaddr=");
-	for (i=70; i<70+16; i++)
-		fatal_error(SUBSYS_NET, "net_ip", "%02x", packet[i]);
-	/*
-	   |                          sname   (64)                         |
-	   |                          file    (128)                        |
-	 */
-	fatal_error(SUBSYS_NET, "net_ip", " ]\n");
-#endif
 
 	/*
 	 *  A DHCP client tells the type of its message in option 53, and
@@ -1850,8 +1856,10 @@ void net_udp_rx_avail(struct net *net, struct nic_data *nic)
 			continue;
 
 		if (net->udp_connections[con_id].socket < 0) {
-			fatal_error(SUBSYS_NET, "net_ip", "INTERNAL ERROR in net.c, udp socket < 0 "
-			    "but in use?\n");
+			debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_WARNING,
+			    "INTERNAL ERROR: UDP connection %i is in use "
+			    "without a socket; dropping it", con_id);
+			net->udp_connections[con_id].in_use = 0;
 			continue;
 		}
 
@@ -2122,8 +2130,10 @@ void net_tcp_rx_avail(struct net *net, struct nic_data *nic)
 			continue;
 
 		if (net->tcp_connections[con_id].socket < 0) {
-			fatal_error(SUBSYS_NET, "net_ip", "INTERNAL ERROR in net.c, tcp socket < 0"
-			    " but in use?\n");
+			debugmsg(SUBSYS_NET, "net_ip", VERBOSITY_WARNING,
+			    "INTERNAL ERROR: TCP connection %i is in use "
+			    "without a socket; dropping it", con_id);
+			net->tcp_connections[con_id].in_use = 0;
 			continue;
 		}
 

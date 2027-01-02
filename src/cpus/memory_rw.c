@@ -348,7 +348,14 @@ not just the device in question.
 
 				res = 0;
 				if (!no_exceptions || (mem->devices[i].flags &
-				    DM_READS_HAVE_NO_SIDE_EFFECTS)) {
+				    DM_READS_HAVE_NO_SIDE_EFFECTS)
+#ifdef MEM_M88K
+				    /*  The CPU looks at an instruction that
+					it fetches from there anyway:  */
+				    || (cache == CACHE_INSTRUCTION &&
+					writeflag == MEM_READ)
+#endif
+				    ) {
 					bool running_before_device_access = cpu->running;
 					res = mem->devices[i].f(cpu, mem, paddr,
 					    data, len, writeflag,
@@ -396,6 +403,12 @@ not just the device in question.
 #endif
 					return MEMORY_ACCESS_FAILED;
 				}
+#ifdef MEM_M88K
+				/*  The caller must not use data which has not
+				    been read:  */
+				if (res <= 0 && cache == CACHE_INSTRUCTION)
+					return MEMORY_ACCESS_FAILED;
+#endif
 				goto do_return_ok;
 			}
 

@@ -357,6 +357,9 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
  *	exception handler, in which case we simply recalculate the pointers a
  *	second time (no harm is done by doing that).
  *
+ *	The lowest bits of a loaded word can select Thumb state, as for ldm; see
+ *	arm_load_pc(). (Bytes and halfwords are UNPREDICTABLE.)
+ *
  *	TODO: A tiny performance optimization would be to separate the two
  *	cases: a load where arg[0] = PC, and the case where arg[2] = PC.
  *
@@ -381,7 +384,10 @@ void A__NAME_PC(struct cpu *cpu, struct arm_instr_call *ic)
 	A__NAME(cpu, ic);
 	if (ic->arg[2] == (size_t)(&cpu->cd.arm.r[ARM_PC])) {
 		cpu->pc = cpu->cd.arm.r[ARM_PC];
-		quick_pc_to_pointers(cpu);
+		if (cpu->pc & 3)
+			arm_load_pc(cpu, cpu->pc, false);
+		else
+			quick_pc_to_pointers(cpu);
 		if (cpu->machine->show_trace_tree)
 			cpu_functioncall_trace(cpu, cpu->pc);
 	}

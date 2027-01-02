@@ -36,6 +36,7 @@
 #define	RTE_CODE	0x40000
 #define	SEGMENT_TABLE	0x50000
 #define	PAGE_TABLE	0x51000
+#define	DEVICE		0x70000000
 
 /*  Bits 9 to 4 of the PSR are always set (pages 2-13 and 2-14).  */
 #define	SFD		(M88K_PSR_SFD | M88K_PSR_SFD2)
@@ -1272,6 +1273,91 @@ static void test_jsr_r1(void)
 }
 
 
+/*
+ *  A program in a device whose reads may have side effects: the instructions which
+ *  decide what an exception and rte do must be read anyway.
+ */
+static uint32_t device_code[2];
+
+static int device_access(struct cpu *c, struct memory *mem,
+	uint64_t relative_addr, unsigned char *data, size_t len, int writeflag,
+	void *extra)
+{
+	size_t i;
+
+	/*  (The second half fails.)  */
+	if (writeflag != MEM_READ || relative_addr >= 0x1000)
+		return 0;
+
+	for (i = 0; i < len; i++) {
+		uint64_t a = relative_addr + i;
+		uint32_t iword = a < sizeof(device_code) ?
+		    device_code[a / 4] : BR_SELF;
+
+		data[i] = iword >> (24 - 8 * (a & 3));
+	}
+	return 1;
+}
+
+static void test_device_code(void)
+{
+	static const struct {
+		uint32_t	iword;
+		bool		reads_rd;
+	} t[] = {
+		{ REG(RJ, RD, 0x7c00, RONE), true },	/*  cmp  */
+		{ IMM(0x16, RJ, 0, 0), false },		/*  or  */
+		{ REG(RJ, RONE, 0x7c00, RD), true },
+		{ REG(RJ, RONE, 0x7c00, RONE), false },
+	};
+	uint32_t *cr = cpu->cd.m88k.cr;
+	unsigned char buf[4];
+	size_t i;
+
+	memory_device_register(cpu->mem, "test", DEVICE, 0x2000, device_access,
+	    NULL, DM_DEFAULT, NULL);
+
+	/*  An instruction is either read, or the caller is told:  */
+	device_code[0] = 0x12345678;
+	memset(buf, 0x55, sizeof(buf));
+	CHECK_EQ(cpu->memory_rw(cpu, cpu->mem, DEVICE, buf, 4, MEM_READ,
+	    CACHE_INSTRUCTION | NO_EXCEPTIONS), MEMORY_ACCESS_OK);
+	CHECK_EQ(memory_readmax64(cpu, buf, 4), 0x12345678);
+	CHECK_EQ(cpu->memory_rw(cpu, cpu->mem, DEVICE + 0x1000, buf, 4, MEM_READ,
+	    CACHE_INSTRUCTION | NO_EXCEPTIONS), MEMORY_ACCESS_FAILED);
+
+	/*  But other reads have no side effects:  */
+	memset(buf, 0x55, sizeof(buf));
+	cpu->memory_rw(cpu, cpu->mem, DEVICE, buf, 4, MEM_READ,
+	    CACHE_DATA | NO_EXCEPTIONS);
+	CHECK_EQ(memory_readmax64(cpu, buf, 4), 0x55555555);
+
+	/*  The instruction after a load which faults (6.7.3 and 6.8.2):  */
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		device_code[0] = IMM(0x05, RD, RA, 0);
+		device_code[1] = t[i].iword;
+		set_registers(SUPER, 0);
+		cpu->pc = DEVICE;
+		cpu->delay_slot = NOT_DELAYED;
+		cpu->cd.m88k.dmt[0] = DMT_VALID | ((uint32_t) RD << 7);
+		m88k_exception(cpu, M88K_EXCEPTION_DATA_ACCESS, 0);
+		CHECK_EQ(cr[M88K_CR_SXIP], t[i].reads_rd ?
+		    DEVICE : (DEVICE + 4) | V);
+	}
+
+	/*  A branch at SNIP, whose delay slot is at SFIP, with the E bit: it is
+	    the one which causes the exception.  */
+	device_code[0] = 0xc4000010;				/*  br.n  */
+	rte_e(SUPER, DEVICE | V, (DEVICE + 4) | V | E);
+	check_e(SUPER, DEVICE + 4, (DEVICE + 0x40) | V, (DEVICE + 0x44) | V, 0);
+
+	/*  After a branch without a delay slot, the E bit is ignored:  */
+	device_code[0] = 0xc0000010;				/*  br  */
+	rte_e(SUPER, DEVICE | V, (DEVICE + 4) | V | E);
+	CHECK_EQ((uint32_t) cpu->pc, DEVICE + 0x40);
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -1332,6 +1418,7 @@ int main(void)
 	test_invalid_sfip(CODE + 0x100);
 	test_invalid_sfip(CODE + 0xffc);
 	test_jsr_r1();
+	test_device_code();
 
 	return unit_result();
 }
