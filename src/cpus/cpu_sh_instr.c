@@ -2985,18 +2985,17 @@ X(pref_rn)
 
 	// debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "[ SH4 pref: SQ extaddr = 0x%08x (pc = 0x%08x) ]", extaddr, (int)cpu->pc);
 
+	// When the SQMD bit in MMUCR is set, user access is an address error,
+	// whether the MMU is on or off. (SH7750 Group User's Manual: Hardware,
+	// Rev. 7.02, section 4.7.4, p. 145.)
+	if (cpu->cd.sh.mmucr & SH4_MMUCR_SQMD &&
+	    !(cpu->cd.sh.sr & SH_SR_MD)) {
+		sh_exception(cpu, EXPEVT_ADDR_ERR_LD, 0, addr);
+		return;
+	}
+
 	// Is the MMU turned on?
 	if (cpu->cd.sh.mmucr & SH4_MMUCR_AT) {
-		// When the SQMD bit in MMUCR is set, user access is prohibited
-		// if the MMU is enabled.
-		if (cpu->cd.sh.mmucr & SH4_MMUCR_SQMD) {
-			// In user mode? Then cause exception.
-			if (cpu->cd.sh.sr & SH_SR_MD) {
-				sh_exception(cpu, EXPEVT_RES_INST, 0, 0);
-				return;
-			}
-		}
-
 		fatal_error(SUBSYS_CPU, "cpu", "Store Queue to external memory, when "
 		    "MMU enabled: Not yet implemented... TODO\n");
 		ABORT_EXECUTION;
