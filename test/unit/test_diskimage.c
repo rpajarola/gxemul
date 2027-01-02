@@ -249,6 +249,38 @@ static void test_disk(void)
 }
 
 
+/*  Writes don't make a disk larger. It has whole cylinders, of 16 * 63 blocks,
+    which the image file may fill later.  */
+static void test_end(const char *prefix)
+{
+	struct diskimage *d = add(prefix, new_file(4096));
+	FILE *f = d->nr_of_overlays > 0? d->overlays[0].f_data : d->f;
+	unsigned char buf[1024];
+	const int n = 16 * 63;
+	size_t len;
+
+	memset(buf, 0x55, sizeof(buf));
+	CHECK_EQ(scsi_rw(d, 1, n - 1, buf, 1, NULL), 0);
+	memset(buf, 0, sizeof(buf));
+	CHECK_EQ(scsi_rw(d, 0, n - 1, buf, 1, &len), 0);
+	CHECK_EQ(buf[511], 0x55);
+
+	memset(buf, 0x66, sizeof(buf));
+	CHECK_EQ(scsi_rw(d, 1, n, buf, 1, NULL), 2);
+	CHECK_EQ(sense(d), 0x0521);
+	CHECK_EQ(scsi_rw(d, 1, n - 1, buf, 2, NULL), 2);
+	CHECK_EQ(sense(d), 0x0521);
+	CHECK_EQ(scsi_rw(d, 0, n, buf, 1, NULL), 2);
+	CHECK_EQ(sense(d), 0x0521);
+
+	/*  Nothing was written:  */
+	fseek(f, 0, SEEK_END);
+	CHECK_EQ(ftell(f), n * 512);
+	CHECK_EQ(scsi_rw(d, 0, n - 1, buf, 1, NULL), 0);
+	CHECK_EQ(buf[0], 0x55);
+}
+
+
 static void test_overlay(void)
 {
 	struct diskimage *d = add("dsR2:", new_file(4000));
@@ -401,6 +433,8 @@ int main(void)
 	}
 
 	test_disk();
+	test_end("ds5:");
+	test_end("dsR6:");
 	test_overlay();
 	test_cdrom();
 	test_tape();

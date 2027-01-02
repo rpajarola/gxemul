@@ -1875,6 +1875,17 @@ xferp->data_in[4] = 0x2c - 4;	/*  Additional length  */
 		    "id=%i: WRITE ofs=%lli size=%i offset=%i\n",
 		    id, (long long)ofs, (int)size, (int)xferp->data_out_offset);
 
+		/*  Past the end of the medium, as for READ? (Tapes grow.)  */
+		if (!d->is_a_tape && ofs + (int64_t) size >
+		    d->nr_of_logical_blocks * d->logical_block_size) {
+			debugmsg(scsi_subsys, "scsi", VERBOSITY_WARNING,
+			    "id=%i: WRITE past the end (ofs=%lli, size=%i)\n",
+			    id, (long long)ofs, (int)size);
+			check_condition(d, xferp, SENSE_KEY_ILLEGAL_REQUEST,
+			    ASC_LBA_OUT_OF_RANGE);
+			break;
+		}
+
 		if (diskimage__internal_access(d, 1, ofs, xferp->data_out,
 		    size))
 			diskimage__return_default_status_and_message(xferp);
