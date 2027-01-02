@@ -65,6 +65,8 @@ struct dreamcast_gdrom_data {
 	int		cur_data_offset;
 	int		cur_cnt;
 
+	bool		read_error;	/*  the last read failed  */
+
 	// 0x005f7400: GDROM DMA
 	uint32_t	dma_reg[NREGS_GDROM_DMA];
 };
@@ -81,6 +83,11 @@ struct dreamcast_gdrom_data {
 
 // See the interrupt routine (gdrom_intr()) in NetBSD's dreamcast/dev/gdrom.c:
 #define	COND_DATA_AVAIL		0x08
+
+// See gdrom_command_sense() there. (NetBSD 5.)
+#define	COND_CHECK		0x01
+
+#define	SENSE_LEN		10
 
 
 static void alloc_data(struct dreamcast_gdrom_data *d)
@@ -109,6 +116,35 @@ static void handle_command(struct cpu *cpu, struct dreamcast_gdrom_data *d)
 	d->cur_cnt = 0;
 
 	switch (d->cmd[0]) {
+
+	case 0x13:
+		/*
+		 *  Request error (sense data):
+		 *
+		 *  See NetBSD's sys/arch/dreamcast/dev/gdrom.c:
+		 *  gdrom_command_sense(). XXX guess: the layout of the rest
+		 *  is that of SCSI-2, with the additional sense code in
+		 *  byte 8.
+		 */
+		if (d->cnt == 0 || d->cnt > SENSE_LEN)
+			d->cnt = SENSE_LEN;
+		if (d->cmd[4] < d->cnt)
+			d->cnt = d->cmd[4];
+		if (d->cnt == 0)
+			break;
+
+		{
+			uint8_t sense[SENSE_LEN] = { 0xf0 };
+
+			if (d->read_error) {
+				sense[2] = 0x03;	/*  medium error  */
+				sense[8] = 0x11;	/*  unrecovered read  */
+			}
+			d->read_error = false;
+			alloc_data(d);
+			memcpy(d->data, sense, d->data_len);
+		}
+		break;
 
 	case 0x14:
 		/*
@@ -212,7 +248,9 @@ static void handle_command(struct cpu *cpu, struct dreamcast_gdrom_data *d)
 		res = diskimage_access(cpu->machine, 0, DISKIMAGE_IDE,
 		    0, sector_nr * 2048, d->data, d->data_len);
 		if (!res) {
-			debugmsg(SUBSYS_DEVICE, "dreamcast_gdrom", VERBOSITY_DEBUG, "GDROM: diskimage_access failed? TODO\n");
+			/*  The guest then asks for the sense data.  */
+			d->read_error = true;
+			d->cond |= COND_CHECK;
 			free(d->data);
 			d->data = NULL;
 		}
@@ -462,13 +500,15 @@ DEVICE_ACCESS(dreamcast_gdrom_dma)
 				int length = d->dma_reg[0x08 / sizeof(uint32_t)];
 				debugmsg(SUBSYS_DEVICE, "dreamcast_gdrom", VERBOSITY_DEBUG, "[ dreamcast_gdrom_dma: Transfering %i bytes to 0x%08" PRIx32" ]", length, dst);
 
-				if (d->data == NULL) {
-					debugmsg(SUBSYS_DEVICE, "dreamcast_gdrom", VERBOSITY_DEBUG, "dreamcast_gdrom_dma: DMA transfer but d->data is NULL. TODO\n");
-				}
-
 				dst &= 0x0fffffff;	// 0x8c008000 => 0x0c008000
-				cpu->memory_rw(cpu, cpu->mem, dst,
-				    d->data, d->data_len, MEM_WRITE, PHYSICAL);
+				if (d->data != NULL)
+					cpu->memory_rw(cpu, cpu->mem, dst,
+					    d->data, d->data_len, MEM_WRITE, PHYSICAL);
+				else
+					/*  XXX guess: after a read that failed,
+					    the DMA ends without any data.  */
+					debugmsg(SUBSYS_DEVICE, "dreamcast_gdrom", VERBOSITY_WARNING,
+					    "DMA transfer, but there is no data");
 
 				SYSASIC_TRIGGER_EVENT(SYSASIC_EVENT_GDROM_DMA);
 

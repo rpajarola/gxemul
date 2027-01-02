@@ -243,6 +243,63 @@ static void wdc_initialize_identify_struct(struct cpu *cpu, struct wdc_data *d)
 
 
 /*
+ *  wdc_error():
+ *
+ *  Ends a read or write command with an error. The registers then have the
+ *  address of the sector in error, and the rest of the data isn't transferred
+ *  (ATA-3, X3T13/2008D Rev. 7b, sections 7.17, 7.18, 7.37 and 7.38, "Error
+ *  outputs").
+ */
+static void wdc_error(struct wdc_data *d, int error, int64_t offset)
+{
+	int64_t nr = offset / 512;
+	int heads = d->heads[d->drive], spt = d->sectors_per_track[d->drive];
+
+	/*  (The offset is negative if the guest asked for sector 0.)  */
+	if (offset >= 0 && heads > 0 && spt > 0) {
+		d->sector = nr % spt + 1;
+		d->head = nr / spt % heads;
+		d->cyl_lo = (nr / spt / heads) & 255;
+		d->cyl_hi = (nr / spt / heads >> 8) & 255;
+	}
+
+	d->error |= error;
+	d->inbuf_head = d->inbuf_tail = 0;
+	d->write_in_progress = 0;
+	d->int_assert = 1;
+}
+
+
+/*
+ *  wdc_access():
+ *
+ *  Reads or writes sectors. If that fails, they are tried one by one, to find
+ *  the one in error. Returns false if there is one, and the command is over.
+ */
+static bool wdc_access(struct cpu *cpu, struct wdc_data *d, int writeflag,
+	int64_t offset, unsigned char *buf, int count)
+{
+	int i, id = d->drive + d->base_drive;
+
+	if (diskimage_access(cpu->machine, id, DISKIMAGE_IDE, writeflag,
+	    offset, buf, 512 * count))
+		return true;
+
+	for (i = 0; i < count; i++)
+		if (count == 1 || !diskimage_access(cpu->machine, id,
+		    DISKIMAGE_IDE, writeflag, offset + 512 * i, buf + 512 * i,
+		    512)) {
+			/*  A write has no UNC (ATA-3, section 7.38).  */
+			wdc_error(d, writeflag? WDCE_ABRT : WDCE_UNC,
+			    offset + 512 * i);
+			return false;
+		}
+
+	return true;
+}
+
+
+/*
  *  wdc__read():
  */
 void wdc__read(struct cpu *cpu, struct wdc_data *d)
@@ -268,18 +325,16 @@ void wdc__read(struct cpu *cpu, struct wdc_data *d)
 		int to_read = count > max_sectors_per_chunk?
 		    max_sectors_per_chunk : count;
 
-		/*  TODO: result code from the read?  */
-
 		if (d->inbuf_head + 512 * to_read <= WDC_INBUF_SIZE) {
-			diskimage_access(cpu->machine, d->drive + d->base_drive,
-			    DISKIMAGE_IDE, 0, offset,
-			    d->inbuf + d->inbuf_head, 512 * to_read);
+			if (!wdc_access(cpu, d, 0, offset,
+			    d->inbuf + d->inbuf_head, to_read))
+				return;
 			d->inbuf_head += 512 * to_read;
 			if (d->inbuf_head == WDC_INBUF_SIZE)
 				d->inbuf_head = 0;
 		} else {
-			diskimage_access(cpu->machine, d->drive + d->base_drive,
-			    DISKIMAGE_IDE, 0, offset, buf, 512 * to_read);
+			if (!wdc_access(cpu, d, 0, offset, buf, to_read))
+				return;
 			for (i=0; i<512 * to_read; i++)
 				wdc_addtoinbuf(d, buf[i]);
 		}
@@ -313,8 +368,6 @@ void wdc__write(struct cpu *cpu, struct wdc_data *d)
 	d->write_in_progress = d->cur_command;
 	d->write_count = count;
 	d->write_offset = offset;
-
-	/*  TODO: result code?  */
 }
 
 
@@ -621,6 +674,10 @@ DEVICE_ACCESS(wdc)
 				debugmsg(SUBSYS_DEVICE, "wdc", VERBOSITY_DEBUG, "[ wdc: write to DATA, but not "
 				    "expecting any? (len=%i): 0x%08lx ]",
 				    (int)len, (long)idata);
+
+				/*  (A write which ended with an error doesn't
+				    take the rest of its data.)  */
+				break;
 			}
 
 			if (cpu->byte_order == EMUL_LITTLE_ENDIAN) {
@@ -735,9 +792,11 @@ DEVICE_ACCESS(wdc)
 						buf[i] = wdc_get_inbuf(d);
 				}
 
-				diskimage_access(cpu->machine,
-				    d->drive + d->base_drive, DISKIMAGE_IDE, 1,
-				    d->write_offset, b, 512 * count);
+				if (!wdc_access(cpu, d, 1, d->write_offset, b,
+				    count)) {
+					free(buf);
+					break;
+				}
 
 				d->write_count -= count;
 				d->write_offset += 512 * count;

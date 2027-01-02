@@ -70,19 +70,15 @@ static uint64_t ea_le64(const unsigned char *p)
 }
 
 
-static void ea_read(FILE *f, const char *filename, off_t pos,
-	unsigned char *buf, size_t len, const char *what)
+static bool ea_read(FILE *f, off_t pos, unsigned char *buf, size_t len)
 {
-	if (fseeko(f, pos, SEEK_SET) != 0 || fread(buf, 1, len, f) != len) {
-		fatal_error(SUBSYS_DISK, "file_ecoff_alpha",  "%s: Alpha ECOFF: can't read the %s",
-		    filename, what);
-	}
+	return fseeko(f, pos, SEEK_SET) == 0 && fread(buf, 1, len, f) == len;
 }
 
 
 /*
  *  Load the external symbols, so that they show up in traces and in the
- *  debugger.
+ *  debugger. Without them, the program still runs.
  */
 static void file_load_ecoff_alpha_symbols(struct machine *m, FILE *f,
 	const char *filename, off_t symptr)
@@ -92,9 +88,14 @@ static void file_load_ecoff_alpha_symbols(struct machine *m, FILE *f,
 	uint64_t cbSsExtOffset, cbExtOffset;
 	unsigned char *ext;
 	char *strings;
+	off_t size;
 	int n = 0;
 
-	ea_read(f, filename, symptr, hdr, sizeof(hdr), "symbolic header");
+	if (!ea_read(f, symptr, hdr, sizeof(hdr))) {
+		debugmsg(SUBSYS_DISK, "file_ecoff_alpha", VERBOSITY_WARNING,
+		    "%s: can't read the symbolic header, no symbols", filename);
+		return;
+	}
 	if (ea_le16(hdr) != ECOFF_ALPHA_SYMMAGIC) {
 		debugmsg(SUBSYS_DISK, "file_ecoff_alpha", VERBOSITY_DEBUG, "unknown symbolic header magic 0x%04x, no symbols\n",
 		    ea_le16(hdr));
@@ -108,14 +109,27 @@ static void file_load_ecoff_alpha_symbols(struct machine *m, FILE *f,
 	if (iextMax == 0 || issExtMax == 0)
 		return;
 
-	CHECK_ALLOCATION(strings = (char *) malloc(issExtMax + 1));
+	fseeko(f, 0, SEEK_END);
+	size = ftello(f);
+	if (issExtMax > size || (off_t) iextMax * ECOFF_ALPHA_EXTSZ > size) {
+		debugmsg(SUBSYS_DISK, "file_ecoff_alpha", VERBOSITY_WARNING,
+		    "%s: the symbols are larger than the file", filename);
+		return;
+	}
+
+	CHECK_ALLOCATION(strings = (char *) malloc((size_t)issExtMax + 1));
 	CHECK_ALLOCATION(ext = (unsigned char *)
 	    malloc((size_t)iextMax * ECOFF_ALPHA_EXTSZ));
-	ea_read(f, filename, cbSsExtOffset, (unsigned char *)strings,
-	    issExtMax, "external strings");
+	if (!ea_read(f, cbSsExtOffset, (unsigned char *)strings, issExtMax) ||
+	    !ea_read(f, cbExtOffset, ext, (size_t)iextMax *
+	    ECOFF_ALPHA_EXTSZ)) {
+		debugmsg(SUBSYS_DISK, "file_ecoff_alpha", VERBOSITY_WARNING,
+		    "%s: can't read the symbols", filename);
+		free(ext);
+		free(strings);
+		return;
+	}
 	strings[issExtMax] = '\0';
-	ea_read(f, filename, cbExtOffset, ext,
-	    (size_t)iextMax * ECOFF_ALPHA_EXTSZ, "external symbols");
 
 	for (i = 0; i < iextMax; i++) {
 		unsigned char *e = ext + i * ECOFF_ALPHA_EXTSZ;
@@ -157,14 +171,22 @@ static void file_load_ecoff_alpha(struct machine *m, struct memory *mem,
 	f = fopen(filename, "rb");
 	if (f == NULL) {
 		fatal_error(SUBSYS_DISK, "file_ecoff_alpha", "%s: %s", filename, strerror(errno));
+		return;
 	}
 
-	ea_read(f, filename, 0, fh, sizeof(fh), "file and a.out headers");
+	if (!ea_read(f, 0, fh, sizeof(fh))) {
+		fatal_error(SUBSYS_DISK, "file_ecoff_alpha",  "%s: Alpha ECOFF: can't read the headers",
+		    filename);
+		fclose(f);
+		return;
+	}
 
 	f_magic = ea_le16(fh);
 	if (f_magic == ECOFF_MAGIC_ALPHA_COMPRESSED) {
 		fatal_error(SUBSYS_DISK, "file_ecoff_alpha",  "%s: compressed Alpha ECOFF executables are not"
 		    " supported yet", filename);
+		fclose(f);
+		return;
 	}
 	f_nscns = ea_le16(fh + 2);
 	f_symptr = ea_le64(fh + 8);
@@ -187,8 +209,13 @@ static void file_load_ecoff_alpha(struct machine *m, struct memory *mem,
 		uint64_t s_vaddr, s_size, s_scnptr, done = 0;
 		uint32_t s_flags;
 
-		ea_read(f, filename, scnpos + i * ECOFF_ALPHA_SCNHSZ, sh,
-		    sizeof(sh), "section headers");
+		if (!ea_read(f, scnpos + i * ECOFF_ALPHA_SCNHSZ, sh,
+		    sizeof(sh))) {
+			fatal_error(SUBSYS_DISK, "file_ecoff_alpha",  "%s: Alpha ECOFF: can't read the section headers",
+			    filename);
+			fclose(f);
+			return;
+		}
 		memcpy(name, sh, 8);
 		name[8] = '\0';
 		s_vaddr = ea_le64(sh + 16);
@@ -213,6 +240,8 @@ static void file_load_ecoff_alpha(struct machine *m, struct memory *mem,
 		if (fseeko(f, s_scnptr, SEEK_SET) != 0) {
 			fatal_error(SUBSYS_DISK, "file_ecoff_alpha",  "%s: can't seek to section %s",
 			    filename, name);
+			fclose(f);
+			return;
 		}
 		while (done < s_size) {
 			size_t len = sizeof(buf);
@@ -221,6 +250,8 @@ static void file_load_ecoff_alpha(struct machine *m, struct memory *mem,
 			if (fread(buf, 1, len, f) != len) {
 				fatal_error(SUBSYS_DISK, "file_ecoff_alpha",  "%s: section %s is truncated",
 				    filename, name);
+				fclose(f);
+				return;
 			}
 			m->cpus[0]->memory_rw(m->cpus[0], mem, s_vaddr + done,
 			    buf, len, MEM_WRITE, NO_EXCEPTIONS);

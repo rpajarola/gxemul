@@ -145,6 +145,38 @@ static void test_arcbios(void)
 }
 
 
+/*  The Playstation 2's BIOS calls which NetBSD and Linux use:  */
+static void test_ps2_bios(void)
+{
+	const uint64_t arg = 0xffffffff80300000ULL;
+	const uint32_t user = 0x10000;
+
+	if (!new_machine("playstation2", ""))
+		return;
+
+	/*  The pointers are to a page which is also at the address user:  */
+	mips_coproc_tlb_set_entry(cpu, 0, 4096, user, 0x300000, 0x301000,
+	    1, 1, 1, 1, 1, 0, 2, 2);
+
+	for (int nr = 64; nr <= 65; nr++) {
+		store_32bit_word(cpu, arg + 4, user + 0x40);
+		store_32bit_word(cpu, arg + 12, user + 0x20);
+		store_32bit_word(cpu, arg + 0x20, 0);
+		store_32bit_word(cpu, arg + 0x40, 0x100);
+		cpu->cd.mips.gpr[MIPS_GPR_A0] = nr;
+		cpu->cd.mips.gpr[MIPS_GPR_A1] = arg;
+		cpu->cd.mips.gpr[MIPS_GPR_V0] = 1;
+		cpu->running = true;
+		fatal_error_dropped = false;
+		playstation2_sifbios_emul(cpu);
+		CHECK(!fatal_error_dropped);
+		CHECK(cpu->running);
+		CHECK_EQ(cpu->cd.mips.gpr[MIPS_GPR_V0], 0);
+		CHECK_EQ(load_32bit_word(cpu, arg + 0x20), 1);
+	}
+}
+
+
 int main(void)
 {
 	debugmsg_init();
@@ -162,6 +194,7 @@ int main(void)
 
 	test_devices();
 	test_arcbios();
+	test_ps2_bios();
 
 	return unit_result();
 }

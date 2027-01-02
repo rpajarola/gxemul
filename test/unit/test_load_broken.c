@@ -295,6 +295,369 @@ static void test_macho(void)
 }
 
 
+/*  Loads a file with the word 0x12345678 and maybe symbols at its start:  */
+static void check_ok(size_t len, bool first, bool other)
+{
+	int n = file_n_executables_loaded();
+
+	CHECK_EQ(load(len, ARCH_MIPS), 0x80100000);
+	CHECK(!fatal_error_dropped);
+	CHECK_EQ(file_n_executables_loaded(), n + 1);
+	CHECK_EQ(word_at(0xffffffff80100000ULL), 0x12345678);
+	CHECK_EQ(have_symbol("first"), first);
+	CHECK_EQ(have_symbol("other"), other);
+}
+
+/*  Loads a file which is too broken to run:  */
+static void check_bad(size_t len)
+{
+	int n = file_n_executables_loaded();
+
+	CHECK_EQ(load(len, ARCH_MIPS), 0);
+	CHECK(fatal_error_dropped);
+	CHECK_EQ(file_n_executables_loaded(), n);
+}
+
+
+/*  A MIPS a.out file, with two symbols:  */
+static size_t make_aout(void)
+{
+	memset(buf, 0, sizeof(buf));
+	put32(0, 0x008b0107);
+	put32(4, 16);			/*  text, data  */
+	put32(8, 16);
+	put32(16, 24);			/*  symbols  */
+	put32(20, 0x80100000);		/*  entry  */
+	put32(32, 0x12345678);
+	put32(64, 4);
+	put32(68, 5);
+	put32(72, 0x80100000);
+	put32(76, 10);
+	put32(80, 5);
+	put32(84, 0x80100008);
+	put32(88, 16);
+	memcpy(buf + 92, "first\0other", 12);
+	return 104;
+}
+
+static void test_aout(void)
+{
+	size_t len = make_aout();
+
+	check_ok(len, true, true);
+
+	/*  Symbols which aren't there, or have no name:  */
+	put32(76, 0x7ffffff0);
+	check_ok(len, true, false);
+	put32(76, 0xfffffff0);
+	check_ok(len, true, false);
+	make_aout();
+	check_ok(80, false, false);
+	put32(16, 0x7ffffff0);
+	check_ok(len, false, false);
+	put32(16, 0xfffffff0);
+	check_ok(len, false, false);
+
+	/*  No header, and not all of the data:  */
+	make_aout();
+	check_bad(20);
+	check_bad(50);
+}
+
+
+/*  A MIPS ECOFF file, with two symbols and a section:  */
+#define	SCN	76
+#define	SYMHDR	0x200
+#define	EXTSYM	0x280
+#define	EXTSTR	0x2a0
+static size_t make_ecoff(void)
+{
+	memset(buf, 0, sizeof(buf));
+	put16(0, 0x160);
+	put16(2, 1);			/*  f_nscns  */
+	put32(8, SYMHDR);		/*  f_symptr, f_nsyms  */
+	put32(12, 96);
+	put16(20, 0x107);
+	put32(24, 16);			/*  tsize  */
+	put32(36, 0x80100000);		/*  entry, text_start  */
+	put32(40, 0x80100000);
+
+	memcpy(buf + SCN, ".text", 5);
+	put32(SCN + 8, 0x80100000);	/*  paddr, vaddr, size, scnptr  */
+	put32(SCN + 12, 0x80100000);
+	put32(SCN + 16, 16);
+	put32(SCN + 20, 0x100);
+	put32(SCN + 36, 0x20);
+	put32(0x100, 0x12345678);
+
+	put16(SYMHDR, 0x7009);
+	put32(SYMHDR + 64, 11);		/*  issExtMax, cbSsExtOffset  */
+	put32(SYMHDR + 68, EXTSTR);
+	put32(SYMHDR + 88, 2);		/*  iextMax, cbExtOffset  */
+	put32(SYMHDR + 92, EXTSYM);
+	put32(EXTSYM + 4, 0);
+	put32(EXTSYM + 8, 0x80100000);
+	put32(EXTSYM + 16 + 4, 6);
+	put32(EXTSYM + 16 + 8, 0x80100008);
+	memcpy(buf + EXTSTR, "first\0other", 11);
+	return EXTSTR + 11;
+}
+
+/*  Microsoft's symbols, whose strings follow them:  */
+static size_t make_ms_ecoff(void)
+{
+	make_ecoff();
+	memset(buf + SYMHDR, 0, sizeof(buf) - SYMHDR);
+	put32(12, 2);
+	memcpy(buf + SYMHDR, "first", 5);
+	put32_le(SYMHDR + 8, 0x80100000);
+	buf[SYMHDR + 14] = 0x20;
+	put32_le(SYMHDR + 18 + 4, 4);
+	put32_le(SYMHDR + 18 + 8, 0x80100008);
+	buf[SYMHDR + 18 + 14] = 0x20;
+	memcpy(buf + SYMHDR + 36 + 4, "other", 5);
+	return SYMHDR + 36 + 9;
+}
+
+static void test_ecoff(void)
+{
+	size_t len = make_ecoff();
+
+	check_ok(len, true, true);
+
+	/*  Symbols which aren't there, or have no name:  */
+	put32(EXTSYM + 20, 0x7ffffff0);
+	check_ok(len, true, false);
+	put32(EXTSYM + 20, 0xfffffff0);
+	check_ok(len, true, false);
+	make_ecoff();
+	check_ok(SYMHDR + 50, false, false);
+	put32(SYMHDR + 64, 0x7ffffff0);
+	check_ok(len, false, false);
+	make_ecoff();
+	put32(SYMHDR + 88, 0x7ffffff0);
+	check_ok(len, false, false);
+	make_ecoff();
+	put32(SYMHDR + 88, 0xfffffff0);
+	check_ok(len, false, false);
+
+	len = make_ms_ecoff();
+	check_ok(len, true, true);
+	put32(12, 0x7ffffff0);
+	check_ok(len, false, false);
+	put32(12, 0xfffffff0);
+	check_ok(len, false, false);
+
+	/*  The address of relocations, but there are none:  */
+	len = make_ecoff();
+	put32(SCN + 24, 0x180);
+	check_ok(len, true, true);
+
+	/*  No header, section header, or relocations:  */
+	check_bad(50);
+	check_bad(SCN + 20);
+	put32(SCN + 24, 0);
+	put16(SCN + 32, 1);
+	check_bad(len);
+	/*  ... and one for a symbol that doesn't exist:  */
+	put32(SCN + 24, 0x180);
+	put32(0x180, 0x80100000);
+	put32(0x184, (2 << 8) + (2 << 1) + 1);
+	check_bad(len);
+}
+
+
+/*  An Alpha ECOFF file, with two symbols and a section:  */
+#define	ASCN	(24 + 80)
+#define	AEXTSYM	0x2a0
+#define	AEXTSTR	0x2e0
+static void put64_le(size_t ofs, uint64_t x)
+{
+	put32_le(ofs, x);
+	put32_le(ofs + 4, x >> 32);
+}
+
+static size_t make_ecoff_alpha(void)
+{
+	memset(buf, 0, sizeof(buf));
+	buf[0] = 0x83;
+	buf[1] = 1;
+	buf[2] = 1;
+	put64_le(8, SYMHDR);
+	buf[20] = 80;
+	put64_le(24 + 32, 0xffffffff80100000ULL);
+
+	memcpy(buf + ASCN, ".text", 5);
+	put64_le(ASCN + 16, 0xffffffff80100000ULL);
+	put64_le(ASCN + 24, 16);
+	put64_le(ASCN + 32, 0x100);
+	put32_le(ASCN + 60, 0x20);
+	put32(0x100, 0x12345678);
+
+	buf[SYMHDR] = 0x92;
+	buf[SYMHDR + 1] = 0x19;
+	put32_le(SYMHDR + 32, 11);
+	put32_le(SYMHDR + 44, 2);
+	put64_le(SYMHDR + 112, AEXTSTR);
+	put64_le(SYMHDR + 136, AEXTSYM);
+	put64_le(AEXTSYM + 8, 0x80100000);
+	put32_le(AEXTSYM + 24 + 16, 6);
+	put64_le(AEXTSYM + 24 + 8, 0x80100008);
+	memcpy(buf + AEXTSTR, "first\0other", 11);
+	return AEXTSTR + 11;
+}
+
+static void test_ecoff_alpha(void)
+{
+	size_t len = make_ecoff_alpha();
+
+	check_ok(len, true, true);
+
+	/*  Symbols which aren't there:  */
+	check_ok(SYMHDR + 50, false, false);
+	check_ok(AEXTSTR + 5, false, false);
+	put32_le(SYMHDR + 32, 0xffffffff);
+	check_ok(len, false, false);
+	make_ecoff_alpha();
+	put32_le(SYMHDR + 44, 0xffffffff);
+	check_ok(len, false, false);
+
+	/*  Not all of the headers, or of the section:  */
+	make_ecoff_alpha();
+	check_bad(50);
+	check_bad(ASCN + 20);
+	check_bad(0x108);
+	buf[0] = 0x88;
+	check_bad(len);
+}
+
+
+/*  An Android boot.img, with a kernel, a ramdisk, and a second stage:  */
+static size_t make_android(void)
+{
+	memset(buf, 0, sizeof(buf));
+	memcpy(buf, "ANDROID!", 8);
+	for (int i = 0; i < 3; i++) {
+		put32_le(8 + i * 8, 16);
+		put32_le(12 + i * 8, 0x80100000 + i * 0x100);
+		put32((i + 1) * 2048, i == 0? 0x12345678 : i);
+	}
+	put32_le(36, 2048);		/*  page size  */
+	return 3 * 2048 + 16;
+}
+
+static void test_android(void)
+{
+	size_t len = make_android();
+
+	check_ok(len, false, false);
+	CHECK_EQ(word_at(0xffffffff80100200ULL), 2);
+
+	check_bad(100);
+	check_bad(2048 + 8);
+	check_bad(2 * 2048 + 8);
+	check_bad(3 * 2048 + 8);
+	put32_le(8, 0);
+	check_bad(len);
+	make_android();
+	put32_le(36, 0);
+	check_bad(len);
+}
+
+
+static size_t make_srec(const char *text)
+{
+	strcpy((char *) buf, text);
+	return strlen(text);
+}
+
+static void test_srec(void)
+{
+	check_ok(make_srec("S309801000001234567852\r\nS705801000006A\r\n"),
+	    false, false);
+
+	/*  Not a digit, and bad lengths:  */
+	check_bad(make_srec("S3098010000012x4567852\nS705801000006A\n"));
+	check_bad(make_srec("S300801000001234567852\nS705801000006A\n"));
+	check_bad(make_srec("S3FF801000001234567852\nS705801000006A\n"));
+}
+
+
+/*  Archives. The caller says what to do if one is broken.  */
+static void test_archives(void)
+{
+	/*  "hello\n", compressed:  */
+	static const unsigned char gz[] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3,
+	    0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0xe7, 2, 0, 0x20, 0x30, 0x3a, 0x36,
+	    6, 0, 0, 0 };
+	char out[520], text[10];
+	size_t len;
+	FILE *f;
+	int i;
+
+	snprintf(out, sizeof(out), "%s.out", tmpname);
+	fatal_error_dropped = false;
+
+	memcpy(buf, gz, sizeof(gz));
+	write_file(tmpname, sizeof(gz));
+	CHECK(gunzip_file(tmpname, out));
+	f = fopen(out, "rb");
+	CHECK(f != NULL);
+	CHECK_EQ(fread(text, 1, sizeof(text), f), 6);
+	CHECK_EQ(memcmp(text, "hello\n", 6), 0);
+	fclose(f);
+
+	for (i = 1; i < (int) sizeof(gz); i++) {
+		write_file(tmpname, i);
+		CHECK(!gunzip_file(tmpname, out));
+	}
+	buf[12] ^= 1;
+	write_file(tmpname, sizeof(gz));
+	CHECK(!gunzip_file(tmpname, out));
+	remove(out);
+	CHECK(!gunzip_file(out, tmpname));
+
+	/*  A zip archive with the stored file "a", which is "hello\n":  */
+	memset(buf, 0, 200);
+	memcpy(buf, "PK\3\4", 4);
+	put32_le(14, 0x363a3020);
+	buf[18] = buf[22] = 6;
+	buf[26] = 1;
+	memcpy(buf + 30, "ahello\n", 7);
+	memcpy(buf + 37, "PK\1\2", 4);
+	put32_le(37 + 16, 0x363a3020);
+	buf[37 + 20] = buf[37 + 24] = 6;
+	buf[37 + 28] = 1;
+	buf[37 + 46] = 'a';
+	memcpy(buf + 84, "PK\5\6", 4);
+	buf[84 + 10] = 1;
+	buf[84 + 12] = 47;
+	buf[84 + 16] = 37;
+	len = 84 + 22;
+	write_file(tmpname, len);
+	CHECK(unzip_extract(tmpname, "a", out));
+
+	buf[31] = 'H';			/*  wrong CRC  */
+	write_file(tmpname, len);
+	CHECK(!unzip_extract(tmpname, "a", out));
+	buf[37 + 10] = 8;		/*  not deflated data  */
+	write_file(tmpname, len);
+	CHECK(!unzip_extract(tmpname, "a", out));
+	buf[37 + 10] = 99;		/*  an unknown method  */
+	write_file(tmpname, len);
+	CHECK(!unzip_extract(tmpname, "a", out));
+	buf[37 + 21] = 1;		/*  too long  */
+	write_file(tmpname, len);
+	CHECK(!unzip_extract(tmpname, "a", out));
+	buf[37 + 42] = 1;		/*  no local header  */
+	write_file(tmpname, len);
+	CHECK(!unzip_extract(tmpname, "a", out));
+	remove(out);
+
+	CHECK(!fatal_error_dropped);
+}
+
+
 /*  An ISO9660 image with the file DIR/KERNEL.;1:  */
 static void make_iso(void)
 {
@@ -351,6 +714,65 @@ static void check_iso(const char *kernel, int expected)
 	CHECK(!fatal_error_dropped);
 }
 
+/*  A directory of several sectors, whose first entry is its own. The kernel's
+    entry is at ofs in it.  */
+static void make_long_dir(int n_sectors, int ofs)
+{
+	size_t dir = 23 * SECTOR, pos, next;
+
+	make_iso();
+	put32_le(19 * SECTOR + 12, 23);
+	for (pos = 0; pos < (size_t) n_sectors * SECTOR; pos = next) {
+		unsigned char *e = buf + dir + pos;
+
+		next = pos + (pos < 68? 34 : 46);
+		if (pos % SECTOR + 46 > SECTOR) {
+			/*  Entries don't cross sectors. Zeros follow.  */
+			next = (pos / SECTOR + 1) * SECTOR;
+			continue;
+		}
+		e[0] = next - pos;
+		e[32] = pos < 68? 1 : 12;
+		if (pos < 68)
+			e[33] = pos / 34;	/*  "." and ".."  */
+		else
+			memcpy(e + 33, "OTHERFILE.;1", 12);
+		put32_le(dir + pos + 2, pos < 68? 23 : 20);
+		put32_le(dir + pos + 10, pos < 68? n_sectors * SECTOR : 1000);
+	}
+	memset(buf + dir + ofs, 0, 46);
+	buf[dir + ofs] = 46;
+	put32_le(dir + ofs + 2, 22);
+	put32_le(dir + ofs + 10, 1000);
+	buf[dir + ofs + 32] = 12;
+	memcpy(buf + dir + ofs + 33, "KERNEL.BIN;1", 12);
+}
+
+static void test_iso_long_dir(void)
+{
+	/*  (43 entries of 46 bytes after the first two, then 2 bytes.)  */
+	const int last = 68 + 42 * 46;
+
+	make_long_dir(1, 68);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(1, last);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(4, last);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(4, SECTOR);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(4, 3 * SECTOR + 5 * 46);
+	check_iso("DIR/KERNEL.BIN", 1);
+
+	make_long_dir(4, 68);
+	check_iso("DIR/NOSUCH", 0);
+	/*  After the end of the directory, and not in it:  */
+	put32_le(23 * SECTOR + 10, 2 * SECTOR);
+	memcpy(buf + 23 * SECTOR + 3 * SECTOR + 33, "NOSUCH.BIN;1", 12);
+	check_iso("DIR/NOSUCH", 0);
+}
+
+
 static void test_iso(void)
 {
 	char name[100];
@@ -388,6 +810,43 @@ static void test_iso(void)
 	strcpy((char *) buf + 0x9000, "MKI mkisofs -C 0,-9999999999");
 	check_iso("DIR/KERNEL", 1);
 	CHECK_EQ(diskimage_get_baseoffset(machine, 0, DISKIMAGE_SCSI), 0);
+}
+
+
+/*  An Apple partition map. Just one partition must have HFS (which can't be
+    booted yet, but that isn't an error).  */
+static void check_apple(int n_partitions, int hfs, bool ok)
+{
+	int i;
+
+	memset(buf, 0, sizeof(buf));
+	memcpy(buf, "ER", 2);
+	for (i = 1; i <= n_partitions; i++) {
+		memcpy(buf + i * 512, "PM", 2);
+		put32(i * 512 + 4, n_partitions);
+		put32(i * 512 + 8, i * 1000);
+		put32(i * 512 + 12, 1000);
+		memset(buf + i * 512 + 0x10, 'x', 32);
+		strcpy((char *) buf + i * 512 + 0x30, i == hfs? "Apple_HFS" :
+		    "Apple_Free");
+	}
+	CHECK_EQ(boot(machine->machine_type, "KERNEL"), 0);
+	CHECK_EQ(fatal_error_dropped, !ok);
+}
+
+static void test_apple(void)
+{
+	check_apple(3, 2, true);
+	check_apple(3, 0, false);
+	check_apple(63, 63, true);
+	check_apple(64, 64, true);
+	check_apple(120, 120, true);
+
+	/*  The map says more than there are:  */
+	check_apple(3, 2, true);
+	put32(512 + 4, 0xffffffff);
+	CHECK_EQ(boot(machine->machine_type, "KERNEL"), 0);
+	CHECK(!fatal_error_dropped);
 }
 
 
@@ -456,10 +915,18 @@ int main(void)
 	/*  (Otherwise, the first fatal_error() ends this program:)  */
 	emul_executing = true;
 
+	test_archives();
 	test_elf();
 	test_macho();
 	test_iso();
+	test_iso_long_dir();
+	test_apple();
 	test_pmax();
+	test_srec();
+	test_android();
+	test_ecoff_alpha();
+	test_ecoff();
+	test_aout();
 
 	fclose(machine->first_diskimage->f);
 	remove(diskname);

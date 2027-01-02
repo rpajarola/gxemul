@@ -53,41 +53,53 @@
 int apple_load_bootblock(struct machine *m, struct cpu *cpu,
 	int disk_id, int disk_type, int *n_loadp, char ***load_namesp)
 {
-	unsigned char buf[0x8000];
-	int res, partnr, n_partitions = 0, n_hfs_partitions = 0;
+	unsigned char buf[512];
+	char name[33], type[33];
+	uint32_t partnr, n_partitions = 1;
+	int n_hfs_partitions = 0;
 
-	res = diskimage_access(m, disk_id, disk_type, 0, 0x0, buf, sizeof(buf));
-	if (!res) {
-		fatal_error(SUBSYS_DISK, "bootblock_apple", "apple_load_bootblock: couldn't read the disk "
-		    "image. Aborting.\n");
-		return 0;
-	}
+	/*  Each entry of the partition map is a block, from block 1 on:  */
+	for (partnr = 0; partnr < n_partitions; partnr ++) {
+		uint32_t start, length;
 
-	partnr = 0;
-	do {
-		int start, length;
-		int ofs = 0x200 * (partnr + 1);
+		if (!diskimage_access(m, disk_id, disk_type, 0,
+		    512 * ((off_t) partnr + 1), buf, sizeof(buf))) {
+			fatal_error(SUBSYS_DISK, "bootblock_apple", "apple_load_bootblock: couldn't read the disk "
+			    "image. Aborting.\n");
+			return 0;
+		}
+
+		if (buf[0] != 'P' || buf[1] != 'M') {
+			debugmsg(SUBSYS_DISK, "bootblock_apple", VERBOSITY_WARNING,
+			    "the partition map has %u entries instead of %u",
+			    (unsigned) partnr, (unsigned) n_partitions);
+			break;
+		}
+
 		if (partnr == 0)
-			n_partitions = buf[ofs + 7];
-		start = ((uint64_t)buf[ofs + 8] << 24) + (buf[ofs + 9] << 16) +
-		    (buf[ofs + 10] << 8) + buf[ofs + 11];
-		length = ((uint64_t)buf[ofs+12] << 24) + (buf[ofs + 13] << 16) +
-		    (buf[ofs + 14] << 8) + buf[ofs + 15];
+			n_partitions = ((uint32_t)buf[4] << 24) +
+			    (buf[5] << 16) + (buf[6] << 8) + buf[7];
+		start = ((uint32_t)buf[8] << 24) + (buf[9] << 16) +
+		    (buf[10] << 8) + buf[11];
+		length = ((uint32_t)buf[12] << 24) + (buf[13] << 16) +
+		    (buf[14] << 8) + buf[15];
 
-		debugmsg(SUBSYS_DISK, "bootblock_apple", VERBOSITY_DEBUG, "partition %i: '%s', type '%s', start %i, length %i\n",
-		    partnr, buf + ofs + 0x10, buf + ofs + 0x30,
-		    start, length);
+		/*  (Strings of 32 characters have no NUL.)  */
+		memcpy(name, buf + 0x10, 32);
+		memcpy(type, buf + 0x30, 32);
+		name[32] = type[32] = '\0';
 
-		if (strcmp((char *)buf + ofs + 0x30, "Apple_HFS") == 0) {
+		debugmsg(SUBSYS_DISK, "bootblock_apple", VERBOSITY_DEBUG, "partition %u: '%s', type '%s', start %u, length %u\n",
+		    (unsigned) partnr, name, type, (unsigned) start,
+		    (unsigned) length);
+
+		if (strcmp(type, "Apple_HFS") == 0) {
 			n_hfs_partitions ++;
 			// uint64_t hfs_start = 512 * start;
 			// uint64_t hfs_length = 512 * length;
 			// TODO.
 		}
-
-		/*  Any more partitions?  */
-		partnr ++;
-	} while (partnr < n_partitions);
+	}
 
 	if (n_hfs_partitions == 0) {
 		fatal_error(SUBSYS_DISK, "bootblock_apple", "Error: No HFS partition found! TODO\n");
