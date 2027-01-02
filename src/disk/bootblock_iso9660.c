@@ -117,7 +117,7 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 	int *n_loadp, char ***load_namesp)
 {
 	int filenr, dirlen, res = 0, res2, found_dir;
-	uint64_t dirofs, fileofs;
+	uint64_t dirofs, dirend = UINT64_MAX, fileofs;
 	ssize_t filelen;
 	unsigned char *dirbuf = NULL, *dp, *match_entry = NULL, *filebuf = NULL;
 	char *p, *filename_orig, *filename, *tmpfname = NULL;
@@ -273,14 +273,8 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 	free(dirbuf);
 	CHECK_ALLOCATION(dirbuf = (unsigned char *) malloc(512));
 
-	for (;;) {
+	while (dirofs < dirend) {
 		size_t len, i;
-
-		/*  Too close to another sector? Then realign.  */
-		if ((dirofs & 2047) + 70 > 2047) {
-			dirofs = (dirofs | 2047) + 1;
-			/*  debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_DEBUG, "realign dirofs = 0x%llx\n", dirofs);  */
-		}
 
 		// debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_DEBUG, "dirofs = %lli\n", (long long)dirofs);
 		res2 = diskimage_access(m, disk_id, disk_type, 0, dirofs,
@@ -293,10 +287,25 @@ int iso_load_bootblock(struct machine *m, struct cpu *cpu,
 
 		dp = dirbuf;
 		len = dp[0];
-		if (len < 2) {
-			// debugmsg(SUBSYS_DISK, "bootblock_iso9660", VERBOSITY_DEBUG, "dir too short\n");
-			break;
+
+		/*
+		 *  Entries don't cross sectors: after the last one that fits,
+		 *  there are zeros, and the next one is in the next sector
+		 *  (ECMA-119, section 6.8.1.1).
+		 */
+		if (len < 2 || (dirofs & 2047) + len > 2048) {
+			if ((dirofs & 2047) == 0)
+				break;
+			dirofs = (dirofs | 2047) + 1;
+			continue;
 		}
+
+		/*  The first entry is the directory itself (its name is a
+		    zero byte), and has its length:  */
+		if (dirend == UINT64_MAX && len >= 34 && dp[32] == 1 &&
+		    dp[33] == 0)
+			dirend = dirofs + dp[10] + (dp[11] << 8) +
+			    (dp[12] << 16) + ((uint64_t)dp[13] << 24);
 
 		/*
 		 *  TODO: Actually parse the directory entry!

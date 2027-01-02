@@ -351,6 +351,65 @@ static void check_iso(const char *kernel, int expected)
 	CHECK(!fatal_error_dropped);
 }
 
+/*  A directory of several sectors, whose first entry is its own. The kernel's
+    entry is at ofs in it.  */
+static void make_long_dir(int n_sectors, int ofs)
+{
+	size_t dir = 23 * SECTOR, pos, next;
+
+	make_iso();
+	put32_le(19 * SECTOR + 12, 23);
+	for (pos = 0; pos < (size_t) n_sectors * SECTOR; pos = next) {
+		unsigned char *e = buf + dir + pos;
+
+		next = pos + (pos < 68? 34 : 46);
+		if (pos % SECTOR + 46 > SECTOR) {
+			/*  Entries don't cross sectors. Zeros follow.  */
+			next = (pos / SECTOR + 1) * SECTOR;
+			continue;
+		}
+		e[0] = next - pos;
+		e[32] = pos < 68? 1 : 12;
+		if (pos < 68)
+			e[33] = pos / 34;	/*  "." and ".."  */
+		else
+			memcpy(e + 33, "OTHERFILE.;1", 12);
+		put32_le(dir + pos + 2, pos < 68? 23 : 20);
+		put32_le(dir + pos + 10, pos < 68? n_sectors * SECTOR : 1000);
+	}
+	memset(buf + dir + ofs, 0, 46);
+	buf[dir + ofs] = 46;
+	put32_le(dir + ofs + 2, 22);
+	put32_le(dir + ofs + 10, 1000);
+	buf[dir + ofs + 32] = 12;
+	memcpy(buf + dir + ofs + 33, "KERNEL.BIN;1", 12);
+}
+
+static void test_iso_long_dir(void)
+{
+	/*  (43 entries of 46 bytes after the first two, then 2 bytes.)  */
+	const int last = 68 + 42 * 46;
+
+	make_long_dir(1, 68);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(1, last);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(4, last);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(4, SECTOR);
+	check_iso("DIR/KERNEL.BIN", 1);
+	make_long_dir(4, 3 * SECTOR + 5 * 46);
+	check_iso("DIR/KERNEL.BIN", 1);
+
+	make_long_dir(4, 68);
+	check_iso("DIR/NOSUCH", 0);
+	/*  After the end of the directory, and not in it:  */
+	put32_le(23 * SECTOR + 10, 2 * SECTOR);
+	memcpy(buf + 23 * SECTOR + 3 * SECTOR + 33, "NOSUCH.BIN;1", 12);
+	check_iso("DIR/NOSUCH", 0);
+}
+
+
 static void test_iso(void)
 {
 	char name[100];
@@ -388,6 +447,43 @@ static void test_iso(void)
 	strcpy((char *) buf + 0x9000, "MKI mkisofs -C 0,-9999999999");
 	check_iso("DIR/KERNEL", 1);
 	CHECK_EQ(diskimage_get_baseoffset(machine, 0, DISKIMAGE_SCSI), 0);
+}
+
+
+/*  An Apple partition map. Just one partition must have HFS (which can't be
+    booted yet, but that isn't an error).  */
+static void check_apple(int n_partitions, int hfs, bool ok)
+{
+	int i;
+
+	memset(buf, 0, sizeof(buf));
+	memcpy(buf, "ER", 2);
+	for (i = 1; i <= n_partitions; i++) {
+		memcpy(buf + i * 512, "PM", 2);
+		put32(i * 512 + 4, n_partitions);
+		put32(i * 512 + 8, i * 1000);
+		put32(i * 512 + 12, 1000);
+		memset(buf + i * 512 + 0x10, 'x', 32);
+		strcpy((char *) buf + i * 512 + 0x30, i == hfs? "Apple_HFS" :
+		    "Apple_Free");
+	}
+	CHECK_EQ(boot(machine->machine_type, "KERNEL"), 0);
+	CHECK_EQ(fatal_error_dropped, !ok);
+}
+
+static void test_apple(void)
+{
+	check_apple(3, 2, true);
+	check_apple(3, 0, false);
+	check_apple(63, 63, true);
+	check_apple(64, 64, true);
+	check_apple(120, 120, true);
+
+	/*  The map says more than there are:  */
+	check_apple(3, 2, true);
+	put32(512 + 4, 0xffffffff);
+	CHECK_EQ(boot(machine->machine_type, "KERNEL"), 0);
+	CHECK(!fatal_error_dropped);
 }
 
 
@@ -459,6 +555,8 @@ int main(void)
 	test_elf();
 	test_macho();
 	test_iso();
+	test_iso_long_dir();
+	test_apple();
 	test_pmax();
 
 	fclose(machine->first_diskimage->f);
