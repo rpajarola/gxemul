@@ -99,6 +99,7 @@ struct vga_data {
 	int		bits_per_pixel;
 	unsigned char	*gfx_mem;
 	uint32_t	gfx_mem_size;
+	uint32_t	latches;		/*  8 pixels, 4 planes  */
 
 	/*  Registers:  */
 	int		attribute_state;	/*  0 or 1  */
@@ -182,6 +183,8 @@ static void register_reset(struct vga_data *d)
 	d->crtc_reg[VGA_CRTC_CURSOR_SCANLINE_END] = d->font_height - 1;
 
 	d->sequencer_reg[VGA_SEQ_MAP_MASK] = 0x0f;
+	memset(d->graphcontr_reg, 0, VGA_GRAPHCONTR_MASK);
+	d->graphcontr_reg[VGA_GRAPHCONTR_COLORDONTCARE] = 0x0f;
 	d->graphcontr_reg[VGA_GRAPHCONTR_MASK] = 0xff;
 
 	d->misc_output_reg = VGA_MISC_OUTPUT_IOAS;
@@ -334,9 +337,13 @@ static void vga_update_textmode(struct machine *machine,
 		printed_last = 1;
 	}
 
-	/*  Restore the terminal's cursor position:  */
-	snprintf(s, sizeof(s), "\033[%i;%iH", d->cursor_y + 1, d->cursor_x + 1);
-	c_putstr(d, s);
+	/*  Restore the terminal's cursor position. (Some guests hide the cursor
+	    by moving it off the screen.)  */
+	if (d->cursor_x >= 0 && d->cursor_y >= 0 && d->cursor_y < d->max_y) {
+		snprintf(s, sizeof(s), "\033[%i;%iH", d->cursor_y + 1,
+		    d->cursor_x + 1);
+		c_putstr(d, s);
+	}
 }
 
 
@@ -404,7 +411,7 @@ static void vga_update_text(struct machine *machine, struct vga_data *d,
 	int x1, int y1, int x2, int y2)
 {
 	int fg, bg, x,y, subx, line, first, last;
-	size_t i, start, end, base;
+	size_t i, start, end, base, visible;
 	int font_size = d->font_height;
 	int font_width = d->font_width;
 	unsigned char *pal = d->fb->rgb_palette;
@@ -427,8 +434,12 @@ static void vga_update_text(struct machine *machine, struct vga_data *d,
 	start &= ~1;
 	end |= 1;
 
-	if (end >= d->charcells_size)
-		end = d->charcells_size - 1;
+	/*  Neither is what follows the last row:  */
+	visible = (size_t) d->max_x * d->max_y * 2;
+	if (visible > d->charcells_size)
+		visible = d->charcells_size;
+	if (end >= visible)
+		end = visible - 1;
 
 	base = ((d->crtc_reg[VGA_CRTC_START_ADDR_HIGH] << 8)
 	    + d->crtc_reg[VGA_CRTC_START_ADDR_LOW]) * 2;
@@ -612,38 +623,129 @@ DEVICE_TICK(vga)
 
 
 /*
+ *  16-color modes:
+ *
+ *  Each address has 8 pixels, with one bit of each in every one of the 4 planes.
+ *  Here, they are in the 4 bytes of gfx_mem at 4 times the address, or the 8
+ *  nibbles of a 32-bit word (the first pixel in the lowest one), where bit n of a
+ *  nibble belongs to plane n. So all planes are read or written at once.
+ *
+ *  A read loads the latches from all planes, and a write combines them with the
+ *  CPU's data. See chapter 7 (GR0 to GR8) of Cirrus Logic's CL-GD542X Technical
+ *  Reference Manual (September 1997), especially pp. 7-10 and 7-11.
+ *
+ *  The debugger reads through this, too, and so changes the latches.
+ */
+#define	ALL_PIXELS	0x11111111U
+
+/*  Each bit of a byte, in all planes of its pixel:  */
+static uint32_t bits_to_pixels(int byte)
+{
+	uint32_t x = byte & 255;
+
+	/*  Bit 7 is the first pixel. Move bit n to bit 28 - 4 * n:  */
+	x = (x & 0x0f) << 16 | x >> 4;
+	x = (x & 0x00030003) << 8 | (x >> 2 & 0x00030003);
+	x = (x & 0x01010101) << 4 | (x >> 1 & 0x01010101);
+	return x * 15;
+}
+
+static uint32_t load_pixels(struct vga_data *d, uint32_t addr)
+{
+	unsigned char *p = d->gfx_mem + addr * 4;
+
+	if (addr * 4 + 3 >= d->gfx_mem_size)
+		return 0;
+	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t) p[3] << 24;
+}
+
+
+/*
  *  read_planes():
  *
- *  Returns the byte which the CPU reads from 4 planes, for 8 pixels. In read mode
- *  0, it is that of one plane, which the Read Map Select register selects. In
- *  read mode 1, each bit is set if the color of the pixel is that in the Color
- *  Compare register, in those planes whose bits are set in Color Don't Care.
- *
- *  pixel is the number of the first pixel. See DEVICE_ACCESS(vga_graphics) about
- *  their order in gfx_mem.
+ *  Returns the byte which the CPU reads. In read mode 0, it is that of one plane,
+ *  which the Read Map Select register selects. In read mode 1, each bit is set if
+ *  the color of the pixel is that in the Color Compare register, in those planes
+ *  whose bits are set in Color Don't Care.
  */
-static unsigned char read_planes(struct vga_data *d, uint32_t pixel)
+static unsigned char read_planes(struct vga_data *d, uint32_t addr)
 {
 	unsigned char *reg = d->graphcontr_reg, result = 0;
+	uint32_t pixels;
 	int j;
 
-	for (j=0; j<8; j++) {
-		uint32_t addr = (pixel + j) / 2;
-		int color = 0, bit;
+	d->latches = pixels = load_pixels(d, addr);
 
-		if (addr < d->gfx_mem_size)
-			color = (d->gfx_mem[addr] >> (j&1 ? 4 : 0)) & 15;
-
-		if (reg[VGA_GRAPHCONTR_GRAPHICSMODE] & 0x08)
-			bit = ((color ^ reg[VGA_GRAPHCONTR_COLORCMP]) &
-			    reg[VGA_GRAPHCONTR_COLORDONTCARE] & 15) == 0;
-		else
-			bit = (color >> (reg[VGA_GRAPHCONTR_READMAPSELECT]
-			    & 3)) & 1;
-		result |= bit << (7-j);
+	if (reg[VGA_GRAPHCONTR_GRAPHICSMODE] & 0x08) {
+		pixels ^= (reg[VGA_GRAPHCONTR_COLORCMP] & 15) * ALL_PIXELS;
+		pixels &= (reg[VGA_GRAPHCONTR_COLORDONTCARE] & 15) * ALL_PIXELS;
+		for (j=0; j<8; j++)
+			if (((pixels >> (j * 4)) & 15) == 0)
+				result |= 0x80 >> j;
+	} else {
+		pixels >>= reg[VGA_GRAPHCONTR_READMAPSELECT] & 3;
+		for (j=0; j<8; j++)
+			if ((pixels >> (j * 4)) & 1)
+				result |= 0x80 >> j;
 	}
 
 	return result;
+}
+
+
+/*
+ *  write_planes():
+ *
+ *  Writes a byte from the CPU, in one of the 4 write modes.
+ */
+static void write_planes(struct vga_data *d, uint32_t addr, int byte)
+{
+	unsigned char *reg = d->graphcontr_reg, *p = d->gfx_mem + addr * 4;
+	int mode = reg[VGA_GRAPHCONTR_GRAPHICSMODE] & 3;
+	int rotate = reg[VGA_GRAPHCONTR_DATAROTATE] & 7;
+	int bit_mask = reg[VGA_GRAPHCONTR_MASK];
+	uint32_t set_reset = (reg[VGA_GRAPHCONTR_SETRESET] & 15) * ALL_PIXELS;
+	uint32_t enable = (reg[VGA_GRAPHCONTR_ENABLE] & 15) * ALL_PIXELS;
+	uint32_t planes = (d->sequencer_reg[VGA_SEQ_MAP_MASK] & 15) *
+	    ALL_PIXELS;
+	uint32_t pixels, mask;
+
+	if (addr * 4 + 3 >= d->gfx_mem_size)
+		return;
+
+	if (mode == 0 || mode == 3)
+		byte = (byte >> rotate | byte << (8 - rotate)) & 255;
+
+	switch (mode) {
+	case 0:	pixels = (bits_to_pixels(byte) & ~enable) |
+		    (set_reset & enable);
+		break;
+	case 1:	pixels = d->latches;
+		bit_mask = 0xff;
+		break;
+	case 2:	pixels = (byte & 15) * ALL_PIXELS;
+		break;
+	default:pixels = set_reset;
+		bit_mask &= byte;
+	}
+
+	/*  XXX guess: the function is also for write mode 2, as in
+	    dev_qvision.c. Cirrus Logic's manual says that it isn't.  */
+	if (mode == 0 || mode == 2)
+		switch ((reg[VGA_GRAPHCONTR_DATAROTATE] >> 3) & 3) {
+		case 1:	pixels &= d->latches; break;
+		case 2:	pixels |= d->latches; break;
+		case 3:	pixels ^= d->latches; break;
+		}
+
+	mask = bits_to_pixels(bit_mask);
+	pixels = (pixels & mask) | (d->latches & ~mask);
+	pixels = (pixels & planes) | (load_pixels(d, addr) & ~planes);
+
+	p[0] = pixels;
+	p[1] = pixels >> 8;
+	p[2] = pixels >> 16;
+	p[3] = pixels >> 24;
 }
 
 
@@ -653,7 +755,7 @@ static unsigned char read_planes(struct vga_data *d, uint32_t pixel)
 DEVICE_ACCESS(vga_graphics)
 {
 	struct vga_data *d = (struct vga_data *) extra;
-	int j, x=0, y=0, x2=0, y2=0, modified = 0;
+	int x=0, y=0, x2=0, y2=0, modified = 0;
 	size_t i;
 
 	if (relative_addr + len > GFX_ADDR_WINDOW)
@@ -685,41 +787,14 @@ DEVICE_ACCESS(vga_graphics)
 		x = relative_addr * 8 % d->max_x;
 		y2 = ((relative_addr+len)*8-1) / d->max_x;
 		x2 = ((relative_addr+len)*8-1) % d->max_x;
-		/*  TODO: color stuff  */
 
-		/*  Read/write d->gfx_mem in 4-bit color:  */
 		if (writeflag == MEM_WRITE) {
-			/*  i is byte index to write, j is bit index  */
 			for (i=0; i<len; i++)
-				for (j=0; j<8; j++) {
-					int pixelmask = 1 << (7-j);
-					int b = data[i] & pixelmask;
-					int m = d->sequencer_reg[
-					    VGA_SEQ_MAP_MASK] & 0x0f;
-					uint32_t addr = (y * d->max_x + x +
-					    i*8 + j) * d->bits_per_pixel / 8;
-					unsigned char byte;
-					if (!(d->graphcontr_reg[
-					    VGA_GRAPHCONTR_MASK] & pixelmask))
-						continue;
-					if (addr >= d->gfx_mem_size)
-						continue;
-					byte = d->gfx_mem[addr];
-					if (b && j&1)
-						byte |= m << 4;
-					if (b && !(j&1))
-						byte |= m;
-					if (!b && j&1)
-						byte &= ~(m << 4);
-					if (!b && !(j&1))
-						byte &= ~m;
-					d->gfx_mem[addr] = byte;
-				}
+				write_planes(d, relative_addr + i, data[i]);
 			modified = 1;
 		} else {
 			for (i=0; i<len; i++)
-				data[i] = read_planes(d, y * d->max_x + x +
-				    i*8);
+				data[i] = read_planes(d, relative_addr + i);
 		}
 		break;
 	default:fatal_error_cpu(cpu, SUBSYS_DEVICE, "vga", "dev_vga: Unimplemented graphics mode %i",
@@ -947,10 +1022,14 @@ static void vga_crtc_reg_write(struct machine *machine, struct vga_data *d,
 			d->gfx_mem_size = d->max_x * d->max_y /
 			    (d->graphics_mode == GRAPHICS_MODE_8BIT? 1 : 2);
 		/*  With 8 bits, any address in the window is accessed, not
-		    only what is shown:  */
+		    only what is shown. With 4 bits, each plane has 64 KB, and
+		    what isn't shown is used to copy from, with the latches:  */
 		if (d->cur_mode == MODE_GRAPHICS && d->graphics_mode ==
 		    GRAPHICS_MODE_8BIT && d->gfx_mem_size < GFX_ADDR_WINDOW)
 			d->gfx_mem_size = GFX_ADDR_WINDOW;
+		if (d->cur_mode == MODE_GRAPHICS && d->graphics_mode ==
+		    GRAPHICS_MODE_4BIT)
+			d->gfx_mem_size = 4 * 65536;
 
 		CHECK_ALLOCATION(d->gfx_mem = (unsigned char *) malloc(d->gfx_mem_size));
 

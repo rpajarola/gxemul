@@ -54,6 +54,36 @@ struct algor_data {
 
 
 /*
+ *  The ISA interrupts which are in the LOCINT register. (See p5064_irqmap and
+ *  p5064_isa_to_irqmap in NetBSD's algor_p5064_intr.c.) dev_v3.c sends them to
+ *  the CPU's local interrupt.
+ */
+static const struct {
+	int	isa_irq;
+	int	locint;
+} local_irqs[] = {
+	{  1,	LOCINT_MKBD	},	/*  keyboard  */
+	{  3,	LOCINT_COM2	},
+	{  4,	LOCINT_COM1	},
+	{  6,	LOCINT_FLP	},
+	{  7,	LOCINT_CENT	},	/*  parallel port  */
+	{  8,	LOCINT_RTC	},
+	{ 12,	LOCINT_MKBD	}	/*  mouse  */
+};
+#define	N_LOCAL_IRQS	(sizeof(local_irqs) / sizeof(local_irqs[0]))
+
+
+/*  Is an ISA interrupt asserted, and not masked?  */
+static bool isa_irq_pending(struct cpu *cpu, int irq)
+{
+	struct pic8259_data *pic = irq < 8 ? cpu->machine->isa_pic_data.pic1 :
+	    cpu->machine->isa_pic_data.pic2;
+
+	return pic->irr & ~pic->ier & (1 << (irq & 7));
+}
+
+
+/*
  *  algor_update_isa_irqs():
  *
  *  The interrupt registers here change the masks in the 8259s directly, so
@@ -71,6 +101,7 @@ DEVICE_ACCESS(algor)
 	struct algor_data *d = (struct algor_data *) extra;
 	uint64_t idata = 0, odata = 0;
 	const char *n = NULL;
+	size_t i;
 
 	if (writeflag == MEM_WRITE)
 		idata = memory_readmax64(cpu, data, len);
@@ -86,43 +117,28 @@ DEVICE_ACCESS(algor)
 		break;
 
 	case P5064_LOCINT:
-		/*
-		 *  TODO: See how ISAINT is implemented.
-		 *
-		 *  Implemented so far: COM1, COM2, and the RTC.
-		 */
 		n = "P5064_LOCINT";
-		if (writeflag == MEM_READ) {
-			/*
-			 *  The RTC is ISA interrupt 8. Reading its register C
-			 *  ends the request. (NetBSD measures the speed of
-			 *  the CPU's count register with this.)
-			 */
-			if (cpu->machine->isa_pic_data.pic2->irr &
-			    ~cpu->machine->isa_pic_data.pic2->ier & 0x01)
-				odata |= LOCINT_RTC;
+		for (i = 0; i < N_LOCAL_IRQS; i++) {
+			int irq = local_irqs[i].isa_irq;
+			struct pic8259_data *pic = irq < 8 ?
+			    cpu->machine->isa_pic_data.pic1 :
+			    cpu->machine->isa_pic_data.pic2;
 
-			if (cpu->machine->isa_pic_data.pic1->irr &
-			    ~cpu->machine->isa_pic_data.pic1->ier & 0x10)
-				odata |= LOCINT_COM1;
-			if (cpu->machine->isa_pic_data.pic1->irr &
-			    ~cpu->machine->isa_pic_data.pic1->ier & 0x08)
-				odata |= LOCINT_COM2;
-		} else {
-			if (idata & LOCINT_COM1)
-				cpu->machine->isa_pic_data.pic1->ier &= ~0x10;
+			/*
+			 *  The device ends the request, and not this register.
+			 *  (NetBSD measures the speed of the CPU's count
+			 *  register with the RTC's.)
+			 */
+			if (writeflag == MEM_READ) {
+				if (isa_irq_pending(cpu, irq))
+					odata |= local_irqs[i].locint;
+			} else if (idata & local_irqs[i].locint)
+				pic->ier &= ~(1 << (irq & 7));
 			else
-				cpu->machine->isa_pic_data.pic1->ier |= 0x10;
-			if (idata & LOCINT_RTC)
-				cpu->machine->isa_pic_data.pic2->ier &= ~0x01;
-			else
-				cpu->machine->isa_pic_data.pic2->ier |= 0x01;
-			if (idata & LOCINT_COM2)
-				cpu->machine->isa_pic_data.pic1->ier &= ~0x08;
-			else
-				cpu->machine->isa_pic_data.pic1->ier |= 0x08;
-			algor_update_isa_irqs(cpu);
+				pic->ier |= 1 << (irq & 7);
 		}
+		if (writeflag == MEM_WRITE)
+			algor_update_isa_irqs(cpu);
 		break;
 
 	case P5064_PANIC:
@@ -177,11 +193,18 @@ DEVICE_ACCESS(algor)
 
 	case P5064_KBDINT:
 		/*
-		 *  TODO: See how ISAINT is implemented.
+		 *  Tells the two sources of LOCINT_MKBD apart.
+		 *
+		 *  XXX guess: a write to it has no effect. NetBSD writes 0 to
+		 *  it, and expects interrupts from the keyboard.
 		 */
 		n = "P5064_KBDINT";
-		if (writeflag == MEM_READ)
-			odata = 0;
+		if (writeflag == MEM_READ) {
+			if (isa_irq_pending(cpu, 1))
+				odata |= KBDINT_KBD;
+			if (isa_irq_pending(cpu, 12))
+				odata |= KBDINT_MOUSE;
+		}
 		break;
 
 	default:if (writeflag == MEM_READ) {

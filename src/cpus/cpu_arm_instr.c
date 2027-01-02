@@ -351,22 +351,7 @@ void (*arm_cond_instr_b_samepage[16])(struct cpu *,
  */
 X(bx)
 {
-	uint32_t old_cpsr = cpu->cd.arm.cpsr;
-	cpu->pc = reg(ic->arg[0]);
-	if (cpu->pc & 1)
-		cpu->cd.arm.cpsr |= ARM_FLAG_T;
-	else
-		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-
-	if (cpu->cd.arm.cpsr != old_cpsr)
-		cpu->cd.arm.next_ic = &nothing_call;
-
-	if (cpu->pc & 2 && ((cpu->pc & 1) == 0)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "ARM pc misaligned? 0x%08x", (int)cpu->pc);
-		cpu->n_translated_instrs --;
-		cpu->cd.arm.next_ic = &nothing_call;
-		return;
-	}
+	arm_bx(cpu, reg(ic->arg[0]));
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers_arm(cpu);
@@ -381,22 +366,7 @@ Y(bx)
  */
 X(bx_trace)
 {
-	uint32_t old_cpsr = cpu->cd.arm.cpsr;
-	cpu->pc = cpu->cd.arm.r[ARM_LR];
-	if (cpu->pc & 1)
-		cpu->cd.arm.cpsr |= ARM_FLAG_T;
-	else
-		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-
-	if (cpu->cd.arm.cpsr != old_cpsr)
-		cpu->cd.arm.next_ic = &nothing_call;
-
-	if (cpu->pc & 2 && ((cpu->pc & 1) == 0)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "ARM pc misaligned? 0x%08x", (int)cpu->pc);
-		cpu->n_translated_instrs --;
-		cpu->cd.arm.next_ic = &nothing_call;
-		return;
-	}
+	arm_bx(cpu, cpu->cd.arm.r[ARM_LR]);
 
 	cpu_functioncall_trace_return(cpu);
 
@@ -477,24 +447,10 @@ X(blx_imm)
 X(blx_reg)
 {
 	uint32_t lr = ((uint32_t)cpu->pc & 0xfffff000) + (int32_t)ic->arg[2];
+
+	/*  (rm may be the link register.)  */
+	arm_bx(cpu, reg(ic->arg[0]));
 	cpu->cd.arm.r[ARM_LR] = lr;
-	cpu->pc = reg(ic->arg[0]);
-
-	uint32_t old_cpsr = cpu->cd.arm.cpsr;
-	if (cpu->pc & 1)
-		cpu->cd.arm.cpsr |= ARM_FLAG_T;
-	else
-		cpu->cd.arm.cpsr &= ~ARM_FLAG_T;
-
-	if (cpu->cd.arm.cpsr != old_cpsr)
-		cpu->cd.arm.next_ic = &nothing_call;
-
-	if (cpu->pc & 2 && ((cpu->pc & 1) == 0)) {
-		fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "ARM pc misaligned? 0x%08x", (int)cpu->pc);
-		cpu->n_translated_instrs --;
-		cpu->cd.arm.next_ic = &nothing_call;
-		return;
-	}
 
 	/*  Find the new physical page and update the translation pointers:  */
 	quick_pc_to_pointers_arm(cpu);
@@ -1419,10 +1375,10 @@ static bool arm_check_multiple(struct cpu *cpu, uint32_t addr, int p_bit,
 /*
  *  arm_load_pc():
  *
- *  Branch to an address which ldm or the Thumb pop has loaded into pc. In ARMv5
+ *  Branch to an address which ldr, ldm or the Thumb pop has loaded into pc. In ARMv5
  *  and later, the lowest bit selects Thumb or ARM state. Before that, the state
  *  doesn't change, and with restored_cpsr, it was already set from the SPSR. (ARM
- *  DDI 0100I, A4.1.20, A4.1.22 and A7.1.49.)
+ *  DDI 0100I, A4.1.20, A4.1.22, A4.1.23 and A7.1.49.)
  *
  *  ARM code at an address with bit 1 set is UNPREDICTABLE in ARMv5.
  *  XXX guess: the bit is ignored, as in older versions.
@@ -1586,6 +1542,13 @@ int arm_pop(struct cpu* cpu, uint32_t* np, int p_bit, int u_bit, int s_bit, int 
 			new_cpsr = cpu->cd.arm.spsr_irq; break;
 		case ARM_MODE_SVC32:
 			new_cpsr = cpu->cd.arm.spsr_svc; break;
+		case ARM_MODE_USR32:
+		case ARM_MODE_SYS32:
+			/*  UNPREDICTABLE, since there is no SPSR (ARM DDI
+			    0100I, A4.1.22).  XXX guess: CPSR doesn't change.  */
+			new_cpsr = (cpu->cd.arm.cpsr & 0x0fffffff) |
+			    (cpu->cd.arm.flags << 28);
+			break;
 		default:fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "bdt_load: unimplemented mode %i",
 			    cpu->cd.arm.cpsr & ARM_FLAG_MODE);
 			cpu->cd.arm.next_ic = &nothing_call;
@@ -3170,8 +3133,7 @@ X(to_be_translated)
 		memcpy(ib, page + (addr & 0xfff), sizeof(ib));
 	} else {
 		/*  fatal_error(SUBSYS_CPU, "cpu", "TRANSLATION MISS! 0x%08x", addr);  */
-		if (!cpu->memory_rw(cpu, cpu->mem, addr, &ib[0],
-		    sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+		if (!arm_fetch_instr(cpu, addr, ib, sizeof(ib))) {
 			/*  If there was a prefetch abort, continue in its
 			    handler:  */
 			if (cpu->pc != addr)
@@ -3253,6 +3215,15 @@ X(to_be_translated)
 		switch (main_opcode) {
 		case 0xa:
 		case 0xb:
+			if (arm_architecture(cpu) < 5) {
+				/*  UNPREDICTABLE in ARMv4 (ARM DDI 0100I,
+				    A3.2.1).  XXX guess: undefined, like the
+				    other blx.  */
+				ic->f = instr(und);
+				ic->arg[0] = addr & 0xfff;
+				break;
+			}
+
 			ic->f = instr(blx_imm);
 
 			/*  arg 1 = offset of current instruction  */
@@ -3356,11 +3327,27 @@ X(to_be_translated)
 				debugmsg(SUBSYS_CPU, "cpu", VERBOSITY_DEBUG, "TODO: q{,d}{add,sub}\n");
 			goto bad;
 		}
+		if (((iword & 0x0ff000f0) == 0x01200030 ||
+		    (iword & 0x0ff000f0) == 0x01200070) &&
+		    arm_architecture(cpu) < 5) {
+			/*  blx and bkpt are undefined before ARMv5 (ARM DDI
+			    0100I, A3.16 and table A3-5).  */
+			ic->f = cond_instr(und);
+			ic->arg[0] = addr & 0xfff;
+			break;
+		}
 		if ((iword & 0x0ff000d0) == 0x01200010) {
 			/*  bx or blx  */
 			if (iword & 0x20)
 				ic->f = cond_instr(blx_reg);
-			else {
+			else if (rm == ARM_PC) {
+				/*  bx pc is a branch to this address + 8 (ARM
+				    DDI 0100I, A4.1.10). r[ARM_PC] isn't
+				    up to date.  */
+				ic->f = cond_instr(b);
+				ic->arg[0] = (addr & 0xffc) + 8;
+				break;
+			} else {
 				if (cpu->machine->show_trace_tree &&
 				    rm == ARM_LR)
 					ic->f = cond_instr(bx_trace);
@@ -4000,6 +3987,14 @@ X(to_be_translated)
 	}
 
 okay:
+	/*  In a page with 1 KB subpages, execute the instruction only once, as
+	    after a breakpoint, since the next time, there may be something else.
+	    See arm_translate_v2p_mmu().  */
+	if (((struct DYNTRANS_TC_PHYSPAGE *) cpu->cd.arm.cur_ic_page)->physaddr
+	    == ARM_SUBPAGE_CODE) {
+		single_step_breakpoint = 1;
+		cpu->cd.arm.combination_check = NULL;
+	}
 
 #define	DYNTRANS_TO_BE_TRANSLATED_TAIL
 #include "cpu_dyntrans.c" 

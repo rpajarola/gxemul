@@ -128,6 +128,10 @@ struct arm_cpu_type_def {
 #define	ARM_EXCEPTION_IRQ	6
 #define	ARM_EXCEPTION_FIQ	7
 
+/*  The page which dyntrans sees instead of pages with 1 KB subpages, see
+    arm_translate_v2p_mmu().  XXX guess: no machine has RAM there.  */
+#define	ARM_SUBPAGE_CODE	0xef5ff000U
+
 DYNTRANS_MISC_DECLARATIONS(arm,ARM,uint32_t)
 
 #define	ARM_MAX_VPH_TLB_ENTRIES		384
@@ -228,6 +232,9 @@ struct arm_cpu {
 	/*  For caching the host address of the L1 translation table:  */
 	unsigned char		*translation_table;
 	uint32_t		last_ttb;
+
+	/*  Set by arm_fetch_instr(), for arm_translate_v2p_mmu():  */
+	bool			fetching_instr;
 
 	/*
 	 *  Interrupts:
@@ -332,6 +339,8 @@ int arm_translate_v2p(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
 int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr,
 	uint64_t *return_addr, int flags);
+int arm_fetch_instr(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
+	size_t len);
 int arm_architecture(struct cpu *cpu);
 void arm_alignment_fault(struct cpu *cpu, uint32_t vaddr);
 bool arm_multiple_aligned(struct cpu *cpu, uint32_t vaddr);

@@ -1,7 +1,7 @@
 /*
  *  Unit test of the ISA interrupts of the V3 PCI controller (dev_v3.c), as on
- *  the Algor P5064: ISA interrupts 3, 4, and 8 go to the CPU's interrupt 4,
- *  and the others to its interrupt 2. The P5064's own interrupt registers
+ *  the Algor P5064: ISA interrupts 1, 3, 4, 6, 7, 8, and 12 go to the CPU's
+ *  interrupt 4, and the others to its interrupt 2. The P5064's own interrupt registers
  *  (dev_algor.c) mask them, too.
  */
 
@@ -132,6 +132,9 @@ static bool new_machine(void)
 
 int main(void)
 {
+	static const struct { int irq, locint, kbdint; } sources[] = {
+		{ 1, LOCINT_MKBD, KBDINT_KBD }, { 6, LOCINT_FLP, 0 },
+		{ 7, LOCINT_CENT, 0 }, { 12, LOCINT_MKBD, KBDINT_MOUSE } };
 	struct interrupt irq[16];
 	char name[30];
 	int i;
@@ -201,7 +204,7 @@ int main(void)
 	INTERRUPT_ASSERT(irq[6]);
 	CHECK_EQ(cpu_irqs, 0);
 	outb(PIC1, EOI);
-	CHECK_EQ(cpu_irqs, ISA);
+	CHECK_EQ(cpu_irqs, LOCAL);
 	INTERRUPT_DEASSERT(irq[6]);
 	CHECK_EQ(cpu_irqs, 0);
 
@@ -246,6 +249,25 @@ int main(void)
 	CHECK_EQ(cpu_irqs, LOCAL);
 	INTERRUPT_DEASSERT(irq[8]);
 	CHECK_EQ(cpu_irqs, 0);
+
+	/*  The keyboard, the mouse, the floppy, and the parallel port:  */
+	outb(PIC1 + 1, 0xfb);
+	outb(PIC2 + 1, 0xff);
+	for (i = 0; i < (int) (sizeof(sources) / sizeof(sources[0])); i++) {
+		int bit = sources[i].locint;
+		algor_write(P5064_LOCINT, 0xff & ~bit);
+		INTERRUPT_ASSERT(irq[sources[i].irq]);
+		CHECK_EQ(cpu_irqs, 0);
+		CHECK_EQ(algor_read(P5064_LOCINT), 0);
+		algor_write(P5064_LOCINT, bit);
+		CHECK_EQ(cpu_irqs, LOCAL);
+		CHECK_EQ(algor_read(P5064_LOCINT), bit);
+		CHECK_EQ(algor_read(P5064_KBDINT), sources[i].kbdint);
+		INTERRUPT_DEASSERT(irq[sources[i].irq]);
+		CHECK_EQ(cpu_irqs, 0);
+		CHECK_EQ(algor_read(P5064_LOCINT), 0);
+		CHECK_EQ(algor_read(P5064_KBDINT), 0);
+	}
 
 	/*  An IDE channel:  */
 	algor_write(P5064_ISAINT, 0);
