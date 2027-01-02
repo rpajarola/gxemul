@@ -89,6 +89,8 @@ struct machine_config {
 	char		*model;		/*  e.g. "3min", or "" if none  */
 	char		*cpu;		/*  "" = the machine's default  */
 	int		ncpus;		/*  0 = default (1)  */
+	int		n_threads;	/*  0 = machine default (auto on TC2000,
+					    1 elsewhere), -1 = auto, 1..64  */
 	int		memory_mb;	/*  0 = default  */
 	uint64_t	emulated_hz;	/*  0 = default  */
 	char		*byte_order;	/*  "", "big" or "little"  */

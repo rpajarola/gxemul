@@ -81,6 +81,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
+#include "mt.h"
 #include "net.h"
 #include "symbol.h"
 
@@ -265,11 +266,13 @@ struct tc2000_node {
 
 	uint8_t		tcs_comp_state;
 	int		slave_started;
+	int		atomic_bus_locked;
 };
 
 struct tc2000_data {
 	struct machine	*machine;
 	int		console_handle;
+	int		atomic_bus_lock;	/*  0xe0780004 bit 0x400 lock  */
 	uint32_t	vme_irq_mask;		/*  Pending VME IRQ levels (1..7)  */
 	uint8_t		vme_irq_vec[8];		/*  Pending VME vector per level  */
 
@@ -574,9 +577,11 @@ static uint32_t tc2000_shared_us(const struct tc2000_data *d,
 {
 	if (d->machine != NULL && d->machine->ncpus > 0 &&
 	    d->machine->cpus[0] != NULL)
-		return (uint32_t)(d->machine->cpus[0]->ninstrs / 20ULL);
+		return (uint32_t)((uint64_t)__atomic_load_n(
+		    &d->machine->cpus[0]->ninstrs, __ATOMIC_RELAXED) / 20ULL);
 	if (cpu != NULL)
-		return (uint32_t)(cpu->ninstrs / 20ULL);
+		return (uint32_t)((uint64_t)__atomic_load_n(
+		    &cpu->ninstrs, __ATOMIC_RELAXED) / 20ULL);
 	return 0;
 }
 
@@ -678,7 +683,7 @@ static void tc2000_start_slave(struct tc2000_data *d, struct tc2000_node *node,
 	    M88K_PSR_SER | M88K_PSR_SFD | M88K_PSR_SFD2;
 	if (scpu->invalidate_translation_caches != NULL)
 		scpu->invalidate_translation_caches(scpu, 0, INVALIDATE_ALL);
-	scpu->running = true;
+	__atomic_store_n(&scpu->running, true, __ATOMIC_RELEASE);
 	node->slave_started = 1;
 
 	debugmsg(SUBSYS_MACHINE, "tc2000", VERBOSITY_INFO,
@@ -692,22 +697,26 @@ static void tc2000_node_doorbell_check(struct tc2000_data *d,
 	/*  Host / Inter-Processor Interrupt doorbell (offset 0x2000):  */
 	if (off < TC2000_HI_DOORBELL_OFFSET + 4U &&
 	    off + len > TC2000_HI_DOORBELL_OFFSET) {
+		machine_io_lock(d->machine);
 		if (rd_be32(node->ram + TC2000_HI_DOORBELL_OFFSET) != 0) {
 			wr_be32(node->ram + TC2000_HI_DOORBELL_OFFSET, 0);
 			node->hi_pending = 1;
 			tc2000_update_irq(d, node);
 		}
+		machine_io_unlock(d->machine);
 	}
 
 	/*  Slave uboot start mailbox (0x1704 = cmd 1, 0x1708 = entry PA):  */
 	if (node->idx > 0 && off < TC2000_UBOOT_CMD_OFFSET + 4U &&
 	    off + len > TC2000_UBOOT_CMD_OFFSET) {
+		machine_io_lock(d->machine);
 		if (rd_be32(node->ram + TC2000_UBOOT_CMD_OFFSET) == 1U) {
 			uint32_t entry_pa = rd_be32(
 			    node->ram + TC2000_UBOOT_ENTRY_OFFSET);
 			wr_be32(node->ram + TC2000_UBOOT_CMD_OFFSET, 0);
 			tc2000_start_slave(d, node, entry_pa);
 		}
+		machine_io_unlock(d->machine);
 	}
 }
 
@@ -716,8 +725,8 @@ static void tc2000_node_doorbell_check(struct tc2000_data *d,
  *  NUMA RAM bank access (fast dyntrans, local-self pnode=0, and doorbells)
  */
 
-static void tc2000_invalidate_ram_code_cpu(struct cpu *c, uint32_t pnode,
-	uint32_t target_idx, size_t off, size_t len)
+static void tc2000_invalidate_ram_code_cpu(struct cpu *src, struct cpu *c,
+	uint32_t pnode, uint32_t target_idx, size_t off, size_t len)
 {
 	size_t page_start, page_end, cur;
 
@@ -732,17 +741,21 @@ static void tc2000_invalidate_ram_code_cpu(struct cpu *c, uint32_t pnode,
 		    (uint32_t)cur, 0);
 		uint32_t bp_pa = tc2000_memoffset_to_paddr(pnode,
 		    (uint32_t)cur, 1);
-		c->invalidate_code_translation(c, sw_pa, INVALIDATE_PADDR);
-		c->invalidate_code_translation(c, bp_pa, INVALIDATE_PADDR);
+		if (machine_paddr_has_code(c->machine, sw_pa))
+			cpu_queue_remote_invalidation(src, c, sw_pa, 0);
+		if (machine_paddr_has_code(c->machine, bp_pa))
+			cpu_queue_remote_invalidation(src, c, bp_pa, 0);
 		if ((uint32_t)c->cpu_id == target_idx) {
 			uint32_t self_sw_pa = tc2000_memoffset_to_paddr(0,
 			    (uint32_t)cur, 0);
 			uint32_t self_bp_pa = tc2000_memoffset_to_paddr(0,
 			    (uint32_t)cur, 1);
-			c->invalidate_code_translation(c, self_sw_pa,
-			    INVALIDATE_PADDR);
-			c->invalidate_code_translation(c, self_bp_pa,
-			    INVALIDATE_PADDR);
+			if (machine_paddr_has_code(c->machine, self_sw_pa))
+				cpu_queue_remote_invalidation(src, c,
+				    self_sw_pa, 0);
+			if (machine_paddr_has_code(c->machine, self_bp_pa))
+				cpu_queue_remote_invalidation(src, c,
+				    self_bp_pa, 0);
 		}
 		if (cur >= page_end)
 			break;
@@ -762,9 +775,57 @@ static void tc2000_invalidate_ram_code_all(struct tc2000_data *d,
 	for (i = 0; i < d->ncpus; i++) {
 		if (i > 0 && !d->nodes[i].slave_started)
 			continue;
-		tc2000_invalidate_ram_code_cpu(d->machine->cpus[i], pnode,
-		    target_idx, off, len);
+		tc2000_invalidate_ram_code_cpu(NULL, d->machine->cpus[i],
+		    pnode, target_idx, off, len);
 	}
+}
+
+static unsigned char *tc2000_self_ram_ptr(struct cpu *cpu,
+	uint64_t relative_addr, void *extra)
+{
+	struct tc2000_self_bank_view *v = (struct tc2000_self_bank_view *)extra;
+	struct tc2000_node *node = tc2000_calling_node(v->d, cpu);
+	size_t off = ((size_t)v->bank << 23) + (size_t)relative_addr;
+
+	if (relative_addr >= v->size || off >= node->ram_bytes)
+		return NULL;
+	if (v->bank == 0 && (
+	    (relative_addr >= TC2000_HI_DOORBELL_OFFSET &&
+	     relative_addr < TC2000_HI_DOORBELL_OFFSET + 4U) ||
+	    (node->idx > 0 && relative_addr >= TC2000_UBOOT_CMD_OFFSET &&
+	     relative_addr < TC2000_UBOOT_CMD_OFFSET + 4U)))
+		return NULL;
+	return node->ram + off;
+}
+
+static unsigned char *tc2000_node_ram_db_ptr(struct cpu *cpu,
+	uint64_t relative_addr, void *extra)
+{
+	struct tc2000_node_view *v = (struct tc2000_node_view *)extra;
+	struct tc2000_node *node = &v->d->nodes[v->node_idx];
+	size_t off = ((size_t)v->bank << 23) + (size_t)relative_addr;
+	(void)cpu;
+
+	if (relative_addr >= v->size || off >= node->ram_bytes)
+		return NULL;
+	if (v->bank == 0 && (
+	    (relative_addr >= TC2000_HI_DOORBELL_OFFSET &&
+	     relative_addr < TC2000_HI_DOORBELL_OFFSET + 4U) ||
+	    (node->idx > 0 && relative_addr >= TC2000_UBOOT_CMD_OFFSET &&
+	     relative_addr < TC2000_UBOOT_CMD_OFFSET + 4U)))
+		return NULL;
+	return node->ram + off;
+}
+
+static unsigned char *tc2000_bank_ram_ptr(struct cpu *cpu,
+	uint64_t relative_addr, void *extra)
+{
+	struct tc2000_bank_view *v = (struct tc2000_bank_view *)extra;
+	(void)cpu;
+
+	if (relative_addr >= v->size)
+		return NULL;
+	return v->ptr + relative_addr;
 }
 
 DEVICE_ACCESS(tc2000_ram)
@@ -778,7 +839,7 @@ DEVICE_ACCESS(tc2000_ram)
 		memcpy(v->ptr + relative_addr, data, len);
 		if (cpu != NULL && v->d != NULL &&
 		    v->node_idx < v->d->ncpus) {
-			tc2000_invalidate_ram_code_cpu(cpu,
+			tc2000_invalidate_ram_code_cpu(cpu, cpu,
 			    v->d->nodes[v->node_idx].pnode, v->node_idx,
 			    v->base_off + (size_t)relative_addr, len);
 		}
@@ -803,8 +864,8 @@ DEVICE_ACCESS(tc2000_self_ram)
 		return 0;
 	if (writeflag == MEM_WRITE) {
 		memcpy(node->ram + off, data, len);
-		tc2000_invalidate_ram_code_cpu(cpu, node->pnode, node->idx,
-		    off, len);
+		tc2000_invalidate_ram_code_cpu(cpu, cpu, node->pnode,
+		    node->idx, off, len);
 		if (v->bank == 0)
 			tc2000_node_doorbell_check(v->d, node,
 			    relative_addr, len);
@@ -829,8 +890,8 @@ DEVICE_ACCESS(tc2000_node_ram_db)
 		return 0;
 	if (writeflag == MEM_WRITE) {
 		memcpy(node->ram + off, data, len);
-		tc2000_invalidate_ram_code_cpu(cpu, node->pnode, v->node_idx,
-		    off, len);
+		tc2000_invalidate_ram_code_cpu(cpu, cpu, node->pnode,
+		    v->node_idx, off, len);
 		if (v->bank == 0)
 			tc2000_node_doorbell_check(v->d, node,
 			    relative_addr, len);
@@ -938,7 +999,7 @@ DEVICE_ACCESS(tc2000_cmram_intercept)
 
 	if (writeflag == MEM_WRITE) {
 		memcpy(d->nodes[target_idx].ram + off, data, len);
-		tc2000_invalidate_ram_code_cpu(cpu,
+		tc2000_invalidate_ram_code_cpu(cpu, cpu,
 		    d->nodes[target_idx].pnode, target_idx, off, len);
 	} else {
 		memcpy(data, d->nodes[target_idx].ram + off, len);
@@ -1951,7 +2012,9 @@ DEVICE_ACCESS(tc2000_node_io)
 			 *    bit 0 + bits 3:1 : highest enabled VME IRQ level
 			 *    bit 5 (0x20)     : Host/Soft Interrupt (HI)
 			 *    bit 6 (0x40)     : 100 Hz DUART/RTC hardclock  */
-			uint32_t vme_lvl = (node->idx == 0)
+			uint32_t vme_lvl;
+			machine_io_lock(d->machine);
+			vme_lvl = (node->idx == 0)
 			    ? tc2000_highest_vme_irq(d) : 0U;
 			odata = node->b2vme_78[idx];
 			if (vme_lvl != 0)
@@ -1967,26 +2030,79 @@ DEVICE_ACCESS(tc2000_node_io)
 				node->clock_pending = 0;
 			}
 			tc2000_update_irq(d, node);
+			machine_io_unlock(d->machine);
 		} else if (writeflag == MEM_WRITE) {
-			node->b2vme_78[idx] = (uint32_t)idata;
-			if (off == 0x80014U)
+			if (off == 0x80004U) {
+				/*  TC2000 hardware atomic switch-lock bit
+				    (0xe0780004 bit 10 = 0x400), used by BBN nX
+				    _virt_Atomic_* when _node_use_augmentations
+				    is set to bracket atomic RMW sequences.  */
+				int want_lock = (idata & 0x400U) != 0;
+				if (want_lock && !node->atomic_bus_locked) {
+					if (d->machine != NULL &&
+					    __atomic_load_n(
+					    &d->machine->mt_active,
+					    __ATOMIC_RELAXED)) {
+						while (__atomic_test_and_set(
+						    &d->atomic_bus_lock,
+						    __ATOMIC_ACQUIRE)) {
+							while (__atomic_load_n(
+							    &d->atomic_bus_lock,
+							    __ATOMIC_RELAXED))
+								;
+						}
+						/*  Ensure this CPU completes
+						    the ~6-instr RMW and unlocks
+						    before the round barrier: */
+						if (cpu != NULL &&
+						    cpu->dyntrans_chunk <
+						    cpu->n_translated_instrs +
+						    256)
+							cpu->dyntrans_chunk =
+							    cpu->n_translated_instrs +
+							    256;
+						node->atomic_bus_locked = 2;
+					} else {
+						node->atomic_bus_locked = 1;
+					}
+				} else if (!want_lock &&
+				    node->atomic_bus_locked) {
+					int was = node->atomic_bus_locked;
+					node->atomic_bus_locked = 0;
+					if (was == 2)
+						__atomic_clear(
+						    &d->atomic_bus_lock,
+						    __ATOMIC_RELEASE);
+				}
+				node->b2vme_78[idx] = (uint32_t)idata;
+			} else if (off == 0x80014U) {
+				machine_io_lock(d->machine);
+				node->b2vme_78[idx] = (uint32_t)idata;
 				tc2000_update_irq(d, node);
+				machine_io_unlock(d->machine);
+			} else {
+				node->b2vme_78[idx] = (uint32_t)idata;
+			}
 		} else {
 			odata = node->b2vme_78[idx];
 		}
 	} else if (off == 0xe0000U) {
 		if (writeflag == MEM_WRITE) {
+			machine_io_lock(d->machine);
 			node->clock_irq_en = (uint32_t)idata;
 			tc2000_update_irq(d, node);
+			machine_io_unlock(d->machine);
 		} else {
 			odata = node->clock_irq_en;
 		}
 	} else if (off == 0xe0004U) {
 		if (writeflag == MEM_WRITE) {
+			machine_io_lock(d->machine);
 			node->clock_cmp = (uint32_t)idata;
 			node->clock_armed = 1;
 			node->clock_pending = 0;
 			tc2000_update_irq(d, node);
+			machine_io_unlock(d->machine);
 		} else {
 			odata = node->clock_cmp;
 		}
@@ -2025,15 +2141,19 @@ DEVICE_ACCESS(tc2000_node_io)
 	} else if (off == 0xea008U) {
 		/*  Read triggers VME master mapper RAM write:  */
 		if (writeflag == MEM_READ) {
+			machine_io_lock(d->machine);
 			node->vme_master_map[(node->cmram_addr >> 13) & 0x3ffU]
 			    = node->cmram_data;
+			machine_io_unlock(d->machine);
 			odata = 0;
 		}
 	} else if (off == 0xea028U) {
 		/*  Read triggers VME master mapper RAM read:  */
 		if (writeflag == MEM_READ) {
+			machine_io_lock(d->machine);
 			node->cmram_data = node->vme_master_map[
 			    (node->cmram_addr >> 13) & 0x3ffU];
+			machine_io_unlock(d->machine);
 			odata = node->cmram_data;
 		}
 	} else if (off == 0xea000U) {
@@ -2671,12 +2791,16 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 		snprintf(tmpstr, sizeof(tmpstr), "tc2000_self_b%u", b);
 		memory_device_register(machine->memory, tmpstr,
 		    switch_pa, bsz, dev_tc2000_self_ram_access,
-		    &d->self_views[b], DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+		    &d->self_views[b],
+		    DM_READS_HAVE_NO_SIDE_EFFECTS | DM_THREAD_SAFE, NULL);
 
 		snprintf(tmpstr, sizeof(tmpstr), "tc2000_self_b%u_bypass", b);
 		memory_device_register(machine->memory, tmpstr,
 		    bypass_pa, bsz, dev_tc2000_self_ram_access,
-		    &d->self_views[b], DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+		    &d->self_views[b],
+		    DM_READS_HAVE_NO_SIDE_EFFECTS | DM_THREAD_SAFE, NULL);
+		memory_device_set_ram_ptr(machine->memory, &d->self_views[b],
+		    tc2000_self_ram_ptr);
 	}
 
 	/*  Allocate & register per-node NUMA RAM, CMMUs, IRQs & remote SMRAM: */
@@ -2728,7 +2852,10 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 				memory_device_register(machine->memory, tmpstr,
 				    switch_pa, 0x4000U,
 				    dev_tc2000_node_ram_db_access, nv,
-				    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+				    DM_READS_HAVE_NO_SIDE_EFFECTS |
+				    DM_THREAD_SAFE, NULL);
+				memory_device_set_ram_ptr(machine->memory, nv,
+				    tc2000_node_ram_db_ptr);
 
 				v->d = d;
 				v->node_idx = n;
@@ -2740,8 +2867,9 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 				memory_device_register(machine->memory, tmpstr,
 				    switch_pa + 0x4000U, bsz - 0x4000U,
 				    dev_tc2000_ram_access, v,
-				    DM_DYNTRANS_OK |
-				    DM_READS_HAVE_NO_SIDE_EFFECTS, v->ptr);
+				    DM_DYNTRANS_OK | DM_DYNTRANS_WRITE_OK |
+				    DM_READS_HAVE_NO_SIDE_EFFECTS |
+				    DM_THREAD_SAFE, v->ptr);
 
 				/*  Bypass alias of Bank 0:  */
 				nv = &d->node_views[d->n_node_views++];
@@ -2754,7 +2882,10 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 				memory_device_register(machine->memory, tmpstr,
 				    bypass_pa, bsz,
 				    dev_tc2000_node_ram_db_access, nv,
-				    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+				    DM_READS_HAVE_NO_SIDE_EFFECTS |
+				    DM_THREAD_SAFE, NULL);
+				memory_device_set_ram_ptr(machine->memory, nv,
+				    tc2000_node_ram_db_ptr);
 			} else {
 				struct tc2000_bank_view *v =
 				    &d->bank_views[d->n_bank_views++];
@@ -2768,15 +2899,19 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 				    "tc2000_ram_p%u_b%u", node->pnode, b);
 				memory_device_register(machine->memory, tmpstr,
 				    switch_pa, bsz, dev_tc2000_ram_access, v,
-				    DM_DYNTRANS_OK |
-				    DM_READS_HAVE_NO_SIDE_EFFECTS, v->ptr);
+				    DM_DYNTRANS_OK | DM_DYNTRANS_WRITE_OK |
+				    DM_READS_HAVE_NO_SIDE_EFFECTS |
+				    DM_THREAD_SAFE, v->ptr);
 
 				snprintf(tmpstr, sizeof(tmpstr),
 				    "tc2000_ram_p%u_b%u_bypass",
 				    node->pnode, b);
 				memory_device_register(machine->memory, tmpstr,
 				    bypass_pa, bsz, dev_tc2000_ram_access, v,
-				    DM_READS_HAVE_NO_SIDE_EFFECTS, NULL);
+				    DM_READS_HAVE_NO_SIDE_EFFECTS |
+				    DM_THREAD_SAFE, NULL);
+				memory_device_set_ram_ptr(machine->memory, v,
+				    tc2000_bank_ram_ptr);
 			}
 
 			off += bsz;
@@ -2830,22 +2965,22 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	/*  Per-CPU CMMU windows at local board physical addresses:  */
 	memory_device_register(machine->memory, "tc2000_icmmu",
 	    TC2000_CMMU_CODE1_ADDR, M8820X_LENGTH,
-	    dev_tc2000_icmmu_access, d, DM_DEFAULT, NULL);
+	    dev_tc2000_icmmu_access, d, DM_THREAD_SAFE, NULL);
 	memory_device_register(machine->memory, "tc2000_dcmmu",
 	    TC2000_CMMU_DATA_ADDR, M8820X_LENGTH,
-	    dev_tc2000_dcmmu_access, d, DM_DEFAULT, NULL);
+	    dev_tc2000_dcmmu_access, d, DM_THREAD_SAFE, NULL);
 	memory_device_register(machine->memory, "tc2000_cmmu2",
 	    TC2000_CMMU_CODE2_ADDR, M8820X_LENGTH,
-	    dev_tc2000_cmmu2_access, d, DM_DEFAULT, NULL);
+	    dev_tc2000_cmmu2_access, d, DM_THREAD_SAFE, NULL);
 
 	/*  Empty CMMU slots in 0xfff00000..0xffffffff return 0 (no bus error):  */
 	memory_device_register(machine->memory, "tc2000_cmmu_bus_lo",
 	    0xfff00000ULL, TC2000_CMMU_CODE2_ADDR - 0xfff00000U,
-	    dev_tc2000_empty_cmmu_access, d, DM_DEFAULT, NULL);
+	    dev_tc2000_empty_cmmu_access, d, DM_THREAD_SAFE, NULL);
 	memory_device_register(machine->memory, "tc2000_cmmu_bus_hi",
 	    TC2000_CMMU_CODE1_ADDR + M8820X_LENGTH,
 	    0x100000U - (TC2000_CMMU_CODE1_ADDR + M8820X_LENGTH - 0xfff00000U),
-	    dev_tc2000_empty_cmmu_access, d, DM_DEFAULT, NULL);
+	    dev_tc2000_empty_cmmu_access, d, DM_THREAD_SAFE, NULL);
 
 	/*  CMRAM intercept window at 0x60800000 (8 MB):  */
 	memory_device_register(machine->memory, "tc2000_cmram_intercept",
@@ -2872,7 +3007,7 @@ struct tc2000_data *dev_tc2000_init(struct machine *machine)
 	/*  Local node hardware registers (0xe0700000..0xe07fffff):  */
 	memory_device_register(machine->memory, "tc2000_node_io",
 	    TC2000_NODE_IO_BASE, TC2000_NODE_IO_SIZE,
-	    dev_tc2000_node_io_access, d, DM_DEFAULT, NULL);
+	    dev_tc2000_node_io_access, d, DM_THREAD_SAFE, NULL);
 
 	/*  Initialize Interphase V/SCSI 4210 host adapter, EXOS/302 NIC &
 	    TCS node table:  */

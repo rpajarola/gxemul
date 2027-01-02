@@ -6,8 +6,8 @@ CFLAGS=$(CWARNINGS) $(COPTIM) $(DISPLAYINCLUDE) $(DINCLUDE) $(DEPFLAGS)
 
 OBJS=appdirs.o cJSON.o compat_win32.o debugmsg.o emul.o float_emul.o \
 	guest_time.o interrupt.o \
-	machine_config.o machine_presets.o main.o memory.o misc.o settings.o \
-	timer.o vm_bundle.o
+	machine_config.o machine_presets.o main.o memory.o misc.o mt.o \
+	settings.o timer.o vm_bundle.o
 
 all: $(OBJS)
 

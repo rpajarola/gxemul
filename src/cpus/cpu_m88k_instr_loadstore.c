@@ -249,8 +249,11 @@ void LS_GENERIC_N(struct cpu *cpu, struct m88k_instr_call *ic)
 
 #ifndef LS_NO_PC_SYNC
 	if (unlikely(cpu->cd.m88k.immediate_irq &&
-	    (addr >= 0xfff80000U || cpu->cd.m88k.irq_just_asserted))) {
-		cpu->cd.m88k.irq_just_asserted = 0;
+	    (addr >= 0xfff80000U ||
+	    __atomic_load_n(&cpu->cd.m88k.irq_just_asserted,
+	    __ATOMIC_RELAXED)))) {
+		__atomic_store_n(&cpu->cd.m88k.irq_just_asserted, 0,
+		    __ATOMIC_RELAXED);
 		m88k_check_pending_irq(cpu);
 	}
 #endif
@@ -290,10 +293,15 @@ void LS_N(struct cpu *cpu, struct m88k_instr_call *ic)
 	 *  1)  .usr used in non-supervisor mode
 	 *  2)  the page pointer is NULL
 	 *  3)  unaligned access
-	 *  4)  User mode access (host_load/host_store are supervisor only)
+	 *
+	 *  (Normal user-mode accesses use host_load/host_store safely
+	 *  because m88k_stcr() invalidates all translation caches on any
+	 *  PSR_MODE or PSR_BO transition.)
 	 */
 	if (unlikely(
+#ifdef LS_USR
 	    !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) ||
+#endif
 	    p == NULL
 #ifndef LS_1
 	    || (addr & (LS_SIZE - 1))

@@ -46,6 +46,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
+#include "mt.h"
 #include "settings.h"
 #include "symbol.h"
 #include "term.h"
@@ -97,6 +98,8 @@ struct machine *machine_new(char *name, struct emul *emul, int id)
 	m->display_md.scaleup = 1;
 	m->display_md.zoom = 100;
 	m->n_gfx_cards = 1;
+	CHECK_ALLOCATION(m->code_page_bitmap = (uint32_t *)calloc(
+	    MACHINE_CODE_BITMAP_WORDS, sizeof(uint32_t)));
 	symbol_init(&m->symbol_context);
 
 	/*  Settings:  */
@@ -329,6 +332,11 @@ char *machine_title_name(struct machine *machine)
 void machine_destroy(struct machine *machine)
 {
 	int i;
+
+	machine_mt_deinit(machine);
+
+	free(machine->code_page_bitmap);
+	machine->code_page_bitmap = NULL;
 
 	for (i=0; i<machine->ncpus; i++)
 		cpu_destroy(machine->cpus[i]);
@@ -912,10 +920,11 @@ void machine_add_toggle(struct machine *machine, const char *submenu,
  */
 static void machine_events_update(struct machine_events *e)
 {
-	e->next = UINT64_MAX;
+	uint64_t next = UINT64_MAX;
 	for (int i = 0; i < e->n; i++)
-		if (e->when[i] < e->next)
-			e->next = e->when[i];
+		if (e->when[i] < next)
+			next = e->when[i];
+	__atomic_store_n(&e->next, next, __ATOMIC_RELEASE);
 }
 
 void machine_add_event(struct machine *machine, uint64_t when,
@@ -933,20 +942,25 @@ void machine_add_event(struct machine *machine, uint64_t when,
 	    "too many events");
 			return;
 		}
-		e->n ++;
+		e->when[i] = when;
+		e->f[i] = func;
+		e->extra[i] = extra;
+		__atomic_store_n(&e->n, e->n + 1, __ATOMIC_RELEASE);
+	} else {
+		e->when[i] = when;
+		e->f[i] = func;
+		e->extra[i] = extra;
 	}
-
-	e->when[i] = when;
-	e->f[i] = func;
-	e->extra[i] = extra;
 	machine_events_update(e);
 
 	/*  Added by a device during a dyntrans run: end that run in time.
 	    (Between runs, the next one starts with this.)  */
-	struct cpu *cpu = machine->cpus[0];
-	int64_t left = (int64_t) (when - cpu->ninstrs);
-	if (left < cpu->dyntrans_chunk)
-		cpu->dyntrans_chunk = left < 1 ? 1 : left;
+	if (!__atomic_load_n(&machine->mt_active, __ATOMIC_RELAXED)) {
+		struct cpu *cpu = machine->cpus[0];
+		int64_t left = (int64_t) (when - cpu->ninstrs);
+		if (left < cpu->dyntrans_chunk)
+			cpu->dyntrans_chunk = left < 1 ? 1 : left;
+	}
 }
 
 /*
@@ -1014,16 +1028,8 @@ bool machine_run(struct machine *machine)
 {
 	struct cpu **cpus = machine->cpus;
 	int ncpus = machine->ncpus;
-	bool any_running = false;
 
-	for (int i=0; i<ncpus; i++) {
-		if (cpus[i]->running) {
-			any_running = true;
-			cpus[i]->run_instr(cpus[i]);
-		}
-	}
-
-	if (!any_running)
+	if (!machine_mt_run_cpus(machine))
 		return false;
 
 	/*

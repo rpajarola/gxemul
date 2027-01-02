@@ -290,6 +290,9 @@ static void usage(bool longusage)
 	printf("  --log file | console | stderr\n"
 	       "            configure debug logging destination (debug output is "
 	       "off by default)\n");
+	printf("  --threads=N | --threads N\n"
+	       "            host threads for SMP machines (auto = host cores, "
+	       "1 = single-threaded)\n");
 	printf("\n");
 	printf("If you are selecting a machine type to emulate directly "
 	    "on the command line,\nthen you must specify one or more names"
@@ -755,6 +758,7 @@ int main(int argc, char *argv[])
 	int cli_terminal_cols = 0;
 	int cli_terminal_rows = 0;
 	bool cli_backspace_del = false;
+	int cli_threads = -2;
 	char **diskimages = NULL;
 	int n_diskimages = 0;
 	int i;
@@ -909,6 +913,39 @@ int main(int argc, char *argv[])
 			memmove(&argv[i], &argv[i + 1],
 			    sizeof(char *) * (argc - i));
 			argc--;
+			i--;
+		} else if (strcmp(argv[i], "--threads") == 0 ||
+		    strncmp(argv[i], "--threads=", 10) == 0) {
+			const char *val;
+			int consume;
+			if (argv[i][9] == '=') {
+				val = argv[i] + 10;
+				consume = 1;
+			} else {
+				if (i + 1 >= argc) {
+					fatal_error(SUBSYS_STARTUP, "main",
+					    "--threads needs a number or 'auto'.");
+					return 1;
+				}
+				val = argv[i + 1];
+				consume = 2;
+			}
+			if (strcasecmp(val, "auto") == 0) {
+				cli_threads = -1;
+			} else {
+				char *endp = NULL;
+				long n = strtol(val, &endp, 10);
+				if (endp == val || *endp != '\0' || n < 0 || n > 64) {
+					fatal_error(SUBSYS_STARTUP, "main",
+					    "bad --threads value '%s' "
+					    "(use 'auto' or 1..64).", val);
+					return 1;
+				}
+				cli_threads = (n == 0) ? -1 : (int)n;
+			}
+			memmove(&argv[i], &argv[i + consume],
+			    sizeof(char *) * (argc - i - consume + 1));
+			argc -= consume;
 			i--;
 		}
 	}
@@ -1204,6 +1241,11 @@ int main(int argc, char *argv[])
 			    "Could not set up TFTP root '%s'.", tftp_root);
 			return 1;
 		}
+	}
+
+	if (cli_threads >= -1) {
+		for (i = 0; i < emul->n_machines; i++)
+			emul->machines[i]->n_threads = cli_threads;
 	}
 
 	if (emul->n_machines == 0) {

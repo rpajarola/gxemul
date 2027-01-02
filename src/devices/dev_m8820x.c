@@ -38,6 +38,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
+#include "mt.h"
 
 #include "thirdparty/m8820x.h"
 #include "thirdparty/m8820x_pte.h"
@@ -67,7 +68,8 @@ struct m8820x_data {
  *
  *  Handle M8820x commands written to the System Command Register.
  */
-static void m8820x_command(struct cpu *cpu, struct m8820x_data *d)
+static void m8820x_command(struct cpu *caller, struct cpu *cpu,
+	struct m8820x_data *d)
 {
 	struct m8820x_cmmu *cmmu = cpu->cd.m88k.cmmu[d->cmmu_nr];
 	uint32_t *regs = cmmu->reg;
@@ -86,11 +88,11 @@ static void m8820x_command(struct cpu *cpu, struct m8820x_data *d)
 			/*  I-CMMU invalidate (0x14..0x17, 0x1c..0x1f):
 			    invalidate translated code on the owning CPU.  */
 			if ((cmd & 3) <= 1)
-				cpu->invalidate_code_translation(cpu, sar,
-				    INVALIDATE_PADDR);
+				cpu_queue_remote_invalidation(caller, cpu,
+				    sar, 0);
 			else
-				cpu->invalidate_code_translation(cpu, 0,
-				    INVALIDATE_ALL);
+				cpu_queue_remote_invalidation(caller, cpu,
+				    0, INVALIDATE_ALL);
 		}
 		return;
 	}
@@ -122,7 +124,8 @@ static void m8820x_command(struct cpu *cpu, struct m8820x_data *d)
 		default:	mask = 0;
 		}
 
-		cpu->invalidate_translation_caches(cpu, 0, INVALIDATE_ALL);
+		cpu_queue_remote_invalidation(caller, cpu, 0,
+		    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_ALL);
 
 		for (i=0; i<N_M88200_PATC_ENTRIES; i++) {
 			uint32_t v = cmmu->patc_v_and_control[i];
@@ -200,7 +203,7 @@ DEVICE_ACCESS(m8820x)
 	case CMMU_SCR:
 		if (writeflag == MEM_WRITE) {
 			regs[r] = idata & 0x3f;
-			m8820x_command(c, d);
+			m8820x_command(cpu, c, d);
 		}
 		break;
 
@@ -229,7 +232,8 @@ DEVICE_ACCESS(m8820x)
 	case CMMU_UAPR:
 		if (writeflag == MEM_WRITE) {
 			regs[r] = idata & 0xfffff2c1;
-			c->invalidate_translation_caches(c, 0, INVALIDATE_ALL);
+			cpu_queue_remote_invalidation(cpu, c, 0,
+			    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_ALL);
 		}
 		break;
 
@@ -246,8 +250,8 @@ DEVICE_ACCESS(m8820x)
 			regs[r] = idata;
 			if (batc[i] != idata) {
 				batc[i] = idata;
-				c->invalidate_translation_caches(
-				    c, 0, INVALIDATE_ALL);
+				cpu_queue_remote_invalidation(cpu, c, 0,
+				    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_ALL);
 			}
 		}
 		break;

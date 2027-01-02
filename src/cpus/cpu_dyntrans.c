@@ -36,6 +36,7 @@
 
 #ifndef STATIC_STUFF
 #define	STATIC_STUFF
+#include "mt.h"
 /*
  *  gather_statistics():
  */
@@ -261,7 +262,8 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 			arm_exception(cpu, ARM_EXCEPTION_IRQ);
 #endif
 #ifdef DYNTRANS_M88K
-		if (cpu->cd.m88k.irq_asserted &&
+		if (__atomic_load_n(&cpu->cd.m88k.irq_asserted,
+		    __ATOMIC_ACQUIRE) &&
 		    !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND))
 			m88k_exception(cpu, M88K_EXCEPTION_INTERRUPT, 0);
 #endif
@@ -320,9 +322,10 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 
 	/*  Stop early for a device event? (See machine_add_event.)  */
 	cpu->dyntrans_chunk = N_SAFE_DYNTRANS_LIMIT;
-	if (cpu->machine->events.n > 0) {
-		int64_t left = (int64_t) (cpu->machine->events.next -
-		    cpu->ninstrs);
+	if (__atomic_load_n(&cpu->machine->events.n, __ATOMIC_ACQUIRE) > 0) {
+		int64_t left = (int64_t) (
+		    __atomic_load_n(&cpu->machine->events.next,
+		    __ATOMIC_RELAXED) - cpu->ninstrs);
 		if (left < cpu->dyntrans_chunk)
 			cpu->dyntrans_chunk = left < 1 ? 1 : left;
 	}
@@ -499,7 +502,9 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 		// TODO: More arch specific interrupt checks
 		if (false
 #ifdef DYNTRANS_M88K
-		    || (cpu->cd.m88k.irq_asserted && !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND))
+		    || (__atomic_load_n(&cpu->cd.m88k.irq_asserted,
+			__ATOMIC_ACQUIRE) &&
+			!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND))
 #endif
 		    ) {
 			debugmsg_cpu(cpu, SUBSYS_CPU, "idle", VERBOSITY_DEBUG, "not idling; exception");
@@ -556,7 +561,8 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 #endif
 	/*  (PPC: the timers are updated by ppc_timers(), after this.)  */
 
-	cpu->ninstrs += n_instrs;
+	__atomic_store_n(&cpu->ninstrs, cpu->ninstrs + n_instrs,
+	    __ATOMIC_RELAXED);
 
 	/*  (Now counted in ninstrs; devices which run between calls, e.g.
 	    from ticks, use ninstrs + n_translated_instrs as the time.)  */
@@ -945,10 +951,12 @@ void DYNTRANS_PC_TO_POINTERS_GENERIC(struct cpu *cpu)
 
 #ifdef MODE32
 #ifdef DYNTRANS_M88K
-	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
-	    cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
-	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
-	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+	if (cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
+	    ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+	      ? (cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+		 cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+	      : (cpu->cd.m88k.cmmu[0]->reg[CMMU_UAPR] ==
+		 cpu->cd.m88k.cmmu[1]->reg[CMMU_UAPR])))
 #endif
 	if (cpu->cd.DYNTRANS_ARCH.host_load[index] != NULL)
 		cpu->cd.DYNTRANS_ARCH.phys_page[index] = ppp;
@@ -963,8 +971,17 @@ void DYNTRANS_PC_TO_POINTERS_GENERIC(struct cpu *cpu)
 	 *  should already have been marked as non-writable.
 	 */
 	if (ppp->translations_bitmap == 0) {
-		cpu->invalidate_translation_caches(cpu, physaddr,
-		    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_PADDR);
+		machine_mark_code_paddr(cpu->machine, physaddr);
+		if (cpu->machine != NULL && cpu->machine->ncpus > 1) {
+			int ci;
+			for (ci = 0; ci < cpu->machine->ncpus; ci++)
+				cpu_queue_remote_invalidation(cpu,
+				    cpu->machine->cpus[ci], physaddr,
+				    JUST_MARK_AS_NON_WRITABLE);
+		} else {
+			cpu->invalidate_translation_caches(cpu, physaddr,
+			    JUST_MARK_AS_NON_WRITABLE | INVALIDATE_PADDR);
+		}
 	}
 
 	cpu->cd.DYNTRANS_ARCH.cur_ic_page = &ppp->ics[0];
@@ -1671,8 +1688,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 	(void)useraccess;  // shut up compiler warning about unused var
 
 #ifdef DYNTRANS_M88K
-	if (useraccess || !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) ||
-	    M88K_OTHER_BYTE_ORDER(cpu))
+	if (useraccess || M88K_OTHER_BYTE_ORDER(cpu))
 		return;
 #endif
 
@@ -1709,8 +1725,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 
 	if (found < 0) {
 		/*  Create the new TLB entry, overwriting a "random" entry:  */
-		static unsigned int x = 0;
-		r = (x++) % DYNTRANS_MAX_VPH_TLB_ENTRIES;
+		r = (cpu->vph_tlb_rr++) % DYNTRANS_MAX_VPH_TLB_ENTRIES;
 
 		if (cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].valid) {
 			/*  This one has to be invalidated first:  */

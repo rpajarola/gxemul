@@ -289,6 +289,19 @@ convert_json() {
             }
             refuse("bad value of \"" path "\"")
         }
+        if (kind == "threads") {
+            if (tok == "int") {
+                if (val + 0 < 0 || val + 0 > 64)
+                    refuse("bad value of \"" path "\"")
+                return val
+            }
+            if (tok == "string") {
+                if (val != "" && tolower(val) != "auto" && tolower(val) != "default")
+                    refuse("bad value of \"" path "\"")
+                return quote(val)
+            }
+            refuse("bad value of \"" path "\"")
+        }
         if (tok != (kind ~ /^(file|load|nvram|date)$/ ? "string" : kind == "false" ? "bool" : kind))
             refuse("bad value of \"" path "\"")
         if (kind == "false" && val != "false")
@@ -428,6 +441,7 @@ convert_json() {
         known["boot.nvram"] = "nvram"
         known["boot.date"] = "date"
         known["machine.dip_switches"] = "dip_switches"
+        known["machine.threads"] = "threads"
         add("false", "display.enabled serial.telnet serial.window")
     }
 

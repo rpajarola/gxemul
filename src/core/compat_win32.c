@@ -544,4 +544,12 @@ bool win32_choose_file_done(char **path)
 	return true;
 }
 
+int win32_cpu_count(void)
+{
+	SYSTEM_INFO si;
+
+	GetSystemInfo(&si);
+	return (int) si.dwNumberOfProcessors;
+}
+
 #endif	/*  _WIN32  */

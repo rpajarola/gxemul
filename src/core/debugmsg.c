@@ -71,6 +71,7 @@
 #include "emul.h"
 #include "machine.h"
 #include "misc.h"
+#include "mt.h"
 
 #undef debugmsg
 #undef debugmsg_cpu
@@ -145,6 +146,8 @@ static void debugmsg_va(struct cpu* cpu, int subsystem,
 	char msg_buf[DEBUG_BUFSIZE];
 	msg_buf[0] = msg_buf[DEBUG_BUFSIZE - 1] = 0;
 	vsnprintf(msg_buf, DEBUG_BUFSIZE, fmt, argp);
+
+	debugmsg_lock();
 
 	/* 1. Console output (with color / decorations if enabled) */
 	if (do_console) {
@@ -311,6 +314,8 @@ static void debugmsg_va(struct cpu* cpu, int subsystem,
 		if (do_stderr)
 			fflush(stderr);
 	}
+
+	debugmsg_unlock();
 }
 
 
@@ -409,7 +414,7 @@ void fatal_error_cpu_halt(struct cpu *cpu)
 
 	if (emul_executing) {
 		fatal_error_cpu_stop(cpu);
-		fatal_error_dropped = true;
+		__atomic_store_n(&fatal_error_dropped, true, __ATOMIC_RELEASE);
 		debugger_ctl_stop("fatal error");
 	} else {
 		exit(1);
@@ -430,7 +435,7 @@ void fatal_error(int subsystem, const char *name, const char *fmt, ...)
 		 *  Ask the emulation loop to stop and drop to the debugger
 		 *  console, the same way as CTRL-C does:
 		 */
-		fatal_error_dropped = true;
+		__atomic_store_n(&fatal_error_dropped, true, __ATOMIC_RELEASE);
 		debugger_ctl_stop("fatal error");
 	} else {
 		/*  Not emulating yet: behave like the legacy fatal()+exit():  */
