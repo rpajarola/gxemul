@@ -59,6 +59,7 @@ struct memory_device {
 	void		*extra;
 
 	unsigned char	*dyntrans_data;
+	unsigned char	*(*ram_ptr)(struct cpu *, uint64_t, void *);
 
 	uint64_t	dyntrans_write_low;
 	uint64_t	dyntrans_write_high;
@@ -135,6 +136,7 @@ unsigned char *memory_paddr_to_hostaddr(struct memory *mem,
 #define	DM_DYNTRANS_WRITE_OK			2
 #define	DM_READS_HAVE_NO_SIDE_EFFECTS		4
 #define	DM_EMULATED_RAM				8
+#define	DM_THREAD_SAFE				16
 
 #define FLAG_WRITEFLAG          1
 #define FLAG_NOEXCEPTIONS       2
@@ -160,6 +162,10 @@ void memory_device_register(struct memory *mem, const char *,
 	    struct memory *,uint64_t,unsigned char *,size_t,int,void *),
 	void *extra, int flags, unsigned char *dyntrans_data);
 void memory_device_remove(struct memory *mem, int i);
+void memory_device_set_ram_ptr(struct memory *mem, void *extra,
+	unsigned char *(*ram_ptr)(struct cpu *, uint64_t, void *));
+unsigned char *memory_paddr_to_ram_ptr(struct cpu *cpu, struct memory *mem,
+	uint64_t paddr);
 int memory_device_dispatch(struct cpu *cpu, struct memory *mem,
 	uint64_t paddr, unsigned char *data, size_t len, int writeflag);
 

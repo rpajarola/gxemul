@@ -34,9 +34,10 @@
  *	  "gxemul": 1,
  *	  "name": "DECstation 5000/133 with Ultrix",
  *	  "machine": { "type": "dec", "model": "3min", "cpu": "",
- *	               "cpus": 0, "memory_mb": 0, "emulated_hz": 0,
- *	               "byte_order": "", "random_memory": false,
- *	               "random_bootstrap_cpu": false, "serial_nr": 0 },
+ *	               "cpus": 0, "threads": 0, "memory_mb": 0,
+ *	               "emulated_hz": 0, "byte_order": "",
+ *	               "random_memory": false, "random_bootstrap_cpu": false,
+ *	               "serial_nr": 0 },
  *	  "boot": { "prom_emulation": true, "rom": "", "load": [],
  *	            "bootname": "", "bootarg": null, "netboot": false,
  *	            "start_paused": false, "nvram": "",
@@ -1190,7 +1191,7 @@ static const struct key_alias root_aliases[] = {
 static const char *machine_keys[] = {
 	"byte_order", "cpu", "cpus", "dip_switches", "emulated_hz",
 	"memory_mb", "model", "random_bootstrap_cpu", "random_memory",
-	"serial_nr", "type"
+	"serial_nr", "threads", "type"
 };
 static const struct key_alias machine_aliases[] = {
 	{ "memory", "memory_mb" },
@@ -1209,7 +1210,10 @@ static const struct key_alias machine_aliases[] = {
 	{ "dip", "dip_switches" },
 	{ "ncpus", "cpus" },
 	{ "processors", "cpus" },
-	{ "cpu_name", "cpu" }
+	{ "cpu_name", "cpu" },
+	{ "n_threads", "threads" },
+	{ "host_threads", "threads" },
+	{ "smp_threads", "threads" }
 };
 
 static const char *boot_keys[] = {
@@ -1771,6 +1775,35 @@ struct machine_config *machine_config_parse(const char *text,
 		get_str(o, "machine", "model", &c->model, &err);
 		get_str(o, "machine", "cpu", &c->cpu, &err);
 		get_int(o, "machine", "cpus", &c->ncpus, &err);
+		v = cJSON_GetObjectItemCaseSensitive(o, "threads");
+		if (v != NULL && !cJSON_IsNull(v) && err == NULL) {
+			if (cJSON_IsNumber(v)) {
+				int nt = v->valueint;
+				if ((double) nt != v->valuedouble ||
+				    nt < 0 || nt > 64)
+					err = xstrdup("in \"machine\": "
+					    "\"threads\" must be 0..64, "
+					    "\"auto\", or \"default\"");
+				else
+					c->n_threads = nt;
+			} else if (cJSON_IsString(v)) {
+				const char *ts = v->valuestring;
+				if (ts[0] == '\0' ||
+				    strcasecmp(ts, "default") == 0)
+					c->n_threads = 0;
+				else if (strcasecmp(ts, "auto") == 0)
+					c->n_threads = -1;
+				else
+					err = xprintf("in \"machine\": "
+					    "bad \"threads\" value \"%s\" "
+					    "(expected 0..64, \"auto\", or "
+					    "\"default\")", ts);
+			} else {
+				err = xstrdup("in \"machine\": "
+				    "\"threads\" must be 0..64, "
+				    "\"auto\", or \"default\"");
+			}
+		}
 		get_int(o, "machine", "memory_mb", &c->memory_mb, &err);
 		get_int(o, "machine", "emulated_hz", &hz, &err);
 		c->emulated_hz = hz;
@@ -2031,6 +2064,10 @@ bool machine_config_save(struct machine_config *c, const char *path,
 	cJSON_AddStringToObject(o, "model", c->model);
 	cJSON_AddStringToObject(o, "cpu", c->cpu);
 	cJSON_AddNumberToObject(o, "cpus", c->ncpus);
+	if (c->n_threads < 0)
+		cJSON_AddStringToObject(o, "threads", "auto");
+	else if (c->n_threads > 0)
+		cJSON_AddNumberToObject(o, "threads", c->n_threads);
 	cJSON_AddNumberToObject(o, "memory_mb", c->memory_mb);
 	cJSON_AddNumberToObject(o, "emulated_hz", (double) c->emulated_hz);
 	cJSON_AddStringToObject(o, "byte_order", c->byte_order);
@@ -2786,6 +2823,8 @@ char *machine_config_check_ex(const struct machine_config *c,
 		    machine_config_max_gfx_cards(c) == 1 ? "" : "s");
 	if (c->ncpus < 0)
 		return xstrdup("the number of CPUs can't be negative");
+	if (c->n_threads < -1 || c->n_threads > 64)
+		return xstrdup("threads must be 0..64 (or auto)");
 	if (c->ncpus > 0) {
 		if ((t == MACHINE_MVME88K && (st == MACHINE_MVME88K_181 ||
 		    st == MACHINE_MVME88K_187)) ||
@@ -3860,6 +3899,7 @@ bool machine_config_apply(struct machine_config *c, struct emul *emul,
 		m->cpu_name = xstrdup(c->cpu);
 	if (c->ncpus > 0)
 		m->ncpus = c->ncpus;
+	m->n_threads = c->n_threads;
 	if (c->memory_mb > 0)
 		m->physical_ram_in_mb = c->memory_mb;
 	if (c->emulated_hz > 0)

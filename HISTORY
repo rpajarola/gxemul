@@ -6572,3 +6572,17 @@ Changelog for GXemul:
 		  mode, no longer stop the emulator; code can't run without
 		  permission in the 1 KB subpages of a page any more; the
 		  disassembler shows all Thumb instructions of ARMv5T.
+
+20270102:
+		Multithreaded SMP emulation (`mt.c`, `--threads=N|auto`,
+		  `machine.threads` in `machine.json` and the configuration UI):
+		  added a barrier-stepped POSIX worker thread pool for running
+		  multiple emulated CPUs in parallel across host cores,
+		  enabled automatically for the BBN Butterfly TC2000 (and via
+		  `--threads=N` or `"threads"` in `machine.json` on other SMP
+		  machines; `1` forces deterministic single-threaded execution).
+		  Implemented true host-atomic M88K `xmem`/`xmem.bu`, the
+		  TC2000 hardware atomic bus-lock bit (`0xe0780004` bit 10), a
+		  lock-free 32 KB translated-code-page bitmap with deferred
+		  cross-CPU invalidation, per-CPU device caches, and M88K
+		  user-mode / TC2000 RAM dyntrans fast-path support.

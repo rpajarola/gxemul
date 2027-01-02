@@ -38,6 +38,7 @@ struct diskimage;
 struct emul;
 struct fb_window;
 struct machine_arcbios;
+struct machine_mt;
 struct machine_pmax;
 struct memory;
 struct of_data;
@@ -201,6 +202,12 @@ struct machine {
 	bool	start_paused;
 	int	ncpus;
 	struct cpu **cpus;
+
+	/*  Multithreaded SMP execution (0 = auto, 1 = single-threaded, >1 = N):  */
+	int	n_threads;
+	bool	mt_active;
+	struct machine_mt *mt;
+	uint32_t *code_page_bitmap;	/*  32 KB bitmap of translated code pages  */
 
 	struct diskimage *first_diskimage;
 

@@ -37,6 +37,7 @@
  */
 
 #include "control.h"
+#include "mt.h"
 
 
 /*
@@ -280,14 +281,16 @@ not just the device in question.
 #endif
 
 		start = 0; end = mem->n_mmapped_devices - 1;
-		i = mem->last_accessed_device;
+		i = cpu->last_accessed_device;
+		if (i < 0 || i > end)
+			i = 0;
 
 		/*  Scan through all devices:  */
 		do {
 			if (paddr >= mem->devices[i].baseaddr &&
 			    paddr < mem->devices[i].endaddr) {
 				/*  Found a device, let's access it:  */
-				mem->last_accessed_device = i;
+				cpu->last_accessed_device = i;
 
 				paddr -= mem->devices[i].baseaddr;
 				if (paddr + len > mem->devices[i].length)
@@ -296,6 +299,18 @@ not just the device in question.
 				if (cpu->update_translation_table != NULL &&
 				    !(misc_flags & PHYSICAL) &&
 				    !(ok & MEMORY_NOT_FULL_PAGE) &&
+				    !no_exceptions &&
+#ifdef MEM_M88K
+				    (cache != CACHE_INSTRUCTION ||
+				     cpu->cd.m88k.cmmu[0] == NULL ||
+				     cpu->cd.m88k.cmmu[1] == NULL ||
+				     ((cpu->cd.m88k.cr[M88K_CR_PSR] &
+				       M88K_PSR_MODE)
+				      ? (cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+					 cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+				      : (cpu->cd.m88k.cmmu[0]->reg[CMMU_UAPR] ==
+					 cpu->cd.m88k.cmmu[1]->reg[CMMU_UAPR]))) &&
+#endif
 				    mem->devices[i].flags & DM_DYNTRANS_OK) {
 					int wf = writeflag == MEM_WRITE? 1 : 0;
 					unsigned char *host_addr;
@@ -305,16 +320,28 @@ not just the device in question.
 						wf = 0;
 
 					if (writeflag && wf) {
-						if (paddr < mem->devices[i].
-						    dyntrans_write_low)
-							mem->devices[i].
-							dyntrans_write_low =
-							    paddr &~offset_mask;
-						if (paddr >= mem->devices[i].
-						    dyntrans_write_high)
-							mem->devices[i].
-						 	dyntrans_write_high =
-							    paddr | offset_mask;
+						uint64_t lo = paddr & ~offset_mask;
+						uint64_t hi = paddr | offset_mask;
+						uint64_t cur_lo = __atomic_load_n(
+						    &mem->devices[i].dyntrans_write_low,
+						    __ATOMIC_RELAXED);
+						while (lo < cur_lo &&
+						    !__atomic_compare_exchange_n(
+						    &mem->devices[i].dyntrans_write_low,
+						    &cur_lo, lo, true,
+						    __ATOMIC_RELAXED,
+						    __ATOMIC_RELAXED))
+							;
+						uint64_t cur_hi = __atomic_load_n(
+						    &mem->devices[i].dyntrans_write_high,
+						    __ATOMIC_RELAXED);
+						while (hi > cur_hi &&
+						    !__atomic_compare_exchange_n(
+						    &mem->devices[i].dyntrans_write_high,
+						    &cur_hi, hi, true,
+						    __ATOMIC_RELAXED,
+						    __ATOMIC_RELAXED))
+							;
 					}
 
 					if (mem->devices[i].flags &
@@ -337,14 +364,30 @@ not just the device in question.
 
 					cpu->update_translation_table(cpu,
 					    vaddr & ~offset_mask, host_addr,
+					    (misc_flags & MEMORY_USER_ACCESS) |
 					    wf, orig_paddr & ~offset_mask);
 				}
 
 				if (writeflag == MEM_WRITE &&
 				    (mem->devices[i].flags & DM_DYNTRANS_OK) &&
-				    cpu->invalidate_code_translation != NULL)
-					cpu->invalidate_code_translation(cpu,
-					    orig_paddr, INVALIDATE_PADDR);
+				    machine_paddr_has_code(cpu->machine,
+				    orig_paddr)) {
+					if (cpu->machine != NULL &&
+					    cpu->machine->ncpus > 1) {
+						int ci;
+						for (ci = 0;
+						    ci < cpu->machine->ncpus;
+						    ci++)
+							cpu_queue_remote_invalidation(
+							    cpu,
+							    cpu->machine->cpus[ci],
+							    orig_paddr, 0);
+					} else if (cpu->invalidate_code_translation != NULL) {
+						cpu->invalidate_code_translation(
+						    cpu, orig_paddr,
+						    INVALIDATE_PADDR);
+					}
+				}
 
 				res = 0;
 				if (!no_exceptions || (mem->devices[i].flags &
@@ -357,9 +400,15 @@ not just the device in question.
 #endif
 				    ) {
 					bool running_before_device_access = cpu->running;
+					bool need_lock = !(mem->devices[i].flags
+					    & DM_THREAD_SAFE);
+					if (need_lock)
+						machine_io_lock(cpu->machine);
 					res = mem->devices[i].f(cpu, mem, paddr,
 					    data, len, writeflag,
 					    mem->devices[i].extra);
+					if (need_lock)
+						machine_io_unlock(cpu->machine);
 
 					/*  (Not the debugger's own accesses.)  */
 					if (control_watch_devices && !no_exceptions)
@@ -582,7 +631,14 @@ not just the device in question.
 	    && !(r3000_mapflags & R3000_STALE_NO_MAP)
 #endif
 #ifdef MEM_M88K
-	    && (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+	    && (cache != CACHE_INSTRUCTION ||
+		cpu->cd.m88k.cmmu[0] == NULL ||
+		cpu->cd.m88k.cmmu[1] == NULL ||
+		((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+		 ? (cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+		    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+		 : (cpu->cd.m88k.cmmu[0]->reg[CMMU_UAPR] ==
+		    cpu->cd.m88k.cmmu[1]->reg[CMMU_UAPR])))
 #endif
 	    && !(misc_flags & PHYSICAL)
 	    && !(ok & MEMORY_NOT_FULL_PAGE)
@@ -602,15 +658,13 @@ not just the device in question.
 	 *  then invalidate code translations for the (physical) page address:
 	 */
 
-	if (writeflag == MEM_WRITE || (ok == 2 && cache == CACHE_DATA)) {
+	if ((writeflag == MEM_WRITE || (ok == 2 && cache == CACHE_DATA)) &&
+	    machine_paddr_has_code(cpu->machine, paddr)) {
 		if (cpu->machine != NULL && cpu->machine->ncpus > 1) {
 			int i;
 			for (i = 0; i < cpu->machine->ncpus; i++) {
 				struct cpu *c = cpu->machine->cpus[i];
-				if (c != NULL &&
-				    c->invalidate_code_translation != NULL)
-					c->invalidate_code_translation(c,
-					    paddr, INVALIDATE_PADDR);
+				cpu_queue_remote_invalidation(cpu, c, paddr, 0);
 			}
 		} else if (cpu->invalidate_code_translation != NULL) {
 			cpu->invalidate_code_translation(cpu, paddr,

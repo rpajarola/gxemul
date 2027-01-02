@@ -610,6 +610,44 @@ static void int_field(int *field)
 }
 
 
+/*  A text field for SMP host threads ("" = default, "auto", or 1..64):  */
+static void threads_field(int *field)
+{
+	char value[40];
+	struct edit *e;
+
+	if (*field < 0)
+		snprintf(value, sizeof(value), "auto");
+	else if (*field == 0)
+		value[0] = '\0';
+	else
+		snprintf(value, sizeof(value), "%i", *field);
+	e = edit_for(field, value);
+	if (mu_textbox_ex(ui.ctx, e->buf, sizeof(e->buf), 0) & MU_RES_CHANGE) {
+		const char *s = e->buf;
+		while (*s == ' ' || *s == '\t')
+			s++;
+		if (*s == '\0' || strcasecmp(s, "default") == 0) {
+			*field = 0;
+		} else if (strcasecmp(s, "auto") == 0) {
+			*field = -1;
+		} else {
+			char *end = NULL;
+			long n = strtol(s, &end, 10);
+			if (end != s &&
+			    (*end == '\0' || *end == ' ' || *end == '\t')) {
+				if (n <= 0)
+					*field = 0;
+				else if (n > 64)
+					*field = 64;
+				else
+					*field = (int) n;
+			}
+		}
+	}
+}
+
+
 static void check(const char *label, bool *field)
 {
 	int v = *field;
@@ -3366,6 +3404,10 @@ static void page_general(void)
 	mu_label(ctx, "empty = the machine's default (see gxemul -H)");
 	mu_label(ctx, "CPUs");
 	int_field(&c->ncpus);
+	mu_label(ctx, "Host threads");
+	threads_field(&c->n_threads);
+	mu_label(ctx, "");
+	mu_label(ctx, "empty = default (auto on TC2000), auto, or 1..64");
 
 	int full[1] = { -1 };
 	row(1, full);

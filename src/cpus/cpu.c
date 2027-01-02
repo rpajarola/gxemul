@@ -39,6 +39,7 @@
 #include "cpu.h"
 #include "machine.h"
 #include "memory.h"
+#include "mt.h"
 #include "settings.h"
 #include "timer.h"
 
@@ -398,6 +399,8 @@ void cpu_run_deinit(struct machine *machine)
 {
 	int te;
 
+	machine_mt_deinit(machine);
+
 	/*
 	 *  Two last ticks of every hardware device.  This will allow e.g.
 	 *  framebuffers to draw the last updates to the screen before halting.
@@ -537,6 +540,8 @@ void cpu_run_init(struct machine *machine)
 		gettimeofday(&cpu->starttime, NULL);
 		cpu->ninstrs_since_gettimeofday = 0;
 	}
+
+	machine_mt_init(machine);
 }
 
 

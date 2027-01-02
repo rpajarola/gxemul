@@ -50,6 +50,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
+#include "mt.h"
 #include "settings.h"
 #include "symbol.h"
 
@@ -470,22 +471,27 @@ void m88k_cpu_tlbdump(struct cpu* cpu, int rawflag)
 void m88k_irq_interrupt_assert(struct interrupt *interrupt)
 {
 	struct cpu *cpu = (struct cpu *) interrupt->extra;
-	cpu->cd.m88k.irq_asserted = 1;
+	__atomic_store_n(&cpu->cd.m88k.irq_asserted, 1, __ATOMIC_RELEASE);
 	if (cpu->cd.m88k.immediate_irq)
-		cpu->cd.m88k.irq_just_asserted = 1;
+		__atomic_store_n(&cpu->cd.m88k.irq_just_asserted, 1,
+		    __ATOMIC_RELEASE);
 
 	/*  Asserted by a device during a dyntrans run (and interrupts are
 	    enabled): end the run soon, so that it is taken (at the start of
-	    the next run) without waiting for the rest of the run.  */
-	if (!(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND) &&
+	    the next run) without waiting for the rest of the run.
+	    Skip mutating remote CPU fields while multithreaded execution is
+	    active; the target CPU observes irq_asserted at its loop checks.  */
+	if ((cpu->machine == NULL ||
+	    !__atomic_load_n(&cpu->machine->mt_active, __ATOMIC_RELAXED)) &&
+	    !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND) &&
 	    cpu->dyntrans_chunk > cpu->n_translated_instrs + 1)
 		cpu->dyntrans_chunk = cpu->n_translated_instrs + 1;
 }
 void m88k_irq_interrupt_deassert(struct interrupt *interrupt)
 {
 	struct cpu *cpu = (struct cpu *) interrupt->extra;
-	cpu->cd.m88k.irq_asserted = 0;
-	cpu->cd.m88k.irq_just_asserted = 0;
+	__atomic_store_n(&cpu->cd.m88k.irq_asserted, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&cpu->cd.m88k.irq_just_asserted, 0, __ATOMIC_RELEASE);
 }
 
 

@@ -41,6 +41,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
+#include "mt.h"
 
 
 extern int verbose;
@@ -427,6 +428,7 @@ void memory_device_register(struct memory *mem, const char *device_name,
 	mem->devices[newi].length = len;
 	mem->devices[newi].flags = flags;
 	mem->devices[newi].dyntrans_data = dyntrans_data;
+	mem->devices[newi].ram_ptr = NULL;
 
 	if (flags & (DM_DYNTRANS_OK | DM_DYNTRANS_WRITE_OK)
 	    && !(flags & DM_EMULATED_RAM) && dyntrans_data == NULL) {
@@ -478,9 +480,16 @@ int memory_device_dispatch(struct cpu *cpu, struct memory *mem,
 			uint64_t ofs = paddr - mem->devices[mid].baseaddr;
 			int res;
 
-			mem->last_accessed_device = mid;
+			if (cpu != NULL)
+				cpu->last_accessed_device = mid;
+			if (!(mem->devices[mid].flags & DM_THREAD_SAFE) &&
+			    cpu != NULL)
+				machine_io_lock(cpu->machine);
 			res = mem->devices[mid].f(cpu, mem, ofs, data, len,
 			    writeflag, mem->devices[mid].extra);
+			if (!(mem->devices[mid].flags & DM_THREAD_SAFE) &&
+			    cpu != NULL)
+				machine_io_unlock(cpu->machine);
 
 			if (control_watch_devices)
 				control_device_access(cpu,
@@ -550,6 +559,83 @@ void memory_device_remove(struct memory *mem, int i)
 
 
 /*
+ *  memory_device_set_ram_ptr():
+ *
+ *  Register an optional callback returning a direct host RAM pointer for
+ *  a memory-mapped RAM device (used by atomic RMW instructions such as M88K
+ *  xmem when a RAM window does not use static dyntrans_data).
+ */
+void memory_device_set_ram_ptr(struct memory *mem, void *extra,
+	unsigned char *(*ram_ptr)(struct cpu *, uint64_t, void *))
+{
+	int i;
+
+	for (i = 0; i < mem->n_mmapped_devices; i++) {
+		if (mem->devices[i].extra == extra)
+			mem->devices[i].ram_ptr = ram_ptr;
+	}
+}
+
+
+/*
+ *  memory_paddr_to_ram_ptr():
+ *
+ *  Resolve a physical address to a direct host RAM pointer if it is backed
+ *  by host RAM (either main emulated RAM or a RAM-backed device). Returns
+ *  NULL for true MMIO devices or unmapped addresses.
+ */
+unsigned char *memory_paddr_to_ram_ptr(struct cpu *cpu, struct memory *mem,
+	uint64_t paddr)
+{
+	if (paddr >= mem->mmap_dev_minaddr && paddr < mem->mmap_dev_maxaddr &&
+	    mem->n_mmapped_devices > 0) {
+		int start = 0, end = mem->n_mmapped_devices - 1;
+		int i = (cpu != NULL) ? cpu->last_accessed_device : 0;
+		if (i < 0 || i > end)
+			i = 0;
+
+		do {
+			if (paddr >= mem->devices[i].baseaddr &&
+			    paddr < mem->devices[i].endaddr) {
+				uint64_t rel = paddr - mem->devices[i].baseaddr;
+				if (cpu != NULL)
+					cpu->last_accessed_device = i;
+				if (mem->devices[i].ram_ptr != NULL)
+					return mem->devices[i].ram_ptr(cpu, rel,
+					    mem->devices[i].extra);
+				if ((mem->devices[i].flags &
+				    (DM_DYNTRANS_OK | DM_DYNTRANS_WRITE_OK)) ==
+				    (DM_DYNTRANS_OK | DM_DYNTRANS_WRITE_OK)) {
+					if (mem->devices[i].flags &
+					    DM_EMULATED_RAM) {
+						uint64_t *pp = (uint64_t *)mem->
+						    devices[i].dyntrans_data;
+						return memory_paddr_to_hostaddr(
+						    mem, paddr - *pp,
+						    MEM_WRITE);
+					}
+					if (mem->devices[i].dyntrans_data != NULL)
+						return mem->devices[i].
+						    dyntrans_data + rel;
+				}
+				return NULL;
+			}
+			if (paddr < mem->devices[i].baseaddr)
+				end = i - 1;
+			else
+				start = i + 1;
+			i = (start + end) >> 1;
+		} while (start <= end);
+	}
+
+	if (paddr >= mem->physical_max)
+		return NULL;
+
+	return memory_paddr_to_hostaddr(mem, paddr, MEM_WRITE);
+}
+
+
+/*
  *  memory_page_has_device():
  *
  *  True if a memory mapped device covers any part of a physical page.
@@ -596,8 +682,13 @@ unsigned char *memory_paddr_to_hostaddr(struct memory *mem,
 	/*  printf("memory_paddr_to_hostaddr(): p=%16" PRIx64
 	    " w=%i => entry=0x%x\n", (uint64_t) paddr, writeflag, entry);  */
 
-	if (table[entry] == NULL) {
+	hostptr = (unsigned char *) __atomic_load_n(&table[entry],
+	    __ATOMIC_ACQUIRE);
+
+	if (hostptr == NULL) {
 		size_t alloclen;
+		void *newblk, *expected = NULL;
+		bool used_mmap = true;
 
 		/*
 		 *  Special case:  reading from a nonexistant memblock
@@ -616,15 +707,25 @@ unsigned char *memory_paddr_to_hostaddr(struct memory *mem,
 
 		/*  Anonymous mmap() should return zero-filled memory,
 		    try malloc + memset if mmap failed.  */
-		table[entry] = (void *) mmap(NULL, alloclen,
+		newblk = (void *) mmap(NULL, alloclen,
 		    PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-		if (table[entry] == NULL) {
-			CHECK_ALLOCATION(table[entry] = malloc(alloclen));
-			memset(table[entry], 0, alloclen);
+		if (newblk == NULL || newblk == MAP_FAILED) {
+			used_mmap = false;
+			CHECK_ALLOCATION(newblk = malloc(alloclen));
+			memset(newblk, 0, alloclen);
+		}
+
+		if (__atomic_compare_exchange_n(&table[entry], &expected,
+		    newblk, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+			hostptr = (unsigned char *) newblk;
+		} else {
+			if (used_mmap)
+				munmap(newblk, alloclen);
+			else
+				free(newblk);
+			hostptr = (unsigned char *) expected;
 		}
 	}
-
-	hostptr = (unsigned char *) table[entry];
 
 	if (hostptr != NULL)
 		hostptr += (paddr & ((1 << BITS_PER_MEMBLOCK) - 1));

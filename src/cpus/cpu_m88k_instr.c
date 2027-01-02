@@ -58,7 +58,7 @@
 static inline void m88k_check_pending_irq(struct cpu *cpu)
 {
 	if (!cpu->cd.m88k.immediate_irq ||
-	    !cpu->cd.m88k.irq_asserted ||
+	    !__atomic_load_n(&cpu->cd.m88k.irq_asserted, __ATOMIC_ACQUIRE) ||
 	    (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND) ||
 	    cpu->cd.m88k.sfip_state != M88K_SFIP_NORMAL ||
 	    single_step)
@@ -2080,13 +2080,8 @@ X(xmem_slow)
 		scaled = 0;	/*  (a scaled byte is not scaled)  */
 
 	tmp = cpu->cd.m88k.r[d];
-
-	xmem_load = m88k_loadstore[ (size? 2 : 0)
-	    + (cpu->byte_order == EMUL_BIG_ENDIAN? M88K_LOADSTORE_ENDIANNESS : 0)
-	    + (scaled? M88K_LOADSTORE_SCALEDNESS : 0)
-	    + (user? M88K_LOADSTORE_USR : 0)
-	    + (regofs? M88K_LOADSTORE_REGISTEROFFSET : 0)
-	    + M88K_LOADSTORE_NO_PC_SYNC ];
+	if (d == M88K_ZERO_REG)
+		tmp = 0;
 
 	/*
 	 *  The address is that of the instruction, also for the store: d may
@@ -2095,6 +2090,116 @@ X(xmem_slow)
 	 */
 	s1val = cpu->cd.m88k.r[s1];
 	s2val = cpu->cd.m88k.r[s2];
+
+	/*
+	 *  True host-atomic exchange for RAM targets (required so concurrent
+	 *  guest CPUs running on separate host threads cannot lose an unlock
+	 *  store or both acquire the same spinlock):
+	 */
+	if (!M88K_OTHER_BYTE_ORDER(cpu) &&
+	    (!user || (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE))) {
+		uint32_t addr = s1val + (regofs ?
+		    (scaled ? (size ? 4U : 1U) * s2val : s2val) :
+		    (uint32_t)imm16);
+		if (size && (addr & 3U) &&
+		    (cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MXM))
+			addr &= ~3U;
+
+		if (!size || !(addr & 3U)) {
+			uint8_t *hptr = NULL;
+			uint64_t paddr = 0;
+			bool slow_ram = false;
+
+			if (!user) {
+				uint8_t *pg = cpu->cd.m88k.host_store[addr >> 12];
+				if (pg != NULL)
+					hptr = pg + (addr & 0xfffU);
+			}
+
+			if (hptr == NULL) {
+				int ok;
+				const bool little =
+				    (cpu->cd.m88k.cr[M88K_CR_PSR] &
+				    M88K_PSR_BO) != 0;
+
+				cpu->cd.m88k.dmt[1] = 0;
+				cpu->cd.m88k.dmt[0] = DMT_VALID | DMT_WRITE |
+				    DMT_LOCKBAR | (d << DMT_DREGSHIFT);
+				if (little)
+					cpu->cd.m88k.dmt[0] |= DMT_BO;
+				if (!user &&
+				    (cpu->cd.m88k.cr[M88K_CR_PSR] &
+				    M88K_PSR_MODE))
+					cpu->cd.m88k.dmt[0] |= DMT_DAS;
+				if (size)
+					cpu->cd.m88k.dmt[0] |=
+					    0xfU << DMT_ENSHIFT;
+				else
+					cpu->cd.m88k.dmt[0] |=
+					    1U << DMT_ENSHIFT <<
+					    (little ? (addr & 3U) :
+					    3U - (addr & 3U));
+				cpu->cd.m88k.dma[0] = addr & ~3U;
+				cpu->cd.m88k.dmd[0] = tmp;
+
+				if (cpu->translate_v2p != NULL) {
+					ok = cpu->translate_v2p(cpu, addr,
+					    &paddr, FLAG_WRITEFLAG |
+					    (user ? MEMORY_USER_ACCESS : 0));
+					if (!ok)
+						return;
+				} else {
+					paddr = addr;
+				}
+
+				hptr = memory_paddr_to_ram_ptr(cpu, cpu->mem,
+				    paddr);
+				slow_ram = (hptr != NULL);
+			}
+
+			if (hptr != NULL) {
+				if (!size) {
+					loaded = __atomic_exchange_n(hptr,
+					    (uint8_t)tmp, __ATOMIC_SEQ_CST);
+				} else {
+					uint8_t b[4];
+					uint32_t new_raw, old_raw;
+					memory_writemax64(cpu, b, 4, tmp);
+					memcpy(&new_raw, b, 4);
+					old_raw = __atomic_exchange_n(
+					    (uint32_t *)(void *)hptr, new_raw,
+					    __ATOMIC_SEQ_CST);
+					memcpy(b, &old_raw, 4);
+					loaded = (uint32_t)memory_readmax64(
+					    cpu, b, 4);
+				}
+
+				if (slow_ram && cpu->machine != NULL &&
+				    machine_paddr_has_code(cpu->machine,
+				    paddr)) {
+					int ci;
+					for (ci = 0; ci < cpu->machine->ncpus;
+					    ci++)
+						cpu_queue_remote_invalidation(
+						    cpu, cpu->machine->cpus[ci],
+						    paddr, 0);
+				}
+
+				if (d != M88K_ZERO_REG)
+					cpu->cd.m88k.r[d] = loaded;
+				return;
+			}
+		}
+	}
+
+	machine_io_lock(cpu->machine);
+
+	xmem_load = m88k_loadstore[ (size? 2 : 0)
+	    + (cpu->byte_order == EMUL_BIG_ENDIAN? M88K_LOADSTORE_ENDIANNESS : 0)
+	    + (scaled? M88K_LOADSTORE_SCALEDNESS : 0)
+	    + (user? M88K_LOADSTORE_USR : 0)
+	    + (regofs? M88K_LOADSTORE_REGISTEROFFSET : 0)
+	    + M88K_LOADSTORE_NO_PC_SYNC ];
 
 	call.f = xmem_load;
 	call.arg[0] = (size_t) &loaded;
@@ -2112,6 +2217,7 @@ X(xmem_slow)
 	// that the pc was the same before and after, i.e. that the faulting
 	// instruction was the same as the exception handler, is not worth it.)
 	if ((uint32_t)cpu->pc != pc_before_memory_access) {
+		machine_io_unlock(cpu->machine);
 		//printf("xmem_load exception, pc_before_memory_access = %08x\n", pc_before_memory_access);
 		cpu->cd.m88k.dmd[0] = tmp;
 		cpu->cd.m88k.dmt[0] |= DMT_LOCKBAR | DMT_WRITE;
@@ -2132,10 +2238,8 @@ X(xmem_slow)
 	call.arg[0] = (size_t) &tmp;
 	// arg[1] and arg[2] are already set up from xmem_load call.
 
-	if (d == M88K_ZERO_REG)
-		tmp = 0;
-
 	xmem_store(cpu, &call);
+	machine_io_unlock(cpu->machine);
 
 	// If there was an exception in xmem_store(), the d register is still
 	// what it was before the xmem.
@@ -2203,7 +2307,7 @@ X(tb0)
 	    exceptions have been taken: so are interrupts which came up
 	    meanwhile (e.g. from a device access just before). The
 	    interrupt returns to this instruction.  */
-	if (cpu->cd.m88k.irq_asserted &&
+	if (__atomic_load_n(&cpu->cd.m88k.irq_asserted, __ATOMIC_ACQUIRE) &&
 	    !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND)) {
 		m88k_exception(cpu, M88K_EXCEPTION_INTERRUPT, 0);
 		return;
@@ -2226,7 +2330,7 @@ X(tb1)
 	    exceptions have been taken: so are interrupts which came up
 	    meanwhile (e.g. from a device access just before). The
 	    interrupt returns to this instruction.  */
-	if (cpu->cd.m88k.irq_asserted &&
+	if (__atomic_load_n(&cpu->cd.m88k.irq_asserted, __ATOMIC_ACQUIRE) &&
 	    !(cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_IND)) {
 		m88k_exception(cpu, M88K_EXCEPTION_INTERRUPT, 0);
 		return;
@@ -2673,12 +2777,15 @@ X(to_be_translated)
 	addr &= ~((1 << M88K_INSTR_ALIGNMENT_SHIFT) - 1);
 
 	/*  Read the instruction word from memory (only use the data
-	    translation shortcut when code and data CMMUs share SAPR):  */
+	    translation shortcut when code and data CMMUs share the active
+	    APR):  */
 	page = NULL;
-	if ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE) &&
-	    cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
-	    cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
-	    cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+	if (cpu->cd.m88k.cmmu[0] != NULL && cpu->cd.m88k.cmmu[1] != NULL &&
+	    ((cpu->cd.m88k.cr[M88K_CR_PSR] & M88K_PSR_MODE)
+	      ? (cpu->cd.m88k.cmmu[0]->reg[CMMU_SAPR] ==
+		 cpu->cd.m88k.cmmu[1]->reg[CMMU_SAPR])
+	      : (cpu->cd.m88k.cmmu[0]->reg[CMMU_UAPR] ==
+		 cpu->cd.m88k.cmmu[1]->reg[CMMU_UAPR])))
 		page = cpu->cd.m88k.host_load[(uint32_t)addr >> 12];
 
 	if (page != NULL) {

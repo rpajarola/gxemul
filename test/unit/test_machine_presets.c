@@ -471,6 +471,123 @@ static void test_dip_switches_json_config(void)
 }
 
 
+static void test_threads_json_config(void)
+{
+	char tmpl[] = "/tmp/gxemul-threads-cfg-XXXXXX";
+	char *err = NULL;
+	struct machine_config *c;
+	FILE *f;
+	char buf[4096];
+	size_t n;
+	int fd;
+
+	/*  Numeric, "auto", "default", and empty string parsing:  */
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"tc2000\","
+	    "  \"cpus\": 4, \"threads\": 8 } }",
+	    NULL, &err);
+	CHECK(c != NULL && err == NULL);
+	CHECK_EQ(c->n_threads, 8);
+	machine_config_free(c);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"tc2000\","
+	    "  \"cpus\": 4, \"threads\": \"auto\" } }",
+	    NULL, &err);
+	CHECK(c != NULL && err == NULL);
+	CHECK_EQ(c->n_threads, -1);
+	machine_config_free(c);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"tc2000\","
+	    "  \"cpus\": 4, \"threads\": \"default\" } }",
+	    NULL, &err);
+	CHECK(c != NULL && err == NULL);
+	CHECK_EQ(c->n_threads, 0);
+	machine_config_free(c);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"tc2000\","
+	    "  \"cpus\": 4, \"threads\": \"\" } }",
+	    NULL, &err);
+	CHECK(c != NULL && err == NULL);
+	CHECK_EQ(c->n_threads, 0);
+	machine_config_free(c);
+
+	/*  Out-of-range and malformed values are rejected:  */
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"tc2000\","
+	    "  \"threads\": -1 } }",
+	    NULL, &err);
+	CHECK(c == NULL && err != NULL);
+	free(err);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"tc2000\","
+	    "  \"threads\": 65 } }",
+	    NULL, &err);
+	CHECK(c == NULL && err != NULL);
+	free(err);
+
+	c = machine_config_parse(
+	    "{ \"gxemul\": 1, \"machine\": { \"type\": \"tc2000\","
+	    "  \"threads\": \"bogus\" } }",
+	    NULL, &err);
+	CHECK(c == NULL && err != NULL);
+	free(err);
+
+	/*  Save omits threads when 0, writes "auto" for -1, number for >0:  */
+	fd = mkstemp(tmpl);
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	close(fd);
+
+	c = make_cfg("tc2000", "tc2000");
+	CHECK_EQ(c->n_threads, 0);
+	CHECK(machine_config_save(c, tmpl, &err));
+	free(err);
+	f = fopen(tmpl, "rb");
+	CHECK(f != NULL);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+	CHECK(strstr(buf, "\"threads\"") == NULL);
+
+	c->n_threads = -1;
+	CHECK(machine_config_save(c, tmpl, &err));
+	free(err);
+	f = fopen(tmpl, "rb");
+	CHECK(f != NULL);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = '\0';
+	fclose(f);
+	CHECK(strstr(buf, "\"threads\":\t\"auto\"") != NULL ||
+	    strstr(buf, "\"threads\": \"auto\"") != NULL);
+
+	{
+		struct machine_config *r = machine_config_load(tmpl, &err);
+		CHECK(r != NULL && err == NULL);
+		free(err);
+		CHECK_EQ(r->n_threads, -1);
+		machine_config_free(r);
+	}
+
+	c->n_threads = 4;
+	CHECK(machine_config_save(c, tmpl, &err));
+	free(err);
+	machine_config_free(c);
+
+	c = machine_config_load(tmpl, &err);
+	CHECK(c != NULL && err == NULL);
+	free(err);
+	CHECK_EQ(c->n_threads, 4);
+	machine_config_free(c);
+
+	remove(tmpl);
+}
+
+
 static void test_rs6000_860_capabilities(void)
 {
 	static const char *const models[2] = { "ibm860", "ibm850" };
@@ -573,6 +690,7 @@ int main(void)
 	test_vendor_macs_and_tftp_export();
 	test_xd88_nvram_persistence();
 	test_dip_switches_json_config();
+	test_threads_json_config();
 
 	return unit_result();
 }

@@ -465,6 +465,20 @@ struct cpu {
 	unsigned char	*translation_cache;
 	size_t		translation_cache_cur_ofs;
 
+	/*  Per-CPU caches & deferred remote translation invalidation queue
+	    (for thread-safe SMP execution):  */
+	int		last_accessed_device;
+	unsigned int	vph_tlb_rr;
+#define	CPU_INVAL_QUEUE_SIZE	512
+	int		pending_inval_lock;
+	uint32_t	pending_inval_count;
+	bool		pending_inval_all_code;
+	bool		pending_inval_all_ro;
+	struct {
+		uint64_t	paddr;
+		int		flags;
+	} pending_inval[CPU_INVAL_QUEUE_SIZE];
+
 
 	/*
 	 *  CPU-family dependent:

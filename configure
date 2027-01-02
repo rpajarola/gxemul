@@ -773,6 +773,40 @@ else
 fi
 rm -f _testr.c _testr.o _testr _testr$EXEEXT
 
+#  POSIX threads (for multithreaded SMP CPU execution):
+printf "checking for pthreads..."
+printf "#include <pthread.h>\nint main(void) { " > _testr.c
+printf "pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; " >> _testr.c
+printf "pthread_mutex_lock(&m); pthread_mutex_unlock(&m); return 0; }\n" >> _testr.c
+if [ z$WINDOWS = zYES ]; then
+	#  On Windows, statically, so the zip needs no libwinpthread-1.dll:
+	$CC $CFLAGS _testr.c -Wl,-Bstatic -lpthread -Wl,-Bdynamic -o _testr 2> /dev/null
+	if [ -x _testr$EXEEXT ]; then
+		OTHERLIBS="-Wl,-Bstatic -lpthread -Wl,-Bdynamic $OTHERLIBS"
+		printf "#define HAVE_PTHREADS 1\n" >> config.h
+		printf " -Wl,-Bstatic -lpthread -Wl,-Bdynamic\n"
+	else
+		printf " not found (single-threaded)\n"
+	fi
+else
+	$CC $CFLAGS _testr.c -lpthread -o _testr 2> /dev/null
+	if [ -x _testr$EXEEXT ]; then
+		OTHERLIBS="-lpthread $OTHERLIBS"
+		printf "#define HAVE_PTHREADS 1\n" >> config.h
+		printf " -lpthread\n"
+	else
+		$CC $CFLAGS _testr.c -pthread -o _testr 2> /dev/null
+		if [ -x _testr$EXEEXT ]; then
+			OTHERLIBS="-pthread $OTHERLIBS"
+			printf "#define HAVE_PTHREADS 1\n" >> config.h
+			printf " -pthread\n"
+		else
+			printf " not found (single-threaded)\n"
+		fi
+	fi
+fi
+rm -f _testr.c _testr.o _testr _testr$EXEEXT
+
 #  strlcpy missing?
 printf "checking for strlcpy... "
 printf "#include <string.h>
