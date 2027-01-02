@@ -750,6 +750,25 @@ void arm_irq_interrupt_deassert(struct interrupt *interrupt)
 
 
 /*
+ *  thumb_print_reglist():
+ *
+ *  Show the registers of ldmia, stmia, push, or pop; regs has one bit for each.
+ */
+static void thumb_print_reglist(uint32_t regs)
+{
+	const char *separator = "";
+
+	printf("{");
+	for (int i = 0; i < N_ARM_REGS; i++)
+		if (regs & (1 << i)) {
+			printf("%s%s", separator, arm_regname[i]);
+			separator = ",";
+		}
+	printf("}\n");
+}
+
+
+/*
  *  arm_cpu_disassemble_instr_thumb():
  *
  *  Like arm_cpu_disassemble_instr below, but for THUMB encodings.
@@ -787,6 +806,10 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 	uint64_t offset;
 	int tmp;
 	uint32_t tmp32;
+
+	/*  blx and bkpt are undefined before ARMv5, as in
+	    arm_cpu_interpret_thumb_SLOW().  */
+	const bool armv5 = arm_architecture(cpu) >= 5;
 	
 	switch (main_opcode)
 	{
@@ -881,7 +904,10 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 				break;
 			case 3:
 				if (h1 == 1) {
-					printf("TODO main_opcode = %i, op10 = %i, h1 set for BX?!\n", main_opcode, op10);
+					if (armv5)
+						printf("blx\t%s\n", arm_regname[rs_rb]);
+					else
+						printf("UNDEFINED\n");
 				} else {
 					printf("bx\t%s\n", arm_regname[rs_rb]);
 
@@ -980,29 +1006,38 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 		case 0x5:
 		case 0xc:
 		case 0xd:
-			printf(condition_code & 8 ? "pop" : "push");
-			printf("\t{");
-			for (tmp=0; tmp<8; ++tmp) {
-				if (iw & (1 << tmp))
-					printf("%s,", arm_regname[tmp]);
-			}
-			if (condition_code & 1) {			
-				if (condition_code & 8)
-					printf("pc");
-				else
-					printf("lr");
-			}
-			printf("}\n");
+			printf(condition_code & 8 ? "pop\t" : "push\t");
+			tmp32 = iw & 0xff;
+			if (condition_code & 1)
+				tmp32 |= 1 << (condition_code & 8 ? ARM_PC : ARM_LR);
+			thumb_print_reglist(tmp32);
 
 			// Extra newline when returning from function.
 			// if (running && (condition_code & 8) && (condition_code & 1))
 			//	printf("\n");
 			break;
+		case 0xe:
+			if (armv5) {
+				printf("bkpt\t#0x%x\n", iw & 0xff);
+				break;
+			}
+			// fall through
 		default:
-			printf("TODO: unimplemented opcode 0x%x,0x%x\n", main_opcode, condition_code);
+			// Some of these are instructions in ARMv6.
+			printf(arm_architecture(cpu) >= 6 ?
+			    "UNIMPLEMENTED\n" : "UNDEFINED\n");
 		}
 		break;
-		
+
+	case 0xc:
+		// ldmia or stmia. If rn is in the list of ldmia, it isn't
+		// written back (ARM DDI 0100I, A7.1.27).
+		printf("%s\t%s%s,", l_bit ? "ldmia" : "stmia",
+		    arm_regname[rd8],
+		    l_bit && iw & (1 << rd8) ? "" : "!");
+		thumb_print_reglist(iw & 0xff);
+		break;
+
 	case 0xd:
 		if (condition_code < 0xe) {
 			// Conditional branch.
@@ -1020,7 +1055,7 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 		} else if (condition_code == 0xf) {
 			printf("swi\t#0x%x\n", iw & 0xff);
 		} else {
-			printf("UNIMPLEMENTED\n");
+			printf("UNDEFINED\n");
 		}
 		break;
 
@@ -1028,7 +1063,12 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 		// Unconditional branch.
 		if (iw & 0x0800) {
 			uint32_t addr = (cpu->cd.arm.r[ARM_LR] + ((iw & 0x7ff) << 1)) & ~3;
-			
+
+			if (iw & 1 || !armv5) {
+				printf("UNDEFINED\n");
+				break;
+			}
+
 			printf("blx\t");
 			if (running) {
 				printf("0x%x", addr);
@@ -1072,9 +1112,6 @@ int arm_cpu_disassemble_instr_thumb(struct cpu *cpu, unsigned char *ib,
 			printf("bprefix\t0x%x\n", tmp32);
 		}
 		break;
-
-	default:
-		printf("TODO: unimplemented opcode 0x%x\n", main_opcode);
 	}
 
 	return sizeof(uint16_t);
@@ -1260,15 +1297,16 @@ static uint32_t thumb_reg(struct cpu *cpu, int r, uint32_t addr)
 
 
 /*
- *  thumb_bx():
+ *  arm_bx():
  *
- *  Branch to an address, whose lowest bit selects Thumb or ARM state.
+ *  Branch to an address, whose lowest bit selects Thumb or ARM state. The caller
+ *  has to update the translation pointers, if it is an ARM instruction.
  *
- *  ARM code at an address with bit 1 set is UNPREDICTABLE, e.g. after a bx pc
- *  which isn't word-aligned (ARM DDI 0100I, A7.1.19).
+ *  ARM code at an address with bit 1 set is UNPREDICTABLE, e.g. after a Thumb
+ *  bx pc which isn't word-aligned (ARM DDI 0100I, A4.1.9, A4.1.10 and A7.1.19).
  *  XXX guess: the bit is ignored.
  */
-static void thumb_bx(struct cpu *cpu, uint32_t target)
+static void arm_bx(struct cpu *cpu, uint32_t target)
 {
 	if (target & 1) {
 		cpu->cd.arm.cpsr |= ARM_FLAG_T;
@@ -1320,8 +1358,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 		return 0;
 	}
 
-	if (!cpu->memory_rw(cpu, cpu->mem, addr, &ib[0],
-			sizeof(ib), MEM_READ, CACHE_INSTRUCTION)) {
+	if (!arm_fetch_instr(cpu, addr, ib, sizeof(ib))) {
 		/*  A prefetch abort? Then continue in its handler.  */
 		if (!(cpu->cd.arm.cpsr & ARM_FLAG_T))
 			return 1;
@@ -1571,7 +1608,7 @@ int arm_cpu_interpret_thumb_SLOW(struct cpu *cpu)
 				}
 				if (hd)
 					cpu->cd.arm.r[ARM_LR] = cpu->pc + 2;
-				thumb_bx(cpu, tmp);
+				arm_bx(cpu, tmp);
 				if (cpu->machine->show_trace_tree) {
 					if (hd)
 						cpu_functioncall_trace(cpu, cpu->pc);

@@ -109,6 +109,13 @@ static int arm_check_access(struct cpu *cpu, int ap, int dav, int user)
  *
  *  If this is a 1KB page access, then the return value is ORed with
  *  MEMORY_NOT_FULL_PAGE.
+ *
+ *  Code in such pages: dyntrans checks the permissions only when it enters a 4 KB
+ *  page, and then adds that page to the translation arrays. So it gets an address
+ *  in ARM_SUBPAGE_CODE instead, where there is no memory, so that it can't do that.
+ *  There, instr(to_be_translated) doesn't keep what it has translated, and reads
+ *  each instruction with arm_fetch_instr(), which gets the real address. That's slow,
+ *  but costs nothing where there are no such pages.
  */
 int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr64,
 	uint64_t *return_paddr, int flags)
@@ -123,9 +130,17 @@ int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr64,
 	int domain, dav, ap0,ap1,ap2,ap3, ap = 0, access = 0;
 	int fs = 2;		/*  fault status (2 = terminal exception)  */
 	int subpage = 0;
+	bool for_dyntrans = false;
 
 	if (useraccess)
 		user = 1;
+
+	if (instr) {
+		for_dyntrans = !no_exceptions && !cpu->cd.arm.fetching_instr;
+
+		/*  (An exception below translates the address of its handler.)  */
+		cpu->cd.arm.fetching_instr = false;
+	}
 
 	addr = ((vaddr & 0xfff00000ULL) >> 18);
 
@@ -227,8 +242,12 @@ int arm_translate_v2p_mmu(struct cpu *cpu, uint64_t vaddr64,
 			break;
 		}
 		access = arm_check_access(cpu, ap, dav, user);
-		if (access > writeflag)
+		if (access > writeflag) {
+			if (subpage && for_dyntrans)
+				*return_paddr = ARM_SUBPAGE_CODE |
+				    (vaddr & 0x00000fff);
 			return access | (subpage? MEMORY_NOT_FULL_PAGE : 0);
+		}
 		fs = FAULT_PERM_P;
 		goto exception_return;
 
@@ -287,6 +306,27 @@ exception_return:
 	}
 
 	return 0;
+}
+
+
+/*
+ *  arm_fetch_instr():
+ *
+ *  Read (a part of) an instruction, also from a 1 KB subpage; see
+ *  arm_translate_v2p_mmu(). The return value is the same as for memory_rw().
+ */
+int arm_fetch_instr(struct cpu *cpu, uint32_t vaddr, unsigned char *data,
+	size_t len)
+{
+	int ok;
+
+	cpu->cd.arm.fetching_instr = true;
+	ok = cpu->memory_rw(cpu, cpu->mem, vaddr, data, len, MEM_READ,
+	    CACHE_INSTRUCTION);
+
+	/*  (Without the MMU, it is still set.)  */
+	cpu->cd.arm.fetching_instr = false;
+	return ok;
 }
 
 

@@ -6542,3 +6542,10 @@ Changelog for GXemul:
 		  visible screen is no longer sent to the terminal, and the
 		  16-color modes have the hardware's latches and write modes
 		  (`dev_vga.c`).
+		ARM branches and subpages (`cpu_arm*.c`, `memory_arm.c`): `ldr`
+		  with pc can switch to Thumb state on ARMv5; fixed `bx pc` and
+		  `blx lr`; `blx` and `bkpt` are undefined before ARMv5; `bx` to
+		  an address which isn't word-aligned, and `ldm {..pc}^` in user
+		  mode, no longer stop the emulator; code can't run without
+		  permission in the 1 KB subpages of a page any more; the
+		  disassembler shows all Thumb instructions of ARMv5T.
