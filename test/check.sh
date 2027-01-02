@@ -761,6 +761,18 @@ commands "both a register and a symbol" testmips "$ELF $OUT/symbols.txt" \
     'for the data value. Try prefixing with $, #, or @.' \
     '0xffffffff80012340' '0xffffffffa0007f00'
 
+#  Files which can't be loaded: the whole message should be shown. The third one
+#  also has the size of a floppy, which is only a warning.
+run "file that doesn't exist" "$OUT/nosuch: No such file" $TESTMIPS $OUT/nosuch
+#  (Windows can't open a directory at all.)
+run "directory as a raw file" ": $OUT: " \
+    $TESTMIPS 0x80010000:0:0x80010000:$OUT
+dd if=/dev/zero of=$OUT/zeros.bin bs=1024 count=1440 2> /dev/null
+run "unknown file format" "This is an unsupported binary format" \
+    $TESTMIPS $OUT/zeros.bin
+run "ELF file for another processor" "this is a MIPS ELF binary" \
+    -q -A -E barem88k -V $ELF
+
 #  Settings which don't have a value:
 commands "settings without a value" testmips $ELF \
     'print verbose.x\nprint emul\nprint 0x1230+4' \

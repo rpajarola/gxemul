@@ -59,8 +59,9 @@ static void file_load_macho(struct machine *m, struct memory *mem,
 	uint32_t cputype, cpusubtype, filetype, sizeofcmds, flags;
 	uint64_t vmaddr, vmsize, fileoff, filesize;
 	int cmd_type, cmd_len, i, flavor;
-	int32_t symoff, nsyms, stroff, strsize;
-	size_t len, pos;
+	uint32_t symoff, nsyms, stroff, strsize;
+	size_t len, pos, end;
+	off_t file_size;
 
 	if (m->cpus[0]->byte_order == EMUL_BIG_ENDIAN)
 		encoding = ELFDATA2MSB;
@@ -79,7 +80,9 @@ static void file_load_macho(struct machine *m, struct memory *mem,
 
 	len = fread(buf, 1, sizeof(buf), f);
 	if (len < 100) {
-		fatal_error(SUBSYS_DISK, "file_macho", "Bad Mach-O file?\n");
+		fatal_error(SUBSYS_DISK, "file_macho", "%s: bad Mach-O file?", filename);
+		fclose(f);
+		return;
 	}
 
 	unencode(cputype,    &buf[4], uint32_t);
@@ -120,12 +123,27 @@ static void file_load_macho(struct machine *m, struct memory *mem,
 	/*
 	 *  Read all load commands:
 	 */
+	fseek(f, 0, SEEK_END);
+	file_size = ftello(f);
 	pos = is_64bit? 32 : 28;
+	end = sizeofcmds > len - pos? len : pos + sizeofcmds;
 	cmd_type = 0;
-	do {
+	while (pos + 8 <= end) {
 		/*  Read command type and length:  */
 		unencode(cmd_type, &buf[pos], uint32_t);
 		unencode(cmd_len,  &buf[pos+4], uint32_t);
+
+		if (cmd_type == 0)
+			break;
+
+		/*  The command must have all the fields that are used here:  */
+		if (cmd_len < (cmd_type == 1? 40 : cmd_type == 2? 24 :
+		    cmd_type == 5? 176 : 8) || (size_t) cmd_len > end - pos) {
+			fatal_error(SUBSYS_DISK, "file_macho", "%s: load command %i has a bad length (%i)",
+			    filename, cmd_type, cmd_len);
+			fclose(f);
+			return;
+		}
 
 #if 0
 		debugmsg(SUBSYS_DISK, "file_macho", VERBOSITY_DEBUG, "cmd %i, len=%i\n", cmd_type, cmd_len);
@@ -187,7 +205,9 @@ static void file_load_macho(struct machine *m, struct memory *mem,
 					    vmaddr + len2, &buf2[len2], lenRead-len2,
 					    MEM_WRITE, NO_EXCEPTIONS);
 				} else {
-					fatal_error(SUBSYS_DISK, "file_macho",  "error reading\n");
+					fatal_error(SUBSYS_DISK, "file_macho",  "%s: could not read a segment", filename);
+					fclose(f);
+					return;
 				}
 
 				vmaddr += lenRead;
@@ -205,26 +225,33 @@ static void file_load_macho(struct machine *m, struct memory *mem,
 			debugmsg(SUBSYS_DISK, "file_macho", VERBOSITY_DEBUG, "symtable: %i symbols @ 0x%x (strings at "
 			    "0x%x)\n", nsyms, symoff, stroff);
 
-			CHECK_ALLOCATION(symbols = (char *) malloc(12 * nsyms));
+			if (symoff > file_size || stroff > file_size ||
+			    nsyms > (file_size - symoff) / 12 ||
+			    strsize > file_size - stroff) {
+				debugmsg(SUBSYS_DISK, "file_macho", VERBOSITY_WARNING,
+				    "%s: could not read the symbols", filename);
+				break;
+			}
+
+			CHECK_ALLOCATION(symbols = (char *) malloc(12 * (size_t) nsyms + 1));
+			CHECK_ALLOCATION(strings = (char *) malloc((size_t) strsize + 1));
 			fseek(f, symoff, SEEK_SET);
-			if (fread(symbols, 1, 12 * nsyms, f) != (size_t) 12*nsyms) {
-				fatal_error(SUBSYS_DISK, "file_macho",  "could not read symbols from %s", filename);
-			}
-
-			CHECK_ALLOCATION(strings = (char *) malloc(strsize));
+			if (fread(symbols, 12, nsyms, f) != nsyms)
+				nsyms = 0;
 			fseek(f, stroff, SEEK_SET);
-			if (fread(strings, 1, strsize, f) != (size_t) strsize) {
-				fatal_error(SUBSYS_DISK, "file_macho",  "could not read symbol strings from %s", filename);
-			}
+			strsize = fread(strings, 1, strsize, f);
+			strings[strsize] = '\0';
 
-			for (i=0; i<nsyms; i++) {
-				int n_strx;
+			for (i=0; i<(int)nsyms; i++) {
+				uint32_t n_strx;
 				uint32_t n_value;
-				unencode(n_strx,  &symbols[i*12+0], int32_t);
+				unencode(n_strx,  &symbols[i*12+0], uint32_t);
 				unencode(n_value, &symbols[i*12+8], uint32_t);
 				/*  debugmsg(SUBSYS_DISK, "file_macho", VERBOSITY_DEBUG, "%i: strx=%i type=%i sect=%i desc=%i"
 				    " value=0x%x\n", i, n_strx, n_type,
 				    n_sect, n_desc, n_value);  */
+				if (n_strx >= strsize)
+					continue;
 				add_symbol_name(&m->symbol_context,
 				    n_value, 0, strings + n_strx, 0, -1);
 			}
@@ -262,17 +289,18 @@ static void file_load_macho(struct machine *m, struct memory *mem,
 			}
 			break;
 
-		default:fatal_error(SUBSYS_DISK, "file_macho", "WARNING! Unimplemented load command %i!",
-			    cmd_type);
+		default:debugmsg(SUBSYS_DISK, "file_macho", VERBOSITY_WARNING,
+			    "%s: ignoring unimplemented load command %i",
+			    filename, cmd_type);
 		}
 
 		pos += cmd_len;
-	} while (pos < sizeofcmds && cmd_type != 0);
+	}
 
 	fclose(f);
 
 	if (!entry_set) {
-		fatal_error(SUBSYS_DISK, "file_macho", "No entry point? Aborting.\n");
+		fatal_error(SUBSYS_DISK, "file_macho", "%s: no entry point", filename);
 	}
 
 	*entrypointp = entry;

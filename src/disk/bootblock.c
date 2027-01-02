@@ -40,6 +40,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,6 +249,11 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		 */
 		res = diskimage_access(m, boot_disk_id, boot_disk_type, 0, 0,
 		    minibuf, sizeof(minibuf));
+		if (!res) {
+			fatal_error(SUBSYS_DISK, "bootblock", "Couldn't read the boot block of SCSI id %i.",
+			    boot_disk_id);
+			return 0;
+		}
 
 		bootblock_loadaddr = minibuf[0x10] + (minibuf[0x11] << 8)
 		  + (minibuf[0x12] << 16) + ((uint64_t)minibuf[0x13] << 24);
@@ -255,17 +261,19 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		/*  Convert loadaddr to uncached:  */
 		if ((bootblock_loadaddr & 0xf0000000ULL) != 0x80000000 &&
 		    (bootblock_loadaddr & 0xf0000000ULL) != 0xa0000000) {
-			fatal_error(SUBSYS_DISK, "bootblock", "\nWARNING! Weird load address 0x%08" PRIx32
-			    " for SCSI id %i.\n",
-			    (uint32_t)bootblock_loadaddr, boot_disk_id);
 			if (bootblock_loadaddr == 0) {
-				fatal_error(SUBSYS_DISK, "bootblock", "This disk has no DEC boot block. To "
+				fatal_error(SUBSYS_DISK, "bootblock", "SCSI id %i has no DEC boot block. To "
 				    "boot a kernel file with PROM emulation, "
 				    "load it:\ngive it on the command line "
 				    "(e.g. gxemul -e 3max -d disk.img vmunix), "
 				    "or in\nthe files to load of a machine."
-				    "json (\"load\": [ \"vmunix\" ]).\n");
+				    "json (\"load\": [ \"vmunix\" ]).",
+				    boot_disk_id);
+				return 0;
 			}
+			debugmsg(SUBSYS_DISK, "bootblock", VERBOSITY_WARNING,
+			    "weird load address 0x%08" PRIx32 " for SCSI id %i",
+			    (uint32_t)bootblock_loadaddr, boot_disk_id);
 		}
 
 		bootblock_loadaddr &= 0x0fffffffULL;
@@ -286,7 +294,8 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 
 		readofs = 0x18;
 
-		for (;;) {
+		/*  (The list ends with the boot block at the latest.)  */
+		while (readofs < 512) {
 			res = diskimage_access(m, boot_disk_id, boot_disk_type,
 			    0, readofs, minibuf, sizeof(minibuf));
 			if (!res) {
@@ -306,18 +315,28 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 
 			debugmsg(SUBSYS_DISK, "bootblock", VERBOSITY_DEBUG, readofs == 0x18? "%i" : " + %i", n_blocks);
 
+			if (n_blocks > 2048 * (int64_t)
+			    m->physical_ram_in_mb || n_blocks > INT_MAX / 512) {
+				fatal_error(SUBSYS_DISK, "bootblock", "The bootblock (%i blocks) is larger than "
+				    "the machine's memory.", n_blocks);
+				return 0;
+			}
+
 			if (n_blocks * 512 > 65536)
-				fatal_error(SUBSYS_DISK, "bootblock", "\nWARNING! Unusually large bootblock "
-				    "(%i bytes)\n", n_blocks * 512);
+				debugmsg(SUBSYS_DISK, "bootblock",
+				    VERBOSITY_WARNING, "unusually large "
+				    "bootblock (%i bytes)", n_blocks * 512);
 
 			CHECK_ALLOCATION(bootblock_buf = (unsigned char *) malloc(n_blocks*512));
 
 			res = diskimage_access(m, boot_disk_id, boot_disk_type,
 			    0, bootblock_offset, bootblock_buf, n_blocks * 512);
 			if (!res) {
-				fatal_error(SUBSYS_DISK, "bootblock", "WARNING: could not load bootblocks from"
+				fatal_error(SUBSYS_DISK, "bootblock", "could not load bootblocks from"
 				    " disk offset 0x%llx",
 				    (long long)bootblock_offset);
+				free(bootblock_buf);
+				return 0;
 			}
 
 			store_buf(cpu, bootblock_loadaddr,
@@ -343,6 +362,10 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 
 		res = diskimage_access(m, boot_disk_id, boot_disk_type, 0, 0,
 		    (unsigned char*)&sgi_boot_block, sizeof(sgi_boot_block));
+		if (!res) {
+			fatal_error(SUBSYS_DISK, "bootblock", "Couldn't read the SGI boot block.");
+			return 0;
+		}
 
 		uint32_t magic = ntohl(sgi_boot_block.magic);
 		if (magic != SGI_BOOT_BLOCK_MAGIC) {
@@ -418,6 +441,13 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 			fatal_error(SUBSYS_DISK, "bootblock", "OSLoader \"%s\" (or \"%s\") NOT found in SGI voldir", osloaderA, osloaderB);
 			return 0;
 		}
+		if (found_osloader_bytes > diskimage_getsize(m, boot_disk_id,
+		    boot_disk_type) || found_osloader_bytes > INT_MAX - 511) {
+			fatal_error(SUBSYS_DISK, "bootblock", "\"%s\" in the SGI voldir is larger (%i bytes) "
+			    "than the disk.", found_osloader,
+			    found_osloader_bytes);
+			return 0;
+		}
 		if (found_osloader_bytes & 511) {
 			found_osloader_bytes |= 511;
 			found_osloader_bytes++;
@@ -438,7 +468,7 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		debug_indentation(-1);
 
 		// Read OSLoader binary into emulated RAM. (Typically "sash.")
-		uint64_t diskoffset = found_osloader_block * 512;
+		uint64_t diskoffset = (uint64_t) found_osloader_block * 512;
 		debugmsg(SUBSYS_DISK, "bootblock", VERBOSITY_DEBUG, "Loading voldir entry \"%s\", 0x%x bytes from disk offset 0x%" PRIx64 "\n",
 			found_osloader, found_osloader_bytes, diskoffset);
 
@@ -447,8 +477,10 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		res = diskimage_access(m, boot_disk_id, boot_disk_type,
 		    0, diskoffset, bootblock_buf, found_osloader_bytes);
 		if (!res) {
-			fatal_error(SUBSYS_DISK, "bootblock", "WARNING: could not load \"%s\" from disk offset 0x%llx",
+			fatal_error(SUBSYS_DISK, "bootblock", "could not load \"%s\" from disk offset 0x%llx",
 			    found_osloader, (long long)diskoffset);
+			free(bootblock_buf);
+			return 0;
 		}
 
 		// Put loaded binary into a temp file, and make sure it is
@@ -458,12 +490,13 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		snprintf(tmpfname, 300, "%s/gxemul.XXXXXXXXXXXX", tmpdir);
 		int tmpfile_handle = mkstemp(tmpfname);
 		if (tmpfile_handle < 0) {
-			fatal_error(SUBSYS_DISK, "bootblock", "could not create %s", tmpfname);
+			fatal_error(SUBSYS_DISK, "bootblock", "could not create %s: %s", tmpfname, strerror(errno));
+			return 0;
 		}
 
 		if (write(tmpfile_handle, bootblock_buf, found_osloader_bytes) != found_osloader_bytes) {
-			fatal_error(SUBSYS_DISK, "bootblock", "could not write to %s", tmpfname);
-			fatal_error(SUBSYS_DISK, "bootblock", "%s: %s", "write", strerror(errno));
+			fatal_error(SUBSYS_DISK, "bootblock", "could not write to %s: %s", tmpfname, strerror(errno));
+			return 0;
 		}
 
 		close(tmpfile_handle);
@@ -475,7 +508,7 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		(*n_loadp)++;
 		char **new_array;
 		CHECK_ALLOCATION(new_array = (char **) malloc(sizeof(char *) * (*n_loadp)));
-		memcpy(new_array, *load_namesp, sizeof(char *) * (*n_loadp));
+		memcpy(new_array, *load_namesp, sizeof(char *) * (*n_loadp - 1));
 		*load_namesp = new_array;
 
 		/*  This adds a Backspace char in front of the filename; this
@@ -522,8 +555,8 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 		 */
 		if (cpu->machine->boot_kernel_filename == NULL ||
 		    cpu->machine->boot_kernel_filename[0] == '\0')
-			fatal_error(SUBSYS_DISK, "bootblock", "\nISO9660 filesystem, but no kernel "
-			    "specified? (Use the -j option.)\n");
+			fatal_error(SUBSYS_DISK, "bootblock", "ISO9660 filesystem, but no kernel "
+			    "specified? (Use the -j option.)");
 		else
 			retval = iso_load_bootblock(m, cpu, boot_disk_id,
 			    boot_disk_type, iso_type, bootblock_buf,
@@ -544,8 +577,8 @@ int load_bootblock(struct machine *m, struct cpu *cpu,
 	    bootblock_buf[0x200] == 'P' && bootblock_buf[0x201] == 'M') {
 		if (cpu->machine->boot_kernel_filename == NULL ||
 		    cpu->machine->boot_kernel_filename[0] == '\0')
-			fatal_error(SUBSYS_DISK, "bootblock", "\nApple partition table, but no kernel "
-			    "specified? (Use the -j option.)\n");
+			fatal_error(SUBSYS_DISK, "bootblock", "Apple partition table, but no kernel "
+			    "specified? (Use the -j option.)");
 		else
 			retval = apple_load_bootblock(m, cpu, boot_disk_id,
 			    boot_disk_type, n_loadp, load_namesp);
