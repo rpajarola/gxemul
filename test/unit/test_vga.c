@@ -29,6 +29,12 @@
 #define	TEXTSIZE	0x8000
 #define	FRAMEBUFFER	0x1c00000000ULL
 
+/*  Attribute controller and CRTC registers, besides those in vga.h:  */
+#define	VGA_ATTR_MODE		0x10
+#define	VGA_ATTR_COLOR_SELECT	0x14
+#define	VGA_CRTC_MAX_SCAN_LINE	0x09
+#define	VGA_CRTC_OFFSET		0x13
+
 #define	MODE_TEXT	0x03
 #define	MODE_8BIT	0x13		/*  320 x 200  */
 
@@ -476,6 +482,184 @@ static void test_terminal(void)
 }
 
 
+/*
+ *  A video mode set as a guest does it, with the real registers. Only those are
+ *  here which say what is shown where; the others are for the monitor.
+ */
+struct vga_mode {
+	int	clocking, memory_mode;			/*  SR1, SR4  */
+	int	width, overflow, max_scan, end, offset;	/*  CR1, 7, 9, 12, 13 */
+	int	gr_mode, gr_misc;			/*  GR5, GR6  */
+	int	ar_mode;				/*  AR10  */
+};
+
+static const struct vga_mode mode_03 =
+    { 0x00, 0x02, 0x4f, 0x1f, 0x4f, 0x8f, 0x28, 0x10, 0x0e, 0x0c };
+static const struct vga_mode mode_0d =
+    { 0x09, 0x06, 0x27, 0x1f, 0xc0, 0x8f, 0x14, 0x00, 0x05, 0x01 };
+static const struct vga_mode mode_12 =
+    { 0x01, 0x06, 0x4f, 0x3e, 0x40, 0xdf, 0x28, 0x00, 0x05, 0x01 };
+static const struct vga_mode mode_13 =
+    { 0x01, 0x0e, 0x4f, 0x1f, 0x41, 0x8f, 0x28, 0x40, 0x05, 0x41 };
+
+/*  An attribute register: both writes go to the same address, after a read of
+    Input Status 1.  */
+static void set_attribute(int reg, int value)
+{
+	unsigned char r = reg, v = value, status;
+
+	CHECK(rw(CONTROL + VGA_INPUT_STATUS_1, &status, 1, MEM_READ));
+	CHECK(rw(CONTROL + VGA_ATTRIBUTE_ADDR, &r, 1, MEM_WRITE));
+	CHECK(rw(CONTROL + VGA_ATTRIBUTE_ADDR, &v, 1, MEM_WRITE));
+}
+
+static int get_attribute(int reg)
+{
+	unsigned char r = reg, v, status;
+
+	CHECK(rw(CONTROL + VGA_INPUT_STATUS_1, &status, 1, MEM_READ));
+	CHECK(rw(CONTROL + VGA_ATTRIBUTE_ADDR, &r, 1, MEM_WRITE));
+	CHECK(rw(CONTROL + VGA_ATTRIBUTE_DATA_READ, &v, 1, MEM_READ));
+	CHECK(rw(CONTROL + VGA_INPUT_STATUS_1, &status, 1, MEM_READ));
+	return v;
+}
+
+static void set_registers(const struct vga_mode *v)
+{
+	int i;
+
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_CLOCKING_MODE, v->clocking);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x0f);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_SEQUENCER_MEMORY_MODE,
+	    v->memory_mode);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_HORIZONTAL_DISPLAY_END, v->width);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_OVERFLOW_REGISTER, v->overflow);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_MAX_SCAN_LINE, v->max_scan);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_START_ADDR_HIGH, 0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_START_ADDR_LOW, 0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_VERTICAL_DISPLAY_END, v->end);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_OFFSET, v->offset);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, v->gr_mode);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_MISC, v->gr_misc);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_MASK, 0xff);
+	for (i = 0; i < 16; i++)
+		set_attribute(i, i < 8 ? i : i + 0x30);
+	set_attribute(VGA_ATTR_MODE, v->ar_mode);
+	set_attribute(VGA_ATTR_COLOR_SELECT, 0);
+}
+
+/*  Color i of the palette is ic, 0, 0 (with 6 bits in the registers):  */
+static void set_palette(void)
+{
+	unsigned char b = 0;
+	int i;
+
+	CHECK(rw(CONTROL + VGA_DAC_ADDR_WRITE, &b, 1, MEM_WRITE));
+	for (i = 0; i < 64 * 3; i++) {
+		b = i % 3 == 0 ? i / 3 : 0;
+		CHECK(rw(CONTROL + VGA_DAC_DATA, &b, 1, MEM_WRITE));
+	}
+}
+
+/*  The palette's index of a pixel on the screen, which is 640 wide. (This goes
+    to the framebuffer itself, because the address range is that of the screen
+    in text mode, 640 x 400.)  */
+static int color(int x, int y)
+{
+	unsigned char rgb[3] = { 1, 2, 3 };
+	struct memory_device *fb = find("fb [VGA]");
+
+	CHECK(fb != NULL);
+	if (fb == NULL)
+		return -1;
+	dev_vga_tick(cpu, find("vga_gfx")->extra);
+	CHECK(dev_fb_access(cpu, cpu->mem, (y * 640 + x) * 3, rgb, 3, MEM_READ,
+	    fb->extra));
+	CHECK_EQ(rgb[1], 0);
+	return rgb[0] >> 2;
+}
+
+static void put(uint32_t addr, int value)
+{
+	unsigned char b = value;
+
+	CHECK(rw(VIDEOMEM + addr, &b, 1, MEM_WRITE));
+}
+
+static void test_mode_registers(void)
+{
+	static const unsigned char text[2] = { ' ', 0x40 };
+	unsigned char b;
+
+	set_mode(MODE_TEXT);
+	CHECK(rw(TEXTMEM, (unsigned char *) text, 2, MEM_WRITE));
+	set_attribute(3, 0x15);
+	set_attribute(4, 0x16);
+	CHECK_EQ(get_attribute(3), 0x15);
+	CHECK_EQ(get_attribute(4 | 0x20), 0x16);
+
+	/*  640 x 480, 16 colors:  */
+	set_registers(&mode_12);
+	set_palette();
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x05);
+	put(80 * 479 + 79, 0x01);
+	CHECK_EQ(color(639, 479), 5);
+	CHECK_EQ(color(638, 479), 0);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x0a);
+	put(1, 0x80);
+	CHECK_EQ(color(8, 0), 0x3a);
+
+	/*  The attribute controller's palette, with bits 4 to 7 from the
+	    color select register:  */
+	set_attribute(10, 0x21);
+	CHECK_EQ(color(8, 0), 0x21);
+	set_attribute(VGA_ATTR_MODE, 0x81);
+	set_attribute(VGA_ATTR_COLOR_SELECT, 0x01);
+	CHECK_EQ(color(8, 0), 0x11);
+	set_attribute(VGA_ATTR_MODE, 0x01);
+
+	/*  The start address, and the pitch:  */
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_START_ADDR_LOW, 1);
+	CHECK_EQ(color(0, 0), 0x21);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x0f);
+	put(1 + 100 * 3, 0x80);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_OFFSET, 50);
+	CHECK_EQ(color(0, 3), 0x3f);
+	put(1 + 100 * 479, 0x80);
+	CHECK_EQ(color(0, 479), 0x3f);
+
+	/*  320 x 200, each pixel 2 x 2, with 16 and with 256 colors:  */
+	set_registers(&mode_0d);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x02);
+	put(40 * 199 + 39, 0x03);
+	CHECK_EQ(color(636, 398), 2);
+	CHECK_EQ(color(639, 399), 2);
+
+	set_registers(&mode_13);
+	put(320 * 199 + 319, 0x2b);
+	CHECK_EQ(color(638, 398), 0x2b);
+	CHECK_EQ(color(639, 399), 0x2b);
+	CHECK(rw(VIDEOMEM + 320 * 199 + 319, &b, 1, MEM_READ));
+	CHECK_EQ(b, 0x2b);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_START_ADDR_LOW, 80);
+	CHECK_EQ(color(639, 397), 0x2b);
+
+	/*  Back to text. Loading a font isn't a graphics mode.  */
+	set_registers(&mode_03);
+	set_start(0);
+	CHECK_EQ(color(0, 0), 4);
+	CHECK(rw(VIDEOMEM, &b, 1, MEM_READ));
+	CHECK_EQ(b, 0xff);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_MISC, 0x05);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, 0);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_SEQUENCER_MEMORY_MODE, 0x06);
+	CHECK(rw(VIDEOMEM, &b, 1, MEM_READ));
+	CHECK_EQ(b, 0xff);
+	CHECK_EQ(color(0, 0), 4);
+	set_mode(MODE_TEXT);
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -527,6 +711,7 @@ int main(void)
 	test_write_modes();
 	test_graphics_in_text_mode();
 	test_start_address();
+	test_mode_registers();
 	test_terminal();
 
 	/*  Some of the registers have side effects, or can't be read back.  */
