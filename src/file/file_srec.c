@@ -58,6 +58,7 @@ static void file_load_srec(struct machine *m, struct memory *mem,
 	f = fopen(filename, "r");
 	if (f == NULL) {
 		fatal_error(SUBSYS_DISK, "file_srec", "%s: %s", filename, strerror(errno));
+		return;
 	}
 
 	/*  Load file contents:  */
@@ -99,9 +100,12 @@ static void file_load_srec(struct machine *m, struct memory *mem,
 			else if (buf[i] >= '0' && buf[i] <= '9')
 				buf[i] -= '0';
 			else if (buf[i] == '\r' || buf[i] == '\n') {
-			} else
-				fatal_error(SUBSYS_DISK, "file_srec", "invalid characters '%c' in S-record",
-				    buf[i]);
+			} else {
+				fatal_error(SUBSYS_DISK, "file_srec", "%s: invalid character 0x%02x in S-record",
+				    filename, buf[i]);
+				fclose(f);
+				return;
+			}
 
 			if (i >= 4) {
 				if (i & 1)
@@ -142,6 +146,12 @@ static void file_load_srec(struct machine *m, struct memory *mem,
 			case 3:	data_start = 4;
 				vaddr = ((uint64_t)bytes[0] << 24) +
 				    (bytes[1] << 16) + (bytes[2]<<8) + bytes[3];
+			}
+			if (count < data_start + 1 || count > j) {
+				fatal_error(SUBSYS_DISK, "file_srec", "%s: S-record with a bad length (%i)",
+				    filename, count);
+				fclose(f);
+				return;
 			}
 			m->cpus[0]->memory_rw(m->cpus[0], mem, vaddr,
 			    &bytes[data_start], count - 1 - data_start,

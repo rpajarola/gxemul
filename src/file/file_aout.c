@@ -70,7 +70,7 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 	int len;
 	int encoding = ELFDATA2LSB;
 	uint32_t entry, datasize, textsize;
-	int32_t symbsize = 0;
+	uint32_t symbsize = 0;
 	uint32_t vaddr, total_len;
 	unsigned char buf[65536];
 	unsigned char *syms;
@@ -81,6 +81,7 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 	f = fopen(filename, "rb");
 	if (f == NULL) {
 		fatal_error(SUBSYS_DISK, "file_aout", "%s: %s", filename, strerror(errno));
+		return;
 	}
 
 	if (flags & AOUT_FLAG_I960_BOUT) {
@@ -88,6 +89,8 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 		if (len != sizeof(bout_header)) {
 			fatal_error(SUBSYS_DISK, "file_aout",  "%s: not a complete b.out image",
 			    filename);
+			fclose(f);
+			return;
 		}
 
 		unencode(entry, &bout_header.a_entry, uint32_t);
@@ -101,7 +104,10 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 		unencode(symbsize, &bout_header.a_syms, uint32_t);
 	} else if (flags & AOUT_FLAG_DECOSF1) {
 		if (fread(&buf, 1, 32, f) != 32) {
-			fatal_error(SUBSYS_DISK, "file_aout", "%s: %s", filename, strerror(errno));
+			fatal_error(SUBSYS_DISK, "file_aout", "%s: not a complete OSF1 a.out image",
+			    filename);
+			fclose(f);
+			return;
 		}
 		vaddr = buf[16] + (buf[17] << 8) +
 		    (buf[18] << 16) + ((uint64_t)buf[19] << 24);
@@ -126,6 +132,8 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 		if (len != sizeof(aout_header)) {
 			fatal_error(SUBSYS_DISK, "file_aout",  "%s: not a complete a.out image",
 			    filename);
+			fclose(f);
+			return;
 		}
 
 		unencode(entry, &aout_header.a_entry, uint32_t);
@@ -174,8 +182,10 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 				break;
 			else {
 				fatal_error(SUBSYS_DISK, "file_aout",  "could not read from %s,"
-				    " wanted to read %i bytes", filename,
-				    (int) total_len);
+				    " wanted to read %u more bytes", filename,
+				    total_len);
+				fclose(f);
+				return;
 			}
 		}
 
@@ -183,32 +193,36 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 		total_len -= len;
 	}
 
+	/*  The symbols aren't needed to run the program:  */
 	if (symbsize != 0) {
 		struct aout_symbol *aout_symbol_ptr;
-		int i, n_symbols;
+		uint32_t i, n_symbols;
 		uint32_t type, addr, str_index;
-		uint32_t strings_len;
+		size_t strings_len;
 		char *string_symbols;
-		off_t oldpos;
-
-		debugmsg(SUBSYS_DISK, "file_aout", VERBOSITY_DEBUG, "symbols: %i bytes @ 0x%x\n", symbsize, (int)ftello(f));
-		CHECK_ALLOCATION(syms = (unsigned char *) malloc(symbsize));
-		len = fread(syms, 1, symbsize, f);
-		if (len != symbsize) {
-			fatal_error(SUBSYS_DISK, "file_aout",  "error reading symbols from %s",
-			    filename);
-		}
+		off_t oldpos, left;
 
 		oldpos = ftello(f);
 		fseek(f, 0, SEEK_END);
-		strings_len = ftello(f) - oldpos;
+		left = ftello(f) - oldpos;
 		fseek(f, oldpos, SEEK_SET);
-		debugmsg(SUBSYS_DISK, "file_aout", VERBOSITY_DEBUG, "strings: %i bytes @ 0x%x\n", strings_len,(int)ftello(f));
-		CHECK_ALLOCATION(string_symbols = (char *) malloc(strings_len));
-		if (fread(string_symbols, 1, strings_len, f) != strings_len) {
-			fatal_error(SUBSYS_DISK, "file_aout",  "Could not read symbols from %s?", filename);
-			fatal_error(SUBSYS_DISK, "file_aout", "%s: %s", "fread", strerror(errno));
+
+		debugmsg(SUBSYS_DISK, "file_aout", VERBOSITY_DEBUG, "symbols: %u bytes @ 0x%x\n", symbsize, (int)oldpos);
+		if (left < 0 || symbsize > (uint64_t) left) {
+			debugmsg(SUBSYS_DISK, "file_aout", VERBOSITY_WARNING,
+			    "%s: the symbols are incomplete", filename);
+			symbsize = left < 0? 0 : left;
 		}
+
+		CHECK_ALLOCATION(syms = (unsigned char *) malloc((size_t) symbsize + 1));
+		symbsize = fread(syms, 1, symbsize, f);
+
+		/*  The rest of the file is the strings:  */
+		strings_len = left > symbsize? left - symbsize : 0;
+		debugmsg(SUBSYS_DISK, "file_aout", VERBOSITY_DEBUG, "strings: %i bytes @ 0x%x\n", (int)strings_len,(int)ftello(f));
+		CHECK_ALLOCATION(string_symbols = (char *) malloc(strings_len + 1));
+		strings_len = fread(string_symbols, 1, strings_len, f);
+		string_symbols[strings_len] = '\0';
 
 		aout_symbol_ptr = (struct aout_symbol *) (void*) syms;
 		n_symbols = symbsize / sizeof(struct aout_symbol);
@@ -222,7 +236,7 @@ static void file_load_aout(struct machine *m, struct memory *mem,
 			/*  debugmsg(SUBSYS_DISK, "file_aout", VERBOSITY_DEBUG, "symbol type 0x%04x @ 0x%08x: %s\n",
 			    type, addr, string_symbols + str_index);  */
 
-			if (type != 0 && addr != 0)
+			if (type != 0 && addr != 0 && str_index < strings_len)
 				add_symbol_name(&m->symbol_context,
 				    addr, 0, string_symbols + str_index, 0, -1);
 			i++;

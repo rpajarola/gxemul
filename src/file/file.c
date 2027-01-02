@@ -67,24 +67,22 @@ static int n_executables_loaded = 0;
 
 #include "thirdparty/exec_elf.h"		/*  Ugly; needed for ELFDATA2LSB etc.  */
 
+/*  (A value with its highest bit set is sign-extended, if var is larger.)  */
 #define	unencode(var,dataptr,typ)	{				\
 		int Wi;  unsigned char Wb;				\
 		unsigned char *Wp = (unsigned char *) dataptr;		\
 		int Wlen = sizeof(typ);					\
-		var = 0;						\
+		uint64_t Wv = 0;					\
 		for (Wi=0; Wi<Wlen; Wi++) {				\
 			if (encoding == ELFDATA2LSB)			\
 				Wb = Wp[Wlen-1 - Wi];			\
 			else						\
 				Wb = Wp[Wi];				\
-			if (Wi == 0 && (Wb & 0x80)) {			\
-				var --;	/*  set var to -1 :-)  */	\
-				var <<= 8;				\
-			}						\
-			var |= Wb;					\
-			if (Wi < Wlen-1)				\
-				var <<= 8;				\
+			if (Wi == 0 && (Wb & 0x80))			\
+				Wv = ~(uint64_t) 0;			\
+			Wv = (Wv << 8) | Wb;				\
 		}							\
+		var = Wv;						\
 	}
 
 
