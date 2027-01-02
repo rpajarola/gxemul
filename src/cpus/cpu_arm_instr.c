@@ -795,6 +795,19 @@ X(msr_imm)
 
 	if (switch_register_banks)
 		arm_load_register_bank(cpu);
+
+	/*
+	 *  User mode may not be allowed to execute the next instruction.
+	 *  XXX guess: a CPU may have fetched some instructions before the change.
+	 */
+	if (switch_register_banks &&
+	    (cpu->cd.arm.cpsr & ARM_FLAG_MODE) == ARM_MODE_USR32) {
+		uint32_t low_pc = ((size_t)ic - (size_t)
+		    cpu->cd.arm.cur_ic_page) / sizeof(struct arm_instr_call);
+		cpu->pc &= ~((ARM_IC_ENTRIES_PER_PAGE-1) << ARM_INSTR_ALIGNMENT_SHIFT);
+		cpu->pc += ((low_pc + 1) << ARM_INSTR_ALIGNMENT_SHIFT);
+		quick_pc_to_pointers(cpu);
+	}
 }
 Y(msr_imm)
 X(msr)
@@ -2239,12 +2252,10 @@ X(xchg)
 X(netbsd_copyin)
 {
 	uint32_t r0 = cpu->cd.arm.r[0], ofs = (r0 & 0xffc), index = r0 >> 12;
-	unsigned char *p = cpu->cd.arm.host_load[index];
+	unsigned char *p = cpu->cd.arm.vph[1].host_load[index];
 	uint32_t *p32 = (uint32_t *) p, *q32;
-	int ok = cpu->cd.arm.is_userpage[index >> 5] &
-	    ((uint32_t)1 << (index & 31));
 
-	if (ofs > 0x1000 - 6*4 || !ok || p == NULL || r0 & 3) {
+	if (ofs > 0x1000 - 6*4 || p == NULL || r0 & 3) {
 		instr(load_w1_word_u1_p0_imm)(cpu, ic);
 		return;
 	}
@@ -2275,12 +2286,10 @@ X(netbsd_copyin)
 X(netbsd_copyout)
 {
 	uint32_t r1 = cpu->cd.arm.r[1], ofs = (r1 & 0xffc), index = r1 >> 12;
-	unsigned char *p = cpu->cd.arm.host_store[index];
+	unsigned char *p = cpu->cd.arm.vph[1].host_store[index];
 	uint32_t *p32 = (uint32_t *) p, *q32;
-	int ok = cpu->cd.arm.is_userpage[index >> 5] &
-	    ((uint32_t)1 << (index & 31));
 
-	if (ofs > 0x1000 - 6*4 || !ok || p == NULL || r1 & 3) {
+	if (ofs > 0x1000 - 6*4 || p == NULL || r1 & 3) {
 		instr(store_w1_word_u1_p0_imm)(cpu, ic);
 		return;
 	}

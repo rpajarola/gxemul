@@ -314,6 +314,9 @@ most machines; runs are not reproducible.
   `tmp_<arch>_tail.c`. MIPS/PPC/ARM/M88K also have generated load/store
   variants. 32-bit arches use `VPH32` flat tables (1 M entries);
   64-bit ones use 3-level `VPH64` tables (`DYNTRANS_L1N` 17).
+  ARM has two sets of them, for user mode and for the privileged modes, and
+  pointers to the current one (`arm_select_vph()`), since the permissions of a
+  page depend on the mode.
 - **Instruction call:** `struct <arch>_instr_call { void (*f)(cpu, ic);
   uintptr_t arg[N]; }`. A **physpage** (`struct <arch>_tc_physpage`) holds
   one ic per instruction slot in a page plus 2 end-of-page slots

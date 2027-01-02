@@ -242,6 +242,10 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 #endif
 	    ;
 	unsigned char *page = cpu->cd.arm.
+#if !defined(A__P) && defined(A__W)
+	    /*  T-bit: always with the permissions of user mode.  */
+	    vph[1].
+#endif
 #ifdef A__L
 	    host_load
 #else
@@ -260,19 +264,6 @@ void A__NAME(struct cpu *cpu, struct arm_instr_call *ic)
 		return;
 	}
 #endif
-
-#if !defined(A__P) && defined(A__W)
-	/*
-	 *  T-bit: userland access: check the corresponding bit in the
-	 *  is_userpage array. If it is set, then we're ok. Otherwise: use the
-	 *  generic function.
-	 */
-	uint32_t x = cpu->cd.arm.is_userpage[addr >> 17];
-	if (!(x & ((uint32_t)1 << ((addr >> 12) & 31))))
-		A__NAME__general(cpu, ic);
-	else
-#endif
-
 
 	if (page == NULL) {
 		A__NAME__general(cpu, ic);

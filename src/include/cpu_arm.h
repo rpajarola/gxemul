@@ -136,6 +136,14 @@ DYNTRANS_MISC_DECLARATIONS(arm,ARM,uint32_t)
 
 #define	ARM_MAX_VPH_TLB_ENTRIES		384
 
+/*
+ *  The translation arrays. There is one set for the privileged modes, and one for
+ *  user mode, since the permissions of a page depend on the mode.
+ */
+struct arm_vph {
+	VPH32_16BITVPHENTRIES(arm,ARM)
+};
+
 
 struct arm_cpu {
 	/*
@@ -252,11 +260,17 @@ struct arm_cpu {
 	 *  host address translation:
 	 */
 	DYNTRANS_ITC(arm)
-	VPH_TLBS(arm,ARM)
-	VPH32_16BITVPHENTRIES(arm,ARM)
 
-	/*  ARM specific: */
-	uint32_t			is_userpage[N_VPH32_ENTRIES/32];
+	/*  The translation arrays of the current mode, see arm_select_vph(). (They
+	    are used as often as next_ic, so they should be close to it.)  */
+	unsigned char		**host_load;
+	unsigned char		**host_store;
+	uint32_t		*phys_addr;
+	struct arm_tc_physpage	**phys_page;
+	uint16_t		*vaddr_to_tlbindex;
+
+	VPH_TLBS(arm,ARM)
+	struct arm_vph		vph[2];		/*  vph[1] is for user mode  */
 };
 
 
@@ -315,6 +329,7 @@ void arm_update_translation_table(struct cpu *cpu, uint64_t vaddr_page,
 	unsigned char *host_page, int writeflag, uint64_t paddr_page);
 void arm_invalidate_translation_caches(struct cpu *cpu, uint64_t, int);
 void arm_invalidate_code_translation(struct cpu *cpu, uint64_t, int);
+void arm_select_vph(struct cpu *cpu);
 void arm_load_register_bank(struct cpu *cpu);
 void arm_save_register_bank(struct cpu *cpu);
 int arm_memory_rw(struct cpu *cpu, struct memory *mem, uint64_t vaddr,
