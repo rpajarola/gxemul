@@ -57,7 +57,10 @@
 #define	RTC		0x18000070ULL
 #define	BCD24		MC_REGB_24HR
 #define	BIN24		(MC_REGB_24HR | MC_REGB_BINARY)
+#define	to_bcd(x)	((x) / 10 * 16 + (x) % 10)
 #define	SECOND		1000000LL
+#define	SGI_RTC		0x1f3a0000ULL
+#define	SGI_CENTURY	72
 
 extern struct settings *global_settings;
 
@@ -316,6 +319,181 @@ static void test_set(void)
 }
 
 
+/*  The alarm: three bytes which the time is compared with, in its format. Those
+    from C0h to FFh match any time (pp. 11 and 14).  */
+static void test_alarm(void)
+{
+	int i, n;
+
+	wr(MC_REGB, BCD24 | MC_REGB_SET);
+	set_time(0x27, 1, 1, 0x12, 0x34, 0x50);
+	wr(MC_AHOUR, 0x12);
+	wr(MC_AMIN, 0x34);
+	wr(MC_ASEC, 0x56);
+	wr(MC_REGB, BCD24);
+	rd(MC_REGC);
+
+	/*  AF is set whether or not AIE is, but doesn't interrupt without it:  */
+	for (i = 0x51; i <= 0x59; i++) {
+		run(SECOND);
+		CHECK(!irq);
+		CHECK_EQ(rd(MC_REGC), MC_REGC_UF |
+		    (i == 0x56? MC_REGC_AF : 0));
+	}
+
+	/*  ... and once a day with it:  */
+	wr(MC_REGB, BCD24 | MC_REGB_AIE);
+	CHECK(!irq);
+	for (i = n = 0; i < 86400; i += 60) {
+		run(SECOND * 59);
+		run(SECOND);
+		n += irq;
+		CHECK_EQ(irq, (rd(MC_REGC) & MC_REGC_AF) != 0);
+		CHECK(!irq);
+	}
+	CHECK_EQ(n, 1);
+
+	/*  Nothing is lost if the emulator misses some updates:  */
+	run(SECOND * 86400);
+	CHECK(irq);
+	CHECK_EQ(rd(MC_REGC), MC_REGC_IRQF | MC_REGC_AF | MC_REGC_UF);
+
+	/*  Every minute, and every second:  */
+	wr(MC_AHOUR, 0xff);
+	wr(MC_AMIN, 0xc0);
+	for (i = n = 0; i < 180; i++) {
+		run(SECOND);
+		n += irq;
+		if (irq)
+			CHECK_EQ(rd(MC_SEC), 0x56);
+		rd(MC_REGC);
+	}
+	CHECK_EQ(n, 3);
+	wr(MC_ASEC, 0xff);
+	for (i = n = 0; i < 10; i++) {
+		run(SECOND);
+		n += irq;
+		rd(MC_REGC);
+	}
+	CHECK_EQ(n, 10);
+
+	/*  None while the updates are stopped:  */
+	wr(MC_REGB, BCD24 | MC_REGB_AIE | MC_REGB_SET);
+	run(SECOND * 5);
+	CHECK(!irq);
+
+	/*  The 12-hour form, 3 PM:  */
+	set_time(0x27, 1, 1, 0x82, 0x59, 0x59);
+	wr(MC_AHOUR, 0x83);
+	wr(MC_AMIN, 0);
+	wr(MC_ASEC, 0);
+	wr(MC_REGB, MC_REGB_AIE);
+	CHECK(!irq);
+	run(SECOND);
+	CHECK(irq);
+	check_time(0x27, 1, 1, 0x83, 0, 0);
+	rd(MC_REGC);
+	run(SECOND * 3600 * 12);
+	CHECK(!irq);
+
+	/*  Binary:  */
+	wr(MC_REGB, BIN24 | MC_REGB_AIE | MC_REGB_SET);
+	set_time(27, 1, 1, 15, 44, 59);
+	wr(MC_AHOUR, 15);
+	wr(MC_AMIN, 45);
+	wr(MC_REGB, BIN24 | MC_REGB_AIE);
+	rd(MC_REGC);
+	run(SECOND);
+	CHECK(irq);
+	wr(MC_REGB, BCD24);
+	CHECK(!irq);
+	rd(MC_REGC);
+}
+
+
+/*  SET going high clears UIE (p. 15), but not the other enable bits:  */
+static void test_set_clears_uie(void)
+{
+	wr(MC_REGB, BCD24 | MC_REGB_UIE | MC_REGB_PIE | MC_REGB_AIE);
+	wr(MC_REGB, rd(MC_REGB) | MC_REGB_SET);
+	CHECK_EQ(rd(MC_REGB), BCD24 | MC_REGB_SET | MC_REGB_PIE | MC_REGB_AIE);
+	wr(MC_REGB, rd(MC_REGB) & ~MC_REGB_SET);
+	CHECK_EQ(rd(MC_REGB), BCD24 | MC_REGB_PIE | MC_REGB_AIE);
+	wr(MC_REGB, BCD24 | MC_REGB_UIE);
+	CHECK_EQ(rd(MC_REGB), BCD24 | MC_REGB_UIE);
+	wr(MC_REGB, BCD24);
+	rd(MC_REGC);
+}
+
+
+/*  The day of the week stays from 1 to 7 if the host's clock is set back:  */
+static void test_clock_set_back(void)
+{
+	int i;
+
+	wr(MC_REGB, BCD24 | MC_REGB_SET);
+	set_time(0x27, 1, 0x20, 0x12, 0, 0);
+	wr(MC_DOW, 4);
+	wr(MC_REGB, BCD24);
+	for (i = 1; i <= 10; i++) {
+		run(-SECOND * 86400);
+		CHECK_EQ(rd(MC_DOM), to_bcd(20 - i));
+		CHECK_EQ(rd(MC_DOW), (3 + 70 - i) % 7 + 1);
+	}
+	run(SECOND * 86400 * 10);
+	CHECK_EQ(rd(MC_DOW), 4);
+}
+
+
+/*  The DS1687 of the SGI O2 counts the century, too. (Its registers are 256
+    bytes apart.)  */
+static int sgi_rd(int reg)
+{
+	unsigned char b;
+
+	cpu->memory_rw(cpu, cpu->mem, SGI_RTC + reg * 256, &b, 1, MEM_READ,
+	    PHYSICAL);
+	return b;
+}
+
+static void sgi_wr(int reg, int value)
+{
+	unsigned char b = value;
+
+	cpu->memory_rw(cpu, cpu->mem, SGI_RTC + reg * 256, &b, 1, MEM_WRITE,
+	    PHYSICAL);
+}
+
+static void test_century(void)
+{
+	char irq_name[] = "test.rtc";
+
+	dev_mc146818_init(m, m->memory, SGI_RTC, irq_name, MC146818_SGI, 0x40);
+	CHECK_EQ(sgi_rd(SGI_CENTURY), 0x20);
+
+	sgi_wr(MC_REGB, BCD24 | MC_REGB_SET);
+	sgi_wr(MC_YEAR, 0x99);
+	sgi_wr(MC_MONTH, 0x12);
+	sgi_wr(MC_DOM, 0x31);
+	sgi_wr(MC_HOUR, 0x23);
+	sgi_wr(MC_MIN, 0x59);
+	sgi_wr(MC_SEC, 0x59);
+	sgi_wr(SGI_CENTURY, 0x19);
+	sgi_wr(MC_REGB, BCD24);
+	CHECK_EQ(sgi_rd(MC_YEAR), 0x99);
+	CHECK_EQ(sgi_rd(SGI_CENTURY), 0x19);
+	clock_us += SECOND;
+	CHECK_EQ(sgi_rd(MC_YEAR), 0x00);
+	CHECK_EQ(sgi_rd(SGI_CENTURY), 0x20);
+
+	/*  It can also be set on its own:  */
+	sgi_wr(SGI_CENTURY, 0x21);
+	clock_us += SECOND;
+	CHECK_EQ(sgi_rd(SGI_CENTURY), 0x21);
+	CHECK_EQ(sgi_rd(MC_SEC), 1);
+}
+
+
 int main(void)
 {
 	static char program[] = "test/FileLoader_A.OUT_M88K";
@@ -351,6 +529,10 @@ int main(void)
 	test_stop();
 	test_flags();
 	test_set();
+	test_alarm();
+	test_set_clears_uie();
+	test_clock_set_back();
+	test_century();
 
 	return unit_result();
 }

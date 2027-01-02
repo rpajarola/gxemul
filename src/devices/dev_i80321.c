@@ -48,13 +48,16 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
-#include "timer.h"
 
 #include "thirdparty/i80321reg.h"
+#include "down_counter.h"
 #include "thirdparty/iopi2creg.h"
 
 
 #define	TICK_SHIFT		15
+
+/*  The clock of the timers is that of the internal bus, 200 MHz:  */
+#define	TIMER_HZ		200000000
 #define	DEV_I80321_LENGTH	VERDE_PMMR_SIZE
 
 struct i80321_data {
@@ -64,9 +67,7 @@ struct i80321_data {
 	uint32_t	*enable;	/*  and i80321_inten in the CPU!  */
 
 	/*  Timer:  */
-	struct timer	*timer;
-	double		hz;
-	int		pending_tmr0_interrupts;
+	struct down_counter counter[2];
 
 	/*  PCI Controller:  */
 	uint32_t	pci_addr;
@@ -103,23 +104,84 @@ static void i80321_deassert(struct i80321_data *d, uint32_t linemask)
 void i80321_interrupt_assert(struct interrupt *interrupt)
 { i80321_assert((struct i80321_data *)interrupt->extra, interrupt->line); }
 void i80321_interrupt_deassert(struct interrupt *interrupt)
+{ i80321_deassert((struct i80321_data *)interrupt->extra, interrupt->line); }
+
+
+/*
+ *  The two timers count down at the bus clock, or a part of it. When a timer
+ *  reaches zero, it sets its bit in TISR, which asserts its interrupt until the
+ *  guest clears that bit. Then the timer starts again from TRRx if TMRx says so,
+ *  and otherwise stops, and sets the TC bit in TMRx, which any access to TMRx
+ *  clears. (The timers are those of the 80303, see chapter 18 of its Developer's
+ *  Manual, 273353-001, but with TISR and other clock dividers.)
+ *
+ *  NetBSD takes the time from timer 1, and its interrupts from timer 0.
+ */
+static void update_timer(struct cpu *cpu, struct i80321_data *d, int timer_nr)
 {
-	struct i80321_data *d = (struct i80321_data *) interrupt->extra;
+	uint32_t *tmr = timer_nr? &cpu->cd.arm.tmr1 : &cpu->cd.arm.tmr0;
+	uint32_t trr = timer_nr? cpu->cd.arm.trr1 : cpu->cd.arm.trr0;
+	static const uint32_t divider[4] = { 1, 4, 8, 16 };
 
-	/*  Ack. timer interrupts:  */
-	if (interrupt->line == 1 << 9 &&
-	    d->pending_tmr0_interrupts > 0)
-		d->pending_tmr0_interrupts --;
+	if (!(*tmr & TMRx_ENABLE))
+		return;
 
-	i80321_deassert(d, interrupt->line);
+	/*  XXX guess: With a TRRx of 0, a timer stays at 0.  */
+	if (!down_counter_update(&d->counter[timer_nr],
+	    TIMER_HZ, divider[(*tmr >> 4) & 3], *tmr & TMRx_RELOAD? trr : 0))
+		return;
+
+	if (!(*tmr & TMRx_RELOAD)) {
+		*tmr &= ~TMRx_ENABLE;
+		*tmr |= TMRx_TC;
+	}
+
+	cpu->cd.arm.tisr |= timer_nr? TISR_TMR1 : TISR_TMR0;
+	i80321_assert(d, 1 << (9 + timer_nr));
 }
 
 
-/*  TMR0 ticks, called d->hz times per second.  */
-static void tmr0_tick(struct timer *t, void *extra)
+/*
+ *  Coprocessor 6: TMRx and TCRx are handled here, all other registers in
+ *  cpu_arm_coproc.c.
+ */
+static void i80321_coproc_6(struct cpu *cpu, int opcode1, int opcode2,
+	int l_bit, int crn, int crm, int rd)
 {
-	struct i80321_data *d = (struct i80321_data *) extra;
-	d->pending_tmr0_interrupts ++;
+	struct i80321_data *d =
+	    (struct i80321_data *) cpu->cd.arm.tmr0_irq.extra;
+	int timer_nr = crn & 1;
+	struct down_counter *c = &d->counter[timer_nr];
+	uint32_t *tmr = timer_nr? &cpu->cd.arm.tmr1 : &cpu->cd.arm.tmr0;
+
+	if (crm != 1 || crn > 5) {
+		arm_coproc_i80321_6(cpu, opcode1, opcode2, l_bit, crn, crm, rd);
+		return;
+	}
+
+	update_timer(cpu, d, timer_nr);
+
+	switch (crn) {
+	case 0:	/*  tmr0:  */
+	case 1:	/*  tmr1:  */
+		if (l_bit) {
+			cpu->cd.arm.r[rd] = *tmr;
+			*tmr &= ~TMRx_TC;
+		} else {
+			*tmr = cpu->cd.arm.r[rd] & ~TMRx_TC;
+			down_counter_start(c, c->value);
+		}
+		break;
+	case 2:	/*  tcr0:  */
+	case 3:	/*  tcr1:  */
+		if (l_bit)
+			cpu->cd.arm.r[rd] = c->value;
+		else
+			down_counter_start(c, cpu->cd.arm.r[rd]);
+		break;
+	default:/*  trr0, trr1:  */
+		arm_coproc_i80321_6(cpu, opcode1, opcode2, l_bit, crn, crm, rd);
+	}
 }
 
 
@@ -127,16 +189,11 @@ DEVICE_TICK(i80321)
 {
 	struct i80321_data *d = (struct i80321_data *) extra;
 
-	if (cpu->cd.arm.tmr0 & TMRx_ENABLE && d->pending_tmr0_interrupts > 0) {
-		i80321_assert(d, 1 << 9);
-		cpu->cd.arm.tisr |= TISR_TMR0;
-	} else {
-		i80321_deassert(d, 1 << 9);
-		cpu->cd.arm.tisr &= ~TISR_TMR0;
-	}
+	update_timer(cpu, d, 0);
+	update_timer(cpu, d, 1);
 }
 
-        
+
 DEVICE_ACCESS(i80321)
 {
 	struct i80321_data *d = (struct i80321_data *) extra;
@@ -424,7 +481,7 @@ DEVINIT(i80321)
 		snprintf(tmpstr2, sizeof(tmpstr2), "%s.i80321.%i",
 		    devinit->interrupt_path, i);
 		memset(&templ, 0, sizeof(templ));
-		templ.line = 1 << i;
+		templ.line = (uint32_t) 1 << i;
 		templ.name = tmpstr2;
 		templ.extra = d;
 		templ.interrupt_assert = i80321_interrupt_assert;
@@ -466,9 +523,8 @@ DEVINIT(i80321)
 	    devinit->addr, DEV_I80321_LENGTH,
 	    dev_i80321_access, d, DM_DEFAULT, NULL);
 
-	/*  TODO: Don't hardcode to 100 Hz!  */
-	d->hz = 100;
-	d->timer = timer_add(d->hz, tmr0_tick, d);
+	/*  (This replaces the one which the machine has set up.)  */
+	cpu->cd.arm.coproc[6] = i80321_coproc_6;
 
 	machine_add_tickfunction(devinit->machine, dev_i80321_tick,
 	    d, TICK_SHIFT);

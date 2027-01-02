@@ -57,8 +57,15 @@
 #define	N_IS1_READ_THRESHOLD	50
 
 #define	GFX_ADDR_WINDOW		0x18000
+#define	GFX_MEM_SIZE		(4 * 65536)	/*  4 planes  */
 
 #define	VGA_FB_ADDR	0x1c00000000ULL
+
+/*  Attribute controller and CRTC registers, besides those in vga.h:  */
+#define	VGA_ATTR_MODE		0x10
+#define	VGA_ATTR_COLOR_SELECT	0x14
+#define	VGA_CRTC_MAX_SCAN_LINE	0x09
+#define	VGA_CRTC_OFFSET		0x13
 
 #define	MODE_CHARCELL		1
 #define	MODE_GRAPHICS		2
@@ -81,6 +88,9 @@ struct vga_data {
 
 	/*  Selects charcell mode or graphics mode:  */
 	int		cur_mode;
+	bool		mode_from_registers;	/*  see vga_update_mode()  */
+	int		text_max_x, text_max_y;	/*  of the last text mode  */
+	int		text_repx, text_repy;
 
 	/*  Common for text and graphics modes:  */
 	int		pixel_repx, pixel_repy;
@@ -100,6 +110,7 @@ struct vga_data {
 	unsigned char	*gfx_mem;
 	uint32_t	gfx_mem_size;
 	uint32_t	latches;		/*  8 pixels, 4 planes  */
+	int		pitch;			/*  pixels from line to line  */
 
 	/*  Registers:  */
 	int		attribute_state;	/*  0 or 1  */
@@ -160,6 +171,21 @@ static void recalc_cursor_position(struct vga_data *d)
 	ofs -= base;
 	d->cursor_x = ofs % d->max_x;
 	d->cursor_y = ofs / d->max_x;
+}
+
+
+/*
+ *  redraw_all():
+ *
+ *  Makes the next tick draw the whole screen.
+ */
+static void redraw_all(struct vga_data *d)
+{
+	d->update_x1 = 0;
+	d->update_x2 = d->max_x - 1;
+	d->update_y1 = 0;
+	d->update_y2 = d->max_y - 1;
+	d->modified = 1;
 }
 
 
@@ -348,6 +374,40 @@ static void vga_update_textmode(struct machine *machine,
 
 
 /*
+ *  graphics_start():
+ *
+ *  Returns the number of the pixel in the memory which is shown first. Each
+ *  address which the display counts has 4 bytes, one in each plane.
+ */
+static uint32_t graphics_start(struct vga_data *d)
+{
+	return ((d->crtc_reg[VGA_CRTC_START_ADDR_HIGH] << 8) +
+	    d->crtc_reg[VGA_CRTC_START_ADDR_LOW]) * 32 / d->bits_per_pixel;
+}
+
+
+/*
+ *  palette_index():
+ *
+ *  A 4-bit pixel selects one of 16 registers of the attribute controller, whose
+ *  value is the index into the palette (chapter 8 of Cirrus Logic's manual, see
+ *  below). The modes which weren't set through the registers don't have values
+ *  for these.
+ */
+static int palette_index(struct vga_data *d, int c)
+{
+	int color_select = d->attribute_reg[VGA_ATTR_COLOR_SELECT];
+
+	if (!d->mode_from_registers)
+		return c;
+	c = d->attribute_reg[c] & 0x3f;
+	if (d->attribute_reg[VGA_ATTR_MODE] & 0x80)
+		c = (c & 0x0f) | (color_select & 3) << 4;
+	return c | (color_select & 0x0c) << 4;
+}
+
+
+/*
  *  vga_update_graphics():
  *
  *  This function should be called whenever any part of d->gfx_mem[] has
@@ -358,6 +418,7 @@ static void vga_update_graphics(struct machine *machine, struct vga_data *d,
 	int x1, int y1, int x2, int y2)
 {
 	int x, y, ix, iy, c, rx = d->pixel_repx, ry = d->pixel_repy;
+	uint32_t start = graphics_start(d);
 	unsigned char pixel[3];
 
 	/*  Some of the memory isn't shown:  */
@@ -368,7 +429,8 @@ static void vga_update_graphics(struct machine *machine, struct vga_data *d,
 		for (x=x1; x<=x2; x++) {
 			/*  addr is where to read from VGA memory, addr2 is
 			    where to write on the 24-bit framebuffer device  */
-			int addr = (y * d->max_x + x) * d->bits_per_pixel;
+			uint32_t addr = (start + y * d->pitch + x) *
+			    d->bits_per_pixel % (d->gfx_mem_size * 8);
 			switch (d->bits_per_pixel) {
 			case 8:	addr >>= 3;
 				c = d->gfx_mem[addr];
@@ -381,6 +443,7 @@ static void vga_update_graphics(struct machine *machine, struct vga_data *d,
 					c = d->gfx_mem[addr >> 1] >> 4;
 				else
 					c = d->gfx_mem[addr >> 1] & 0xf;
+				c = palette_index(d, c);
 				pixel[0] = d->fb->rgb_palette[c*3+0];
 				pixel[1] = d->fb->rgb_palette[c*3+1];
 				pixel[2] = d->fb->rgb_palette[c*3+2];
@@ -756,6 +819,8 @@ DEVICE_ACCESS(vga_graphics)
 {
 	struct vga_data *d = (struct vga_data *) extra;
 	int x=0, y=0, x2=0, y2=0, modified = 0;
+	bool whole_screen = d->pitch != d->max_x ||
+	    graphics_start(d) != 0;
 	size_t i;
 
 	if (relative_addr + len > GFX_ADDR_WINDOW)
@@ -801,7 +866,9 @@ DEVICE_ACCESS(vga_graphics)
 		    d->graphics_mode);
 	}
 
-	if (modified) {
+	if (modified && whole_screen)
+		redraw_all(d);
+	else if (modified) {
 		d->modified = 1;
 		if (x < d->update_x1)  d->update_x1 = x;
 		if (x > d->update_x2)  d->update_x2 = x;
@@ -894,6 +961,132 @@ DEVICE_ACCESS(vga)
 
 
 /*
+ *  vga_resize():
+ *
+ *  Must be called after the mode has changed.
+ */
+static void vga_resize(struct machine *machine, struct vga_data *d)
+{
+	int i, xsize = d->max_x * d->pixel_repx;
+	int ysize = d->max_y * d->pixel_repy;
+
+	if (d->cur_mode == MODE_CHARCELL) {
+		xsize *= d->font_width;
+		ysize *= d->font_height;
+	}
+
+	dev_fb_resize(d->fb, xsize, ysize);
+	d->fb_size = xsize * ysize * 3;
+
+	for (i=0; i<machine->ncpus; i++)
+		machine->cpus[i]->invalidate_translation_caches(
+		    machine->cpus[i], 0, INVALIDATE_ALL);
+
+	/*  Draw everything:  */
+	memset(d->charcells_outputed, 0, d->charcells_size);
+	memset(d->charcells_drawn, 0, d->charcells_size);
+	d->palette_modified = 1;
+	redraw_all(d);
+}
+
+
+/*
+ *  vga_update_mode():
+ *
+ *  Must be called when a register has changed which has to do with the video
+ *  mode.
+ *
+ *  Both the graphics controller and the attribute controller have a bit which
+ *  selects graphics. (Guests set only the first one to load a font, for
+ *  example.) The size comes from the CRTC. This is for the modes with 16 colors
+ *  in 4 planes, and those with 256 colors and chained planes, 320 or 640 pixels
+ *  wide: 0Dh, 0Eh, 10h, 12h, and 13h, and others like them. Pages are those of
+ *  Cirrus Logic's manual, see below.
+ *
+ *  The registers are changed one after the other, so anything else may be a mode
+ *  which isn't complete yet. Then the last mode stays.
+ */
+static void vga_update_mode(struct machine *machine, struct vga_data *d)
+{
+	unsigned char *crtc = d->crtc_reg, *gr = d->graphcontr_reg;
+	bool graphics = gr[VGA_GRAPHCONTR_MISC] & 1 &&
+	    d->attribute_reg[VGA_ATTR_MODE] & 1;
+	bool color256 = gr[VGA_GRAPHCONTR_GRAPHICSMODE] & 0x40;
+	bool chain4 = d->sequencer_reg[VGA_SEQ_SEQUENCER_MEMORY_MODE] & 8;
+	int width, height, lines, repx = 1, repy, pitch;
+
+	if (!graphics) {
+		if (d->mode_from_registers) {
+			d->mode_from_registers = false;
+			d->cur_mode = MODE_CHARCELL;
+			d->max_x = d->text_max_x;
+			d->max_y = d->text_max_y;
+			d->pixel_repx = d->text_repx;
+			d->pixel_repy = d->text_repy;
+			vga_resize(machine, d);
+			recalc_cursor_position(d);
+		}
+		return;
+	}
+
+	/*  The size (pp. 5-5, 6-7, 6-15, 6-17, and 6-26): characters of 8
+	    pixels, and scan lines. 256 colors take two clocks per pixel (p.
+	    8-5).  */
+	width = (crtc[VGA_CRTC_HORIZONTAL_DISPLAY_END] + 1) * 8;
+	lines = (crtc[VGA_CRTC_VERTICAL_DISPLAY_END] |
+	    (crtc[VGA_CRTC_OVERFLOW_REGISTER] & 0x02) << 7 |
+	    (crtc[VGA_CRTC_OVERFLOW_REGISTER] & 0x40) << 3) + 1;
+	repy = (crtc[VGA_CRTC_MAX_SCAN_LINE] & 31) + 1;
+	if (crtc[VGA_CRTC_MAX_SCAN_LINE] & 0x80)
+		repy *= 2;
+	height = lines / repy;
+	if (d->sequencer_reg[VGA_SEQ_CLOCKING_MODE] & 8)
+		repx *= 2;
+	if (color256) {
+		width /= 2;
+		repx *= 2;
+	}
+
+	/*  The pitch (p. 6-27), in units of 2 addresses of 4 bytes. (CRTC
+	    registers 14h and 17h select that those of the 256-color modes are
+	    larger.)  XXX guess: 0 is the width.  */
+	pitch = crtc[VGA_CRTC_OFFSET] * (color256? 8 : 16);
+	if (pitch == 0)
+		pitch = width;
+
+	/*  The framebuffer is always 640 pixels wide.  */
+	if (width * repx != 640 || height < 100 || lines > 480 ||
+	    color256 != chain4 ||
+	    gr[VGA_GRAPHCONTR_GRAPHICSMODE] & 0x20) {
+		debugmsg(d->subsys, "vga", VERBOSITY_DEBUG,
+		    "no mode (yet): %i x %i, %i scan lines, 256 colors: %i, "
+		    "chain 4: %i", width, height, lines, color256, chain4);
+		return;
+	}
+
+	repx *= machine->display_md.scaleup;
+	repy *= machine->display_md.scaleup;
+
+	if (d->mode_from_registers && d->max_x == width &&
+	    d->max_y == height && d->pixel_repx == repx &&
+	    d->pixel_repy == repy && d->pitch == pitch &&
+	    (d->bits_per_pixel == 8) == color256)
+		return;
+
+	d->mode_from_registers = true;
+	d->cur_mode = MODE_GRAPHICS;
+	d->graphics_mode = color256? GRAPHICS_MODE_8BIT : GRAPHICS_MODE_4BIT;
+	d->bits_per_pixel = color256? 8 : 4;
+	d->max_x = width;
+	d->max_y = height;
+	d->pixel_repx = repx;
+	d->pixel_repy = repy;
+	d->pitch = pitch;
+	vga_resize(machine, d);
+}
+
+
+/*
  *  vga_crtc_reg_write():
  *
  *  Writes to VGA CRTC registers.
@@ -901,9 +1094,16 @@ DEVICE_ACCESS(vga)
 static void vga_crtc_reg_write(struct machine *machine, struct vga_data *d,
 	int regnr, int idata)
 {
-	int i, grayscale;
+	int grayscale;
 
 	switch (regnr) {
+	case VGA_CRTC_HORIZONTAL_DISPLAY_END:		/*  0x01  */
+	case VGA_CRTC_OVERFLOW_REGISTER:		/*  0x07  */
+	case VGA_CRTC_MAX_SCAN_LINE:			/*  0x09  */
+	case VGA_CRTC_VERTICAL_DISPLAY_END:		/*  0x12  */
+	case VGA_CRTC_OFFSET:				/*  0x13  */
+		vga_update_mode(machine, d);
+		break;
 	case VGA_CRTC_CURSOR_SCANLINE_START:		/*  0x0a  */
 	case VGA_CRTC_CURSOR_SCANLINE_END:		/*  0x0b  */
 		break;
@@ -922,6 +1122,7 @@ static void vga_crtc_reg_write(struct machine *machine, struct vga_data *d,
 		break;
 	case 0xff:
 		grayscale = 0;
+		d->mode_from_registers = false;
 		switch (d->crtc_reg[0xff]) {
 		case 0x00:
 			grayscale = 1;
@@ -999,49 +1200,16 @@ static void vga_crtc_reg_write(struct machine *machine, struct vga_data *d,
 		}
 
 		if (d->cur_mode == MODE_CHARCELL) {
-			dev_fb_resize(d->fb, d->max_x * d->font_width *
-			    d->pixel_repx, d->max_y * d->font_height *
-			    d->pixel_repy);
-			d->fb_size = d->max_x * d->pixel_repx * d->font_width *
-			     d->max_y * d->pixel_repy * d->font_height * 3;
-		} else {
-			dev_fb_resize(d->fb, d->max_x * d->pixel_repx,
-			    d->max_y * d->pixel_repy);
-			d->fb_size = d->max_x * d->pixel_repx *
-			     d->max_y * d->pixel_repy * 3;
+			d->text_max_x = d->max_x;
+			d->text_max_y = d->max_y;
+			d->text_repx = d->pixel_repx;
+			d->text_repy = d->pixel_repy;
 		}
-
-		for (i=0; i<machine->ncpus; i++)
-			machine->cpus[i]->invalidate_translation_caches(
-			    machine->cpus[i], 0, INVALIDATE_ALL);
-
-		if (d->gfx_mem != NULL)
-			free(d->gfx_mem);
-		d->gfx_mem_size = 1;
-		if (d->cur_mode == MODE_GRAPHICS)
-			d->gfx_mem_size = d->max_x * d->max_y /
-			    (d->graphics_mode == GRAPHICS_MODE_8BIT? 1 : 2);
-		/*  With 8 bits, any address in the window is accessed, not
-		    only what is shown. With 4 bits, each plane has 64 KB, and
-		    what isn't shown is used to copy from, with the latches:  */
-		if (d->cur_mode == MODE_GRAPHICS && d->graphics_mode ==
-		    GRAPHICS_MODE_8BIT && d->gfx_mem_size < GFX_ADDR_WINDOW)
-			d->gfx_mem_size = GFX_ADDR_WINDOW;
-		if (d->cur_mode == MODE_GRAPHICS && d->graphics_mode ==
-		    GRAPHICS_MODE_4BIT)
-			d->gfx_mem_size = 4 * 65536;
-
-		CHECK_ALLOCATION(d->gfx_mem = (unsigned char *) malloc(d->gfx_mem_size));
+		d->pitch = d->max_x;
+		vga_resize(machine, d);
 
 		/*  Clear screen and reset the palette:  */
-		memset(d->charcells_outputed, 0, d->charcells_size);
-		memset(d->charcells_drawn, 0, d->charcells_size);
-		memset(d->gfx_mem, 0, d->gfx_mem_size);
-		d->update_x1 = 0;
-		d->update_x2 = d->max_x - 1;
-		d->update_y1 = 0;
-		d->update_y2 = d->max_y - 1;
-		d->modified = 1;
+		memset(d->gfx_mem, 0, GFX_MEM_SIZE);
 		reset_palette(d, grayscale);
 		register_reset(d);
 		break;
@@ -1060,9 +1228,12 @@ static void vga_sequencer_reg_write(struct machine *machine, struct vga_data *d,
 	int regnr, int idata)
 {
 	switch (regnr) {
+	case VGA_SEQ_CLOCKING_MODE:
+	case VGA_SEQ_SEQUENCER_MEMORY_MODE:
+		vga_update_mode(machine, d);
+		break;
 	case VGA_SEQ_RESET:
 	case VGA_SEQ_MAP_MASK:
-	case VGA_SEQ_SEQUENCER_MEMORY_MODE:
 		debugmsg(d->subsys, "vga", VERBOSITY_DEBUG,
 		    "vga_sequencer_reg_write: select %i: TODO\n", regnr);
 		break;
@@ -1081,9 +1252,11 @@ static void vga_graphcontr_reg_write(struct machine *machine,
 	struct vga_data *d, int regnr, int idata)
 {
 	switch (regnr) {
-	case VGA_GRAPHCONTR_READMAPSELECT:
 	case VGA_GRAPHCONTR_GRAPHICSMODE:
 	case VGA_GRAPHCONTR_MISC:
+		vga_update_mode(machine, d);
+		break;
+	case VGA_GRAPHCONTR_READMAPSELECT:
 	case VGA_GRAPHCONTR_MASK:
 		debugmsg(d->subsys, "vga", VERBOSITY_DEBUG,
 		    "vga_graphcontr_reg_write: select %i: TODO\n", regnr);
@@ -1102,11 +1275,19 @@ static void vga_graphcontr_reg_write(struct machine *machine,
 static void vga_attribute_reg_write(struct machine *machine, struct vga_data *d,
 	int regnr, int idata)
 {
-	/*  0-15 are palette registers: TODO  */
-	if (regnr >= 0 && regnr <= 0xf)
+	/*  0-15 are palette registers. (TODO: also in text mode.)  */
+	if (regnr <= 0xf || regnr == VGA_ATTR_COLOR_SELECT) {
+		if (d->mode_from_registers)
+			redraw_all(d);
 		return;
+	}
 
 	switch (regnr) {
+	case VGA_ATTR_MODE:
+		vga_update_mode(machine, d);
+		if (d->mode_from_registers)
+			redraw_all(d);
+		break;
 	default:debugmsg(SUBSYS_DEVICE, "vga", VERBOSITY_DEBUG, "[ vga_attribute_reg_write: select %i ]", regnr);
 		/*  cpu->running = 0;  */
 	}
@@ -1132,19 +1313,22 @@ DEVICE_ACCESS(vga_ctrl)
 		switch (relative_addr) {
 
 		case VGA_ATTRIBUTE_ADDR:		/*  0x00  */
+			/*  Writes alternate between the index (with the video
+			    enable bit, 0x20) and the data. (See ARX in Cirrus
+			    Logic's manual, p. 8-3.)  */
+			if (writeflag == MEM_READ) {
+				odata = d->attribute_reg_select;
+				break;
+			}
 			switch (d->attribute_state) {
-			case 0:	if (writeflag == MEM_READ)
-					odata = d->attribute_reg_select;
-				else {
-					d->attribute_reg_select = 1;
-					d->attribute_state = 1;
-				}
+			case 0:	d->attribute_reg_select = idata;
+				d->attribute_state = 1;
 				break;
 			case 1:	d->attribute_state = 0;
-				d->attribute_reg[d->attribute_reg_select] =
+				d->attribute_reg[d->attribute_reg_select & 31] =
 				    idata;
 				vga_attribute_reg_write(cpu->machine, d,
-				    d->attribute_reg_select, idata);
+				    d->attribute_reg_select & 31, idata);
 				break;
 			}
 			break;
@@ -1152,15 +1336,9 @@ DEVICE_ACCESS(vga_ctrl)
 			if (writeflag == MEM_WRITE)
 				debugmsg(SUBSYS_DEVICE, "vga", VERBOSITY_WARNING, "[ dev_vga: WARNING: Write to "
 				    "VGA_ATTRIBUTE_DATA_READ? ]\n");
-			else {
-				if (d->attribute_state == 0)
-					debugmsg(SUBSYS_DEVICE, "vga", VERBOSITY_WARNING, "[ dev_vga: WARNING: Read from "
-					    "VGA_ATTRIBUTE_DATA_READ, but no"
-					    " register selected? ]\n");
-				else
-					odata = d->attribute_reg[
-					    d->attribute_reg_select];
-			}
+			else
+				odata = d->attribute_reg[
+				    d->attribute_reg_select & 31];
 			break;
 
 		case VGA_MISC_OUTPUT_W:			/*  0x02  */
@@ -1288,6 +1466,9 @@ DEVICE_ACCESS(vga_ctrl)
 
 		case VGA_INPUT_STATUS_1:	/*  0x1A  */
 			odata = 0;
+			/*  The next write to the attribute controller is an
+			    index again:  */
+			d->attribute_state = 0;
 			d->n_is1_reads ++;
 			d->current_retrace_line ++;
 			d->current_retrace_line %= (MAX_RETRACE_SCANLINES * 8);
@@ -1364,10 +1545,15 @@ void dev_vga_init(struct machine *machine, struct memory *mem,
 	d->max_y          = 25;
 	d->cur_mode       = MODE_CHARCELL;
 	d->crtc_reg[0xff] = 0x03;
+	d->bits_per_pixel = 8;
+	d->pitch          = d->max_x;
 	d->charcells_size = 0x8000;
-	d->gfx_mem_size   = 64;	/*  Nothing, as we start in text mode,
-			but size large enough to make gfx_mem aligned.  */
+	d->gfx_mem_size   = GFX_MEM_SIZE;
 	d->pixel_repx = d->pixel_repy = machine->display_md.scaleup;
+	d->text_max_x = d->max_x;
+	d->text_max_y = d->max_y;
+	d->text_repx = d->pixel_repx;
+	d->text_repy = d->pixel_repy;
 
 	/*  Allocate in full pages, to make it possible to use dyntrans:  */
 	allocsize = ((d->charcells_size-1) | (machine->arch_pagesize-1)) + 1;

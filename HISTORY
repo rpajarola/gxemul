@@ -6572,6 +6572,20 @@ Changelog for GXemul:
 		  mode, no longer stop the emulator; code can't run without
 		  permission in the 1 KB subpages of a page any more; the
 		  disassembler shows all Thumb instructions of ARMv5T.
+		Timers of the CATS and NetWinder (`dev_footbridge.c`) and of
+		  the IQ80321 and Iyonix (`dev_i80321.c`): they count down with
+		  the host's time and interrupt at zero, so NetBSD no longer
+		  complains that its clock has gone backwards.
+		The MC146818's alarm works, and the century byte of SGI's
+		  DS1687 (`dev_mc146818.c`).
+		VGA (`dev_vga.c`): guests can enter the graphics modes with 16
+		  or 256 colors, 320 or 640 pixels wide, through the VGA's
+		  registers.
+		LANCE Ethernet (`dev_le.c`): a packet that never ends no longer
+		  takes more and more memory, and packets that are too long
+		  are reported to the guest (BABL).
+		SH4 (`cpu_sh_instr.c`): privileged code may use the store queues
+		  when they are closed to user code.
 		Disks (`dev_wdc.c`, `dev_fdc.c`, `dev_dreamcast_gdrom.c`,
 		  `diskimage*.c`): guests now see read and write errors of IDE
 		  disks, floppies and the Dreamcast's GD-ROM; a SCSI write past
