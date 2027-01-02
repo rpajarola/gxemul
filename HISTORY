@@ -6583,3 +6583,8 @@ Changelog for GXemul:
 		  S-record files and archives give an error message instead of
 		  a crash or an endless loop, and broken symbols are only a
 		  warning.
+		ARM user mode (`cpu_arm*.c`, `cpu_dyntrans.c`) can't read,
+		  write, or run code in pages that only the kernel may use any
+		  more, which worked when the kernel had just used them; the
+		  same for pages that user mode may only read, and for `ldrt`
+		  and `strt` in the kernel.

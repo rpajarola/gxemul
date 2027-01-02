@@ -137,6 +137,7 @@ int arm_cpu_new(struct cpu *cpu, struct memory *mem,
 		cpu->cd.arm.cpsr |= ARM_MODE_SVC32;
 		cpu->cd.arm.control |= ARM_CONTROL_R;
 	}
+	arm_select_vph(cpu);
 
 	/*  TODO: Some of these values (iway and dway) aren't used yet:  */
 	cpu->cd.arm.cachetype =
@@ -543,10 +544,34 @@ void arm_save_register_bank(struct cpu *cpu)
 
 
 /*
+ *  arm_select_vph():
+ *
+ *  Select the translation arrays of the current mode. This must be called after
+ *  each change between user mode and the other ones, before the next access to
+ *  memory, and before the translation pointers are updated.
+ */
+void arm_select_vph(struct cpu *cpu)
+{
+	struct arm_vph *vph = &cpu->cd.arm.vph[
+	    (cpu->cd.arm.cpsr & ARM_FLAG_MODE) == ARM_MODE_USR32];
+
+	cpu->cd.arm.host_load = vph->host_load;
+	cpu->cd.arm.host_store = vph->host_store;
+	cpu->cd.arm.phys_addr = vph->phys_addr;
+	cpu->cd.arm.phys_page = vph->phys_page;
+	cpu->cd.arm.vaddr_to_tlbindex = vph->vaddr_to_tlbindex;
+}
+
+
+/*
  *  arm_load_register_bank():
+ *
+ *  Called after each change of the mode.
  */
 void arm_load_register_bank(struct cpu *cpu)
 {
+	arm_select_vph(cpu);
+
 	/*  Load new registers:  */
 	switch (cpu->cd.arm.cpsr & ARM_FLAG_MODE) {
 	case ARM_MODE_USR32:
