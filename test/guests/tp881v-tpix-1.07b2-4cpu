@@ -37,5 +37,10 @@ expect "# " 30
 send "ls -l /tmp/t0\r"
 expect "65536" 30
 expect "# " 30
+# One CPU may keep running: halt can move to another CPU while it works, and then
+# it doesn't halt the one where it began. So any three are right. (This can't be a
+# regular expression, which would skip the lines that come at the same time.)
 send "/etc/halt -q\r"
-expect "Processor 0 halted" 30
+expect " halted" 30
+expect " halted" 30
+expect " halted" 30

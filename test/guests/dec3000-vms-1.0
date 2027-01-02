@@ -13,7 +13,8 @@
 # last used in November 1970; probably it asks if the clock is behind that.) To do
 # the same on every date, "-fl 0,1" stops in SYSBOOT, SETTIME = 1 makes VMS always
 # ask, and the answer is a fixed date. SYSBOOT and this question lose characters
-# that come before the last one is echoed.
+# that come before the last one is echoed, or before the spaces after
+# the prompt.
 #
 # DECwindows Motif is installed, but the system parameter NPAGEDYN is too low for
 # it: at the end of the startup, it asks if AUTOGEN should change that, and reboot.
@@ -44,13 +45,14 @@ expect ">>>" 90
 send "boot -fl 0,1"
 expect "boot -fl 0,1" 30
 send " dka0\r"
-expect "SYSBOOT>" 90
+expect "SYSBOOT> " 90
 slowly S E T " " S E T T I M E " " 1
-expect "SYSBOOT>" 30
+expect "SYSBOOT> " 30
 slowly C O N T I N U E
 expect "Operating System, Version V1.0" 60
 expect "Please enter date and time" 60
 expect "HH:MM" 60
+expect "  " 30
 slowly 0 1 - J A N - 1 9 9 4 " " 1 2 : 0 0
 expect "VMS startup begun at  1-JAN-1994" 60
 expect "executing the site-specific startup commands" 90
