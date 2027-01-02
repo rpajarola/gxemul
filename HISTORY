@@ -6532,6 +6532,16 @@ Changelog for GXemul:
 		  goes to CPU interrupt 4 (`dev_v3.c`). SGI IP20/22/24 and the
 		  Personal DECstation 5000 say that they aren't implemented
 		  instead of calling `abort()`.
+		More device details: the MC146818 (`dev_mc146818.c`) only
+		  signals enabled interrupts, stops when its divider is
+		  reset, and keeps a time set by the guest on all machines
+		  (the host's clock isn't changed). The P5064's keyboard,
+		  mouse, floppy, and parallel port interrupts reach the CPU
+		  (`dev_v3.c`, `dev_algor.c`), and so do the ISA interrupts
+		  of the AlphaBook 1 (`dev_lca.c`). VGA text below the
+		  visible screen is no longer sent to the terminal, and the
+		  16-color modes have the hardware's latches and write modes
+		  (`dev_vga.c`).
 		ARM branches and subpages (`cpu_arm*.c`, `memory_arm.c`): `ldr`
 		  with pc can switch to Thumb state on ARMv5; fixed `bx pc` and
 		  `blx lr`; `blx` and `bkpt` are undefined before ARMv5; `bx` to

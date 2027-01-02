@@ -1,7 +1,8 @@
 /*
  *  Unit test of the address windows of the VGA device (src/devices/dev_vga.c):
  *  all accesses from the first to the last byte must work, in all modes. Also
- *  reading with 4 bits per pixel, and the display start address in text mode.
+ *  reading and writing with 4 bits per pixel, the display start address in text
+ *  mode, and text in a terminal.
  */
 
 #include <stdio.h>
@@ -204,6 +205,113 @@ static void test_planes(int mode)
 }
 
 
+/*  Set or check the byte of each plane at an address. This needs write mode 0
+    and read mode 0, as after setting the mode.  */
+static void set_planes(uint32_t addr, const unsigned char *planes)
+{
+	unsigned char b;
+	int p;
+
+	for (p = 0; p < 4; p++) {
+		set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 1 << p);
+		b = planes[p];
+		CHECK(rw(VIDEOMEM + addr, &b, 1, MEM_WRITE));
+	}
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, 0x0f);
+}
+
+static void check_planes(uint32_t addr, const unsigned char *planes)
+{
+	unsigned char b;
+	int p;
+
+	for (p = 0; p < 4; p++) {
+		set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_READMAPSELECT, p);
+		CHECK(rw(VIDEOMEM + addr, &b, 1, MEM_READ));
+		CHECK_EQ(b, planes[p]);
+	}
+}
+
+
+/*
+ *  The write modes: what a write at DST stores, after a read at SRC has loaded
+ *  the latches.
+ */
+static void test_write_mode(int mode, int rotate, int function, int set_reset,
+	int enable, int bit_mask, int map_mask, int data)
+{
+	static const unsigned char src[4] = { 0x5a, 0x33, 0x0f, 0xc1 };
+	static const unsigned char dst[4] = { 0x96, 0xf0, 0x55, 0x3c };
+	const uint32_t SRC = 20000, DST = 4321;	/*  (SRC isn't shown)  */
+	int rotated = (data >> rotate | data << (8 - rotate)) & 255;
+	unsigned char expected[4], b;
+	int p, failed = unit_n_failed;
+
+	set_mode(0x0d);
+	set_planes(SRC, src);
+	set_planes(DST, dst);
+	check_planes(SRC, src);
+	check_planes(DST, dst);
+	CHECK(rw(VIDEOMEM + SRC, &b, 1, MEM_READ));
+
+	for (p = 0; p < 4; p++) {
+		int v, mask = bit_mask, sr = set_reset >> p & 1 ? 255 : 0;
+
+		switch (mode) {
+		case 0:	v = enable >> p & 1 ? sr : rotated; break;
+		case 1:	v = src[p]; mask = 255; break;
+		case 2:	v = data >> p & 1 ? 255 : 0; break;
+		default:v = sr; mask &= rotated;
+		}
+		if (mode == 0 && function == 1)
+			v &= src[p];
+		if (mode == 0 && function == 2)
+			v |= src[p];
+		if (mode == 0 && function == 3)
+			v ^= src[p];
+		v = (v & mask) | (src[p] & ~mask);
+		expected[p] = map_mask >> p & 1 ? v : dst[p];
+	}
+
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, mode);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_DATAROTATE,
+	    function << 3 | rotate);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_SETRESET, set_reset);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_ENABLE, enable);
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_MASK, bit_mask);
+	set_reg(VGA_SEQUENCER_ADDR, VGA_SEQ_MAP_MASK, map_mask);
+	b = data;
+	CHECK(rw(VIDEOMEM + DST, &b, 1, MEM_WRITE));
+	set_reg(VGA_GRAPHCONTR_ADDR, VGA_GRAPHCONTR_GRAPHICSMODE, 0);
+	check_planes(DST, expected);
+	check_planes(SRC, src);
+
+	if (unit_n_failed != failed)
+		printf("    ^ write mode %i, rotate %i, function %i, set/reset "
+		    "0x%x, enable 0x%x, bit mask 0x%02x, map mask 0x%x, data "
+		    "0x%02x\n", mode, rotate, function, set_reset, enable,
+		    bit_mask, map_mask, data);
+}
+
+static void test_write_modes(void)
+{
+	int i;
+
+	test_write_mode(0, 0, 0, 0, 0, 0xff, 0x0f, 0xa7);
+	test_write_mode(0, 3, 0, 0, 0, 0xff, 0x0f, 0xa7);
+	test_write_mode(0, 0, 0, 0x0a, 0x06, 0xff, 0x0f, 0xa7);
+	test_write_mode(0, 0, 0, 0, 0, 0x3c, 0x05, 0xa7);
+	for (i = 1; i < 4; i++)
+		test_write_mode(0, 1, i, 0x09, 0x05, 0x7e, 0x0e, 0xa7);
+	test_write_mode(1, 2, 3, 0x0f, 0x0f, 0x00, 0x0f, 0xa7);
+	test_write_mode(1, 0, 0, 0, 0, 0xff, 0x03, 0xa7);
+	test_write_mode(2, 2, 0, 0x0f, 0x0f, 0xff, 0x0f, 0xa6);
+	test_write_mode(2, 0, 0, 0, 0, 0x81, 0x0f, 0xa9);
+	test_write_mode(3, 0, 0, 0x0c, 0, 0xff, 0x0f, 0xa7);
+	test_write_mode(3, 5, 0, 0x05, 0x0f, 0x3f, 0x07, 0xa7);
+}
+
+
 /*  The window for graphics isn't decoded in text mode, so nothing may be left
     as it was in the caller's buffer.  */
 static void test_graphics_in_text_mode(void)
@@ -291,6 +399,83 @@ static void test_start_address(void)
 }
 
 
+/*  What is sent to the terminal: the position, and the last row it was set to,
+    and how many of a character.  */
+static int term_row, term_max_row, term_n_row, term_n_z;
+static char term_escape[20];
+
+static void term_putchar(void *ctx, int ch)
+{
+	size_t n = strlen(term_escape);
+
+	if (ch == '\033' || n > 0) {
+		if (ch == '\033')
+			n = 0;
+		if (n < sizeof(term_escape) - 1) {
+			term_escape[n] = ch;
+			term_escape[n + 1] = '\0';
+		}
+		if (ch == 'H') {
+			sscanf(term_escape, "\033[%i;", &term_row);
+			term_n_row ++;
+			if (term_row > term_max_row || term_row < 1)
+				term_max_row = term_row;
+		}
+		if (ch == 'H' || ch == 'm')
+			term_escape[0] = '\0';
+	} else if (ch == 'Z')
+		term_n_z ++;
+}
+
+/*
+ *  Without a window, text is sent to the terminal, which can have more than 25
+ *  rows: only what is on the screen may be.
+ */
+static void test_terminal(void)
+{
+	struct console_port_info ports[10];
+	int i, n = console_list_ports(machine, ports, N_ELEM(ports));
+	unsigned char z[2] = { 'Z', 0x07 };
+	void *vga = find("vga_gfx")->extra;
+
+	set_mode(MODE_TEXT);
+	set_start(0);
+	for (i = 0; i < n && i < (int) N_ELEM(ports); i++)
+		if (strcmp(ports[i].name, "vga") == 0)
+			console_set_output_sink(ports[i].handle, term_putchar,
+			    NULL, true);
+
+	/*  The last character on the screen, and the first ones below it:  */
+	CHECK(rw(TEXTMEM + 1999 * 2, z, 2, MEM_WRITE));
+	dev_vga_tick(cpu, vga);
+	CHECK_EQ(term_n_z, 1);
+	CHECK_EQ(term_max_row, 25);
+	CHECK(rw(TEXTMEM + 2000 * 2, z, 2, MEM_WRITE));
+	CHECK(rw(TEXTMEM + 2400 * 2, z, 2, MEM_WRITE));
+	dev_vga_tick(cpu, vga);
+	CHECK_EQ(term_n_z, 1);
+	CHECK_EQ(term_max_row, 25);
+
+	/*  They are shown once the start address says so:  */
+	set_start(80);
+	CHECK_EQ(term_n_z, 3);
+	CHECK_EQ(term_max_row, 25);
+
+	/*  A cursor outside of the screen isn't shown:  */
+	set_start(0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_HIGH, 2000 >> 8);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_LOW, 2000 & 0xff);
+	term_n_row = 0;
+	dev_vga_tick(cpu, vga);
+	CHECK_EQ(term_n_row, 0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_HIGH, 0);
+	set_reg(VGA_CRTC_ADDR, VGA_CRTC_CURSOR_LOCATION_LOW, 80);
+	dev_vga_tick(cpu, vga);
+	CHECK(term_n_row > 0);
+	CHECK_EQ(term_row, 2);
+}
+
+
 int main(void)
 {
 	static char prog[] = "0x20000:0:0x20000:test/FileLoader_NonsenseFile";
@@ -339,8 +524,10 @@ int main(void)
 
 	for (i = 2; i < N_ELEM(modes) - 1; i++)
 		test_planes(modes[i]);
+	test_write_modes();
 	test_graphics_in_text_mode();
 	test_start_address();
+	test_terminal();
 
 	/*  Some of the registers have side effects, or can't be read back.  */
 	test_window("vga_ctrl", CONTROL, 32, MODE_TEXT, false);

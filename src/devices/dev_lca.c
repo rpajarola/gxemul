@@ -26,6 +26,17 @@
  *
  *
  *  COMMENT: LCA PCI bus, for Alpha machines
+ *
+ *  This is the I/O controller of the 21066 (see the Alpha 21066 and 21066A
+ *  Microprocessors Hardware Reference Manual, chapter 6).
+ *
+ *  All interrupts of the AlphaBook 1 come from the 8259s in its PCI-ISA bridge,
+ *  also those of its only PCI device with one (the SCSI controller, ISA
+ *  interrupt 14; see NetBSD's pci_alphabook1.c). The PALcode reads the vector
+ *  with an interrupt acknowledge cycle.
+ *
+ *  TODO: The PROM emulation has no PALcode which takes hardware interrupts, so
+ *  nothing but the interrupt pin of the CPU shows them yet.
  */
 
 #include <stdio.h>
@@ -36,6 +47,7 @@
 #include "bus_pci.h"
 #include "cpu.h"
 #include "device.h"
+#include "devices.h"
 #include "emul.h"
 #include "interrupt.h"
 #include "machine.h"
@@ -47,9 +59,14 @@
 #define	LCA_ISA_BASE	(LCA_PCI_SIO + 0x10000000)
 #define	LCA_ISA_MEMBASE	(LCA_PCI_SIO + 0x18000000)
 
+/*  Interrupt acknowledge and special cycle (manual, section 6.4.13):  */
+#define	LCA_IACK_SC		0x1a0000000ULL
+#define	LCA_IACK_SC_SIZE	0x20000000ULL
+
 
 struct lca_data {
 	struct pci_data		*pci_data;
+	struct interrupt	irq;
 
 	uint64_t		ioc_conf;
 	uint64_t		tlb_enable;
@@ -69,7 +86,8 @@ struct lca_data {
  */
 void lca_interrupt_assert(struct interrupt *interrupt)
 {
-	debugmsg(SUBSYS_DEVICE, "lca", VERBOSITY_DEBUG, "lca_interrupt_assert: TODO\n");
+	struct lca_data *d = (struct lca_data *) interrupt->extra;
+	INTERRUPT_ASSERT(d->irq);
 }
 
 
@@ -80,7 +98,25 @@ void lca_interrupt_assert(struct interrupt *interrupt)
  */
 void lca_interrupt_deassert(struct interrupt *interrupt)
 {
-	debugmsg(SUBSYS_DEVICE, "lca", VERBOSITY_DEBUG, "lca_interrupt_deassert: TODO\n");
+	struct lca_data *d = (struct lca_data *) interrupt->extra;
+	INTERRUPT_DEASSERT(d->irq);
+}
+
+
+/*
+ *  A read is an interrupt acknowledge cycle: the 8259s answer with the vector of
+ *  the pending interrupt with the highest priority, and mark it in service. A
+ *  write is a special cycle, which nothing here listens to. (Manual, sections
+ *  6.2.10 and 6.4.13.)
+ */
+DEVICE_ACCESS(lca_iack)
+{
+	if (writeflag == MEM_READ)
+		memory_writemax64(cpu, data, len, pic8259_acknowledge(
+		    cpu->machine->isa_pic_data.pic1,
+		    cpu->machine->isa_pic_data.pic2));
+
+	return 1;
 }
 
 
@@ -314,25 +350,36 @@ DEVICE_ACCESS(lca_ioc)
 
 DEVINIT(lca)
 {
-	char *interrupt_path;
+	char *interrupt_path, cpu_irq_path[300], isa_irq_path[300];
 	struct interrupt interrupt_template;
 	struct lca_data *d;
 
 	CHECK_ALLOCATION(d = (struct lca_data *) malloc(sizeof(struct lca_data)));
 	memset(d, 0, sizeof(struct lca_data));
 
+	CHECK_ALLOCATION(interrupt_path = (char *)
+	    malloc(strlen(devinit->machine->path) + 10));
+	snprintf(interrupt_path, strlen(devinit->machine->path) + 10,
+	    "%s.lca", devinit->machine->path);
+	snprintf(isa_irq_path, sizeof(isa_irq_path), "%s.isa", interrupt_path);
+
+	/*  XXX guess: which one of the 21066's pins irq<2:0> this is.  */
+	snprintf(cpu_irq_path, sizeof(cpu_irq_path), "%s.cpu[%i].0",
+	    devinit->machine->path, devinit->machine->bootstrap_cpu);
+	INTERRUPT_CONNECT(cpu_irq_path, d->irq);
+
 	/*  Register a PCI bus:  */
 	d->pci_data = bus_pci_init(
 	    devinit->machine,
-	    "TODO: irq"		/*  pciirq: TODO  */,
+	    interrupt_path,	/*  pciirq  */
 	    LCA_PCI_SIO,	/*  pci device io offset  */
 	    0x00000000,		/*  pci device mem offset: TODO  */
 	    0x00000000,		/*  PCI portbase: TODO  */
 	    0x00000000,		/*  PCI membase: TODO  */
-	    "TODO: pci irq base",	/*  PCI irqbase: TODO  */
+	    isa_irq_path,	/*  PCI irqbase (they are ISA interrupts)  */
 	    LCA_ISA_BASE,	/*  ISA portbase  */
 	    LCA_ISA_MEMBASE,	/*  ISA membase  */
-	    "TODO: irqbase isa");                /*  ISA irqbase: TODO  */
+	    interrupt_path);	/*  ISA irqbase  */
 
 	/*  Add the "sio0" controller (as seen by NetBSD):  */
 	bus_pci_add(devinit->machine, d->pci_data, devinit->machine->memory,
@@ -350,10 +397,9 @@ DEVINIT(lca)
 	    LCA_IOC_BASE, 0x20000000, dev_lca_ioc_access, (void *)d,
 	    DM_DEFAULT, NULL);
 
-	CHECK_ALLOCATION(interrupt_path = (char *)
-	    malloc(strlen(devinit->machine->path) + 10));
-	snprintf(interrupt_path, strlen(devinit->machine->path) + 10,
-	    "%s.lca", devinit->machine->path);
+	memory_device_register(devinit->machine->memory, "lca_iack",
+	    LCA_IACK_SC, LCA_IACK_SC_SIZE, dev_lca_iack_access, (void *)d,
+	    DM_DEFAULT, NULL);
 
 	memset(&interrupt_template, 0, sizeof(interrupt_template));
 	interrupt_template.line = 0;

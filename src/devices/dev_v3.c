@@ -30,7 +30,8 @@
  *  The ISA interrupt controller part forwards ISA interrupts as follows
  *  (on Algor P5064):
  *
- *	ISA interrupt 3 and 4		-> MIPS interrupt 4 ("Local")
+ *	ISA interrupts 1, 3, 4, 6, 7, 8, and 12
+ *					-> MIPS interrupt 4 ("Local")
  *	All other ISA interrupts	-> MIPS interrupt 2 ("ISA")
  *
  *  See NetBSD's src/sys/arch/algor/pci/ for details.
@@ -267,12 +268,13 @@ DEVINIT(v3)
 		INTERRUPT_CONNECT(tmpstr, d->irq_isa);
 
 		/*  The sources in the P5064's LOCINT register go to its
-		    local interrupt: the serial ports, and the RTC (ISA
-		    interrupt 8). Its interrupt crossbar is programmable, and
-		    this is how NetBSD sets it up (algor_p5064_intr.c).
-		    TODO: The keyboard, floppy, and parallel port.  */
-		d->secondary_mask1 = 0x18;
-		d->secondary_mask2 = 0x01;
+		    local interrupt: the keyboard, the serial ports, the
+		    floppy, and the parallel port (ISA interrupts 1, 3, 4, 6,
+		    and 7), and the RTC and the mouse (8 and 12). Its interrupt
+		    crossbar is programmable, and this is how NetBSD sets it up
+		    (algor_p5064_intr.c).  */
+		d->secondary_mask1 = 0xda;
+		d->secondary_mask2 = 0x11;
 		break;
 
 	default:debugmsg(SUBSYS_DEVICE, "v3", VERBOSITY_WARNING, "!\n! WARNING: v3 for non-implemented machine"
