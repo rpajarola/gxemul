@@ -6572,3 +6572,8 @@ Changelog for GXemul:
 		  mode, no longer stop the emulator; code can't run without
 		  permission in the 1 KB subpages of a page any more; the
 		  disassembler shows all Thumb instructions of ARMv5T.
+		ARM user mode (`cpu_arm*.c`, `cpu_dyntrans.c`) can't read,
+		  write, or run code in pages that only the kernel may use any
+		  more, which worked when the kernel had just used them; the
+		  same for pages that user mode may only read, and for `ldrt`
+		  and `strt` in the kernel.

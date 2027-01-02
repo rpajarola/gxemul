@@ -206,6 +206,23 @@ static bool trace_read_instr(struct cpu *cpu, uint64_t vaddr,
 #endif	/*  STATIC STUFF  */
 
 
+/*
+ *  DYNTRANS_VPH is where the translation arrays (host_load etc.) are. ARM has two
+ *  sets of them, where user is nonzero for user mode; the ones in cpu->cd.arm itself
+ *  are pointers to those of the current mode. DYNTRANS_TLB_USER(r) is the flag for
+ *  DYNTRANS_INVALIDATE_TLB_ENTRY which selects the set of entry r in vph_tlb_entry[].
+ */
+#ifndef DYNTRANS_VPH
+#ifdef DYNTRANS_ARM
+#define	VPH_USER		0x1000
+#define	DYNTRANS_VPH(user)	cpu->cd.arm.vph[(user) ? 1 : 0]
+#define	DYNTRANS_TLB_USER(r)	(cpu->cd.arm.vph_tlb_entry[r].user ? VPH_USER : 0)
+#else
+#define	DYNTRANS_VPH(user)	cpu->cd.DYNTRANS_ARCH
+#define	DYNTRANS_TLB_USER(r)	0
+#endif
+#endif
+
 
 #ifdef	DYNTRANS_RUN_INSTR_DEF
 /*
@@ -221,6 +238,11 @@ int DYNTRANS_RUN_INSTR_DEF(struct cpu *cpu)
 {
 	MODE_uint_t cached_pc;
 	int low_pc, n_instrs;
+
+#ifdef DYNTRANS_ARM
+	/*  (The debugger can change the mode.)  */
+	arm_select_vph(cpu);
+#endif
 
 	/*  Ugly... fix this some day.  */
 #ifdef DYNTRANS_DUALMODE_32
@@ -1149,6 +1171,8 @@ void DYNTRANS_INIT_TABLES(struct cpu *cpu)
  *  If the JUST_MARK_AS_NON_WRITABLE flag is set, then the translation entry
  *  is just downgraded to non-writable (ie the host store page is set to
  *  NULL). Otherwise, the entire translation is removed.
+ *
+ *  (ARM only: VPH_USER selects the translation arrays of user mode.)
  */
 static void DYNTRANS_INVALIDATE_TLB_ENTRY(struct cpu *cpu,
 #ifdef MODE32
@@ -1161,24 +1185,19 @@ static void DYNTRANS_INVALIDATE_TLB_ENTRY(struct cpu *cpu,
 #ifdef MODE32
 	uint32_t index = DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
 
-#ifdef DYNTRANS_ARM
-	cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-	    &= ~((uint32_t)1 << (index & 31));
-#endif
-
 	if (flags & JUST_MARK_AS_NON_WRITABLE) {
 		/*  printf("JUST MARKING NON-W: vaddr 0x%08x\n",
 		    (int)vaddr_page);  */
-		cpu->cd.DYNTRANS_ARCH.host_store[index] = NULL;
+		DYNTRANS_VPH(flags & VPH_USER).host_store[index] = NULL;
 	} else {
-		int tlbi = cpu->cd.DYNTRANS_ARCH.vaddr_to_tlbindex[index];
-		cpu->cd.DYNTRANS_ARCH.host_load[index] = NULL;
-		cpu->cd.DYNTRANS_ARCH.host_store[index] = NULL;
-		cpu->cd.DYNTRANS_ARCH.phys_addr[index] = 0;
-		cpu->cd.DYNTRANS_ARCH.phys_page[index] = NULL;
+		int tlbi = DYNTRANS_VPH(flags & VPH_USER).vaddr_to_tlbindex[index];
+		DYNTRANS_VPH(flags & VPH_USER).host_load[index] = NULL;
+		DYNTRANS_VPH(flags & VPH_USER).host_store[index] = NULL;
+		DYNTRANS_VPH(flags & VPH_USER).phys_addr[index] = 0;
+		DYNTRANS_VPH(flags & VPH_USER).phys_page[index] = NULL;
 		if (tlbi > 0)
 			cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[tlbi-1].valid = 0;
-		cpu->cd.DYNTRANS_ARCH.vaddr_to_tlbindex[index] = 0;
+		DYNTRANS_VPH(flags & VPH_USER).vaddr_to_tlbindex[index] = 0;
 	}
 #else
 	// 64-bit:
@@ -1369,6 +1388,10 @@ void DYNTRANS_INVALIDATE_TC(struct cpu *cpu, uint64_t addr, int flags)
 
 #ifdef MODE32
 		DYNTRANS_INVALIDATE_TLB_ENTRY(cpu, addr_page, flags);
+#ifdef DYNTRANS_ARM
+		DYNTRANS_INVALIDATE_TLB_ENTRY(cpu, addr_page,
+		    flags | VPH_USER);
+#endif
 #else
 		// In principle, there can be multiple entries, and they must
 		// be invalidated based on the bits that matter. For example,
@@ -1403,7 +1426,7 @@ void DYNTRANS_INVALIDATE_TC(struct cpu *cpu, uint64_t addr, int flags)
 			    & 0xf0000000) == addr_page) {
 				DYNTRANS_INVALIDATE_TLB_ENTRY(cpu, cpu->cd.
 				    DYNTRANS_ARCH.vph_tlb_entry[r].vaddr_page,
-				    0);
+				    DYNTRANS_TLB_USER(r));
 				// Not needed: DYNTRANS_INVALIDATE_TLB_ENTRY should
 				// set valid to 0 anyway.
 				// cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].valid=0;
@@ -1418,7 +1441,7 @@ void DYNTRANS_INVALIDATE_TC(struct cpu *cpu, uint64_t addr, int flags)
 			if (cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].valid) {
 				DYNTRANS_INVALIDATE_TLB_ENTRY(cpu, cpu->cd.
 				    DYNTRANS_ARCH.vph_tlb_entry[r].vaddr_page,
-				    0);
+				    DYNTRANS_TLB_USER(r));
 				// Not needed: DYNTRANS_INVALIDATE_TLB_ENTRY should
 				// set valid to 0 anyway.
 				// cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].valid=0;
@@ -1439,7 +1462,7 @@ void DYNTRANS_INVALIDATE_TC(struct cpu *cpu, uint64_t addr, int flags)
 		    == cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].paddr_page) {
 			DYNTRANS_INVALIDATE_TLB_ENTRY(cpu,
 			    cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].vaddr_page,
-			    flags);
+			    flags | DYNTRANS_TLB_USER(r));
 			if (flags & JUST_MARK_AS_NON_WRITABLE)
 				cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r]
 				    .writeflag = 0;
@@ -1597,7 +1620,8 @@ void DYNTRANS_INVALIDATE_TC_CODE(struct cpu *cpu, uint64_t addr, int flags)
 #ifdef MODE32
 				uint32_t index =
 				    DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
-				cpu->cd.DYNTRANS_ARCH.phys_page[index] = NULL;
+				DYNTRANS_VPH(DYNTRANS_TLB_USER(r)).
+				    phys_page[index] = NULL;
 #else
 				const uint32_t mask1 = (1 << DYNTRANS_L1N) - 1;
 				const uint32_t mask2 = (1 << DYNTRANS_L2N) - 1;
@@ -1668,6 +1692,11 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 		useraccess = 1;
 	}
 
+#ifdef DYNTRANS_ARM
+	if ((cpu->cd.arm.cpsr & ARM_FLAG_MODE) == ARM_MODE_USR32)
+		useraccess = 1;
+#endif
+
 	(void)useraccess;  // shut up compiler warning about unused var
 
 #ifdef DYNTRANS_M88K
@@ -1687,7 +1716,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 	 *          for the entry with the lowest time stamp, just choosing
 	 *          one at random will work as well.
 	 */
-	found = (int)cpu->cd.DYNTRANS_ARCH.vaddr_to_tlbindex[
+	found = (int)DYNTRANS_VPH(useraccess).vaddr_to_tlbindex[
 	    DYNTRANS_ADDR_TO_PAGENR(vaddr_page)] - 1;
 #else
 	x1 = (vaddr_page >> (64-DYNTRANS_L1N)) & mask1;
@@ -1716,7 +1745,7 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 			/*  This one has to be invalidated first:  */
 			DYNTRANS_INVALIDATE_TLB_ENTRY(cpu,
 			    cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].vaddr_page,
-			    0);
+			    DYNTRANS_TLB_USER(r));
 		}
 
 		cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].valid = 1;
@@ -1729,16 +1758,14 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 		/*  Add the new translation to the table:  */
 #ifdef MODE32
 		index = DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
-		cpu->cd.DYNTRANS_ARCH.host_load[index] = host_page;
-		cpu->cd.DYNTRANS_ARCH.host_store[index] =
+		DYNTRANS_VPH(useraccess).host_load[index] = host_page;
+		DYNTRANS_VPH(useraccess).host_store[index] =
 		    writeflag? host_page : NULL;
-		cpu->cd.DYNTRANS_ARCH.phys_addr[index] = paddr_page;
-		cpu->cd.DYNTRANS_ARCH.phys_page[index] = NULL;
-		cpu->cd.DYNTRANS_ARCH.vaddr_to_tlbindex[index] = r + 1;
+		DYNTRANS_VPH(useraccess).phys_addr[index] = paddr_page;
+		DYNTRANS_VPH(useraccess).phys_page[index] = NULL;
+		DYNTRANS_VPH(useraccess).vaddr_to_tlbindex[index] = r + 1;
 #ifdef DYNTRANS_ARM
-		if (useraccess)
-			cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-			    |= (uint32_t)1 << (index & 31);
+		cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].user = useraccess;
 #endif
 #else	/* !MODE32  */
 		l2 = cpu->cd.DYNTRANS_ARCH.l1_64[x1];
@@ -1828,26 +1855,19 @@ void DYNTRANS_UPDATE_TRANSLATION_TABLE(struct cpu *cpu, uint64_t vaddr_page,
 			cpu->cd.DYNTRANS_ARCH.vph_tlb_entry[r].writeflag = 0;
 #ifdef MODE32
 		index = DYNTRANS_ADDR_TO_PAGENR(vaddr_page);
-		cpu->cd.DYNTRANS_ARCH.phys_page[index] = NULL;
-#ifdef DYNTRANS_ARM
-		cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-		    &= ~((uint32_t)1 << (index & 31));
-		if (useraccess)
-			cpu->cd.DYNTRANS_ARCH.is_userpage[index >> 5]
-			    |= (uint32_t)1 << (index & 31);
-#endif
-		if (cpu->cd.DYNTRANS_ARCH.phys_addr[index] == paddr_page) {
+		DYNTRANS_VPH(useraccess).phys_page[index] = NULL;
+		if (DYNTRANS_VPH(useraccess).phys_addr[index] == paddr_page) {
 			if (writeflag & MEM_WRITE)
-				cpu->cd.DYNTRANS_ARCH.host_store[index] =
+				DYNTRANS_VPH(useraccess).host_store[index] =
 				    host_page;
 			if (writeflag & MEM_DOWNGRADE)
-				cpu->cd.DYNTRANS_ARCH.host_store[index] = NULL;
+				DYNTRANS_VPH(useraccess).host_store[index] = NULL;
 		} else {
 			/*  Change the entire physical/host mapping:  */
-			cpu->cd.DYNTRANS_ARCH.host_load[index] = host_page;
-			cpu->cd.DYNTRANS_ARCH.host_store[index] =
+			DYNTRANS_VPH(useraccess).host_load[index] = host_page;
+			DYNTRANS_VPH(useraccess).host_store[index] =
 			    writeflag? host_page : NULL;
-			cpu->cd.DYNTRANS_ARCH.phys_addr[index] = paddr_page;
+			DYNTRANS_VPH(useraccess).phys_addr[index] = paddr_page;
 		}
 #else	/*  !MODE32  */
 		x1 = (vaddr_page >> (64-DYNTRANS_L1N)) & mask1;
