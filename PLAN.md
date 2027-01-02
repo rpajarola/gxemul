@@ -80,8 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.58–X.64 can run at any time,
-but X.60 and X.61 after X.58.
+guest per job. P0.1, P0.7, X.1, X.2, X.5, X.60–X.62 and X.64–X.66 can run at any
+time, but X.60 and X.64 not together, and X.62 after PR #97.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -1503,6 +1503,8 @@ right. Not tested with the four ROMs that are missing. What it found is in X.62.
   passes.
 
 ### X.58 — ARM: user mode can use kernel pages
+*Done (PR #100). Two sets of translation arrays, one for user mode. A loop of only loads and
+stores was up to 19% slower; guests weren't. What it found is in X.60 and X.61.*
 - **Scope:** seen with a test in X.54: user mode can read, and run code in, pages that only the
   kernel may use, once the kernel has used them. A mode change neither drops nor checks the
   translation arrays (`host_load`, `host_store`, `phys_page`), which only know the virtual
@@ -1522,6 +1524,8 @@ right. Not tested with the four ROMs that are missing. What it found is in X.62.
   CATS still reach their installers.
 
 ### X.59 — Disks: errors that the guest never sees
+*Done (PR #98). SCSI writes past the end of an image are errors now, and don't make it larger.
+IDE still does: see "Open questions". What it found is in X.65.*
 - **Scope:** only read in the code, so confirm each one first. In this order:
   1. `src/devices/dev_wdc.c` (near lines 274, 281 and 738) ignores a failed
      `diskimage_access()`. It should set ERR, and UNC or ABRT, with an interrupt.
@@ -1541,8 +1545,9 @@ right. Not tested with the four ROMs that are missing. What it found is in X.62.
 - **Scope:** only read in the code, so confirm each one in the manuals and with a test
   first. In this order:
   1. MIPS: cached translations aren't dropped when KSU changes (`cpu_mips_coproc.c`, near
-     line 996), so user mode may be able to use kernel pages, like the ARM in X.58. Do it
-     after X.58, whose design may help.
+     line 996), so user mode may be able to use kernel pages, like the ARM in X.58. Its
+     design (a second set of arrays) also works for 32-bit arrays, but needs a hook at
+     each change of KSU, EXL and ERL; a check of the address may be simpler.
   2. `src/devices/dev_pmppc.c` (near line 146): the bits of the memory size are misplaced.
   3. R4300 and VR5432: "No initialization code for config0" (`cpu_mips_coproc.c`, near line
      302).
@@ -1566,7 +1571,7 @@ right. Not tested with the four ROMs that are missing. What it found is in X.62.
 
 ### X.61 — ARM: what X.54 left
 - **Scope:** only read in the code, so confirm each one in the manual and with a test
-  first. Do it after X.58. In this order:
+  first. In this order:
   1. Data processing instructions that write pc switch to Thumb on all versions, and keep
      bit 1 (`cpu_arm_instr_dpi.c`, near lines 201 to 241). The fast `mov pc,lr` in
      `cpu_arm_instr.c` (near line 754) has the same problem.
@@ -1578,6 +1583,10 @@ right. Not tested with the four ROMs that are missing. What it found is in X.62.
   5. Fine page tables are missing, and type 3 is accepted in coarse tables
      (`memory_arm.c`, near line 267).
   6. The TODOs of the disassembler (`cpu_arm.c`, near line 884).
+  7. Writes to the domain register, the TTBR, and the S, R and MMU bits of the control
+     register don't drop cached translations (`cpu_arm_coproc.c`, near lines 178 to 194).
+  8. The `netbsd_memset` combination is never used, because `beq_etc` overwrites it
+     (`cpu_arm_instr.c`, near lines 3848 and 3912).
 - **Not in this job:** Thumb-2, and the Thumb instructions of ARMv6.
 - **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`,
   `src/cpus/generate_arm_*.c`, `src/include/cpu_arm.h`, `test/unit/`, `test/check.sh`.
@@ -1598,6 +1607,8 @@ right. Not tested with the four ROMs that are missing. What it found is in X.62.
   `test/boot.sh --all` passes.
 
 ### X.63 — Devices: what X.56 and X.57 left
+*Done (PR #99). The Alpha interrupts (5) aren't done. The VGA graphics modes were only tested
+with unit tests. What it found is in X.66.*
 - **Scope:** 1 was seen with guests, the others only read in the code, so confirm each one
   first. In this order:
   1. NetBSD 8.1 on CATS and the IQ80321 sometimes prints "negative runtime; monotonic clock
@@ -1622,6 +1633,50 @@ right. Not tested with the four ROMs that are missing. What it found is in X.62.
 - **Done when:** a unit test covers each group of instructions; `make check` passes with
   the normal and the sanitizer build; `opcode-gym` has no new failures on `testppc`;
   `test/boot.sh --all` passes.
+
+### X.65 — Disks: what X.59 left
+- **Scope:** 1 is confirmed, the others were only read in the code, so confirm each one
+  first. In this order:
+  1. ATAPI: an error of `diskimage_scsicommand()` doesn't reach the guest (`dev_wdc.c`, near
+     line 742).
+  2. `load_32bit_word()` shifts a byte into the sign bit, which is undefined (`memory.c`,
+     near line 971).
+  3. `dev_wdc.c`, near line 549: DIAGNOSE sets the error register to 1 (no error), which
+     shows as ERR in the status.
+  4. Writes to raw tapes (not `.tap`) use the offset for disks (`diskimage_scsicmd.c`, near
+     line 1826).
+  5. `dev_fdc.c`, `fdc_rw()`: READ TRACK should go on after an error (data sheet, 5.1.3).
+  6. READ CAPACITY of an empty SCSI image says 0xffffffff.
+  7. The ELF, Mach-O and raw loaders go on after `fatal_error()` in places.
+- **Not in this job:** IDE writes past the end of an image (see "Open questions").
+- **May touch:** `src/disk/`, `src/devices/dev_wdc.c`, `src/devices/dev_fdc.c`, `src/file/`,
+  `src/core/memory.c`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes with
+  the normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.66 — Devices: what X.63 left
+- **Scope:** only read in the code, so confirm each one in the manual and with a test
+  first. In this order:
+  1. `dev_le.c`, `le_tx()`: transmit buffers over 1900 bytes (4096 on the ILACC) are never
+     handed back.
+  2. `dev_mc146818.c`: 12-hour mode before the guest sets the time; DSE; the century isn't
+     saved in the NVRAM.
+  3. `dev_i80321.c`: the memory-mapped registers of the timers (0x7e0 and up). The old timer
+     code in `cpu_arm_coproc.c` (near lines 333 to 390) is unused now.
+  4. `dev_footbridge.c`: timers clocked by external events, and FIQs.
+  5. `dev_vga.c`: CGA modes, mode X, widths of 360 and 800, the video enable bit, the
+     attribute palette in text mode, the address range of the framebuffer in modes with 480
+     lines.
+  6. SH: address errors aren't exceptions, so user code that breaks SQMD stops the CPU
+     (`cpu_sh.c`, near line 741); writes to the store queues don't check SQMD
+     (`memory_sh.c`, near line 270); `pref` with the MMU on (`cpu_sh_instr.c`).
+- **Not in this job:** interrupts with the Alpha's PROM emulation. They need the interrupt
+  entry of OSF/1, `rti` and `retsys` (`cpu_alpha.c`, near line 238), a job of its own.
+- **May touch:** the files above, `test/unit/`, `test/check.sh`. Not at the same time as
+  another ARM job, because of `cpu_arm_coproc.c`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes with
+  the normal and the sanitizer build; `test/boot.sh --all` passes; both CATS install kernels
+  still reach their installers.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
@@ -1955,3 +2010,6 @@ Milestones (branch `rs6000-860`, worktree `../gx-rs6000-860`):
 - MIPS R2000 and R3000: should the instruction after a load see the old value
   (`behav.r3000_load_delay`)? It costs about one check for each translated load, and no
   known guest needs it.
+- IDE writes past the end of an image make it larger (`dev_wdc.c`), and reads there
+  succeed. An error would be right, but short images whose partition table claims more only
+  work because of this.
