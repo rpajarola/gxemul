@@ -6532,3 +6532,13 @@ Changelog for GXemul:
 		  goes to CPU interrupt 4 (`dev_v3.c`). SGI IP20/22/24 and the
 		  Personal DECstation 5000 say that they aren't implemented
 		  instead of calling `abort()`.
+		Errors that a guest, a network peer, or a file can cause
+		  don't stop the emulator: broken packets in the emulated
+		  network (`src/net/`), whose lengths are checked now, and disk
+		  images that can't be read or written. A SCSI disk reports
+		  those to the guest (MEDIUM ERROR, or DATA PROTECT for a
+		  read-only disk). Unusual ELF, Mach-O, and ISO9660 files
+		  give a warning, and an error message of a file that can't be
+		  loaded is shown as a whole.
+		SIGTERM, and Quit in the display's menu, also end the
+		  emulator when it is paused in the debugger.
