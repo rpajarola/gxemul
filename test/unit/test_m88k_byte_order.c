@@ -70,8 +70,14 @@ static bool is_88110;
 static void put(uint32_t addr, uint32_t iword)
 {
 	unsigned char buf[4];
+	int i;
 
-	memory_writemax64(cpu, buf, 4, iword);
+	/*  The MC88110's instructions are always big-endian (2.3.4.2).  */
+	if (is_88110)
+		for (i = 0; i < 4; i++)
+			buf[i] = iword >> (24 - 8 * i);
+	else
+		memory_writemax64(cpu, buf, 4, iword);
 	cpu->memory_rw(cpu, cpu->mem, addr, buf, 4, MEM_WRITE,
 	    CACHE_NONE | NO_EXCEPTIONS | PHYSICAL);
 }

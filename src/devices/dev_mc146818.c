@@ -117,13 +117,13 @@ struct mc_data {
 	time_t		nvram_changed;
 
 	/*
-	 *  A time set by the guest (by clearing the SET bit), which then
-	 *  runs on from there with guest_time().  The day of the week
-	 *  counts on from what was set, like on the real chip.
+	 *  A time set by the guest, which then runs on from there with
+	 *  clock_time().  The day of the week counts on from what was set,
+	 *  like on the real chip.
 	 */
 	int		guest_time_set;
 	time_t		guest_base;
-	time_t		time_base;	/*  guest_time() then  */
+	time_t		time_base;	/*  clock_time() then  */
 	int		guest_dow;
 	bool		clock_saved;	/*  the above is in the NVRAM file  */
 
@@ -133,19 +133,68 @@ struct mc_data {
 	bool		have_file_clock;
 
 	time_t		last_update;	/*  for the Update-ended flag  */
+
+	/*  The updates can be stopped, see clock_stopped():  */
+	int64_t		behind_us;	/*  clock_time_us() is late by this  */
+	time_t		stop_time;	/*  clock_time() when stopped  */
+	bool		time_written;	/*  ... and written to since then  */
 };
 
 
 /*
- *  clock_time():
+ *  clock_time_us(), clock_time():
  *
- *  guest_time(), but of the same clock as the UIP bit: time() can be some ms
- *  behind gettimeofday(), and a guest that reads the time when UIP has just
+ *  guest_time_us(), without the time for which the guest has stopped the clock.
+ *  The seconds are those of the same clock as the UIP bit: time() can be some
+ *  ms behind gettimeofday(), and a guest that reads the time when UIP has just
  *  been cleared must get the new one.
  */
-static time_t clock_time(void)
+static int64_t clock_time_us(struct mc_data *d)
 {
-	return guest_time_us() / 1000000;
+	return guest_time_us() - d->behind_us;
+}
+
+static time_t clock_time(struct mc_data *d)
+{
+	return clock_time_us(d) / 1000000;
+}
+
+
+/*
+ *  divider_reset(), clock_stopped():
+ *
+ *  Two values of the DV bits hold the divider chain in reset, which stops the
+ *  periodic interrupts and the updates; the SET bit stops only the updates
+ *  (MC146818A datasheet, pp. 12 to 15).
+ */
+static bool divider_reset(struct mc_data *d)
+{
+	return (d->reg[MC_REGA * 4] & MC_BASE_NONE) == MC_BASE_NONE;
+}
+
+static bool clock_stopped(struct mc_data *d)
+{
+	return divider_reset(d) || d->reg[MC_REGB * 4] & MC_REGB_SET;
+}
+
+
+/*
+ *  update_irq():
+ *
+ *  IRQF is set, and the interrupt asserted, while a flag in register C and its
+ *  enable bit in register B are both set (MC146818A datasheet, p. 16).
+ */
+static void update_irq(struct mc_data *d)
+{
+	int *c = &d->reg[MC_REGC * 4];
+
+	if (*c & d->reg[MC_REGB * 4] & (MC_REGC_PF | MC_REGC_AF | MC_REGC_UF)) {
+		*c |= MC_REGC_IRQF;
+		INTERRUPT_ASSERT(d->irq);
+	} else if (*c & MC_REGC_IRQF) {
+		*c &= ~MC_REGC_IRQF;
+		INTERRUPT_DEASSERT(d->irq);
+	}
 }
 
 
@@ -193,7 +242,7 @@ static void periodic_catch_up(struct mc_data *d)
 {
 	int64_t due, n;
 
-	if (d->interrupt_hz <= 0)
+	if (d->interrupt_hz <= 0 || divider_reset(d))
 		return;
 
 	due = (int64_t) ((host_seconds() - d->periodic_start) *
@@ -216,30 +265,50 @@ static void periodic_catch_up(struct mc_data *d)
 /*
  *  mc146818_set_guest_time():
  *
- *  Called when the guest clears the SET bit on a DECstation, to make the
- *  clock run on from the time in the registers.  (The 5000/1xx PROM's
- *  self-test sets 1999-12-31 23:59:59 and checks that it becomes
+ *  Makes the clock run on from the time in the registers.  Called when the
+ *  guest has written to them, and the updates start again.  (The 5000/1xx
+ *  PROM's self-test sets 1999-12-31 23:59:59 and checks that it becomes
  *  2000-01-01.)
+ *
+ *  The chip doesn't know what the year register counts from, only that every
+ *  fourth one is a leap year.  That is different from guest to guest, but
+ *  always a multiple of 4 years (1900, 1920, 1952, or 1980), so the calendar
+ *  of 1970 to 2069 does for all of them.
+ *
+ *  A guest that counts from 1920 in binary writes values above 99.  XXX guess:
+ *  they are kept, and counted on from.  They are the years from 2400 on here.
  */
+#define	YEARS_ABOVE_99		2300
+
 static void mc146818_set_guest_time(struct mc_data *d)
 {
 	struct tm tm;
-	int r[10], i, year;
+	int r[10], i, hour = d->reg[4 * MC_HOUR];
+	bool pm = false;
 
 	for (i = MC_SEC; i <= MC_YEAR; i++)
 		r[i] = d->use_bcd? from_bcd(d->reg[4 * i]) : d->reg[4 * i];
 
-	year = r[MC_YEAR] % 100;
+	if (!(d->reg[MC_REGB * 4] & MC_REGB_24HR)) {
+		pm = hour & 0x80;
+		hour &= 0x7f;
+		r[MC_HOUR] = (d->use_bcd? from_bcd(hour) : hour) % 12 +
+		    (pm? 12 : 0);
+	}
+
 	memset(&tm, 0, sizeof(tm));
 	tm.tm_sec  = r[MC_SEC];
 	tm.tm_min  = r[MC_MIN];
 	tm.tm_hour = r[MC_HOUR];
 	tm.tm_mday = r[MC_DOM];
 	tm.tm_mon  = r[MC_MONTH] - 1;
-	tm.tm_year = year < 70? year + 100 : year;
+	if (r[MC_YEAR] > 99)
+		tm.tm_year = r[MC_YEAR] + YEARS_ABOVE_99 - 1900;
+	else
+		tm.tm_year = r[MC_YEAR] < 70? r[MC_YEAR] + 100 : r[MC_YEAR];
 
 	d->guest_base = timegm(&tm);
-	d->time_base = clock_time();
+	d->time_base = clock_time(d);
 	d->guest_dow = r[MC_DOW] >= 1 && r[MC_DOW] <= 7? r[MC_DOW] : 1;
 	d->guest_time_set = 1;
 	d->last_update = d->time_base;
@@ -330,10 +399,11 @@ static void nvram_write(struct mc_data *d)
 			len += CLOCK_LEN;
 		}
 	} else if (d->guest_time_set) {
-		/*  (guest_time() is the host's time here.)  */
+		/*  (guest_time_us() is the host's time here.)  */
 		memcpy(buf + len, CLOCK_MAGIC, 8);
 		put_le64(buf + len + 8, (uint64_t) d->guest_base);
-		put_le64(buf + len + 16, (uint64_t) d->time_base);
+		put_le64(buf + len + 16, (uint64_t) (d->time_base +
+		    d->behind_us / 1000000));
 		buf[len + 24] = d->guest_dow;
 		len += CLOCK_LEN;
 	}
@@ -427,13 +497,13 @@ DEVICE_TICK(mc146818)
 {
 	struct mc_data *d = (struct mc_data *) extra;
 	int pti;
-	time_t now = clock_time();
+	time_t now = clock_time(d);
 
 	periodic_catch_up(d);
 	pti = d->pending_timer_interrupts;
 
 	/*
-	 *  Once a second (unless SET stops the updates), the time is
+	 *  Once a second (unless the updates are stopped), the time is
 	 *  updated, and the Update-ended flag set, with an interrupt if
 	 *  UIE is enabled.  Also check whether the NVRAM has changed and
 	 *  settled (no writes in the current second), and persist it.
@@ -446,11 +516,8 @@ DEVICE_TICK(mc146818)
 			else
 				d->nvram_dirty = false;
 		}
-		if (!(d->reg[MC_REGB * 4] & MC_REGB_SET)) {
+		if (!clock_stopped(d))
 			d->reg[MC_REGC * 4] |= MC_REGC_UF;
-			if (d->reg[MC_REGB * 4] & MC_REGB_UIE)
-				INTERRUPT_ASSERT(d->irq);
-		}
 	}
 
 	/*
@@ -478,15 +545,10 @@ DEVICE_TICK(mc146818)
 		}
 #endif
 
-		INTERRUPT_ASSERT(d->irq);
-
 		d->reg[MC_REGC * 4] |= MC_REGC_PF;
 	}
 
-	if (d->reg[MC_REGC * 4] & MC_REGC_UF ||
-	    d->reg[MC_REGC * 4] & MC_REGC_AF ||
-	    d->reg[MC_REGC * 4] & MC_REGC_PF)
-		d->reg[MC_REGC * 4] |= MC_REGC_IRQF;
+	update_irq(d);
 }
 
 
@@ -537,7 +599,7 @@ static void mc146818_update_time(struct mc_data *d)
 	if (d->guest_time_set) {
 		int days;
 
-		timet = d->guest_base + (clock_time() - d->time_base);
+		timet = d->guest_base + (clock_time(d) - d->time_base);
 		tmp = gmtime(&timet);
 		days = timet / 86400 - d->guest_base / 86400;
 
@@ -547,17 +609,29 @@ static void mc146818_update_time(struct mc_data *d)
 		d->reg[4 * MC_DOW]   = (d->guest_dow - 1 + days) % 7 + 1;
 		d->reg[4 * MC_DOM]   = tmp->tm_mday;
 		d->reg[4 * MC_MONTH] = tmp->tm_mon + 1;
-		d->reg[4 * MC_YEAR]  = tmp->tm_year % 100;
+		if (tmp->tm_year >= YEARS_ABOVE_99 + 100 - 1900)
+			d->reg[4 * MC_YEAR] = (tmp->tm_year + 1900 -
+			    YEARS_ABOVE_99) & 255;
+		else
+			d->reg[4 * MC_YEAR] = tmp->tm_year % 100;
+
+		if (!(d->reg[MC_REGB * 4] & MC_REGB_24HR))
+			d->reg[4 * MC_HOUR] = (tmp->tm_hour + 11) % 12 + 1;
 
 		if (d->use_bcd) {
-			int r;
-			for (r = MC_SEC; r <= MC_YEAR; r++)
-				d->reg[4 * r] = to_bcd(d->reg[4 * r]);
+			static const int regs[7] = { MC_SEC, MC_MIN, MC_HOUR,
+			    MC_DOW, MC_DOM, MC_MONTH, MC_YEAR };
+			for (int i = 0; i < 7; i++)
+				d->reg[4 * regs[i]] =
+				    to_bcd(d->reg[4 * regs[i]]);
 		}
+
+		if (!(d->reg[MC_REGB * 4] & MC_REGB_24HR) && tmp->tm_hour >= 12)
+			d->reg[4 * MC_HOUR] |= 0x80;
 		return;
 	}
 
-	timet = clock_time();
+	timet = clock_time(d);
 	tmp = gmtime(&timet);
 
 	d->reg[4 * MC_SEC]   = tmp->tm_sec;
@@ -600,6 +674,11 @@ static void mc146818_update_time(struct mc_data *d)
 		break;
 	case MC146818_ARC_NEC:
 		d->reg[4 * MC_YEAR] += (0x18 - 104);
+		break;
+	case MC146818_ARC_JAZZ:
+		/*  ARC counts from 1980 (NetBSD/arc, in mcclock_jazzio.c, and
+		    NT do, too).  */
+		d->reg[4 * MC_YEAR] -= 80;
 		break;
 	case MC146818_CATS:
 	case MC146818_PC_CMOS:
@@ -687,16 +766,47 @@ static void mc146818_update_time(struct mc_data *d)
 		d->reg[4 * MC_MONTH] = to_bcd(d->reg[4 * MC_MONTH]);
 		d->reg[4 * MC_YEAR]  = to_bcd(d->reg[4 * MC_YEAR]);
 
-		/*  Used on SGI:  */
-		d->reg[4 * 72]       = to_bcd(d->reg[4 * 72]);
+		/*  (Elsewhere, 72 is NVRAM, or doesn't exist.)  */
+		if (d->access_style == MC146818_SGI)
+			d->reg[4 * 72] = to_bcd(d->reg[4 * 72]);
 	}
+}
+
+
+/*
+ *  stop_clock(), start_clock():
+ *
+ *  To be called when clock_stopped() has changed.  The registers keep the time
+ *  while the clock is stopped, and it runs on from there, or from what the
+ *  guest has written to them.
+ *
+ *  SET doesn't stop the divider chain, so the updates still come at the same
+ *  point of each second after it.  But the first one after a reset of the
+ *  divider comes half a second later (MC146818A datasheet, p. 13).
+ */
+static void stop_clock(struct mc_data *d)
+{
+	mc146818_update_time(d);
+	d->stop_time = clock_time(d);
+	d->time_written = false;
+}
+
+static void start_clock(struct mc_data *d, bool was_reset)
+{
+	int64_t us = was_reset? 500000 : clock_time_us(d) % 1000000;
+
+	d->behind_us = guest_time_us() - ((int64_t) d->stop_time * 1000000 +
+	    us);
+	d->last_update = d->stop_time;
+	if (d->time_written)
+		mc146818_set_guest_time(d);
 }
 
 
 /*
  *  update_in_progress():
  *
- *  Returns the UIP bit. Once a second, unless the SET bit stops the updates,
+ *  Returns the UIP bit. Once a second, unless the updates are stopped,
  *  it is set 244 us before the update cycle, which takes 1984 us with a 32 kHz
  *  time base, and cleared when the registers have the new time (MC146818A
  *  datasheet, pp. 13 and 14, table 6).
@@ -716,12 +826,12 @@ static void mc146818_update_time(struct mc_data *d)
 
 static bool update_in_progress(struct mc_data *d, bool limit_polls)
 {
-	int64_t now = guest_time_us(), last_read = d->uip_read;
+	int64_t now = clock_time_us(d), last_read = d->uip_read;
 	int64_t us = now % 1000000;
 
 	d->uip_read = now;
 
-	if (d->reg[MC_REGB * 4] & MC_REGB_SET)
+	if (clock_stopped(d))
 		return false;
 	if (us >= 1000000 - UIP_US || (last_read < now - us - UIP_US &&
 	    last_read >= now - UIP_MAX_GAP_US) ||
@@ -828,15 +938,14 @@ DEVICE_ACCESS(mc146818)
 	 *  speed, or else the guest's clock is wrong; elsewhere, see the comment
 	 *  about uip_threshold below. Other CPUs get the real UIP bit, too.
 	 *
-	 *  (UF is not touched here: the tick function sets it once a second.
-	 *  Sprite counts its seconds only on UF, so clearing it on every
-	 *  REGA/REGC access, and setting it only every uip_threshold seconds,
-	 *  made Sprite's clock stand still between them.)
+	 *  (The flags in register C are not touched here: the tick function
+	 *  sets them when a second or a period has passed.  Sprite counts its
+	 *  seconds only on UF, and Linux on the DECstation polls PF.)
 	 */
-	if (relative_addr == MC_REGA*4 || relative_addr == MC_REGC*4) {
+	if (relative_addr == MC_REGA*4) {
 		count_is_time = cpu->cpu_family->arch == ARCH_MIPS &&
 		    mips_count_is_host_time(cpu);
-		timet = clock_time();
+		timet = clock_time(d);
 		tmp = gmtime(&timet);
 		if (tmp->tm_sec != d->previous_second) {
 			d->n_seconds_elapsed ++;
@@ -845,24 +954,17 @@ DEVICE_ACCESS(mc146818)
 		if (d->n_seconds_elapsed >
 		    (count_is_time? 0 : d->uip_threshold)) {
 			d->n_seconds_elapsed = 0;
-
 			d->reg[MC_REGA * 4] |= MC_REGA_UIP;
-
-			d->reg[MC_REGC * 4] |= MC_REGC_IRQF;
-
-			/*  For some reason, some Linux/DECstation KN04
-			    kernels want the PF (periodic flag) bit set,
-			    even though interrupts are not enabled?  */
-			d->reg[MC_REGC * 4] |= MC_REGC_PF;
 		} else
 			d->reg[MC_REGA * 4] &= ~MC_REGA_UIP;
 
-		if (relative_addr == MC_REGA*4 &&
-		    (cpu->cpu_family->arch != ARCH_MIPS || count_is_time)) {
+		if (cpu->cpu_family->arch != ARCH_MIPS || count_is_time) {
 			d->reg[MC_REGA * 4] &= ~MC_REGA_UIP;
 			if (update_in_progress(d, !count_is_time))
 				d->reg[MC_REGA * 4] |= MC_REGA_UIP;
 		}
+		if (clock_stopped(d))
+			d->reg[MC_REGA * 4] &= ~MC_REGA_UIP;
 	}
 
 	/*  RTC data is in either BCD format or binary:  */
@@ -876,13 +978,16 @@ DEVICE_ACCESS(mc146818)
 
 	if (writeflag == MEM_WRITE) {
 		/*  WRITE:  */
+		bool was_reset = divider_reset(d);
+		bool was_stopped = clock_stopped(d);
+
 		if (relative_addr % 4 == 0 &&
 		    relative_addr >= MC_NVRAM_START * 4 && relative_addr <
 		    (d->ext_bank? EXT_START + EXT_LEN : MC_NVRAM_START +
 		    MC_NVRAM_SIZE) * 4 &&
 		    d->reg[relative_addr] != data[0]) {
 			d->nvram_dirty = true;
-			d->nvram_changed = clock_time();
+			d->nvram_changed = clock_time(d);
 		}
 
 		switch (relative_addr) {
@@ -939,6 +1044,15 @@ DEVICE_ACCESS(mc146818)
 
 			d->reg[MC_REGA * 4] =
 			    data[0] & (MC_REGA_RSMASK | MC_REGA_DVMASK);
+
+			if (was_reset && !divider_reset(d)) {
+				d->periodic_start = host_seconds();
+				d->periodic_count = 0;
+			}
+			if (clock_stopped(d) && !was_stopped)
+				stop_clock(d);
+			else if (!clock_stopped(d) && was_stopped)
+				start_clock(d, true);
 			break;
 		case MC_REGB*4:
 			/*
@@ -948,25 +1062,22 @@ DEVICE_ACCESS(mc146818)
 			 *  puts back the binary time, and then writes 0x06,
 			 *  which clears SET and sets DM (binary) at once.
 			 */
+			if (data[0] & MC_REGB_SET && !was_stopped)
+				stop_clock(d);
 			d->use_bcd = (data[0] & (1 << 2)) ? 0 : 1;
-			/*  (Other machines have their own year formats,
-			    which mc146818_set_guest_time() doesn't know.)  */
-			if (d->access_style == MC146818_DEC &&
-			    (d->reg[MC_REGB*4] & MC_REGB_SET) &&
-			    !(data[0] & MC_REGB_SET))
-				mc146818_set_guest_time(d);
 			if (!(d->reg[MC_REGB*4] & MC_REGB_PIE))
 				d->pending_timer_interrupts = 0;
 			d->reg[MC_REGB*4] = data[0];
-			if (!(data[0] & MC_REGB_PIE)) {
-				INTERRUPT_DEASSERT(d->irq);
-			}
+			if (!clock_stopped(d) && was_stopped)
+				start_clock(d, false);
+			update_irq(d);
 
 			/*  debugmsg(SUBSYS_DEVICE, "dev_mc146818", VERBOSITY_DEBUG, "[ mc146818: write to MC_REGB, data[0] "
 			    "= 0x%02x ]\n", data[0]);  */
 			break;
 		case MC_REGC*4:
-			d->reg[MC_REGC * 4] = data[0];
+		case MC_REGD*4:
+			/*  Read-only (MC146818A datasheet, p. 16).  */
 			break;
 		case 0x128:
 			d->reg[relative_addr] = data[0];
@@ -991,9 +1102,11 @@ DEVICE_ACCESS(mc146818)
 			 *  Tru64 UNIX 5.x does, without the SET bit) takes
 			 *  effect at once, as on the real chip.
 			 */
+			if (!was_stopped)
+				mc146818_update_time(d);
 			d->reg[relative_addr] = data[0];
-			if (d->access_style == MC146818_DEC &&
-			    !(d->reg[MC_REGB*4] & MC_REGB_SET))
+			d->time_written = true;
+			if (!was_stopped)
 				mc146818_set_guest_time(d);
 			break;
 		default:
@@ -1039,11 +1152,11 @@ DEVICE_ACCESS(mc146818)
 		case 4 * 63:	/*  63 is used by Linux on DECstation  */
 		case 4 * 72:	/*  72 is Century, on SGI (DS1687)  */
 			/*
-			 *  If the SET bit is set, then we don't automatically
-			 *  update the values.  Otherwise, we update them by
-			 *  reading guest_time():
+			 *  If the updates are stopped, then we don't
+			 *  automatically update the values.  Otherwise, we
+			 *  update them by reading clock_time():
 			 */
-			if (d->reg[MC_REGB * 4] & MC_REGB_SET)
+			if (clock_stopped(d))
 				break;
 
 			if (d->ugly_netbsd_prep_hack_done >= NETBSD_HACK_DONE)
@@ -1061,8 +1174,6 @@ DEVICE_ACCESS(mc146818)
 		data[0] = d->reg[relative_addr];
 
 		if (relative_addr == MC_REGC*4) {
-			INTERRUPT_DEASSERT(d->irq);
-
 			/*
 			 *  Acknowledging an interrupt decreases the
 			 *  number of pending "real world" timer ticks.
@@ -1071,7 +1182,8 @@ DEVICE_ACCESS(mc146818)
 			    d->pending_timer_interrupts > 0)
 				d->pending_timer_interrupts --;
 
-			d->reg[MC_REGC * 4] = 0x00;
+			d->reg[MC_REGC * 4] &= MC_REGC_IRQF;
+			update_irq(d);
 		}
 	}
 
