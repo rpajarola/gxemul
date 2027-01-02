@@ -1956,19 +1956,21 @@ int console_warn_if_slaves_are_needed(int init)
 
 	if (n > 1) {
 		if (init) {
-			debugmsg(SUBSYS_EMUL, "console", VERBOSITY_ERROR,
-			    "#\n#  ERROR! More than one console input is "
-			    "in use,\n#  but console ports are not enabled.\n#");
-			debugmsg(SUBSYS_EMUL, "console", VERBOSITY_ERROR,
-			    "#  Use -x to enable telnet ports for them.)\n#");
+			char names[2000] = "";
+
 			for (i=MAIN_CONSOLE+1; i<n_console_handles; i++)
 				if (console_handles[i].in_use &&
 				    console_handles[i].in_use_for_input &&
 				    !console_handles[i].using_telnet)
-					debugmsg(SUBSYS_EMUL, "console", VERBOSITY_ERROR,
-					    "#  console handle %i: '%s'",
+					snprintf(names + strlen(names),
+					    sizeof(names) - strlen(names),
+					    "\n  console handle %i: '%s'",
 					    i, console_handles[i].name);
-			fatal_error(SUBSYS_EMUL, "console", "#");
+
+			fatal_error(SUBSYS_EMUL, "console",
+			    "More than one console input is in use, but "
+			    "console ports are not enabled.\n"
+			    "Use -x to enable telnet ports for them.%s", names);
 		}
 		return 1;
 	}

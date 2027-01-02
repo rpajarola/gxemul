@@ -603,6 +603,52 @@ ctl()
 	$TIMEOUT $GXEMUL --ctl unix:$OUT/sock --timeout 20 "$@" 2>&1
 }
 
+#  SIGTERM should end the emulator also at the debugger's prompt, and remove the
+#  socket: term_test <title> <ctl command> <args>. The command is answered when
+#  the machine runs, or at the prompt.
+term_test()
+{
+	title=$1
+	cmd=$2
+	shift 2
+	$GXEMUL --control unix:$OUT/sock "$@" < /dev/null > $OUT/log 2>&1 &
+	pid=$!
+	i=0
+	while [ ! -S $OUT/sock ] && [ $i -lt 20 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	ctl $cmd >> $OUT/log
+	kill $pid
+	i=0
+	while kill -0 $pid 2> /dev/null && [ $i -lt 20 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if kill -9 $pid 2> /dev/null; then
+		echo "(still running after SIGTERM)" >> $OUT/log
+	fi
+	wait $pid 2> /dev/null
+	rc=$?
+	if [ $rc = 0 ] && [ ! -S $OUT/sock ]; then
+		pass "$title"
+	else
+		echo "(exit code $rc)" >> $OUT/log
+		rm -f $OUT/sock
+		fail "$title" $OUT/log
+	fi
+}
+
+#  (Windows has no SIGTERM.)
+case $(uname -s) in
+MINGW*|MSYS*|CYGWIN*)
+	;;
+*)	term_test "SIGTERM at the debugger's prompt" status $TESTMIPS $ELF
+	term_test "SIGTERM after a pause" pause -q -A -E testmips \
+	    0x80010000:test/FileLoader_NonsenseFile
+	;;
+esac
+
 echo "ffffffff80012340 10 T short" > $OUT/symbols.txt
 echo "ffffffff80012350 10 T s$Z$Z" >> $OUT/symbols.txt
 $TIMEOUT $GXEMUL $TESTMIPS --control unix:$OUT/sock $ELF $OUT/symbols.txt \
@@ -714,6 +760,18 @@ commands "both a register and a symbol" testmips "$ELF $OUT/symbols.txt" \
     'for the address. Try prefixing with $, #, or @.' \
     'for the data value. Try prefixing with $, #, or @.' \
     '0xffffffff80012340' '0xffffffffa0007f00'
+
+#  Files which can't be loaded: the whole message should be shown. The third one
+#  also has the size of a floppy, which is only a warning.
+run "file that doesn't exist" "$OUT/nosuch: No such file" $TESTMIPS $OUT/nosuch
+#  (Windows can't open a directory at all.)
+run "directory as a raw file" ": $OUT: " \
+    $TESTMIPS 0x80010000:0:0x80010000:$OUT
+dd if=/dev/zero of=$OUT/zeros.bin bs=1024 count=1440 2> /dev/null
+run "unknown file format" "This is an unsupported binary format" \
+    $TESTMIPS $OUT/zeros.bin
+run "ELF file for another processor" "this is a MIPS ELF binary" \
+    -q -A -E barem88k -V $ELF
 
 #  Settings which don't have a value:
 commands "settings without a value" testmips $ELF \
