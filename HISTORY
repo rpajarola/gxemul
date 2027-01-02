@@ -6532,6 +6532,15 @@ Changelog for GXemul:
 		  goes to CPU interrupt 4 (`dev_v3.c`). SGI IP20/22/24 and the
 		  Personal DECstation 5000 say that they aren't implemented
 		  instead of calling `abort()`.
+		PowerPC timers (`cpu_ppc.c`, `cpu_ppc_instr.c`): the time
+		  base, the decrementer, and the 601's real-time clock follow
+		  the host's time, so the guest's clock has the right speed
+		  whether it is busy or idle. NetBSD/mvmeppc finds the clock
+		  chip.
+		MIPS R4000 and later (`memory_mips.c`, `memory_mips_v2p.c`):
+		  invalid 64-bit addresses cause an Address Error in kernel
+		  mode too, and supervisor mode works instead of stopping the
+		  emulator.
 		Errors that a guest, a network peer, or a file can cause
 		  don't stop the emulator: broken packets in the emulated
 		  network (`src/net/`), whose lengths are checked now, and disk

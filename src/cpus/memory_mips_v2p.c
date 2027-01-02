@@ -59,27 +59,25 @@ int TRANSLATE_ADDRESS(struct cpu *cpu, uint64_t vaddr,
 {
 	int writeflag = flags & FLAG_WRITEFLAG? MEM_WRITE : MEM_READ;
 	int no_exceptions = flags & FLAG_NOEXCEPTIONS;
-	int ksu, use_tlb, status, i;
+	int use_tlb, i;
 	uint64_t vaddr_vpn2=0, vaddr_asid=0;
 	int exccode, tlb_refill;
 	struct mips_coproc *cp0;
 
 #ifdef V2P_MMU3K
 	const int x_64 = 0;
+	int status;
 	const int n_tlbs = 64;
 	const uint32_t pmask = 0xfff;
-	uint64_t xuseg_top;		/*  Well, useg actually.  */
 #else
 #ifdef V2P_MMU10K
 	const uint64_t vpn2_mask = ENTRYHI_R_MASK | ENTRYHI_VPN2_MASK_R10K;
-	uint64_t xuseg_top = ENTRYHI_VPN2_MASK_R10K | 0x1fffULL;
 #else
 #ifdef V2P_MMU4100
 	const uint64_t vpn2_mask = ENTRYHI_R_MASK | ENTRYHI_VPN2_MASK | 0x1800;
 #else
 	const uint64_t vpn2_mask = ENTRYHI_R_MASK | ENTRYHI_VPN2_MASK;
 #endif
-	uint64_t xuseg_top = ENTRYHI_VPN2_MASK | 0x1fffULL;
 #endif
 	int x_64 = 0;	/*  non-zero for 64-bit address space accesses  */
 	int pageshift, n_tlbs;
@@ -101,86 +99,33 @@ int TRANSLATE_ADDRESS(struct cpu *cpu, uint64_t vaddr,
 
 	/*  Cached values:  */
 	cp0 = cpu->cd.mips.coproc[0];
-	status = cp0->reg[COP0_STATUS];
-
-	/*
-	 *  MIPS R4000+ and MIPS64 Address Translation:
-	 *
-	 *  An address may be in one of the kernel segments, that are directly
-	 *  mapped to physical addresses, or the address needs to be looked up
-	 *  in the TLB entries.
-	 *
-	 *  KSU: EXL: ERL: X:  Name:   Range:
-	 *  ---- ---- ---- --  -----   ------
-	 *
-	 *   10   0    0    0  useg    0 - 0x7fffffff    (2GB)  (via TLB)
-	 *   10   0    0    1  xuseg   0 - 0xffffffffff  (1TB)  (via TLB)
-	 *
-	 *   01   0    0    0  suseg   0          - 0x7fffffff  (2GB via TLB)
-	 *   01   0    0    0  ssseg   0xc0000000 - 0xdfffffff  (0.5 GB via TLB)
-	 *   01   0    0    1  xsuseg  0 - 0xffffffffff         (1TB)  (via TLB)
-	 *   01   0    0    1  xsseg   0x4000000000000000 - 0x400000ffffffffff
-	 *					  (1TB)  (via TLB)
-	 *   01   0    0    1  csseg   0xffffffffc0000000 - 0xffffffffdfffffff
-	 *					  (0.5TB)  (via TLB)
-	 *
-	 *   00   x    x    0  kuseg   0 - 0x7fffffff  (2GB)  (via TLB)  (*)
-	 *   00   x    x    0  kseg0   0x80000000 - 0x9fffffff (0.5GB)
-	 *					  unmapped, cached
-	 *   00   x    x    0  kseg1   0xa0000000 - 0xbfffffff (0.5GB)
-	 *					  unmapped, uncached
-	 *   00   x    x    0  ksseg   0xc0000000 - 0xdfffffff (0.5GB) (via TLB)
-	 *   00   x    x    0  kseg3   0xe0000000 - 0xffffffff (0.5GB) (via TLB)
-	 *   00   x    x    1  xksuseg 0 - 0xffffffffff (1TB) (via TLB) (*)
-	 *   00   x    x    1  xksseg  0x4000000000000000 - 0x400000ffffffffff
-	 *					  (1TB)  (via TLB)
-	 *   00   x    x    1  xkphys  0x8000000000000000 - 0xbfffffffffffffff
-	 *   00   x    x    1  xkseg   0xc000000000000000 - 0xc00000ff7fffffff
-	 *   00   x    x    1  ckseg0  0xffffffff80000000 - 0xffffffff9fffffff
-	 *   00   x    x    1  ckseg1  0xffffffffa0000000 - 0xffffffffbfffffff
-	 *   00   x    x    1  cksseg  0xffffffffc0000000 - 0xffffffffdfffffff
-	 *   00   x    x    1  ckseg3  0xffffffffe0000000 - 0xffffffffffffffff
-	 *					  like 0x80000000 - 0xffffffff
-	 *
-	 *  (*) = if ERL=1 then kuseg is not via TLB, but unmapped,
-	 *  uncached physical memory.
-	 *
-	 *  (KSU==0 or EXL=1 or ERL=1 is enough to use k*seg*.)
-	 *
-	 *  An invalid address causes an Address Error.
-	 *
-	 *  See chapter 4, page 96, in the R4000 manual for more info!
-	 */
 
 #ifdef V2P_MMU3K
-	if (status & MIPS1_SR_KU_CUR)
-		ksu = KSU_USER;
-	else
-		ksu = KSU_KERNEL;
+	status = cp0->reg[COP0_STATUS];
+	vaddr = (int32_t) vaddr;
+	use_tlb = 1;
+
+	if (vaddr > 0x7fffffff) {
+		if (status & MIPS1_SR_KU_CUR) {
+			use_tlb = 0;
+		} else if (vaddr <= (uint64_t)0xffffffffbfffffffULL) {
+			/*  kseg0, kseg1:  */
+			*return_paddr = vaddr & 0x1fffffff;
+			return 2;
+		}
+	}
 
 	/*  These are needed later:  */
 	vaddr_asid = cp0->reg[COP0_ENTRYHI] & R2K3K_ENTRYHI_ASID_MASK;
 	vaddr_vpn2 = vaddr & R2K3K_ENTRYHI_VPN_MASK;
 #else
-	/*  kx,sx,ux = 0 for 32-bit addressing, 1 for 64-bit addressing.  */
-	ksu = (status & STATUS_KSU_MASK) >> STATUS_KSU_SHIFT;
-	if (status & (STATUS_EXL | STATUS_ERL))
-		ksu = KSU_KERNEL;
-
-	switch (ksu) {
-	case KSU_USER:
-		x_64 = status & STATUS_UX;
+	switch (mips_segment(cpu, &vaddr, return_paddr, &x_64)) {
+	case MIPS_SEGMENT_UNMAPPED:
+		return 2;
+	case MIPS_SEGMENT_MAPPED:
+		use_tlb = 1;
 		break;
-	case KSU_KERNEL:
-		x_64 = status & STATUS_KX;
-		break;
-	case KSU_SUPERVISOR:
-		x_64 = status & STATUS_SX;
-		/*  FALLTHROUGH, since supervisor address spaces are not
-		    really implemented yet.  */
-		// fall through
-	default:fatal_error_cpu(cpu, SUBSYS_CPU, "cpu", "memory_mips_v2p.c: ksu=%i not yet implemented yet",
-		    ksu);
+	default:use_tlb = 0;
 	}
 
 	n_tlbs = cpu->cd.mips.cpu_type.nr_of_tlb_entries;
@@ -188,58 +133,10 @@ int TRANSLATE_ADDRESS(struct cpu *cpu, uint64_t vaddr,
 	/*  Having this here suppresses a compiler warning:  */
 	pageshift = 12;
 
-	/*  KUSEG: 0x00000000 - 0x7fffffff if ERL = 1 and KSU = kernel:  */
-	if (ksu == KSU_KERNEL && (status & STATUS_ERL) &&
-	    vaddr <= 0x7fffffff) {
-		*return_paddr = vaddr & 0x7fffffff;
-		return 2;
-	}
-
-	/*
-	 *  XKPHYS: 0x8000000000000000 - 0xbfffffffffffffff
-	 *
-	 *  TODO: Is the correct error generated if accessing XKPHYS from
-	 *        usermode?
-	 *
-	 *  TODO: Magic on SGI machines... Cache control, NUMA, etc.:
-	 *        0x9000000080000000   = disable L2 cache (?)
-	 *        0x90000000a0000000   = something on IP30?
-	 *        0x92.... and 0x96... = NUMA on IP27
-	 */
-	if (ksu == KSU_KERNEL && (vaddr & ENTRYHI_R_MASK) == ENTRYHI_R_XKPHYS) {
-		*return_paddr = vaddr & (((uint64_t)1 << 44) - 1);
-		return 2;
-	}
-
 	/*  This is needed later:  */
 	vaddr_asid = cp0->reg[COP0_ENTRYHI] & ENTRYHI_ASID;
 	/*  vpn2 depends on pagemask, which is not fixed on R4000  */
 #endif
-
-	/*  If 32-bit, truncate address and sign extend:  */
-	if (x_64 == 0) {
-		vaddr = (int32_t) vaddr;
-		xuseg_top = 0x7fffffff;
-		/*  (Actually useg for R2000/R3000)  */
-	}
-
-	if (vaddr <= xuseg_top) {
-		use_tlb = 1;
-	} else {
-		if (ksu == KSU_KERNEL) {
-			/*  kseg0, kseg1:  */
-			if (vaddr >= (uint64_t)0xffffffff80000000ULL &&
-			    vaddr <= (uint64_t)0xffffffffbfffffffULL) {
-				*return_paddr = vaddr & 0x1fffffff;
-				return 2;
-			}
-
-			/*  other segments:  */
-			use_tlb = 1;
-		} else {
-			use_tlb = 0;
-		}
-	}
 
 	if (use_tlb) {
 #ifndef V2P_MMU3K

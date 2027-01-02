@@ -280,6 +280,169 @@ int memory_r3000_stale(struct cpu *cpu, uint64_t vaddr, uint64_t paddr,
 }
 
 
+/*
+ *  mips_segment():
+ *
+ *  MIPS R4000+ and MIPS64 Address Translation:
+ *
+ *  An address may be in one of the kernel segments, that are directly
+ *  mapped to physical addresses, or the address needs to be looked up
+ *  in the TLB entries.
+ *
+ *  KSU: EXL: ERL: X:  Name:   Range:
+ *  ---- ---- ---- --  -----   ------
+ *
+ *   10   0    0    0  useg    0 - 0x7fffffff    (2GB)  (via TLB)
+ *   10   0    0    1  xuseg   0 - 0xffffffffff  (1TB)  (via TLB)
+ *
+ *   01   0    0    0  suseg   0          - 0x7fffffff  (2GB via TLB)
+ *   01   0    0    0  ssseg   0xc0000000 - 0xdfffffff  (0.5 GB via TLB)
+ *   01   0    0    1  xsuseg  0 - 0xffffffffff         (1TB)  (via TLB)
+ *   01   0    0    1  xsseg   0x4000000000000000 - 0x400000ffffffffff
+ *					  (1TB)  (via TLB)
+ *   01   0    0    1  csseg   0xffffffffc0000000 - 0xffffffffdfffffff
+ *					  (0.5GB)  (via TLB)
+ *
+ *   00   x    x    0  kuseg   0 - 0x7fffffff  (2GB)  (via TLB)  (*)
+ *   00   x    x    0  kseg0   0x80000000 - 0x9fffffff (0.5GB)
+ *					  unmapped, cached
+ *   00   x    x    0  kseg1   0xa0000000 - 0xbfffffff (0.5GB)
+ *					  unmapped, uncached
+ *   00   x    x    0  ksseg   0xc0000000 - 0xdfffffff (0.5GB) (via TLB)
+ *   00   x    x    0  kseg3   0xe0000000 - 0xffffffff (0.5GB) (via TLB)
+ *   00   x    x    1  xksuseg 0 - 0xffffffffff (1TB) (via TLB) (*)
+ *   00   x    x    1  xksseg  0x4000000000000000 - 0x400000ffffffffff
+ *					  (1TB)  (via TLB)
+ *   00   x    x    1  xkphys  0x8000000000000000 - 0xbfffffffffffffff
+ *   00   x    x    1  xkseg   0xc000000000000000 - 0xc00000ff7fffffff
+ *   00   x    x    1  ckseg0  0xffffffff80000000 - 0xffffffff9fffffff
+ *   00   x    x    1  ckseg1  0xffffffffa0000000 - 0xffffffffbfffffff
+ *   00   x    x    1  cksseg  0xffffffffc0000000 - 0xffffffffdfffffff
+ *   00   x    x    1  ckseg3  0xffffffffe0000000 - 0xffffffffffffffff
+ *					  like 0x80000000 - 0xffffffff
+ *
+ *  (*) = if ERL=1 then kuseg (0 - 0x7fffffff) is not via TLB, but unmapped,
+ *  uncached physical memory.
+ *
+ *  (KSU==0 or EXL=1 or ERL=1 is enough to use k*seg*.)
+ *
+ *  All other addresses cause an Address Error. (MIPS R4000 Microprocessor User's
+ *  Manual, pages 65 to 79.)
+ *
+ *  Which CPU it is makes a difference:
+ *
+ *	o)  The R10000 has 44 address bits instead of 40, and xkseg ends at
+ *	    0xc0000ffeffffffff. (VR10000 Series User's Manual, pages 289 to 297.)
+ *
+ *	o)  On the R10000, and with MIPS64, the 64-bit user segment needs UX also
+ *	    if the CPU isn't in user mode, and the supervisor segment needs SX.
+ *	    (The former; MIPS64 Architecture Specification, rev 1.0, table 48.) On
+ *	    the R10000, nothing above kuseg is valid there while ERL is set.
+ *
+ *	o)  In xkphys, the bits above the physical address must be zero: bits 58 to
+ *	    36 on the R4000, and 58 to 32 on the VR4100 series, R4300, and VR5432.
+ *	    (VR4100 Series Architecture User's Manual, 5.2.4; VR4300, page 139;
+ *	    VR5432, page 61.) On the R10000, these are bits 58 to 40, but bits 58
+ *	    and 57 are an attribute of uncached accesses. XXX guess: the R8000 and
+ *	    SB-1 have 40 bits, and all others 36.
+ *
+ *  If KX is 0, then addresses should be 32-bit numbers with their sign extended, or else
+ *  the result is undefined on the R4000. XXX guess: xkphys can still be used, and the
+ *  upper half of other addresses is ignored.
+ *
+ *  XXX guess: KSU==3, which is undefined, is user mode.
+ *
+ *  TODO: Magic on SGI machines... Cache control, NUMA, etc.:
+ *        0x9000000080000000   = disable L2 cache (?)
+ *        0x90000000a0000000   = something on IP30?
+ *        0x92.... and 0x96... = NUMA on IP27
+ *
+ *  Returns what to do with the address. *vaddrp is sign-extended in 32-bit mode, *x_64 is
+ *  non-zero in 64-bit mode, and *paddr is set if the segment is unmapped.
+ */
+#define	MIPS_SEGMENT_ERROR	0
+#define	MIPS_SEGMENT_MAPPED	1
+#define	MIPS_SEGMENT_UNMAPPED	2
+
+static int mips_segment(struct cpu *cpu, uint64_t *vaddrp, uint64_t *paddr,
+	int *x_64)
+{
+	const struct mips_cpu_type_def *type = &cpu->cd.mips.cpu_type;
+	const int r10000 = type->mmu_model == MMU10K;
+	const int needs_ux_sx = r10000 || type->exc_model == EXC64;
+	const uint32_t status = cpu->cd.mips.coproc[0]->reg[COP0_STATUS];
+	const uint64_t segment_size = (uint64_t)1 << (r10000? 44 : 40);
+	uint64_t vaddr = *vaddrp, offset = vaddr & ~ENTRYHI_R_MASK;
+	int ksu = (status & STATUS_KSU_MASK) >> STATUS_KSU_SHIFT;
+
+	if (status & (STATUS_EXL | STATUS_ERL))
+		ksu = KSU_KERNEL;
+	*x_64 = status & (ksu == KSU_KERNEL? STATUS_KX :
+	    ksu == KSU_SUPERVISOR? STATUS_SX : STATUS_UX);
+
+	if (ksu == KSU_KERNEL && (vaddr & ENTRYHI_R_MASK) == ENTRYHI_R_XKPHYS) {
+		int attribute = (vaddr >> 59) & 7, bits = 36;
+
+		if (r10000 || type->mmu_model == MMU8K ||
+		    type->rev == 0x400 + MIPS_SB1)
+			bits = 40;
+		else if (type->rev == MIPS_R4100 || type->rev == MIPS_R4300 ||
+		    type->rev == MIPS_R5400)
+			bits = 32;
+
+		offset &= ((uint64_t)1 << 59) - 1;
+		if (r10000 && (attribute == 2 || attribute == 7))
+			offset &= ((uint64_t)1 << 57) - 1;
+		if (*x_64 && offset >> bits)
+			return MIPS_SEGMENT_ERROR;
+		*paddr = vaddr & (((uint64_t)1 << 44) - 1);
+		return MIPS_SEGMENT_UNMAPPED;
+	}
+
+	if (!*x_64)
+		*vaddrp = vaddr = (int32_t) vaddr;
+
+	/*  The segments which are also there in 32-bit mode:  */
+	if (vaddr <= 0x7fffffff) {
+		if (!(status & STATUS_ERL))
+			return MIPS_SEGMENT_MAPPED;
+		*paddr = vaddr;
+		return MIPS_SEGMENT_UNMAPPED;
+	}
+	if (vaddr >= (uint64_t)0xffffffff80000000ULL) {
+		if (((vaddr >> 29) & 3) == 2)
+			return ksu == KSU_KERNEL || ksu == KSU_SUPERVISOR?
+			    MIPS_SEGMENT_MAPPED : MIPS_SEGMENT_ERROR;
+		if (ksu != KSU_KERNEL)
+			return MIPS_SEGMENT_ERROR;
+		if (vaddr & 0x40000000)
+			return MIPS_SEGMENT_MAPPED;
+		*paddr = vaddr & 0x1fffffff;
+		return MIPS_SEGMENT_UNMAPPED;
+	}
+
+	/*  The other ones:  */
+	if (offset >= segment_size)
+		return MIPS_SEGMENT_ERROR;
+	switch (vaddr >> 62) {
+	case 0:	if (needs_ux_sx && !(status & STATUS_UX))
+			return MIPS_SEGMENT_ERROR;
+		if (r10000 && status & STATUS_ERL)
+			return MIPS_SEGMENT_ERROR;
+		return MIPS_SEGMENT_MAPPED;
+	case 1:	if (ksu != KSU_KERNEL && ksu != KSU_SUPERVISOR)
+			return MIPS_SEGMENT_ERROR;
+		if (needs_ux_sx && !(status & STATUS_SX))
+			return MIPS_SEGMENT_ERROR;
+		return MIPS_SEGMENT_MAPPED;
+	case 3:	if (ksu == KSU_KERNEL && offset < segment_size -
+		    ((uint64_t)1 << (r10000? 32 : 31)))
+			return MIPS_SEGMENT_MAPPED;
+	}
+	return MIPS_SEGMENT_ERROR;
+}
+
+
 #define TRANSLATE_ADDRESS	translate_v2p_mmu3k
 #define	V2P_MMU3K
 #include "memory_mips_v2p.c"

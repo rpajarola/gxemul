@@ -1970,26 +1970,6 @@ int mips_cache_translates(const struct mips_cpu_type_def *type, int op)
 
 
 /*
- *  mips_is_address_error():
- *
- *  Returns 1 if a load from this address would cause an Address Error, as in
- *  translate_v2p_generic().  (Not for unaligned addresses, and not for the R2000 and
- *  R3000.)
- */
-int mips_is_address_error(struct cpu *cpu, uint64_t vaddr)
-{
-	uint32_t status = cpu->cd.mips.coproc[0]->reg[COP0_STATUS];
-
-	if (status & (STATUS_EXL | STATUS_ERL) ||
-	    (status & STATUS_KSU_MASK) >> STATUS_KSU_SHIFT != KSU_USER)
-		return 0;
-	if (status & STATUS_UX)
-		return vaddr > (ENTRYHI_VPN2_MASK | 0x1fff);
-	return (int32_t) vaddr < 0;
-}
-
-
-/*
  *  mips_loadstore_coproc():
  *
  *  Tells which coprocessor (2 or 3) the opcode of LWC2, SWC2, LDC2, SDC2, LWC3,
@@ -2994,6 +2974,21 @@ void mips_cpu_exception(struct cpu *cpu, int exccode, int tlb, uint64_t vaddr,
 
 
 #include "memory_mips.c"
+
+
+/*
+ *  mips_is_address_error():
+ *
+ *  Returns 1 if a load from this address would cause an Address Error.  (Not for
+ *  unaligned addresses, and not for the R2000 and R3000.)
+ */
+int mips_is_address_error(struct cpu *cpu, uint64_t vaddr)
+{
+	uint64_t paddr;
+	int x_64;
+
+	return mips_segment(cpu, &vaddr, &paddr, &x_64) == MIPS_SEGMENT_ERROR;
+}
 
 
 #include "tmp_mips_tail.c"
