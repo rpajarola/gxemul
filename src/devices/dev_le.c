@@ -101,6 +101,12 @@
 #define	SRAM_SIZE		(128*1024)
 #define	ROM_SIZE		32
 
+/*  A packet of more than 1518 bytes, with its CRC, sets BABL, but is still sent.
+    Nothing on the network takes much longer ones, so this is all that is kept of
+    those.  */
+#define	MAX_PACKET_LEN		1518
+#define	MAX_TX_LEN		4096
+
 
 struct le_data {
 	struct nic_data	nic;
@@ -152,6 +158,7 @@ struct le_data {
 
 	unsigned char	*tx_packet;
 	int		tx_packet_len;
+	bool		tx_too_long;	/*  the rest was thrown away  */
 
 	unsigned char	*rx_packet;
 	int		rx_packet_len;
@@ -592,6 +599,7 @@ static void le_tx(struct net *net, struct le_data *d)
 	int start_txp = d->txp;
 	uint16_t tx_descr[4];
 	int stp, enp, cur_packet_offset;
+	int max_len = MAX_PACKET_LEN - (d->mode & LE_MODE_DTCR? 0 : 4);
 	uint32_t bufaddr, buflen;
 
 	/*  TODO: This is just a guess:  */
@@ -667,10 +675,24 @@ static void le_tx(struct net *net, struct le_data *d)
 		/*  Where to write to in the tx_packet:  */
 		cur_packet_offset = d->tx_packet_len;
 
+		if (stp)
+			d->tx_too_long = false;
+
+		/*  Too long? (Am7990 Technical Manual, 1986, p. 1-20.)  */
+		if (!d->tx_too_long && cur_packet_offset <= max_len &&
+		    cur_packet_offset + (int) buflen > max_len)
+			d->reg[0] |= LE_BABL;
+
 		/*  Start of a new packet:  */
 		if (stp) {
 			d->tx_packet_len = buflen;
 			CHECK_ALLOCATION(d->tx_packet = (unsigned char *) malloc(buflen));
+		} else if (d->tx_too_long ||
+		    cur_packet_offset + buflen > MAX_TX_LEN) {
+			/*  A ring of buffers without an end of packet would
+			    otherwise go on forever.  */
+			d->tx_too_long = true;
+			buflen = 0;
 		} else {
 			d->tx_packet_len += buflen;
 			CHECK_ALLOCATION(d->tx_packet = (unsigned char *)
@@ -678,8 +700,9 @@ static void le_tx(struct net *net, struct le_data *d)
 		}
 
 		/*  Copy data from SRAM into the tx packet:  */
-		le_read_buf(d, bufaddr, d->tx_packet + cur_packet_offset,
-		    buflen);
+		if (buflen > 0)
+			le_read_buf(d, bufaddr, d->tx_packet +
+			    cur_packet_offset, buflen);
 
 		/*
 		 *  Is this the last buffer in a packet? Then transmit
@@ -687,7 +710,10 @@ static void le_tx(struct net *net, struct le_data *d)
 		 *  the packet.
 		 */
 		if (enp) {
-			if ((d->mode & (LE_MODE_LOOP | LE_MODE_INTL |
+			if (d->tx_too_long)
+				debugmsg(d->subsys, "tx", VERBOSITY_WARNING,
+				    "too long packet not sent");
+			else if ((d->mode & (LE_MODE_LOOP | LE_MODE_INTL |
 			    LE_MODE_COLL)) == (LE_MODE_LOOP | LE_MODE_INTL |
 			    LE_MODE_COLL)) {
 				/*  Forced collisions (only valid in internal
