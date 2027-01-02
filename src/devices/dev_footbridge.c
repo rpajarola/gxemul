@@ -47,8 +47,7 @@
 #include "machine.h"
 #include "memory.h"
 #include "misc.h"
-#include "timer.h"
-
+#include "down_counter.h"
 #include "thirdparty/dc21285reg.h"
 
 
@@ -65,12 +64,10 @@ struct footbridge_data {
 	int		console_handle;
 
 	uint32_t	timer_load[N_FOOTBRIDGE_TIMERS];
-	uint32_t	timer_value[N_FOOTBRIDGE_TIMERS];
+	struct down_counter timer_counter[N_FOOTBRIDGE_TIMERS];
 	uint32_t	timer_control[N_FOOTBRIDGE_TIMERS];
 
 	struct interrupt timer_irq[N_FOOTBRIDGE_TIMERS];
-	struct timer	*timer[N_FOOTBRIDGE_TIMERS];
-	int		pending_timer_interrupts[N_FOOTBRIDGE_TIMERS];
 
 	int		irq_asserted;
 
@@ -82,67 +79,51 @@ struct footbridge_data {
 };
 
 
-static void timer_tick0(struct timer *t, void *extra)
-{ ((struct footbridge_data *)extra)->pending_timer_interrupts[0] ++; }
-static void timer_tick1(struct timer *t, void *extra)
-{ ((struct footbridge_data *)extra)->pending_timer_interrupts[1] ++; }
-static void timer_tick2(struct timer *t, void *extra)
-{ ((struct footbridge_data *)extra)->pending_timer_interrupts[2] ++; }
-static void timer_tick3(struct timer *t, void *extra)
-{ ((struct footbridge_data *)extra)->pending_timer_interrupts[3] ++; }
-
-
-static void reload_timer_value(struct cpu *cpu, struct footbridge_data *d,
+/*
+ *  The 4 timers count down from the value loaded, at the speed of fclk_in (or
+ *  1/16 or 1/256 of it). When a timer reaches zero, it asserts its interrupt,
+ *  which stays asserted until the guest writes to the timer's clear register.
+ *  A periodic timer then starts again from the value loaded, a free running one
+ *  from 0xffffff. (21285 Core Logic for SA-110 Datasheet, 278115-001, sections
+ *  6.4 and 7.3.39 to 7.3.42.)
+ *
+ *  NetBSD takes the time from timer 3, which runs freely, and its interrupts
+ *  from timers 1 and 2.
+ */
+static void update_timer(struct cpu *cpu, struct footbridge_data *d,
 	int timer_nr)
 {
-	double freq = (double)cpu->machine->emulated_hz;
-	int cycles = d->timer_load[timer_nr];
+	uint32_t control = d->timer_control[timer_nr];
+	uint32_t divider = 1, period = TIMER_MAX_VAL + 1;
 
-	if (d->timer_control[timer_nr] & TIMER_FCLK_16)
-		cycles <<= 4;
-	else if (d->timer_control[timer_nr] & TIMER_FCLK_256)
-		cycles <<= 8;
-	freq /= (double)cycles;
+	/*  TODO: Counting external events.  */
+	if (!(control & TIMER_ENABLE) ||
+	    (control & TIMER_EXTERNAL) == TIMER_EXTERNAL)
+		return;
 
-	d->timer_value[timer_nr] = d->timer_load[timer_nr];
+	if (control & TIMER_FCLK_16)
+		divider = 16;
+	else if (control & TIMER_FCLK_256)
+		divider = 256;
 
-	/*  printf("%i: %i -> %f Hz\n", timer_nr,
-	    d->timer_load[timer_nr], freq);  */
+	/*  XXX guess: A periodic timer with 0 loaded stays at 0, and doesn't
+	    interrupt again.  */
+	if (control & TIMER_MODE_PERIODIC)
+		period = d->timer_load[timer_nr];
 
-	if (d->timer[timer_nr] == NULL) {
-		switch (timer_nr) {
-		case 0:	d->timer[0] = timer_add(freq, timer_tick0, d); break;
-		case 1:	d->timer[1] = timer_add(freq, timer_tick1, d); break;
-		case 2:	d->timer[2] = timer_add(freq, timer_tick2, d); break;
-		case 3:	d->timer[3] = timer_add(freq, timer_tick3, d); break;
-		}
-	} else {
-		timer_update_frequency(d->timer[timer_nr], freq);
-	}
+	if (down_counter_update(&d->timer_counter[timer_nr],
+	    cpu->machine->emulated_hz, divider, period))
+		INTERRUPT_ASSERT(d->timer_irq[timer_nr]);
 }
 
 
-/*
- *  The 4 footbridge timers should decrease and cause interrupts. Periodic
- *  interrupts restart as soon as they are acknowledged, non-periodic
- *  interrupts need to be "reloaded" to restart.
- *
- *  TODO: Hm. I thought I had solved this, but it didn't quite work.
- *        This needs to be re-checked against documentation, sometime.
- */
 DEVICE_TICK(footbridge)
 {
 	struct footbridge_data *d = (struct footbridge_data *) extra;
 	int i;
 
-	for (i=0; i<N_FOOTBRIDGE_TIMERS; i++) {
-		if (d->timer_control[i] & TIMER_ENABLE) {
-			if (d->pending_timer_interrupts[i] > 0) {
-				d->timer_value[i] = random() % d->timer_load[i];
-				INTERRUPT_ASSERT(d->timer_irq[i]);
-			}
-		}
-	}
+	for (i=0; i<N_FOOTBRIDGE_TIMERS; i++)
+		update_timer(cpu, d, i);
 }
 
 
@@ -399,50 +380,39 @@ DEVICE_ACCESS(footbridge)
 			odata = d->timer_load[timer_nr];
 		else {
 			d->timer_load[timer_nr] = idata & TIMER_MAX_VAL;
-			reload_timer_value(cpu, d, timer_nr);
-			/*  debugmsg(SUBSYS_DEVICE, "dev_footbridge", VERBOSITY_DEBUG, "[ footbridge: timer %i (1-based), "
-			    "value %i ]\n", timer_nr + 1,
-			    (int)d->timer_value[timer_nr]);  */
-			INTERRUPT_DEASSERT(d->timer_irq[timer_nr]);
+			down_counter_start(&d->timer_counter[timer_nr],
+			    d->timer_load[timer_nr]);
 		}
 		break;
 
 	case TIMER_1_VALUE:
-		if (writeflag == MEM_READ)
-			odata = d->timer_value[timer_nr];
-		else
-			d->timer_value[timer_nr] = idata & TIMER_MAX_VAL;
+		/*  This is read-only.  */
+		if (writeflag == MEM_READ) {
+			update_timer(cpu, d, timer_nr);
+			odata = d->timer_counter[timer_nr].value &
+			    TIMER_MAX_VAL;
+		}
 		break;
 
 	case TIMER_1_CONTROL:
 		if (writeflag == MEM_READ)
 			odata = d->timer_control[timer_nr];
 		else {
-			d->timer_control[timer_nr] = idata;
-			if (idata & TIMER_FCLK_16 &&
-			    idata & TIMER_FCLK_256) {
+			/*  A timer goes on from its current value.  */
+			update_timer(cpu, d, timer_nr);
+			d->timer_control[timer_nr] = idata & (TIMER_ENABLE |
+			    TIMER_MODE_PERIODIC | TIMER_EXTERNAL);
+			down_counter_start(&d->timer_counter[timer_nr],
+			    d->timer_counter[timer_nr].value);
+			if ((idata & TIMER_EXTERNAL) == TIMER_EXTERNAL)
 				debugmsg(SUBSYS_DEVICE, "footbridge", VERBOSITY_DEBUG, "TODO: footbridge timer: "
-				    "both 16 and 256?\n");
-			}
-			if (idata & TIMER_ENABLE) {
-				reload_timer_value(cpu, d, timer_nr);
-			} else {
-				d->pending_timer_interrupts[timer_nr] = 0;
-			}
-			INTERRUPT_DEASSERT(d->timer_irq[timer_nr]);
+				    "external events\n");
 		}
 		break;
 
 	case TIMER_1_CLEAR:
-		if (d->timer_control[timer_nr] & TIMER_MODE_PERIODIC) {
-			reload_timer_value(cpu, d, timer_nr);
-		}
-
-		if (d->pending_timer_interrupts[timer_nr] > 0) {
-			d->pending_timer_interrupts[timer_nr] --;
-		}
-
-		INTERRUPT_DEASSERT(d->timer_irq[timer_nr]);
+		if (writeflag == MEM_WRITE)
+			INTERRUPT_DEASSERT(d->timer_irq[timer_nr]);
 		break;
 
 	case SDRAM_BA_MASK:
@@ -593,12 +563,6 @@ DEVINIT(footbridge)
 	memory_device_register(devinit->machine->memory,
 	    "footbridge_pci", pci_addr, 0x1000000,
 	    dev_footbridge_pci_access, d, DM_DEFAULT, NULL);
-
-	/*  Timer ticks:  */
-	for (i=0; i<N_FOOTBRIDGE_TIMERS; i++) {
-		d->timer_control[i] = TIMER_MODE_PERIODIC;
-		d->timer_load[i] = TIMER_MAX_VAL;
-	}
 
 	machine_add_tickfunction(devinit->machine,
 	    dev_footbridge_tick, d, DEV_FOOTBRIDGE_TICK_SHIFT);
