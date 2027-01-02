@@ -478,6 +478,10 @@ static int overlay_block_in_use(struct diskimage *d, int overlay_nr, off_t ofs,
 }
 
 
+static ssize_t fread_helper(off_t offset, unsigned char *buf,
+	size_t len, struct diskimage *d);
+
+
 /*
  *  fwrite_helper():
  *
@@ -491,6 +495,7 @@ static ssize_t fwrite_helper(off_t offset, unsigned char *buf,
 {
 	/*  Always write to the last overlay:  */
 	int overlay_nr = d->nr_of_overlays - 1;
+	size_t done = 0;
 	off_t curofs;
 	FILE *f;
 
@@ -508,24 +513,30 @@ static ssize_t fwrite_helper(off_t offset, unsigned char *buf,
 		return written;
 	}
 
-	if ((len & (OVERLAY_BLOCK_SIZE-1)) != 0 ||
-	    (offset & (OVERLAY_BLOCK_SIZE-1)) != 0) {
-		/*  TODO: Writing parts of blocks. (No guest does this.)  */
-		errno = EINVAL;
-		return -1;
-	}
-
-	/*  Split the write into OVERLAY_BLOCK_SIZE writes:  */
+	/*  Split the write at the overlay's blocks:  */
 	f = d->overlays[overlay_nr].f_data;
-	for (curofs = offset; curofs < (off_t) (offset+len);
-	     curofs += OVERLAY_BLOCK_SIZE) {
+	while (done < len) {
+		unsigned char block[OVERLAY_BLOCK_SIZE], *p = buf + done;
+		size_t blockofs = (offset + done) & (OVERLAY_BLOCK_SIZE-1);
+		size_t n = OVERLAY_BLOCK_SIZE - blockofs;
+
+		if (n > len - done)
+			n = len - done;
+		curofs = offset + done - blockofs;
+
+		/*  A part of a block: the overlay also needs the rest of it,
+		    which may be in the image, or in another overlay.  */
+		if (n != OVERLAY_BLOCK_SIZE) {
+			if (fread_helper(curofs, block, sizeof(block), d) < 0)
+				return -1;
+			memcpy(block + blockofs, p, n);
+			p = block;
+		}
+
 		clearerr(f);
 		if (my_fseek(f, curofs, SEEK_SET) != 0 ||
-		    fwrite(buf, 1, OVERLAY_BLOCK_SIZE, f) !=
-		    OVERLAY_BLOCK_SIZE)
+		    fwrite(p, 1, OVERLAY_BLOCK_SIZE, f) != OVERLAY_BLOCK_SIZE)
 			return -1;
-
-		buf += OVERLAY_BLOCK_SIZE;
 
 		if (do_fsync)
 			fsync(fileno(f));
@@ -533,6 +544,8 @@ static ssize_t fwrite_helper(off_t offset, unsigned char *buf,
 		/*  Mark this block in the last overlay as in use:  */
 		if (overlay_block_in_use(d, overlay_nr, curofs, true) < 0)
 			return -1;
+
+		done += n;
 	}
 
 	return len;

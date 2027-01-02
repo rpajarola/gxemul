@@ -335,17 +335,88 @@ static void test_overlay(void)
 	CHECK_EQ(sense(d), 0x0311);
 	repaired(&d->f, f);
 
-	/*  Not implemented, but not fatal:  */
-	CHECK_EQ(disk_rw(d, 1, 100, buf, 512), 0);
-	CHECK_EQ(disk_rw(d, 1, 0, buf, 100), 0);
-	CHECK_EQ(disk_rw(d, 0, 0, buf, 512), 1);
-	CHECK_EQ(buf[0], 1);
-
 	/*  An overlay without its files:  */
 	fatal_error_dropped = false;
 	CHECK(!diskimage_add_overlay(d, names[0], false));
 	CHECK(!fatal_error_dropped);
 	CHECK_EQ(d->nr_of_overlays, 1);
+}
+
+
+static void write_part(struct diskimage *d, unsigned char *expected,
+	int value, int ofs, int len)
+{
+	unsigned char buf[4096];
+
+	memset(buf, value, len);
+	memset(expected + ofs, value, len);
+	CHECK_EQ(disk_rw(d, 1, ofs, buf, len), 1);
+	memset(buf, 0xee, sizeof(buf));
+	CHECK_EQ(disk_rw(d, 0, 0, buf, sizeof(buf)), 1);
+	CHECK_EQ(memcmp(buf, expected, sizeof(buf)), 0);
+}
+
+/*  Writes of parts of blocks to overlays. The image isn't changed.  */
+static void test_overlay_parts(void)
+{
+	const int size = 3000;		/*  (not whole blocks)  */
+	const char *name = new_file(size);
+	struct diskimage *d = add("ds7:", name);
+	unsigned char image[4096], expected[4096], buf[4096];
+	char overlay[2][510], map[2][520];
+	FILE *f;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		snprintf(overlay[i], sizeof(overlay[i]), "%s.ov%i", name, i);
+		snprintf(map[i], sizeof(map[i]), "%s.map", overlay[i]);
+		f = fopen(overlay[i], "wb");
+		CHECK(f != NULL);
+		fclose(f);
+		f = fopen(map[i], "wb");
+		CHECK(f != NULL);
+		fclose(f);
+	}
+	memset(image, 0, sizeof(image));
+	CHECK_EQ(disk_rw(d, 0, 0, image, sizeof(image)), 1);
+	memcpy(expected, image, sizeof(image));
+
+	CHECK(diskimage_add_overlay(d, overlay[0], false));
+	write_part(d, expected, 0x71, 100, 50);
+	write_part(d, expected, 0x72, 500, 600);	/*  blocks 0 to 2  */
+	write_part(d, expected, 0x73, 1024, 512);
+	write_part(d, expected, 0x74, 2950, 100);	/*  the image's end  */
+
+	/*  Another one on top of it. Block 0 is in the first:  */
+	CHECK(diskimage_add_overlay(d, overlay[1], false));
+	write_part(d, expected, 0x75, 511, 1);
+	write_part(d, expected, 0x76, 1600, 10);
+	write_part(d, expected, 0x77, 4000, 96);
+
+	/*  The rest of the block can't be read:  */
+	f = broken(&d->f, "wb");
+	memset(buf, 0x78, sizeof(buf));
+	CHECK_EQ(disk_rw(d, 1, 2100, buf, 10), 0);
+	CHECK_EQ(disk_rw(d, 1, 0, buf, 10), 1);
+	memset(expected, 0x78, 10);
+	repaired(&d->f, f);
+	CHECK_EQ(disk_rw(d, 0, 0, buf, sizeof(buf)), 1);
+	CHECK_EQ(memcmp(buf, expected, sizeof(buf)), 0);
+
+	/*  The image is still the same:  */
+	f = fopen(name, "rb");
+	CHECK(f != NULL);
+	CHECK_EQ(fread(buf, 1, sizeof(buf), f), size);
+	CHECK_EQ(memcmp(buf, image, size), 0);
+	fclose(f);
+
+	while (d->nr_of_overlays > 0) {
+		i = -- d->nr_of_overlays;
+		fclose(d->overlays[i].f_data);
+		fclose(d->overlays[i].f_bitmap);
+		remove(overlay[i]);
+		remove(map[i]);
+	}
 }
 
 
@@ -436,6 +507,7 @@ int main(void)
 	test_end("ds5:");
 	test_end("dsR6:");
 	test_overlay();
+	test_overlay_parts();
 	test_cdrom();
 	test_tape();
 
