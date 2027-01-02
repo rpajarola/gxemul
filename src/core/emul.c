@@ -686,6 +686,18 @@ bool emul_machine_setup(struct machine *m, int n_load, char **load_names,
 			m->cpus[i]->pc = cpu->pc;
 		}
 
+	/*
+	 *  M88K firmware starts with a hardware reset, at address 0, with the FPU and
+	 *  exceptions disabled in the PSR. Anything else has been started by firmware
+	 *  which isn't emulated, so it starts with what m88k_cpu_new() has set. (The
+	 *  board has already set up the CMMUs.)
+	 */
+	if (cpu->cpu_family->arch == ARCH_M88K && !m->prom_emulation &&
+	    cpu->pc == 0) {
+		for (i=0; i<m->ncpus; i++)
+			m88k_cpu_reset_registers(m->cpus[i]);
+	}
+
 	/*  Startup the bootstrap CPU:  */
 	cpu->running = true;
 

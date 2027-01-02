@@ -6532,6 +6532,10 @@ Changelog for GXemul:
 		  goes to CPU interrupt 4 (`dev_v3.c`). SGI IP20/22/24 and the
 		  Personal DECstation 5000 say that they aren't implemented
 		  instead of calling `abort()`.
+		M88K CPUs (`emul.c`, `cpu_m88k.c`, `memory_rw.c`): ROMs start
+		  with the PSR of a hardware reset, which also clears the FPU
+		  control registers; the MC88110 always fetches instructions as
+		  big-endian, also in little-endian programs.
 		More device details: the MC146818 (`dev_mc146818.c`) only
 		  signals enabled interrupts, stops when its divider is
 		  reset, and keeps a time set by the guest on all machines
