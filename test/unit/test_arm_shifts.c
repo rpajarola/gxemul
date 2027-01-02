@@ -4,9 +4,7 @@
  *  undefined, which the sanitizer build reports. Most of the results are right
  *  anyway; those of bit fields which are 32 bits wide weren't.
  *
- *  Loads are done with the most significant bit of each byte set and clear,
- *  and user mode loads and stores (T bit) on the last one of 32 pages, whose
- *  bit in is_userpage is the most significant one.
+ *  Loads are done with the most significant bit of each byte set and clear.
  */
 
 #include <stdio.h>
@@ -178,8 +176,8 @@ static void test_loads(uint32_t w)
 
 
 /*
- *  Loads and stores with the T bit look up the page in is_userpage. The first
- *  one sets the bit there.
+ *  Loads and stores with the T bit look up the page in the translation arrays of
+ *  user mode. The first one adds it there.
  */
 static void test_user_loadstore(uint32_t page)
 {
@@ -201,8 +199,8 @@ static void test_user_loadstore(uint32_t page)
 	CHECK_EQ(r[RN], page + 16);
 	for (i = 0; i < 4; i++)
 		CHECK_EQ(get(page + 4 * i), words[i & 1]);
-	CHECK_EQ(cpu->cd.arm.is_userpage[page >> 17],
-	    (uint32_t) 1 << ((page >> 12) & 31));
+	CHECK(cpu->cd.arm.vph[1].host_load[page >> 12] != NULL);
+	CHECK(cpu->cd.arm.vph[1].host_store[page >> 12] != NULL);
 
 	if (unit_n_failed != failed)
 		printf("    ^ ldrt and strt, page 0x%x\n", (int) page);

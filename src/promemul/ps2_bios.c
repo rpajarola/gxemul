@@ -136,21 +136,21 @@ int playstation2_sifbios_emul(struct cpu *cpu)
 
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 0);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "  +0: %08x", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "  +0: %08x", tmpaddr);
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 4);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "  +4: %08x", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "  +4: %08x", tmpaddr);
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 8);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "  +8: %08x", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "  +8: %08x", tmpaddr);
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 12);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", " +12: %08x", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, " +12: %08x", tmpaddr);
 
 			/*  TODO: This is probably netbsd specific  */
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 12);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "tmpaddr 1 = 0x%08x", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "tmpaddr 1 = 0x%08x", tmpaddr);
 
 			/*  "done" word for NetBSD:  */
 			store_32bit_word(cpu, tmpaddr, 1);
@@ -182,24 +182,24 @@ int playstation2_sifbios_emul(struct cpu *cpu)
 
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 0);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "  +0: %08x (result should be placed here)",
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "  +0: %08x (result should be placed here)",
 			    tmpaddr);
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 4);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "  +4: %08x (*arg)", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "  +4: %08x (*arg)", tmpaddr);
 			size = load_32bit_word(cpu, tmpaddr + 0);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "      size = %08x", size);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "      size = %08x", size);
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 8);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "  +8: %08x (*func (void *, int))", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "  +8: %08x (*func (void *, int))", tmpaddr);
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 12);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", " +12: %08x (*para)", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, " +12: %08x (*para)", tmpaddr);
 
 			/*  TODO: This is probably netbsd specific  */
 			tmpaddr = load_32bit_word(cpu,
 			    cpu->cd.mips.gpr[MIPS_GPR_A1] + 12);
-			fatal_error(SUBSYS_PROMEMUL, "ps2_bios", "tmpaddr 1 = 0x%08x", tmpaddr);
+			debugmsg(SUBSYS_PROMEMUL, "ps2_bios", VERBOSITY_DEBUG, "tmpaddr 1 = 0x%08x", tmpaddr);
 
 			/*  "done" word for NetBSD:  */
 			store_32bit_word(cpu, tmpaddr, 1);

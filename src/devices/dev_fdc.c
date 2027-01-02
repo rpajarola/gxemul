@@ -140,12 +140,14 @@ DEVINIT(fdc)
 
 /*  Status register 1:  */
 #define	ST1_EN			0x80	/*  end of cylinder  */
+#define	ST1_DE			0x20	/*  data error (bad CRC)  */
 #define	ST1_OR			0x10	/*  overrun / underrun  */
 #define	ST1_ND			0x04	/*  no data  */
 #define	ST1_NW			0x02	/*  not writable  */
 #define	ST1_MA			0x01	/*  missing address mark  */
 
 /*  Status register 2:  */
+#define	ST2_DD			0x20	/*  data error in data field  */
 #define	ST2_WC			0x10	/*  wrong cylinder  */
 
 /*  Status register 3:  */
@@ -439,6 +441,30 @@ static int fdc_dma(struct fdc82077_data *d, unsigned char *buf, int len,
 
 
 /*
+ *  fdc_sector():
+ *
+ *  Reads or writes the sector at ofs of the disk image. Returns false if that
+ *  fails, with the error's bits in *st1 and *st2.
+ *
+ *  A read fails with a CRC error in the data field (82077AA data sheet,
+ *  sections 5.1.1, 6.2 and 6.3). The controller doesn't check what it writes,
+ *  so a write can only have a CRC error in the ID field (section 5.1.4).
+ */
+static bool fdc_sector(struct fdc82077_data *d, int drive, int writeflag,
+	off_t ofs, unsigned char *buf, uint8_t *st1, uint8_t *st2)
+{
+	if (diskimage_access(d->machine, drive, DISKIMAGE_FLOPPY, writeflag,
+	    ofs, buf, FDC_SECTOR_SIZE))
+		return true;
+
+	*st1 |= ST1_DE;
+	if (!writeflag)
+		*st2 |= ST2_DD;
+	return false;
+}
+
+
+/*
  *  fdc_rw():
  *
  *  READ DATA, WRITE DATA, VERIFY and READ TRACK.
@@ -507,10 +533,11 @@ static void fdc_rw(struct fdc82077_data *d)
 			if (d->pio_len + FDC_SECTOR_SIZE >
 			    2 * 256 * FDC_SECTOR_SIZE)
 				break;
-			if (!writing)
-				diskimage_access(d->machine, drive,
-				    DISKIMAGE_FLOPPY, 0, ofs,
-				    d->pio_buf + d->pio_len, FDC_SECTOR_SIZE);
+			if (!writing && !fdc_sector(d, drive, 0, ofs,
+			    d->pio_buf + d->pio_len, &st1, &st2)) {
+				error = 1;
+				break;
+			}
 			d->pio_len += FDC_SECTOR_SIZE;
 		} else if (writing) {
 			if (!fdc_dma(d, sector, FDC_SECTOR_SIZE, 0, &tc)) {
@@ -518,11 +545,15 @@ static void fdc_rw(struct fdc82077_data *d)
 				error = 1;
 				break;
 			}
-			diskimage_access(d->machine, drive, DISKIMAGE_FLOPPY,
-			    1, ofs, sector, FDC_SECTOR_SIZE);
+			if (!fdc_sector(d, drive, 1, ofs, sector, &st1, &st2)) {
+				error = 1;
+				break;
+			}
 		} else {
-			diskimage_access(d->machine, drive, DISKIMAGE_FLOPPY,
-			    0, ofs, sector, FDC_SECTOR_SIZE);
+			if (!fdc_sector(d, drive, 0, ofs, sector, &st1, &st2)) {
+				error = 1;
+				break;
+			}
 			if (!verify && !fdc_dma(d, sector, FDC_SECTOR_SIZE,
 			    1, &tc)) {
 				st1 |= ST1_OR;
@@ -583,6 +614,7 @@ static void fdc_pio_done(struct fdc82077_data *d)
 	uint8_t op = d->cmd[0] & 0x1f;
 	int drive = d->cmd[1] & 3, head = (d->cmd[1] >> 2) & 1;
 	struct diskimage *di = fdc_medium(d, drive);
+	uint8_t st1 = 0, st2 = 0;
 
 	if (d->phase == PHASE_EXEC_PIO_IN && di != NULL) {
 		if (op == 0x0d) {
@@ -594,22 +626,27 @@ static void fdc_pio_done(struct fdc82077_data *d)
 				uint8_t r = d->pio_buf[i + 2];
 				if (r < 1 || r > di->sectors_per_track)
 					continue;
-				diskimage_access(d->machine, drive,
-				    DISKIMAGE_FLOPPY, 1, (((off_t)d->pcn[drive]
-				    * di->heads + head) * di->sectors_per_track
-				    + r - 1) * FDC_SECTOR_SIZE, sector,
-				    FDC_SECTOR_SIZE);
+				if (!fdc_sector(d, drive, 1, (((off_t)
+				    d->pcn[drive] * di->heads + head) *
+				    di->sectors_per_track + r - 1) *
+				    FDC_SECTOR_SIZE, sector, &st1, &st2))
+					break;
 			}
 		} else {
 			/*  WRITE DATA: from the start sector, in order:  */
 			int c = d->pcn[drive], h = head;
 			int r = d->cmd[8], i;	/*  start sector  */
 			for (i = 0; i < d->pio_len; i += FDC_SECTOR_SIZE) {
-				diskimage_access(d->machine, drive,
-				    DISKIMAGE_FLOPPY, 1, (((off_t)c * di->heads
-				    + h) * di->sectors_per_track + r - 1) *
-				    FDC_SECTOR_SIZE, d->pio_buf + i,
-				    FDC_SECTOR_SIZE);
+				if (!fdc_sector(d, drive, 1, (((off_t)c *
+				    di->heads + h) * di->sectors_per_track +
+				    r - 1) * FDC_SECTOR_SIZE, d->pio_buf + i,
+				    &st1, &st2)) {
+					/*  The sector in error:  */
+					d->cmd[2] = c;
+					d->cmd[3] = h;
+					d->cmd[4] = r;
+					break;
+				}
 				if (++r > di->sectors_per_track) {
 					r = 1;
 					if (h == 0 && (d->cmd[0] & 0x80))
@@ -628,9 +665,10 @@ static void fdc_pio_done(struct fdc82077_data *d)
 	 *  write always runs to EOT and ends with "abnormal termination,
 	 *  end of cylinder", which drivers treat as success.
 	 */
-	if (op == 0x0d)
-		fdc_rw_result(d, (head << 2) | drive, 0, 0, d->cmd[2],
-		    d->cmd[3], d->cmd[4], d->cmd[5]);
+	if (op == 0x0d || st1 != 0)
+		fdc_rw_result(d, (st1 != 0? ST0_ABNORMAL : 0) | (head << 2) |
+		    drive, st1, st2, d->cmd[2], d->cmd[3], d->cmd[4],
+		    d->cmd[5]);
 	else
 		fdc_rw_result(d, ST0_ABNORMAL | (head << 2) | drive, ST1_EN,
 		    0, d->cmd[2], d->cmd[3], d->cmd[4], d->cmd[5]);
@@ -649,7 +687,7 @@ static void fdc_format(struct fdc82077_data *d)
 	uint8_t n = d->cmd[2], sc = d->cmd[3], fill = d->cmd[5];
 	struct diskimage *di = fdc_medium(d, drive);
 	unsigned char sector[FDC_SECTOR_SIZE], id[4] = { 0, 0, 0, 0 };
-	uint8_t st0 = (head << 2) | drive;
+	uint8_t st0 = (head << 2) | drive, st1 = 0, st2 = 0;
 	int i, tc;
 
 	d->dor = (d->dor & ~DOR_DRIVE_MASK) | drive;
@@ -690,11 +728,16 @@ static void fdc_format(struct fdc82077_data *d)
 			return;
 		}
 		if (id[2] >= 1 && id[2] <= di->sectors_per_track &&
-		    d->pcn[drive] < di->cylinders && head < di->heads)
-			diskimage_access(d->machine, drive, DISKIMAGE_FLOPPY,
-			    1, (((off_t)d->pcn[drive] * di->heads + head) *
-			    di->sectors_per_track + id[2] - 1) *
-			    FDC_SECTOR_SIZE, sector, FDC_SECTOR_SIZE);
+		    d->pcn[drive] < di->cylinders && head < di->heads &&
+		    !fdc_sector(d, drive, 1, (((off_t)d->pcn[drive] *
+		    di->heads + head) * di->sectors_per_track + id[2] - 1) *
+		    FDC_SECTOR_SIZE, sector, &st1, &st2)) {
+			/*  XXX guess: the data sheet has no error for a
+			    FORMAT TRACK that fails, except NW, OR and MA.  */
+			fdc_rw_result(d, st0 | ST0_ABNORMAL, st1, st2,
+			    id[0], id[1], id[2], n);
+			return;
+		}
 		if (tc)
 			break;
 	}

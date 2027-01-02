@@ -70,7 +70,7 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 	struct ecoff_exechdr exechdr;
 	int f_magic, f_nscns, f_nsyms;
 	int a_magic;
-	off_t f_symptr, a_tsize, a_dsize, a_bsize;
+	off_t f_symptr, a_tsize, a_dsize, a_bsize, file_size;
 	uint64_t a_entry, a_tstart, a_dstart, a_bstart, a_gp, end_addr=0;
 	const char *format_name;
 	struct ecoff_scnhdr scnhdr;
@@ -88,11 +88,14 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 	f = fopen(filename, "rb");
 	if (f == NULL) {
 		fatal_error(SUBSYS_DISK, "file_ecoff", "%s: %s", filename, strerror(errno));
+		return;
 	}
 
 	len = fread(&exechdr, 1, sizeof(exechdr), f);
 	if (len != sizeof(exechdr)) {
-		fatal_error(SUBSYS_DISK, "file_ecoff",  " not a complete ecoff image\n");
+		fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: not a complete ecoff image", filename);
+		fclose(f);
+		return;
 	}
 
 	/*
@@ -140,6 +143,7 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 	default:
 		fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: unimplemented ECOFF format, magic = "
 		    "0x%04x", filename, (int)f_magic);
+		fclose(f);
 		return;
 	}
 
@@ -167,6 +171,10 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 	unencode(a_gp,    &exechdr.a.gp_value, uint32_t);
 	debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_DEBUG, "entrypoint 0x%08x, gp = 0x%08x\n",
 	    (int)a_entry, (int)a_gp);
+
+	fseek(f, 0, SEEK_END);
+	file_size = ftello(f);
+	fseek(f, sizeof(exechdr), SEEK_SET);
 
 	/*
 	 *  Special hack for a MACH/pmax kernel, I don't know how applicable
@@ -207,6 +215,8 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 		if (len != sizeof(scnhdr)) {
 			fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: incomplete section "
 			    "header %i", filename, secn);
+			fclose(f);
+			return;
 		}
 
 		debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_DEBUG, "section %i: ", secn);
@@ -230,11 +240,16 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 		    (int)s_nreloc, (long)s_relptr, (int)s_flags);
 
 		if (s_relptr != 0 && s_nreloc == 0) {
-			fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: relocation info, but 0 relocations, for section  %i", filename, secn);
+			/*  (Then there is nothing to relocate.)  */
+			debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_WARNING,
+			    "%s: relocation info, but 0 relocations, for section %i", filename, secn);
+			s_relptr = 0;
 		}
 
 		if (s_relptr == 0 && s_nreloc != 0) {
 			fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: no relocation info, but >0 relocations, for section  %i", filename, secn);
+			fclose(f);
+			return;
 		}
 
 		if (s_relptr != 0 && !relocated) {
@@ -248,6 +263,8 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 
 			if (s_vaddr != s_paddr) {
 				fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: relocated ECOFF, but vaddr (0x%08x) != paddr (0x%08x): TODO, for section  %i", filename, (int)s_vaddr, (int)s_paddr, secn);
+				fclose(f);
+				return;
 			}
 			
 			if (!relocated) {
@@ -264,7 +281,7 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 		}
 	}
 
-	// Load symbols, if there are any.
+	// Load symbols, if there are any. (Only relocations need them.)
 	if (f_symptr != 0 && f_nsyms != 0) {
 		struct ecoff_symhdr symhdr;
 		int sym_magic, iextMax, issExtMax;
@@ -274,13 +291,17 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 
 		fseek(f, f_symptr, SEEK_SET);
 
+		/*  (Microsoft's symbols have no header, and can be shorter.)  */
+		memset(&symhdr, 0, sizeof(symhdr));
 		len = fread(&symhdr, 1, sizeof(symhdr), f);
-		if (len != sizeof(symhdr)) {
-			fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: not a complete "
-			    "ecoff image: symhdr broken", filename);
+		unencode(sym_magic,     &symhdr.magic,         uint16_t);
+		if (len < (int) sizeof(symhdr) &&
+		    (len == 0 || sym_magic == MIPS_MAGIC_SYM)) {
+			debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_WARNING,
+			    "%s: can't read the symbol header, no symbols", filename);
+			goto skip_symbols;
 		}
 
-		unencode(sym_magic,     &symhdr.magic,         uint16_t);
 		unencode(issExtMax,     &symhdr.issExtMax,     uint32_t);
 		unencode(cbSsExtOffset, &symhdr.cbSsExtOffset, uint32_t);
 		unencode(iextMax,       &symhdr.iextMax,       uint32_t);
@@ -299,11 +320,22 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 			 *    mat%20Specification.txt
 			 *  for more details.
 			 */
+			if (f_nsyms < 0 || (off_t) sizeof(struct ms_sym) *
+			    f_nsyms > file_size - f_symptr) {
+				debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_WARNING,
+				    "%s: the symbols are larger than the file", filename);
+				goto skip_symbols;
+			}
 			CHECK_ALLOCATION(ms_sym_buf = (unsigned char *)
 			    malloc(sizeof(struct ms_sym) * f_nsyms));
 			fseek(f, f_symptr, SEEK_SET);
-			len = fread(ms_sym_buf, 1,
-			    sizeof(struct ms_sym) * f_nsyms, f);
+			if (fread(ms_sym_buf, sizeof(struct ms_sym), f_nsyms,
+			    f) != (size_t) f_nsyms) {
+				debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_WARNING,
+				    "%s: can't read the symbols", filename);
+				free(ms_sym_buf);
+				goto skip_symbols;
+			}
 			sym = (struct ms_sym *) ms_sym_buf;
 			for (sym_nr=0; sym_nr<f_nsyms; sym_nr++) {
 				char name[300];
@@ -332,15 +364,15 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 					ofs = f_symptr + altname +
 					    sizeof(struct ms_sym) * f_nsyms;
 					fseek(f, ofs, SEEK_SET);
-					if (fread(name, 1, sizeof(name), f) != sizeof(name)) {
-						fatal_error(SUBSYS_DISK, "file_ecoff",  "error reading symbol from %s", filename);
-					}
-					name[sizeof(name)-1] = '\0';
+					/*  (Fewer bytes at the end of the file.)  */
+					name[fread(name, 1, sizeof(name) - 1, f)] = '\0';
 					/*  debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_DEBUG, " [altname=0x%x '%s']",
 					    altname, name);  */
-					add_symbol_name(&m->symbol_context,
-					    v, 0, name, 0, -1);
-					n_real_symbols ++;
+					if (name[0]) {
+						add_symbol_name(&m->symbol_context,
+						    v, 0, name, 0, -1);
+						n_real_symbols ++;
+					}
 				}
 
 
@@ -363,7 +395,7 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 			debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_DEBUG, "%i symbols\n", n_real_symbols);
 			free(ms_sym_buf);
 
-			goto skip_normal_coff_symbols;
+			goto skip_symbols;
 		}
 
 		debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_DEBUG, "symbol header: magic = 0x%x\n", sym_magic);
@@ -371,23 +403,27 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 		debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_DEBUG, "%i symbols @ 0x%08" PRIx64 " (strings @ 0x%08" PRIx64 ")\n",
 		    iextMax, (uint64_t) cbExtOffset, (uint64_t) cbSsExtOffset);
 
+		if (issExtMax < 0 || issExtMax > file_size || iextMax < 0 ||
+		    (off_t) sizeof(struct ecoff_extsym) * iextMax > file_size) {
+			debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_WARNING,
+			    "%s: the symbols are larger than the file", filename);
+			goto skip_symbols;
+		}
+
 		CHECK_ALLOCATION(symbol_data = (char *) malloc(issExtMax + 2));
 		memset(symbol_data, 0, issExtMax + 2);
 		fseek(f, cbSsExtOffset, SEEK_SET);
-		if (fread(symbol_data, 1, issExtMax + 1, f) != (size_t) issExtMax+1) {
-			fatal_error(SUBSYS_DISK, "file_ecoff",  "error reading symbol data from %s", filename);
-		}
-
-		nsymbols = iextMax;
+		if (fread(symbol_data, 1, issExtMax, f) != (size_t) issExtMax)
+			debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_WARNING,
+			    "%s: the names of the symbols are incomplete", filename);
 
 		CHECK_ALLOCATION(extsyms = (struct ecoff_extsym *)
-		    malloc(iextMax * sizeof(struct ecoff_extsym)));
-		memset(extsyms, 0, iextMax * sizeof(struct ecoff_extsym));
+		    malloc(iextMax * sizeof(struct ecoff_extsym) + 1));
 		fseek(f, cbExtOffset, SEEK_SET);
-		if (fread(extsyms, 1, iextMax * sizeof(struct ecoff_extsym), f) !=
-		    iextMax * sizeof(struct ecoff_extsym)) {
-			fatal_error(SUBSYS_DISK, "file_ecoff",  "error reading extsyms from %s", filename);
-		}
+		nsymbols = fread(extsyms, sizeof(struct ecoff_extsym), iextMax, f);
+		if (nsymbols != iextMax)
+			debugmsg(SUBSYS_DISK, "file_ecoff", VERBOSITY_WARNING,
+			    "%s: the symbols are incomplete", filename);
 
 		/*  Unencode the strindex and value first:  */
 		for (sym_nr=0; sym_nr<nsymbols; sym_nr++) {
@@ -406,14 +442,15 @@ static void file_load_ecoff(struct machine *m, struct memory *mem,
 			    sym_nr, (int)extsyms[sym_nr].es_value,
 			    symbol_data + extsyms[sym_nr].es_strindex);  */
 
-			add_symbol_name(&m->symbol_context,
-			    extsyms[sym_nr].es_value, 0,
-			    symbol_data + extsyms[sym_nr].es_strindex, 0, -1);
+			if ((uint32_t) extsyms[sym_nr].es_strindex < (uint32_t) issExtMax)
+				add_symbol_name(&m->symbol_context,
+				    extsyms[sym_nr].es_value, 0,
+				    symbol_data + extsyms[sym_nr].es_strindex, 0, -1);
 		}
 
 		free(symbol_data);
 
-skip_normal_coff_symbols:
+skip_symbols:
 		;
 	}
 
@@ -429,6 +466,7 @@ skip_normal_coff_symbols:
 		if (len != sizeof(scnhdr)) {
 			fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: incomplete section "
 			    "header %i", filename, secn);
+			goto failed;
 		}
 
 		unencode(s_vaddr,   &scnhdr.s_vaddr,   uint32_t);
@@ -478,6 +516,8 @@ skip_normal_coff_symbols:
 				len = fread(relocs, 1, s_nreloc * sizeof(struct mips_ecoff_reloc), f);
 				if ((size_t)len != s_nreloc * sizeof(struct mips_ecoff_reloc)) {
 					fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: could not read relocation entries for section  %i", filename, secn);
+					free(relocs);
+					goto failed;
 				}
 				
 				for (size_t ri = 0; ri < s_nreloc; ++ri) {
@@ -492,6 +532,8 @@ skip_normal_coff_symbols:
 
 					if (symbolIndex < 0 || symbolIndex >= nsymbols) {
 						fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: relocation for out-of-range symbol %i", filename, symbolIndex);
+						free(relocs);
+						goto failed;
 					}
 
 					/*
@@ -577,6 +619,8 @@ skip_normal_coff_symbols:
 						    (uint8_t*)&data, sizeof(data), MEM_WRITE, NO_EXCEPTIONS);
 					} else {
 						fatal_error(SUBSYS_DISK, "file_ecoff",  "%s: unimplemented relType %i", filename, relType);
+						free(relocs);
+						goto failed;
 					}
 				}
 				
@@ -603,5 +647,10 @@ skip_normal_coff_symbols:
 		*byte_orderp = EMUL_BIG_ENDIAN;
 
 	n_executables_loaded ++;
+	return;
+
+failed:
+	fclose(f);
+	free(extsyms);
 }
 

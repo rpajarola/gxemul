@@ -183,12 +183,14 @@ bool unzip_extract(const char *zip, const char *name, const char *to)
 	usize = get32le(e + 24);
 	l = buf + get32le(e + 42);
 	if (l + 30 > buf + len || get32le(l) != ZIP_LOCAL) {
-		fatal_error(SUBSYS_DISK, "unzip",  "%s: corrupt zip archive", zip);
+		debugmsg(SUBSYS_DISK, "unzip", VERBOSITY_ERROR,
+		    "%s: corrupt zip archive", zip);
 		goto done;
 	}
 	data = (l - buf) + 30 + get16le(l + 26) + get16le(l + 28);
 	if (data + csize > len) {
-		fatal_error(SUBSYS_DISK, "unzip",  "%s: truncated zip archive", zip);
+		debugmsg(SUBSYS_DISK, "unzip", VERBOSITY_ERROR,
+		    "%s: truncated zip archive", zip);
 		goto done;
 	}
 
@@ -200,28 +202,33 @@ bool unzip_extract(const char *zip, const char *name, const char *to)
 	else if (method == ZIP_DEFLATED) {
 		if (puff(out, &out_len, buf + data, &src_len) != 0 ||
 		    out_len != usize) {
-			fatal_error(SUBSYS_DISK, "unzip",  "%s: corrupt data for %s", zip, name);
+			debugmsg(SUBSYS_DISK, "unzip", VERBOSITY_ERROR,
+			    "%s: corrupt data for %s", zip, name);
 			goto done;
 		}
 	} else {
-		fatal_error(SUBSYS_DISK, "unzip",  "%s: %s is compressed in a way that isn't "
+		debugmsg(SUBSYS_DISK, "unzip", VERBOSITY_ERROR,
+		    "%s: %s is compressed in a way that isn't "
 		    "supported (method %u)", zip, name, (unsigned) method);
 		goto done;
 	}
 	if (crc32_update(0, out, usize) != get32le(e + 16)) {
-		fatal_error(SUBSYS_DISK, "unzip",  "%s: bad CRC for %s", zip, name);
+		debugmsg(SUBSYS_DISK, "unzip", VERBOSITY_ERROR,
+		    "%s: bad CRC for %s", zip, name);
 		goto done;
 	}
 
 	if ((f = fopen(to, "wb")) == NULL) {
-		fatal_error(SUBSYS_DISK, "unzip", "%s: %s", to, strerror(errno));
+		debugmsg(SUBSYS_DISK, "unzip", VERBOSITY_ERROR,
+		    "%s: %s", to, strerror(errno));
 		goto done;
 	}
 	ok = fwrite(out, 1, usize, f) == usize;
 	if (fclose(f) != 0)
 		ok = false;
 	if (!ok) {
-		fatal_error(SUBSYS_DISK, "unzip", "%s: %s", to, strerror(errno));
+		debugmsg(SUBSYS_DISK, "unzip", VERBOSITY_ERROR,
+		    "%s: %s", to, strerror(errno));
 		remove(to);
 	}
 

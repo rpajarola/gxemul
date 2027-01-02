@@ -6586,3 +6586,19 @@ Changelog for GXemul:
 		  are reported to the guest (BABL).
 		SH4 (`cpu_sh_instr.c`): privileged code may use the store queues
 		  when they are closed to user code.
+		Disks (`dev_wdc.c`, `dev_fdc.c`, `dev_dreamcast_gdrom.c`,
+		  `diskimage*.c`): guests now see read and write errors of IDE
+		  disks, floppies and the Dreamcast's GD-ROM; a SCSI write past
+		  the end of a disk is an error, and no longer makes the image
+		  larger; overlays handle writes of parts of a block.
+		Booting (`bootblock_*.c`, `file_*.c`, `gunzip.c`, `unzip.c`):
+		  Apple partition maps with more than 63 entries and long
+		  ISO9660 directories work; broken a.out, ECOFF, Android and
+		  S-record files and archives give an error message instead of
+		  a crash or an endless loop, and broken symbols are only a
+		  warning.
+		ARM user mode (`cpu_arm*.c`, `cpu_dyntrans.c`) can't read,
+		  write, or run code in pages that only the kernel may use any
+		  more, which worked when the kernel had just used them; the
+		  same for pages that user mode may only read, and for `ldrt`
+		  and `strt` in the kernel.

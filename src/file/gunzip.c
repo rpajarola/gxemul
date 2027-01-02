@@ -128,7 +128,8 @@ bool gunzip_file(const char *from, const char *to)
 
 	f = fopen(from, "rb");
 	if (f == NULL) {
-		fatal_error(SUBSYS_DISK, "gunzip", "%s: %s", from, strerror(errno));
+		debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+		    "%s: %s", from, strerror(errno));
 		return false;
 	}
 
@@ -141,7 +142,8 @@ bool gunzip_file(const char *from, const char *to)
 
 	f = fopen(to, "wb");
 	if (f == NULL) {
-		fatal_error(SUBSYS_DISK, "gunzip", "%s: %s", to, strerror(errno));
+		debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+		    "%s: %s", to, strerror(errno));
 		free(in);
 		return false;
 	}
@@ -156,7 +158,8 @@ bool gunzip_file(const char *from, const char *to)
 			if (pos > 0 && in[pos] == 0)
 				ok = true;
 			else
-				fatal_error(SUBSYS_DISK, "gunzip",  "%s: not in gzip format",
+				debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+				    "%s: not in gzip format",
 				    from);
 			break;
 		}
@@ -167,12 +170,14 @@ bool gunzip_file(const char *from, const char *to)
 		    (dest NIL):  */
 		src_len = in_len - pos - header;
 		if (puff(NIL, &out_len, in + pos + header, &src_len) != 0) {
-			fatal_error(SUBSYS_DISK, "gunzip",  "%s: corrupt gzip data", from);
+			debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+			    "%s: corrupt gzip data", from);
 			break;
 		}
 
 		if (pos + header + src_len + 8 > in_len) {
-			fatal_error(SUBSYS_DISK, "gunzip",  "%s: truncated gzip file", from);
+			debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+			    "%s: truncated gzip file", from);
 			break;
 		}
 
@@ -184,12 +189,14 @@ bool gunzip_file(const char *from, const char *to)
 		    (uint32_t) out_len != expected_len ||
 		    crc32_update(0, out, out_len) !=
 		    get32le(in + pos + header + src_len)) {
-			fatal_error(SUBSYS_DISK, "gunzip",  "%s: corrupt gzip data", from);
+			debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+			    "%s: corrupt gzip data", from);
 			break;
 		}
 
 		if (fwrite(out, 1, out_len, f) != out_len) {
-			fatal_error(SUBSYS_DISK, "gunzip", "%s: %s", to, strerror(errno));
+			debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+			    "%s: %s", to, strerror(errno));
 			break;
 		}
 
@@ -198,7 +205,8 @@ bool gunzip_file(const char *from, const char *to)
 	}
 
 	if (fclose(f) != 0) {
-		fatal_error(SUBSYS_DISK, "gunzip", "%s: %s", to, strerror(errno));
+		debugmsg(SUBSYS_DISK, "gunzip", VERBOSITY_ERROR,
+		    "%s: %s", to, strerror(errno));
 		ok = false;
 	}
 

@@ -88,6 +88,7 @@
 	struct arch ## _vpg_tlb_entry {					\
 		uint8_t		valid;					\
 		uint8_t		writeflag;				\
+		uint8_t		user;	/*  only for ARM  */		\
 		addrtype	vaddr_page;				\
 		addrtype	paddr_page;				\
 		unsigned char	*host_page;				\

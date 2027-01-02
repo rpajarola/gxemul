@@ -85,16 +85,24 @@ static void file_load_android(struct machine *m, struct memory *mem,
 	f = fopen(filename, "rb");
 	if (f == NULL) {
 		fatal_error(SUBSYS_DISK, "file_android", "%s: %s", filename, strerror(errno));
+		return;
 	}
 
 	int hlen = fread(&android_header, 1, sizeof(android_header), f);
 	if (hlen != sizeof(android_header)) {
 		fatal_error(SUBSYS_DISK, "file_android",  "%s: not a complete Android boot.img file",
 		    filename);
+		fclose(f);
+		return;
 	}
 
 	unencode(page_size, &android_header.page_size, uint32_t);
 	debugmsg(SUBSYS_DISK, "file_android", VERBOSITY_DEBUG, "Android boot.img format, page size 0x%x\n", page_size);
+	if (page_size == 0) {
+		fatal_error(SUBSYS_DISK, "file_android",  "%s: the page size is 0", filename);
+		fclose(f);
+		return;
+	}
 
 	unencode(kernel_size, &android_header.kernel_size, uint32_t);
 	unencode(kernel_addr, &android_header.kernel_addr, uint32_t);
@@ -112,6 +120,8 @@ static void file_load_android(struct machine *m, struct memory *mem,
 			int len_read = fread(buf, 1, len, f);
 			if (len != len_read) {
 				fatal_error(SUBSYS_DISK, "file_android",  "could not read from %s", filename);
+				fclose(f);
+				return;
 			}
 
 			/*  printf("fread len=%i vaddr=%x buf[0..]=%02x %02x %02x\n",
@@ -134,7 +144,9 @@ static void file_load_android(struct machine *m, struct memory *mem,
 			len_to_load -= len;
 		}
 	} else {
-		fatal_error(SUBSYS_DISK, "file_android", "kernel_size = 0?\n");
+		fatal_error(SUBSYS_DISK, "file_android", "%s: there is no kernel", filename);
+		fclose(f);
+		return;
 	}
 
 	unencode(ramdisk_size, &android_header.ramdisk_size, uint32_t);
@@ -153,6 +165,8 @@ static void file_load_android(struct machine *m, struct memory *mem,
 			int len_read = fread(buf, 1, len, f);
 			if (len != len_read) {
 				fatal_error(SUBSYS_DISK, "file_android",  "could not read from %s", filename);
+				fclose(f);
+				return;
 			}
 
 			/*  printf("fread len=%i vaddr=%x buf[0..]=%02x %02x %02x\n",
@@ -192,6 +206,8 @@ static void file_load_android(struct machine *m, struct memory *mem,
 			int len_read = fread(buf, 1, len, f);
 			if (len != len_read) {
 				fatal_error(SUBSYS_DISK, "file_android",  "could not read from %s", filename);
+				fclose(f);
+				return;
 			}
 
 			/*  printf("fread len=%i vaddr=%x buf[0..]=%02x %02x %02x\n",
