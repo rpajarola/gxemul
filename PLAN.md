@@ -80,7 +80,8 @@ parallel branches don't conflict here. Background for all of them:
 `docs/arch/current.md`.
 
 Suggested order: P0.8, then P0.2 and P0.4 in parallel, then P0.3 fanned out one
-guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.53–X.57 can run at any time.
+guest per job. P0.1, P0.7, X.1, X.2, X.5 and X.58–X.64 can run at any time,
+but X.60 and X.61 after X.58.
 
 ### P0.8 — Warning-clean build
 - **Scope:** fix the 4 warnings in a default `./configure && make` with gcc
@@ -1389,6 +1390,8 @@ found is in X.53 and X.54.*
   `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ### X.53 — MIPS and PowerPC: what X.49 and X.52 left
+*Done (PR #95). Unaligned `lwarx` was already right on the PPC601. The load delay (3) and
+the devices' part of the PPC405 reset (6) aren't done. What it found is in X.60 and X.64.*
 - **Scope:** 1 to 3 were seen in `opcode-gym`, the others only read in the code, so confirm
   each one in the manuals and with a test first. In this order:
   1. PPC601: an unaligned `lwarx` or `stwcx.` should perhaps cause an alignment exception.
@@ -1408,6 +1411,7 @@ found is in X.53 and X.54.*
   `testppc`; `test/boot.sh --all` passes.
 
 ### X.54 — ARM: what X.50 left
+*Done (PR #91). It found that user mode can use kernel pages: X.58. The rest is in X.61.*
 - **Scope:** only 1 was seen when run, so confirm the others in the manual and with a test
   first. In this order:
   1. ARM `ldr pc` doesn't switch to Thumb on ARMv5, and doesn't clear the lowest bits on ARMv4
@@ -1430,6 +1434,8 @@ found is in X.53 and X.54.*
   NetBSD install kernels for CATS still reach their installers.
 
 ### X.55 — M88K: what X.51 left
+*Done (PR #93). The CPU that TP-IX doesn't halt is a race in the guest; item 6 was already
+right. Not tested with the four ROMs that are missing. What it found is in X.62.*
 - **Scope:** 1 was seen with a guest, the others only read in the code, so confirm each one
   first. In this order:
   1. The guest `tp881v-tpix-1.07b2-4cpu` sometimes doesn't print "Processor 0 halted" after
@@ -1457,6 +1463,7 @@ found is in X.53 and X.54.*
   computer that has the ROMs of the AViiON 4600, LUNA-88K, LUNA-88K2 and MVME181.
 
 ### X.56 — Devices: what X.50 and X.52 left
+*Done (PR #92). What it found is in X.63.*
 - **Scope:** 5 and 6 were seen with guests, the others only read in the code, so confirm
   each one first. In this order:
   1. `src/devices/dev_mc146818.c`: PF and IRQF in register C are set every second or every 9
@@ -1479,6 +1486,7 @@ found is in X.53 and X.54.*
   `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
 
 ### X.57 — `fatal_error()` for harmless messages, outside the devices
+*Done (PR #94). What it found is in X.59 and X.63.*
 - **Scope:** `fatal_error()` stops the guest, but is also used for warnings, or for parts of a
   message. X.52 corrected the devices; these are left:
   - `src/net/net_ip.c` and `src/net/net_misc.c`, `src/disk/bootblock.c` and
@@ -1493,6 +1501,127 @@ found is in X.53 and X.54.*
 - **Done when:** a unit test covers what a guest or a file can cause, and fails before the
   fix; `make check` passes with the normal and the sanitizer build; `test/boot.sh --all`
   passes.
+
+### X.58 — ARM: user mode can use kernel pages
+- **Scope:** seen with a test in X.54: user mode can read, and run code in, pages that only the
+  kernel may use, once the kernel has used them. A mode change neither drops nor checks the
+  translation arrays (`host_load`, `host_store`, `phys_page`), which only know the virtual
+  address. Find a design that doesn't make mode changes (system calls, interrupts) slow,
+  such as separate arrays for user mode, or a list of the entries that user mode may not
+  use; describe it, and measure it, before choosing. `ldrt` and `strt` must check as user
+  mode, too, and the 1 KB subpages and domains must still work.
+- **Not in this job:** the same problem on MIPS (X.60), unless the design solves it for free.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`,
+  `src/cpus/generate_arm_*.c`, `src/include/cpu_arm.h`, `src/cpus/cpu_dyntrans.c`,
+  `src/include/cpu.h`, `test/unit/`, `test/check.sh`.
+- **Done when:** unit tests cover loads, stores and instruction fetches by user mode after
+  the kernel used the page, and the kernel's access after a user mode fault, and fail before
+  the fix; the time of the CATS and IQ80321 kernels to their installers, and of a loop of
+  system calls, is measured before and after; `make check` passes with the normal and the
+  sanitizer build; `test/boot.sh --all` passes; the OpenBSD and NetBSD install kernels for
+  CATS still reach their installers.
+
+### X.59 — Disks: errors that the guest never sees
+- **Scope:** only read in the code, so confirm each one first. In this order:
+  1. `src/devices/dev_wdc.c` (near lines 274, 281 and 738) ignores a failed
+     `diskimage_access()`. It should set ERR, and UNC or ABRT, with an interrupt.
+  2. `src/devices/dev_fdc.c` (near lines 511 to 694) ignores it, too (ST0: abnormal
+     termination); also `dev_dreamcast_gdrom.c` (near line 212).
+  3. SCSI WRITE and IDE writes past the end of the medium make the image larger.
+  4. Writes of a part of a block to an overlay aren't implemented (`fwrite_helper()`).
+  5. `src/disk/bootblock_apple.c` reads past its buffer of 0x8000 bytes with more than 62
+     partitions. `bootblock_iso9660.c` ignores the later sectors of long directories.
+  6. `fatal_error()` for bad files in `file_aout.c`, `file_ecoff*.c`, `file_srec.c`,
+     `file_android.c`, `gunzip.c`, `unzip.c` and `ps2_bios.c`.
+- **May touch:** the files above, `src/disk/`, `src/file/`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.60 — MIPS and PowerPC: what X.53 left
+- **Scope:** only read in the code, so confirm each one in the manuals and with a test
+  first. In this order:
+  1. MIPS: cached translations aren't dropped when KSU changes (`cpu_mips_coproc.c`, near
+     line 996), so user mode may be able to use kernel pages, like the ARM in X.58. Do it
+     after X.58, whose design may help.
+  2. `src/devices/dev_pmppc.c` (near line 146): the bits of the memory size are misplaced.
+  3. R4300 and VR5432: "No initialization code for config0" (`cpu_mips_coproc.c`, near line
+     302).
+  4. R10000: 32-bit user addresses aren't sign-extended. The SB-1 has 44 bits of virtual
+     address.
+  5. PPC601: unaligned accesses in memory-forced segments (`memory_ppc.c`, near line 823).
+  6. PPC405: the timers count instructions; tracing with pages of 1 KB
+     (`ppc405_translate()` returns the dummy address with `FLAG_NOEXCEPTIONS`).
+  7. `ppc_timer_hz()` knows the speeds of machines, which should be in `struct machine`.
+- **Not in this job:** AltiVec (X.64); the clock of the RS/6000 850, which is wrong on
+  purpose (OS/2); the devices' part of a PPC405 chip or system reset, which needs a reset
+  function for each device; the load delay of the R2000 and R3000 (see "Open questions").
+- **May touch:** `src/cpus/cpu_mips*.c`, `src/cpus/memory_mips*.c`, `src/include/cpu_mips.h`,
+  `src/cpus/cpu_ppc*.c`, `src/cpus/memory_ppc.c`, `src/include/cpu_ppc.h`,
+  `src/include/machine.h`, `src/machines/`, `src/devices/dev_pmppc.c`, `test/unit/`,
+  `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` has no new failures on `testmips` and
+  `testppc` (its checks of the 601's unaligned `lwarx`, and of the 970, which starts without
+  MSR[VEC], are wrong); `test/boot.sh --all` passes.
+
+### X.61 — ARM: what X.54 left
+- **Scope:** only read in the code, so confirm each one in the manual and with a test
+  first. Do it after X.58. In this order:
+  1. Data processing instructions that write pc switch to Thumb on all versions, and keep
+     bit 1 (`cpu_arm_instr_dpi.c`, near lines 201 to 241). The fast `mov pc,lr` in
+     `cpu_arm_instr.c` (near line 754) has the same problem.
+  2. `movs pc` in user or system mode uses an old CPSR (`cpu_arm_instr_dpi.c`, near line
+     217).
+  3. `bx` on an ARMv4 without Thumb, and `clz` before ARMv5, should be undefined
+     (`cpu_arm_instr.c`, near lines 3355 and 3372).
+  4. `ldr pc` from a device whose access fails (`cpu_arm_instr_loadstore.c`, near line 386).
+  5. Fine page tables are missing, and type 3 is accepted in coarse tables
+     (`memory_arm.c`, near line 267).
+  6. The TODOs of the disassembler (`cpu_arm.c`, near line 884).
+- **Not in this job:** Thumb-2, and the Thumb instructions of ARMv6.
+- **May touch:** `src/cpus/cpu_arm*.c`, `src/cpus/memory_arm.c`,
+  `src/cpus/generate_arm_*.c`, `src/include/cpu_arm.h`, `test/unit/`, `test/check.sh`.
+- **Done when:** as X.54.
+
+### X.62 — M88K and breakpoints: what X.55 left
+- **Scope:** in this order:
+  1. `m88k_cpu_reset()` sets SAPR and UAPR to 0, but `dev_xd88.c` (near line 3449) says that
+     CI is 1 after a reset. This needs the MC88200 User's Manual.
+  2. Breakpoints with several CPUs: `continue` stops again at once, with the reason "other";
+     maybe because `single_step_breakpoint` is global.
+  3. `m88k_spin_loop()` and the message of `X(illegal)` (`cpu_m88k_instr.c`) read
+     instructions as big-endian, also if the CPU is little-endian.
+- **May touch:** `src/cpus/cpu_m88k*.c`, `src/include/cpu_m88k.h`, `src/cpus/cpu_dyntrans.c`,
+  `src/devices/dev_xd88.c`, `src/debugger/`, `src/core/`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix, and fails before it; `make check` passes
+  with the normal and the sanitizer build; `opcode-gym` still passes on `testm88k`;
+  `test/boot.sh --all` passes.
+
+### X.63 — Devices: what X.56 and X.57 left
+- **Scope:** 1 was seen with guests, the others only read in the code, so confirm each one
+  first. In this order:
+  1. NetBSD 8.1 on CATS and the IQ80321 sometimes prints "negative runtime; monotonic clock
+     has gone backwards". Find out whether the emulator or the guest is the cause.
+  2. `dev_mc146818.c`: the alarm (AF) isn't emulated; setting SET doesn't clear UIE; the
+     century byte of the DS1687; the day of the week can be 0.
+  3. `dev_vga.c`: a guest can't enter the graphics modes through the real registers.
+  4. `dev_le.c`, `le_tx()`: a packet that never ends grows without limit.
+  5. `cpu_alpha.c`: `irq_asserted` isn't used with PROM emulation.
+  6. `cpu_sh_instr.c` (near line 2994): the check of SQMD looks inverted.
+- **May touch:** the files above, the timers of both ARM machines in `src/devices/`,
+  `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each fix where that is possible, and fails before it;
+  `make check` passes with the normal and the sanitizer build; `test/boot.sh --all` passes.
+
+### X.64 — PowerPC: AltiVec
+- **Scope:** most of AltiVec is missing (about 160 instructions). Implement them from the
+  AltiVec Technology Programming Environments Manual, with VSCR, VRSAVE, and the
+  unavailable exception; denormals and NaNs as the manual says.
+- **May touch:** `src/cpus/cpu_ppc*.c`, `src/include/cpu_ppc.h`,
+  `src/include/thirdparty/ppc*.h`, `test/unit/`, `test/check.sh`.
+- **Done when:** a unit test covers each group of instructions; `make check` passes with
+  the normal and the sanitizer build; `opcode-gym` has no new failures on `testppc`;
+  `test/boot.sh --all` passes.
 
 ## Phase 1 — Virtual time *(highest leverage)*
 
@@ -1823,3 +1952,6 @@ Milestones (branch `rs6000-860`, worktree `../gx-rs6000-860`):
 - First target machines after the refactor (drives Phase 5 order).
 - Text config format for machines: needed, or are C tables enough?
 - Front-end/UI plans (SDL, VNC, a Go front-end over the C API?).
+- MIPS R2000 and R3000: should the instruction after a load see the old value
+  (`behav.r3000_load_delay`)? It costs about one check for each translated load, and no
+  known guest needs it.
