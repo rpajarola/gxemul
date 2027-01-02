@@ -125,6 +125,8 @@ struct mc_data {
 	time_t		guest_base;
 	time_t		time_base;	/*  clock_time() then  */
 	int		guest_dow;
+	int		century_offset;	/*  century register - that of the
+					    calendar used here (only SGI)  */
 	bool		clock_saved;	/*  the above is in the NVRAM file  */
 
 	/*  The time in the NVRAM file, which is kept as it is while the
@@ -280,10 +282,15 @@ static void periodic_catch_up(struct mc_data *d)
  */
 #define	YEARS_ABOVE_99		2300
 
+/*  The DS1687's century byte, in bank 1. (Elsewhere, this is NVRAM, or doesn't
+    exist.)  */
+#define	DS1687_CENTURY		72
+
 static void mc146818_set_guest_time(struct mc_data *d)
 {
 	struct tm tm;
 	int r[10], i, hour = d->reg[4 * MC_HOUR];
+	int century = d->reg[4 * DS1687_CENTURY];
 	bool pm = false;
 
 	for (i = MC_SEC; i <= MC_YEAR; i++)
@@ -306,6 +313,9 @@ static void mc146818_set_guest_time(struct mc_data *d)
 		tm.tm_year = r[MC_YEAR] + YEARS_ABOVE_99 - 1900;
 	else
 		tm.tm_year = r[MC_YEAR] < 70? r[MC_YEAR] + 100 : r[MC_YEAR];
+
+	d->century_offset = (d->use_bcd? from_bcd(century) : century) -
+	    (tm.tm_year + 1900) / 100;
 
 	d->guest_base = timegm(&tm);
 	d->time_base = clock_time(d);
@@ -493,6 +503,55 @@ void dev_mc146818_save_nvram(void)
 }
 
 
+/*
+ *  registers_time():
+ *
+ *  Returns the date and time in the registers at clock_time() t, as seconds
+ *  since 1970-01-01.
+ */
+static time_t registers_time(struct mc_data *d, time_t t)
+{
+	return d->guest_time_set? d->guest_base + (t - d->time_base) : t;
+}
+
+
+/*
+ *  alarm_matches():
+ *
+ *  Each update compares the three alarm bytes with the time. They are in the
+ *  same format as the time, and C0h to FFh match any time (MC146818A datasheet,
+ *  pp. 11 and 14).
+ */
+static bool alarm_matches(struct mc_data *d, time_t t)
+{
+	static const int alarm_regs[3] = { MC_ASEC, MC_AMIN, MC_AHOUR };
+	int s = registers_time(d, t) % 86400, v[3], flag = 0;
+
+	if (s < 0)
+		s += 86400;
+	v[0] = s % 60;
+	v[1] = s / 60 % 60;
+	v[2] = s / 3600;
+
+	/*  (As in mc146818_update_time().)  */
+	if (d->guest_time_set && !(d->reg[MC_REGB * 4] & MC_REGB_24HR)) {
+		flag = v[2] >= 12? 0x80 : 0;
+		v[2] = (v[2] + 11) % 12 + 1;
+	}
+
+	for (int i = 0; i < 3; i++) {
+		int alarm = d->reg[4 * alarm_regs[i]];
+		int x = d->use_bcd? to_bcd(v[i]) : v[i];
+
+		if (i == 2)
+			x |= flag;
+		if ((alarm & 0xc0) != 0xc0 && alarm != x)
+			return false;
+	}
+	return true;
+}
+
+
 DEVICE_TICK(mc146818)
 {
 	struct mc_data *d = (struct mc_data *) extra;
@@ -505,10 +564,23 @@ DEVICE_TICK(mc146818)
 	/*
 	 *  Once a second (unless the updates are stopped), the time is
 	 *  updated, and the Update-ended flag set, with an interrupt if
-	 *  UIE is enabled.  Also check whether the NVRAM has changed and
-	 *  settled (no writes in the current second), and persist it.
+	 *  UIE is enabled.  The same goes for the alarm flag and AIE, if the
+	 *  time is that of the alarm.  (If some updates have been missed, one
+	 *  of them may have been the alarm's.)
+	 *  Also check whether the NVRAM has changed and settled (no writes in
+	 *  the current second), and persist it.
 	 */
 	if (now != d->last_update) {
+		time_t t = d->last_update;
+
+		if (t < now - 86400)	/*  The alarm comes once a day.  */
+			t = now - 86400;
+		while (!clock_stopped(d) && ++ t <= now)
+			if (alarm_matches(d, t)) {
+				d->reg[MC_REGC * 4] |= MC_REGC_AF;
+				break;
+			}
+
 		d->last_update = now;
 		if (d->nvram_file != NULL && now != d->nvram_changed) {
 			if (nvram_has_changed(d))
@@ -599,9 +671,14 @@ static void mc146818_update_time(struct mc_data *d)
 	if (d->guest_time_set) {
 		int days;
 
-		timet = d->guest_base + (clock_time(d) - d->time_base);
+		timet = registers_time(d, clock_time(d));
 		tmp = gmtime(&timet);
-		days = timet / 86400 - d->guest_base / 86400;
+
+		/*  This is negative if the host's clock was set back. (The
+		    guest's time is never far before 1970.)  */
+		days = (timet / 86400 - d->guest_base / 86400) % 7;
+		if (days < 0)
+			days += 7;
 
 		d->reg[4 * MC_SEC]   = tmp->tm_sec;
 		d->reg[4 * MC_MIN]   = tmp->tm_min;
@@ -614,6 +691,13 @@ static void mc146818_update_time(struct mc_data *d)
 			    YEARS_ABOVE_99) & 255;
 		else
 			d->reg[4 * MC_YEAR] = tmp->tm_year % 100;
+
+		/*  The DS1687 counts the century, too:  */
+		if (d->access_style == MC146818_SGI) {
+			int c = (tmp->tm_year + 1900) / 100 + d->century_offset;
+			d->reg[4 * DS1687_CENTURY] = d->use_bcd?
+			    to_bcd(c) : c;
+		}
 
 		if (!(d->reg[MC_REGB * 4] & MC_REGB_24HR))
 			d->reg[4 * MC_HOUR] = (tmp->tm_hour + 11) % 12 + 1;
@@ -711,7 +795,7 @@ static void mc146818_update_time(struct mc_data *d)
 			: (d->reg[4 * MC_YEAR] - 40)
 		      );
 		/*  Century:  */
-		d->reg[72 * 4] = 19 + (tmp->tm_year / 100);
+		d->reg[4 * DS1687_CENTURY] = 19 + (tmp->tm_year / 100);
 		break;
 	case MC146818_DEC:
 		/*
@@ -766,9 +850,9 @@ static void mc146818_update_time(struct mc_data *d)
 		d->reg[4 * MC_MONTH] = to_bcd(d->reg[4 * MC_MONTH]);
 		d->reg[4 * MC_YEAR]  = to_bcd(d->reg[4 * MC_YEAR]);
 
-		/*  (Elsewhere, 72 is NVRAM, or doesn't exist.)  */
 		if (d->access_style == MC146818_SGI)
-			d->reg[4 * 72] = to_bcd(d->reg[4 * 72]);
+			d->reg[4 * DS1687_CENTURY] =
+			    to_bcd(d->reg[4 * DS1687_CENTURY]);
 	}
 }
 
@@ -980,6 +1064,7 @@ DEVICE_ACCESS(mc146818)
 		/*  WRITE:  */
 		bool was_reset = divider_reset(d);
 		bool was_stopped = clock_stopped(d);
+		int newb;
 
 		if (relative_addr % 4 == 0 &&
 		    relative_addr >= MC_NVRAM_START * 4 && relative_addr <
@@ -1061,13 +1146,19 @@ DEVICE_ACCESS(mc146818)
 			 *  test writes its patterns with 0x80 (SET, BCD),
 			 *  puts back the binary time, and then writes 0x06,
 			 *  which clears SET and sets DM (binary) at once.
+			 *
+			 *  SET going high clears UIE (MC146818A datasheet,
+			 *  p. 15).
 			 */
+			newb = data[0];
+			if (newb & ~d->reg[MC_REGB*4] & MC_REGB_SET)
+				newb &= ~MC_REGB_UIE;
 			if (data[0] & MC_REGB_SET && !was_stopped)
 				stop_clock(d);
 			d->use_bcd = (data[0] & (1 << 2)) ? 0 : 1;
 			if (!(d->reg[MC_REGB*4] & MC_REGB_PIE))
 				d->pending_timer_interrupts = 0;
-			d->reg[MC_REGB*4] = data[0];
+			d->reg[MC_REGB*4] = newb;
 			if (!clock_stopped(d) && was_stopped)
 				start_clock(d, false);
 			update_irq(d);
@@ -1097,6 +1188,12 @@ DEVICE_ACCESS(mc146818)
 		case 4 * MC_DOM:
 		case 4 * MC_MONTH:
 		case 4 * MC_YEAR:
+		case 4 * DS1687_CENTURY:
+			if (relative_addr == 4 * DS1687_CENTURY &&
+			    d->access_style != MC146818_SGI) {
+				d->reg[relative_addr] = data[0];
+				break;
+			}
 			/*
 			 *  A time register written while the clock runs (as
 			 *  Tru64 UNIX 5.x does, without the SET bit) takes
@@ -1150,7 +1247,7 @@ DEVICE_ACCESS(mc146818)
 		case 4 * MC_MONTH:
 		case 4 * MC_YEAR:
 		case 4 * 63:	/*  63 is used by Linux on DECstation  */
-		case 4 * 72:	/*  72 is Century, on SGI (DS1687)  */
+		case 4 * DS1687_CENTURY:
 			/*
 			 *  If the updates are stopped, then we don't
 			 *  automatically update the values.  Otherwise, we
@@ -1372,6 +1469,9 @@ void dev_mc146818_init(struct machine *machine, struct memory *mem,
 	}
 
 	mc146818_update_time(d);
+
+	/*  (The clock has been running, so UF is set from the start.)  */
+	d->last_update = clock_time(d) - 1;
 
 	machine_add_tickfunction(machine, dev_mc146818_tick, d,
 	    MC146818_TICK_SHIFT);
